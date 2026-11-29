@@ -308,7 +308,9 @@ fn state_event_to_wasm(event: &ClientStateEvent) -> gromnie::scripting::host::St
 
 /// Convert Rust SystemEvent to WIT SystemEvent
 fn system_event_to_wasm(event: &ClientSystemEvent) -> gromnie::scripting::host::SystemEvent {
-    use gromnie::scripting::host::{LoginInfo, SystemEvent as WitSystemEvent};
+    use gromnie::scripting::host::{
+        DisconnectedInfo, LoginInfo, ReconnectingInfo, SystemEvent as WitSystemEvent,
+    };
 
     match event {
         ClientSystemEvent::AuthenticationSucceeded => WitSystemEvent::AuthenticationSucceeded,
@@ -316,10 +318,14 @@ fn system_event_to_wasm(event: &ClientSystemEvent) -> gromnie::scripting::host::
             WitSystemEvent::AuthenticationFailed(reason.clone())
         }
         ClientSystemEvent::ConnectingStarted => WitSystemEvent::ConnectingStarted,
-        ClientSystemEvent::ConnectingProgress { .. } => WitSystemEvent::ConnectingStarted,
+        ClientSystemEvent::ConnectingProgress { progress } => {
+            WitSystemEvent::ConnectingProgress(*progress)
+        }
         ClientSystemEvent::ConnectingDone => WitSystemEvent::ConnectingDone,
         ClientSystemEvent::UpdatingStarted => WitSystemEvent::UpdatingStarted,
-        ClientSystemEvent::UpdatingProgress { .. } => WitSystemEvent::UpdatingStarted,
+        ClientSystemEvent::UpdatingProgress { progress } => {
+            WitSystemEvent::UpdatingProgress(*progress)
+        }
         ClientSystemEvent::UpdatingDone => WitSystemEvent::UpdatingDone,
         ClientSystemEvent::LoginSucceeded {
             character_id,
@@ -328,8 +334,22 @@ fn system_event_to_wasm(event: &ClientSystemEvent) -> gromnie::scripting::host::
             character_id: *character_id,
             character_name: character_name.clone(),
         }),
-        ClientSystemEvent::Disconnected { .. } => WitSystemEvent::Disconnected,
-        ClientSystemEvent::Reconnecting { .. } => WitSystemEvent::Reconnecting,
+        ClientSystemEvent::Disconnected {
+            will_reconnect,
+            reconnect_attempt,
+            delay_secs,
+        } => WitSystemEvent::Disconnected(DisconnectedInfo {
+            will_reconnect: *will_reconnect,
+            reconnect_attempt: *reconnect_attempt,
+            delay_secs: *delay_secs,
+        }),
+        ClientSystemEvent::Reconnecting {
+            attempt,
+            delay_secs,
+        } => WitSystemEvent::Reconnecting(ReconnectingInfo {
+            attempt: *attempt,
+            delay_secs: *delay_secs,
+        }),
     }
 }
 
@@ -383,8 +403,9 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
 /// skip them instead of inventing a placeholder event for scripts.
 fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEvent> {
     use gromnie::scripting::host::{
-        CharacterIdentity, DddInterrogationMsg, HearRangedSpeechMsg, HearSpeechMsg,
-        ItemCreateObjectMsg, LoginCharacterSetMsg, LoginCreatePlayerMsg, S2cEvent as WitS2cEvent,
+        CharacterIdentity, DddInterrogationMsg, HearEmoteMsg, HearRangedSpeechMsg,
+        HearSoulEmoteMsg, HearSpeechMsg, ItemCreateObjectMsg, LoginCharacterSetMsg,
+        LoginCreatePlayerMsg, S2cEvent as WitS2cEvent, TextboxChatMsg, TurbineChatMsg,
     };
 
     let mapped = match event {
@@ -410,10 +431,23 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             num_slots: *num_slots,
         }),
         S2CEvent::ItemCreateObject {
-            object_id, name, ..
+            object_id,
+            name,
+            item_type,
+            container_id,
+            burden,
+            value,
+            items_capacity,
+            container_capacity,
         } => WitS2cEvent::ItemCreateObject(ItemCreateObjectMsg {
             object_id: *object_id,
             name: name.clone(),
+            item_type: item_type.clone(),
+            container_id: *container_id,
+            burden: *burden,
+            value: *value,
+            items_capacity: *items_capacity,
+            container_capacity: *container_capacity,
         }),
         S2CEvent::CharacterError {
             error_code,
@@ -439,6 +473,40 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             sender_name: sender_name.clone(),
             message: message.clone(),
             message_type: *message_type,
+        }),
+        S2CEvent::TextboxChatMessage {
+            message,
+            message_type,
+        } => WitS2cEvent::TextboxChat(TextboxChatMsg {
+            message: message.clone(),
+            message_type: *message_type,
+        }),
+        S2CEvent::TurbineChat {
+            room_id,
+            sender_name,
+            message,
+            speaker_id,
+            chat_type,
+        } => WitS2cEvent::TurbineChat(TurbineChatMsg {
+            room_id: *room_id,
+            sender_name: sender_name.clone(),
+            message: message.clone(),
+            speaker_id: *speaker_id,
+            chat_type: *chat_type,
+        }),
+        S2CEvent::HearEmote {
+            sender_name,
+            message,
+        } => WitS2cEvent::HearEmote(HearEmoteMsg {
+            sender_name: sender_name.clone(),
+            message: message.clone(),
+        }),
+        S2CEvent::HearSoulEmote {
+            sender_name,
+            message,
+        } => WitS2cEvent::HearSoulEmote(HearSoulEmoteMsg {
+            sender_name: sender_name.clone(),
+            message: message.clone(),
         }),
         S2CEvent::DDDInterrogation {
             language,
@@ -554,6 +622,9 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
                 message: message.clone(),
             })
         }
+        GameEventMsg::PopUpString { message } => WitGameEventMsg::PopUpString(TransientStringMsg {
+            message: message.clone(),
+        }),
         GameEventMsg::TradeRegistered {
             initiator_id,
             partner_id,
@@ -607,10 +678,12 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
 
 #[cfg(test)]
 mod tests {
-    use gromnie::scripting::host::{ProtocolEvent as WitProtocolEvent, S2cEvent as WitS2cEvent};
+    use gromnie::scripting::host::{
+        GameEventMsg as WitGameEventMsg, ProtocolEvent as WitProtocolEvent,
+        S2cEvent as WitS2cEvent, ScriptEvent as WitScriptEvent, SystemEvent as WitSystemEvent,
+    };
     use gromnie_events::{
-        ClientEvent, ParsedGameEventContext, ParsedProtocolMessage, ProtocolEvent, S2CEvent,
-        UnhandledMessage,
+        OrderedGameEvent, ParsedGameEventContext, ParsedProtocolMessage, UnhandledMessage,
     };
 
     use super::*;
@@ -674,5 +747,148 @@ mod tests {
         let event = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff));
 
         assert!(client_event_to_wasm(&event).is_none());
+    }
+
+    #[test]
+    fn item_create_object_fields_are_delivered_to_scripts() {
+        let event = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+            object_id: 0x5000_0001,
+            name: "Magic Sword".to_string(),
+            item_type: "MISSILE_WEAPON".to_string(),
+            container_id: Some(0x5000_0002),
+            burden: 980,
+            value: 2000,
+            items_capacity: Some(8),
+            container_capacity: None,
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::S2c(WitS2cEvent::ItemCreateObject(msg))) => {
+                assert_eq!(msg.object_id, 0x5000_0001);
+                assert_eq!(msg.name, "Magic Sword");
+                assert_eq!(msg.item_type, "MISSILE_WEAPON");
+                assert_eq!(msg.container_id, Some(0x5000_0002));
+                assert_eq!(msg.burden, 980);
+                assert_eq!(msg.value, 2000);
+                assert_eq!(msg.items_capacity, Some(8));
+                assert_eq!(msg.container_capacity, None);
+            }
+            other => panic!("expected ItemCreateObject, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn chat_events_are_delivered_to_scripts_with_their_fields() {
+        let events = [
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::TextboxChatMessage {
+                message: "You have 3 new items".to_string(),
+                message_type: 0x05,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::TurbineChat {
+                room_id: 0x10,
+                sender_name: "Alice".to_string(),
+                message: "hello".to_string(),
+                speaker_id: 0x5000_0001,
+                chat_type: 2,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearEmote {
+                sender_name: "Bob".to_string(),
+                message: "waves".to_string(),
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSoulEmote {
+                sender_name: "Carol".to_string(),
+                message: "points".to_string(),
+            })),
+        ];
+
+        for event in events {
+            match client_event_to_wasm(&event).expect("expected a script event") {
+                WitScriptEvent::Protocol(WitProtocolEvent::S2c(s2c)) => match s2c {
+                    WitS2cEvent::TextboxChat(msg) => {
+                        assert_eq!(msg.message, "You have 3 new items");
+                        assert_eq!(msg.message_type, 0x05);
+                    }
+                    WitS2cEvent::TurbineChat(msg) => {
+                        assert_eq!(msg.room_id, 0x10);
+                        assert_eq!(msg.sender_name, "Alice");
+                        assert_eq!(msg.message, "hello");
+                        assert_eq!(msg.speaker_id, 0x5000_0001);
+                        assert_eq!(msg.chat_type, 2);
+                    }
+                    WitS2cEvent::HearEmote(msg) => {
+                        assert_eq!(msg.sender_name, "Bob");
+                        assert_eq!(msg.message, "waves");
+                    }
+                    WitS2cEvent::HearSoulEmote(msg) => {
+                        assert_eq!(msg.sender_name, "Carol");
+                        assert_eq!(msg.message, "points");
+                    }
+                    other => panic!("unexpected chat S2C event: {:?}", other),
+                },
+                other => panic!("expected a protocol S2C event, got {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn pop_up_string_game_event_is_delivered_to_scripts() {
+        let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
+            object_id: 0x5000_0001,
+            sequence: 0x1234_5678,
+            event: GameEventMsg::PopUpString {
+                message: "You have 3 new items".to_string(),
+            },
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::GameEvent(game)) => {
+                assert_eq!(game.object_id, 0x5000_0001);
+                assert_eq!(game.sequence, 0x1234_5678);
+                match game.event {
+                    WitGameEventMsg::PopUpString(msg) => {
+                        assert_eq!(msg.message, "You have 3 new items")
+                    }
+                    other => panic!("expected PopUpString, got {:?}", other),
+                }
+            }
+            other => panic!("expected a game event, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn system_event_details_are_delivered_to_scripts() {
+        let events = [
+            ClientEvent::System(ClientSystemEvent::ConnectingProgress { progress: 0.25 }),
+            ClientEvent::System(ClientSystemEvent::UpdatingProgress { progress: 0.75 }),
+            ClientEvent::System(ClientSystemEvent::Disconnected {
+                will_reconnect: true,
+                reconnect_attempt: 2,
+                delay_secs: 5,
+            }),
+            ClientEvent::System(ClientSystemEvent::Reconnecting {
+                attempt: 2,
+                delay_secs: 5,
+            }),
+        ];
+
+        for event in events {
+            match client_event_to_wasm(&event).expect("expected a script event") {
+                WitScriptEvent::System(system) => match system {
+                    WitSystemEvent::ConnectingProgress(progress) => assert_eq!(progress, 0.25),
+                    WitSystemEvent::UpdatingProgress(progress) => assert_eq!(progress, 0.75),
+                    WitSystemEvent::Disconnected(info) => {
+                        assert!(info.will_reconnect);
+                        assert_eq!(info.reconnect_attempt, 2);
+                        assert_eq!(info.delay_secs, 5);
+                    }
+                    WitSystemEvent::Reconnecting(info) => {
+                        assert_eq!(info.attempt, 2);
+                        assert_eq!(info.delay_secs, 5);
+                    }
+                    other => panic!("unexpected system event: {:?}", other),
+                },
+                other => panic!("expected a system event, got {:?}", other),
+            }
+        }
     }
 }

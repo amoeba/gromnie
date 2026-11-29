@@ -136,6 +136,12 @@ interface host {
     record item-create-object-msg {
         object-id: u32,
         name: string,
+        item-type: string,
+        container-id: option<u32>,
+        burden: u32,
+        value: u32,
+        items-capacity: option<u32>,
+        container-capacity: option<u32>,
     }
 
     record hear-speech-msg {
@@ -148,6 +154,29 @@ interface host {
         sender-name: string,
         message: string,
         message-type: u32,
+    }
+
+    record textbox-chat-msg {
+        message: string,
+        message-type: u32,
+    }
+
+    record turbine-chat-msg {
+        room-id: u32,
+        sender-name: string,
+        message: string,
+        speaker-id: u32,
+        chat-type: u32,
+    }
+
+    record hear-emote-msg {
+        sender-name: string,
+        message: string,
+    }
+
+    record hear-soul-emote-msg {
+        sender-name: string,
+        message: string,
     }
 
     record ddd-interrogation-msg {
@@ -263,6 +292,10 @@ interface host {
         character-error(character-error),
         hear-speech(hear-speech-msg),
         hear-ranged-speech(hear-ranged-speech-msg),
+        textbox-chat(textbox-chat-msg),
+        turbine-chat(turbine-chat-msg),
+        hear-emote(hear-emote-msg),
+        hear-soul-emote(hear-soul-emote-msg),
         ddd-interrogation(ddd-interrogation-msg),
         chargen-verification-response,
         movement-position(movement-position-event-msg),
@@ -290,6 +323,8 @@ interface host {
         // Spell / enchantment events
         enchantment-updated(enchantment-updated-msg),
         enchantment-removed(enchantment-removed-msg),
+        // Text / notification events
+        pop-up-string(transient-string-msg),
     }
 
     // ----- Unified Protocol Event -----
@@ -341,6 +376,19 @@ interface host {
         character-error,
     }
 
+    /// Details for a lost connection
+    record disconnected-info {
+        will-reconnect: bool,
+        reconnect-attempt: u32,
+        delay-secs: u64,
+    }
+
+    /// Details for a reconnect attempt
+    record reconnecting-info {
+        attempt: u32,
+        delay-secs: u64,
+    }
+
     /// System lifecycle events
     variant system-event {
         /// Authentication succeeded
@@ -349,18 +397,22 @@ interface host {
         authentication-failed(string),
         /// Connecting phase started
         connecting-started,
+        /// Connecting phase progress from 0.0 to 1.0
+        connecting-progress(f64),
         /// Connecting phase completed
         connecting-done,
         /// Updating/patching phase started
         updating-started,
+        /// Updating/patching phase progress from 0.0 to 1.0
+        updating-progress(f64),
         /// Updating/patching phase completed
         updating-done,
         /// Login succeeded
         login-succeeded(login-info),
         /// Connection was lost
-        disconnected,
+        disconnected(disconnected-info),
         /// Attempting to reconnect
-        reconnecting,
+        reconnecting(reconnecting-info),
         /// Script reload requested
         reload-scripts,
         /// System shutdown requested

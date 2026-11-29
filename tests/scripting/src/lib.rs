@@ -35,8 +35,15 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
             }
             S2cEvent::ItemCreateObject(msg) => {
                 gromnie::log(&format!(
-                    "[Protocol] ItemCreateObject - {} (ID: 0x{:08X})",
-                    msg.name, msg.object_id
+                    "[Protocol] ItemCreateObject - {} (ID: 0x{:08X}, type={}, container={:?}, burden={}, value={}, items={:?}, container_cap={:?})",
+                    msg.name,
+                    msg.object_id,
+                    msg.item_type,
+                    msg.container_id,
+                    msg.burden,
+                    msg.value,
+                    msg.items_capacity,
+                    msg.container_capacity
                 ));
             }
             S2cEvent::CharacterError(err) => {
@@ -55,6 +62,30 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                 gromnie::log(&format!(
                     "[Protocol] HearRangedSpeech - {} says: \"{}\" (type: 0x{:02X})",
                     msg.sender_name, msg.message, msg.message_type
+                ));
+            }
+            S2cEvent::TextboxChat(msg) => {
+                gromnie::log(&format!(
+                    "[Protocol] TextboxChat - {} (type: 0x{:02X})",
+                    msg.message, msg.message_type
+                ));
+            }
+            S2cEvent::TurbineChat(msg) => {
+                gromnie::log(&format!(
+                    "[Protocol] TurbineChat - room=0x{:02X}, speaker=0x{:08X}, {} says: \"{}\" (channel={})",
+                    msg.room_id, msg.speaker_id, msg.sender_name, msg.message, msg.chat_type
+                ));
+            }
+            S2cEvent::HearEmote(msg) => {
+                gromnie::log(&format!(
+                    "[Protocol] HearEmote - {} {}",
+                    msg.sender_name, msg.message
+                ));
+            }
+            S2cEvent::HearSoulEmote(msg) => {
+                gromnie::log(&format!(
+                    "[Protocol] HearSoulEmote - {} {}",
+                    msg.sender_name, msg.message
                 ));
             }
             S2cEvent::DddInterrogation(msg) => {
@@ -124,6 +155,9 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                 GameEventMsg::TransientString(msg) => {
                     gromnie::log(&format!("  -> TransientString: {}", msg.message));
                 }
+                GameEventMsg::PopUpString(msg) => {
+                    gromnie::log(&format!("  -> PopUpString: {}", msg.message));
+                }
                 _ => {}
             }
         }
@@ -187,6 +221,30 @@ impl gromnie::Script for TestScript {
                         login_info.character_name, login_info.character_id
                     );
                     gromnie::log(&msg);
+                }
+                ConnectingProgress(progress) => {
+                    gromnie::log(&format!(
+                        "System: ConnectingProgress - {:.0}%",
+                        progress * 100.0
+                    ));
+                }
+                UpdatingProgress(progress) => {
+                    gromnie::log(&format!(
+                        "System: UpdatingProgress - {:.0}%",
+                        progress * 100.0
+                    ));
+                }
+                Disconnected(info) => {
+                    gromnie::log(&format!(
+                        "System: Disconnected - reconnect={}, attempt={}, delay={}s",
+                        info.will_reconnect, info.reconnect_attempt, info.delay_secs
+                    ));
+                }
+                Reconnecting(info) => {
+                    gromnie::log(&format!(
+                        "System: Reconnecting - attempt={}, delay={}s",
+                        info.attempt, info.delay_secs
+                    ));
                 }
                 _ => {
                     let msg = format!("System event: {:?}", system_event);
