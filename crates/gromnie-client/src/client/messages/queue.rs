@@ -1,19 +1,17 @@
+use std::sync::Arc;
+
 use crate::instant::Instant;
 
-use asheron_rs::messages::c2s::{CharacterSendCharGenResult, LoginSendEnterWorld};
+use asheron_rs::message::C2SMessage;
 
 /// Enum for outgoing messages to be sent in the network loop
 #[derive(Debug, Clone)]
 pub enum OutgoingMessageContent {
-    CharacterCreation(CharacterSendCharGenResult),
-    // ACE-compatible character creation (uses custom serialization format)
-    CharacterCreationAce(String, crate::client::ace_protocol::AceCharGenResult),
-    // Character login request - sent when user clicks "Enter" on character select
-    EnterWorldRequest,
-    /// Log off the current character and return to character select.
-    LogOffCharacter,
-    // Character login - sent when selecting a character to enter the game world (after server ready)
-    EnterWorld(LoginSendEnterWorld),
+    // ACE-compatible character creation (uses custom serialization format).
+    // Boxed because it is intentionally much larger than the generic C2S path.
+    CharacterCreationAce(String, Box<crate::client::ace_protocol::AceCharGenResult>),
+    // Any top-level C2S message, serialized uniformly by `C2SMessage::write`.
+    C2S(Arc<C2SMessage>),
     // GameAction message (raw bytes including opcode)
     // Used for DDD response and other messages that need custom serialization
     GameAction(Vec<u8>),
