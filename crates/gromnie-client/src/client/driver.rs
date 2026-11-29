@@ -16,7 +16,8 @@
 
 use std::sync::Arc;
 
-use asheron_rs::message::GameActionMessage;
+use asheron_rs::message::{C2SMessage, GameActionMessage};
+use asheron_rs::messages::c2s::LoginLogOffCharacter;
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{error, info};
@@ -291,16 +292,16 @@ fn apply_commands(
                 client
                     .outgoing_message_queue
                     .push_back(OutgoingMessage::new(
-                        OutgoingMessageContent::CharacterCreationAce(account, char_gen),
+                        OutgoingMessageContent::CharacterCreationAce(account, Box::new(char_gen)),
                     ));
             }
             ClientCommand::LogOff => {
                 info!(target: "net", "ClientCommand::LogOff received");
                 client
                     .outgoing_message_queue
-                    .push_back(OutgoingMessage::new(
-                        OutgoingMessageContent::LogOffCharacter,
-                    ));
+                    .push_back(OutgoingMessage::new(OutgoingMessageContent::C2S(Arc::new(
+                        C2SMessage::LoginLogOffCharacter(LoginLogOffCharacter {}),
+                    ))));
             }
             ClientCommand::Disconnect => {
                 info!(target: "net", "ClientCommand::Disconnect received");

@@ -37,6 +37,7 @@ mod message_handlers;
 mod messages;
 mod protocol;
 mod protocol_conversions;
+pub mod protocol_coverage;
 mod scene;
 mod session;
 pub mod types;

@@ -1,17 +1,21 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use asheron_rs::enums::{
     AuthFlags, FragmentGroup, GameEvent as GameEventType, PacketHeaderFlags, S2CMessage,
 };
 
 use asheron_rs::gameactions::CharacterLoginCompleteNotification;
-use asheron_rs::message::{C2SMessage, GameActionMessage};
-use asheron_rs::messages::c2s::{
-    CharacterSendCharGenResult, LoginLogOffCharacter, LoginSendEnterWorld,
-    LoginSendEnterWorldRequest,
+use asheron_rs::gameevents::{
+    MagicRemoveEnchantment, MagicUpdateEnchantment, TradeAcceptTrade as TradeAcceptTradeEvent,
+    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade as TradeDeclineTradeEvent, TradeOpenTrade,
+    TradeRegisterTrade, TradeRemoveFromTrade, TradeResetTrade as TradeResetTradeEvent,
+    TradeTradeFailure,
 };
+use asheron_rs::message::{C2SMessage, GameActionMessage};
+use asheron_rs::messages::c2s::{LoginSendEnterWorld, LoginSendEnterWorldRequest};
 use tokio::sync::mpsc;
 
 // Import from our new modules
@@ -35,16 +39,8 @@ use asheron_rs::writers::{ACWritable, write_string, write_u32};
 use tracing::{debug, error, info, warn};
 
 use crate::client::constants::*;
-use crate::client::game_event_handler::dispatch_game_event;
-use crate::client::message_handler::dispatch_message;
-use crate::client::protocol_conversions::{
-    hear_direct_speech_to_game_event_msg, magic_remove_enchantment_to_game_event_msg,
-    magic_update_enchantment_to_game_event_msg, trade_accept_trade_event_to_game_event_msg,
-    trade_add_to_trade_to_game_event_msg, trade_close_trade_to_game_event_msg,
-    trade_decline_trade_event_to_game_event_msg, trade_failure_to_game_event_msg,
-    trade_open_trade_to_game_event_msg, trade_register_trade_to_game_event_msg,
-    trade_remove_from_trade_to_game_event_msg, trade_reset_trade_event_to_game_event_msg,
-    transient_string_to_game_event_msg,
+use crate::client::protocol_coverage::{
+    GameEventCoverage, S2cCoverage, game_event_coverage, s2c_coverage,
 };
 use crate::client::{ClientEvent, ClientSystemEvent};
 use crate::crypto::crypto_system::CryptoSystem;
@@ -52,13 +48,6 @@ use crate::crypto::magic_number::get_magic_number;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::NativeUdpTransport;
 use crate::transport::{ClientTransport, TransportChannel};
-use asheron_rs::gameevents::{
-    CommunicationHearDirectSpeech, CommunicationTransientString, MagicRemoveEnchantment,
-    MagicUpdateEnchantment, TradeAcceptTrade as TradeAcceptTradeEvent, TradeAddToTrade,
-    TradeCloseTrade, TradeDeclineTrade as TradeDeclineTradeEvent, TradeOpenTrade,
-    TradeRegisterTrade, TradeRemoveFromTrade, TradeResetTrade as TradeResetTradeEvent,
-    TradeTradeFailure,
-};
 use gromnie_events::ProtocolEvent;
 
 /// Maximum number of packets we can send without receiving before considering connection dead
@@ -126,6 +115,21 @@ pub struct PendingTradeState {
     pub initiator_id: u32,
     pub partner_id: u32,
     pub stamp: i64,
+}
+
+/// Stable tracing target for unhandled-message diagnostics.
+const UNHANDLED_LOG_TARGET: &str = "net";
+
+/// Stable, testable format for unhandled-message diagnostics.
+fn unhandled_log_message(message: &RawMessage, reason: &str) -> String {
+    format!(
+        "Unhandled message opcode=0x{:08X} type={} seq={} bytes={} reason={}",
+        message.opcode,
+        message.message_type,
+        message.sequence,
+        message.data.len(),
+        reason
+    )
 }
 
 impl Client {
@@ -444,9 +448,10 @@ impl Client {
 
         // Step 1: Send CharacterEnterWorldRequest (0xF7C8)
         // This tells the server we want to enter the world
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::EnterWorldRequest,
-        ));
+        self.outgoing_message_queue
+            .push_back(OutgoingMessage::new(OutgoingMessageContent::C2S(Arc::new(
+                C2SMessage::LoginSendEnterWorldRequest(LoginSendEnterWorldRequest {}),
+            ))));
 
         // Update scene to begin entering world
         if let Some(char_select) = self.scene.as_character_select_mut() {
@@ -464,6 +469,29 @@ impl Client {
         let _ = self
             .raw_event_tx
             .try_send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
+    }
+
+    /// Surface a wire message that has no typed handler (or failed to parse).
+    ///
+    /// Every such message is logged once with a stable `net` target and emitted
+    /// as `ProtocolEvent::Unhandled`, so diagnostics can detect gaps without
+    /// guessing from log strings alone.
+    pub(crate) fn emit_unhandled(&self, message: &RawMessage, reason: String) {
+        warn!(
+            target: UNHANDLED_LOG_TARGET,
+            "{}",
+            unhandled_log_message(message, &reason)
+        );
+        let event = gromnie_events::UnhandledMessage {
+            opcode: message.opcode,
+            message_type: message.message_type.clone(),
+            sequence: message.sequence,
+            data: message.data.clone(),
+            reason,
+        };
+        let _ = self
+            .raw_event_tx
+            .try_send(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
     }
 
     /// Emit a client lifecycle event (progress reporting and friends).
@@ -1078,26 +1106,14 @@ impl Client {
         message: OutgoingMessageContent,
     ) -> Result<(), std::io::Error> {
         match message {
-            OutgoingMessageContent::CharacterCreation(char_gen) => {
-                info!(target: "outgoing_msg", "→ CharacterCreation");
-                self.send_character_creation_internal(char_gen).await
-            }
             OutgoingMessageContent::CharacterCreationAce(account, char_gen) => {
                 info!(target: "outgoing_msg", "→ CharacterCreationAce (account: {})", account);
-                self.send_character_creation_ace_internal(account, char_gen)
+                self.send_character_creation_ace_internal(account, *char_gen)
                     .await
             }
-            OutgoingMessageContent::EnterWorldRequest => {
-                info!(target: "outgoing_msg", "→ 0xF7C8 CharacterEnterWorldRequest");
-                self.send_enter_world_request_internal().await
-            }
-            OutgoingMessageContent::LogOffCharacter => {
-                info!(target: "outgoing_msg", "→ LoginLogOffCharacter");
-                self.send_log_off_character_internal().await
-            }
-            OutgoingMessageContent::EnterWorld(enter_world) => {
-                info!(target: "outgoing_msg", "→ LoginSendEnterWorld");
-                self.send_enter_world_internal(enter_world).await
+            OutgoingMessageContent::C2S(message) => {
+                info!(target: "outgoing_msg", "→ C2S {:?}", message);
+                self.send_c2s_message_internal(&message).await
             }
             OutgoingMessageContent::GameAction(message_data) => {
                 info!(target: "outgoing_msg", "→ GameAction ({}bytes)", message_data.len());
@@ -1241,23 +1257,18 @@ impl Client {
         Ok(())
     }
 
-    /// Send character creation request to the login server
-    async fn send_character_creation_internal(
+    /// Serialize any top-level C2S message uniformly and send it as a fragment.
+    async fn send_c2s_message_internal(
         &mut self,
-        char_gen: CharacterSendCharGenResult,
+        message: &C2SMessage,
     ) -> Result<(), std::io::Error> {
-        info!(target: "net", "Sending Character Creation - Name: {}", char_gen.result.name);
-
-        // Serialize the message using acprotocol's C2SMessage wrapper (handles opcode automatically)
         let mut message_data = Vec::new();
         {
             let mut cursor = Cursor::new(&mut message_data);
-            C2SMessage::CharacterSendCharGenResult(char_gen)
+            message
                 .write(&mut cursor)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
         }
-
-        // Send as a proper fragmented packet
         self.send_fragmented_message(message_data, FragmentGroup::Object)
             .await
     }
@@ -1291,407 +1302,74 @@ impl Client {
             .await
     }
 
-    /// Send character enter world request (0xF7C8) - Step 1 of character login
-    /// Server will respond with CharacterEnterWorldServerReady (0xF7DF)
-    async fn send_enter_world_request_internal(&mut self) -> Result<(), std::io::Error> {
-        info!(target: "net", "Sending Login_SendEnterWorldRequest (0xF7C8)");
-
-        // Serialize the message using acprotocol's C2SMessage wrapper (handles opcode automatically)
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            C2SMessage::LoginSendEnterWorldRequest(LoginSendEnterWorldRequest {})
-                .write(&mut cursor)
-                .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
-        }
-
-        // Send as a proper fragmented packet
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
-            .await
-    }
-
-    /// Send character login (enter world) with character ID - Step 3 of character login
-    /// This is sent after receiving CharacterEnterWorldServerReady (0xF7DF)
-    async fn send_enter_world_internal(
-        &mut self,
-        enter_world: LoginSendEnterWorld,
-    ) -> Result<(), std::io::Error> {
-        info!(target: "net", "Sending Login_SendEnterWorld (0xF657) - Character ID: {}", enter_world.character_id.0);
-
-        // Serialize the message using acprotocol's C2SMessage wrapper (handles opcode automatically)
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            C2SMessage::LoginSendEnterWorld(enter_world)
-                .write(&mut cursor)
-                .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
-        }
-
-        // Send as a proper fragmented packet
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
-            .await
-    }
-
-    /// Send Login_LogOffCharacter (0xF653) to return to character select.
-    async fn send_log_off_character_internal(&mut self) -> Result<(), std::io::Error> {
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            C2SMessage::LoginLogOffCharacter(LoginLogOffCharacter {})
-                .write(&mut cursor)
-                .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
-        }
-
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
-            .await
-    }
-
     /// Handle a single parsed message
     fn handle_message(&mut self, message: RawMessage) {
         debug!(target: "net", "Received message: {} (0x{:08X})", message.message_type, message.opcode);
 
-        // Otherwise try to parse as S2CMessage
         match S2CMessage::try_from(message.opcode) {
-            Ok(msg_type) => {
-                info!(target: "net", "Client got S2CMessage: {:?} (0x{:04X})", msg_type, message.opcode);
-
-                // TODO: raw network messages are not surfaced as events; the TUI
-                // reconstructs a debug view from protocol events. Add a
-                // `S2CEvent::RawNetworkMessage` if full fidelity is needed.
-
-                match msg_type {
-                    S2CMessage::OrderedGameEvent => {
-                        // Parse nested event type here instead of deferring
-                        // Layout: opcode F7B0 (4) | object_id (4) | sequence (4) | event_type (4) | payload
-                        if message.data.len() >= 16 {
-                            let mut cursor = Cursor::new(&message.data[12..]); // Skip opcode + object_id + sequence
-                            match u32::read(&mut cursor) {
-                                Ok(event_opcode) => match GameEventType::try_from(event_opcode) {
-                                    Ok(event_type) => self.handle_game_event(event_type, message),
-                                    Err(_) => {
-                                        debug!(target: "net", "Unknown game event opcode: 0x{:04X}", event_opcode)
-                                    }
-                                },
-                                Err(e) => {
-                                    error!(target: "net", "Failed to read game event opcode: {}", e)
-                                }
-                            }
-                        } else {
-                            error!(target: "net", "Game event message too short");
-                        }
-                    }
-                    S2CMessage::LoginCreatePlayer => {
-                        dispatch_message::<asheron_rs::messages::s2c::LoginCreatePlayer, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::LoginLoginCharacterSet => {
-                        dispatch_message::<asheron_rs::messages::s2c::LoginLoginCharacterSet, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::DDDInterrogationMessage => {
-                        dispatch_message::<asheron_rs::messages::s2c::DDDInterrogationMessage, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::CharacterCharGenVerificationResponse => {
-                        dispatch_message::<
-                            asheron_rs::messages::s2c::CharacterCharGenVerificationResponse,
-                            _,
-                        >(self, message)
-                        .ok();
-                    }
-                    S2CMessage::LoginEnterGameServerReady => {
-                        self.handle_enter_game_server_ready(message)
-                    }
-                    S2CMessage::ItemCreateObject => {
-                        dispatch_message::<asheron_rs::messages::s2c::ItemCreateObject, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::ItemDeleteObject => {
-                        dispatch_message::<asheron_rs::messages::s2c::ItemDeleteObject, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::CommunicationTextboxString => self.handle_chat_message(message),
-                    S2CMessage::CommunicationTurbineChat => self.handle_turbine_chat(message),
-                    S2CMessage::LoginLogOffCharacter => {
-                        info!(target: "net", "Server confirmed character logoff");
-                        self.emit_protocol(gromnie_events::S2CEvent::CharacterLogOff);
-                    }
-                    S2CMessage::CommunicationHearSpeech => {
-                        dispatch_message::<asheron_rs::messages::s2c::CommunicationHearSpeech, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::CommunicationHearRangedSpeech => {
-                        dispatch_message::<
-                            asheron_rs::messages::s2c::CommunicationHearRangedSpeech,
-                            _,
-                        >(self, message)
-                        .ok();
-                    }
-                    S2CMessage::CharacterCharacterError => {
-                        dispatch_message::<asheron_rs::messages::s2c::CharacterCharacterError, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::LoginAccountBooted => {
-                        // Parsed tolerantly: servers send the reason as one or
-                        // more AC strings, not always the two fields the
-                        // generated reader expects.
-                        self.handle_login_account_booted(message);
-                    }
-                    S2CMessage::QualitiesPrivateUpdateInt => {
-                        dispatch_message::<asheron_rs::messages::s2c::QualitiesPrivateUpdateInt, _>(self, message)
-                        .ok();
-                    }
-                    S2CMessage::ItemSetState => {
-                        dispatch_message::<asheron_rs::messages::s2c::ItemSetState, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::MovementPositionEvent => {
-                        dispatch_message::<asheron_rs::messages::s2c::MovementPositionEvent, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    S2CMessage::MovementPositionAndMovementEvent => {
-                        dispatch_message::<
-                            asheron_rs::messages::s2c::MovementPositionAndMovementEvent,
-                            _,
-                        >(self, message)
-                        .ok();
-                    }
-                    S2CMessage::MovementSetObjectMovement => {
-                        dispatch_message::<
-                            asheron_rs::messages::s2c::MovementSetObjectMovement,
-                            _,
-                        >(self, message)
-                        .ok();
-                    }
-                    S2CMessage::EffectsPlayerTeleport => {
-                        dispatch_message::<asheron_rs::messages::s2c::EffectsPlayerTeleport, _>(
-                            self, message,
-                        )
-                        .ok();
-                    }
-                    // Add more handlers as needed
-                    _ => {
-                        info!(target: "net", "Unhandled S2CMessage: {:?} (0x{:04X})", msg_type, message.opcode);
-                    }
+            Ok(msg_type) => match s2c_coverage(msg_type) {
+                S2cCoverage::Typed(handler) | S2cCoverage::Custom(handler) => {
+                    handler(self, message)
                 }
-            }
-            Err(_) => {
-                info!(target: "net", "Unknown message opcode: 0x{:08X}. This indicates something unexpected is happening.", message.opcode);
-            }
+                S2cCoverage::Ignored(reason) => {
+                    self.emit_unhandled(&message, format!("ignored S2C message: {}", reason))
+                }
+            },
+            Err(_) => self.emit_unhandled(&message, "unknown S2C opcode".to_string()),
         }
     }
 
     /// Handle OrderedGameEvent (0xF7B0) messages
-    fn handle_game_event(&mut self, event_type: GameEventType, message: RawMessage) {
+    pub(crate) fn handle_game_event(&mut self, event_type: GameEventType, message: RawMessage) {
         info!(target: "net", "Processing OrderedGameEvent message, data len={}", message.data.len());
         debug!(target: "net", "Game event type: {:?}", event_type);
 
-        // Validate minimum packet length
         if message.data.len() < 16 {
             warn!(target: "net",
                   "OrderedGameEvent message too short: {} bytes (expected at least 16)",
                   message.data.len());
+            self.emit_unhandled(&message, "short OrderedGameEvent header".to_string());
             return;
         }
 
-        // Parse object_id and sequence from message header using acprotocol parsing
-        // OrderedGameEvent format: opcode (4) + object_id (4) + sequence (4) + event_type (4) + event_data
+        // OrderedGameEvent format: opcode (4) + object_id (4) + sequence (4) + event_type (4) + payload
         let mut cursor = Cursor::new(&message.data[4..]);
-
         let object_id = match u32::read(&mut cursor) {
             Ok(id) => id,
             Err(e) => {
-                error!(target: "net", "Failed to read object_id from OrderedGameEvent: {}", e);
+                self.emit_unhandled(&message, format!("object id read error: {}", e));
                 return;
             }
         };
-
         let sequence = match u32::read(&mut cursor) {
             Ok(seq) => seq,
             Err(e) => {
-                error!(target: "net", "Failed to read sequence from OrderedGameEvent: {}", e);
+                self.emit_unhandled(&message, format!("sequence read error: {}", e));
                 return;
             }
         };
-
-        // Skip the event type (already decoded by the caller) so the cursor sits on the payload.
         if u32::read(&mut cursor).is_err() {
-            error!(target: "net", "OrderedGameEvent missing event type");
+            self.emit_unhandled(
+                &message,
+                "missing event type in OrderedGameEvent".to_string(),
+            );
             return;
         }
 
         let event_tx = self.raw_event_tx.clone();
-        match event_type {
-            GameEventType::CommunicationHearDirectSpeech => {
-                dispatch_game_event::<CommunicationHearDirectSpeech, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    hear_direct_speech_to_game_event_msg,
-                )
-                .ok();
+        match game_event_coverage(event_type) {
+            GameEventCoverage::Typed(handler) => {
+                handler(self, &message, object_id, sequence, &event_tx)
             }
-            GameEventType::CommunicationTransientString => {
-                dispatch_game_event::<CommunicationTransientString, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    transient_string_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeRegisterTrade => {
-                dispatch_game_event::<TradeRegisterTrade, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_register_trade_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeOpenTrade => {
-                dispatch_game_event::<TradeOpenTrade, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_open_trade_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeCloseTrade => {
-                dispatch_game_event::<TradeCloseTrade, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_close_trade_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeAddToTrade => {
-                dispatch_game_event::<TradeAddToTrade, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_add_to_trade_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeRemoveFromTrade => {
-                dispatch_game_event::<TradeRemoveFromTrade, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_remove_from_trade_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeAcceptTrade => {
-                dispatch_game_event::<TradeAcceptTradeEvent, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_accept_trade_event_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeDeclineTrade => {
-                dispatch_game_event::<TradeDeclineTradeEvent, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_decline_trade_event_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeResetTrade => {
-                dispatch_game_event::<TradeResetTradeEvent, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_reset_trade_event_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::TradeTradeFailure => {
-                dispatch_game_event::<TradeTradeFailure, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    trade_failure_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::MagicUpdateEnchantment => {
-                dispatch_game_event::<MagicUpdateEnchantment, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    magic_update_enchantment_to_game_event_msg,
-                )
-                .ok();
-            }
-            GameEventType::MagicRemoveEnchantment => {
-                dispatch_game_event::<MagicRemoveEnchantment, _, _>(
-                    self,
-                    &mut cursor,
-                    &event_tx,
-                    object_id,
-                    sequence,
-                    magic_remove_enchantment_to_game_event_msg,
-                )
-                .ok();
-            }
-            _ => {
-                debug!(target: "net", "Unhandled GameEvent: {:?}", event_type);
+            GameEventCoverage::Ignored(reason) => {
+                self.emit_unhandled(&message, format!("ignored game event: {}", reason))
             }
         }
     }
 
     /// Handle LoginEnterGameServerReady (0xF7DF) - Step 2 of character login
     /// Server is ready to receive the character ID, so we send EnterWorld (0xF657)
-    fn handle_enter_game_server_ready(&mut self, _message: RawMessage) {
+    pub(crate) fn handle_enter_game_server_ready(&mut self, _message: RawMessage) {
         info!(target: "net", "Received LoginEnterGameServerReady (0xF7DF) - Server ready for character login");
 
         // Check if we're in the right state and extract the values we need
@@ -1712,7 +1390,7 @@ impl Client {
 
             // Queue the message for sending
             self.outgoing_message_queue.push_back(OutgoingMessage::new(
-                OutgoingMessageContent::EnterWorld(enter_world),
+                OutgoingMessageContent::C2S(Arc::new(C2SMessage::LoginSendEnterWorld(enter_world))),
             ));
 
             info!(target: "net", "Queued EnterWorld (0xF657) for character: {} (ID: {})", char_name, char_id);
@@ -1722,7 +1400,7 @@ impl Client {
     }
 
     /// Handle Communication_TurbineChat (0xF7DE).
-    fn handle_turbine_chat(&mut self, message: RawMessage) {
+    pub(crate) fn handle_turbine_chat(&mut self, message: RawMessage) {
         match parse_turbine_chat(&message.data) {
             Some(Some((room_id, sender_name, message, speaker_id, chat_type))) => {
                 info!(target: "net", "TurbineChat type={} from={}", chat_type, sender_name);
@@ -1740,7 +1418,7 @@ impl Client {
     }
 
     /// Handle chat message (Communication_TextboxString) from the server
-    fn handle_chat_message(&mut self, message: RawMessage) {
+    pub(crate) fn handle_chat_message(&mut self, message: RawMessage) {
         debug!(target: "net", "Processing chat message");
 
         // Parse the incoming message
@@ -2575,6 +2253,34 @@ mod tests {
         }
     }
 
+    fn raw_message(opcode: u32, data: Vec<u8>) -> RawMessage {
+        RawMessage {
+            id: 0x8000_0000,
+            opcode,
+            message_type: "test".to_string(),
+            direction: "Recv".to_string(),
+            queue: None,
+            data,
+            sequence: 7,
+            iteration: None,
+            header_flags: None,
+        }
+    }
+
+    fn ordered_game_event_message_for(event_type: GameEventType) -> RawMessage {
+        let mut data = Vec::new();
+        for value in [
+            S2CMessage::OrderedGameEvent as u32,
+            0x5000_0001,
+            0x1234_5678,
+            event_type as u32,
+            0x5000_0002,
+        ] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        raw_message(S2CMessage::OrderedGameEvent as u32, data)
+    }
+
     #[tokio::test]
     async fn ordered_game_event_reads_opcode_metadata_and_payload_at_correct_offsets() {
         let (event_tx, mut event_rx) = mpsc::channel(8);
@@ -2608,14 +2314,191 @@ mod tests {
         }
         assert!(found, "expected an ordered game event");
 
-        // Neither entry point may parse or emit an event from an incomplete header.
+        // Neither entry point may parse or emit a typed event from an incomplete
+        // header. Both must surface the gap as an Unhandled event instead.
         for len in 0..16 {
             let mut message = ordered_game_event_message();
             message.data.truncate(len);
             client.handle_message(message.clone());
             client.handle_game_event(GameEventType::TradeOpenTrade, message);
+
+            for _ in 0..2 {
+                match event_rx.try_recv().expect("expected an Unhandled event") {
+                    ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                        assert!(
+                            unhandled.reason.contains("header"),
+                            "unexpected reason: {}",
+                            unhandled.reason
+                        );
+                    }
+                    other => panic!("expected Unhandled, got {:?}", other),
+                }
+            }
             assert!(event_rx.try_recv().is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn ignored_s2c_message_is_surfaced_as_unhandled() {
+        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (mut client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+
+        let opcode = S2CMessage::ItemServerSaysRemove as u32;
+        client.handle_message(raw_message(opcode, opcode.to_le_bytes().to_vec()));
+
+        match event_rx.try_recv().expect("expected an Unhandled event") {
+            ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                assert_eq!(unhandled.opcode, opcode);
+                assert_eq!(unhandled.data, opcode.to_le_bytes());
+                assert!(
+                    unhandled.reason.contains("ignored S2C message"),
+                    "unexpected reason: {}",
+                    unhandled.reason
+                );
+            }
+            other => panic!("expected Unhandled, got {:?}", other),
+        }
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unknown_s2c_opcode_is_surfaced_as_unhandled() {
+        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (mut client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+
+        let opcode = 0xDEAD_BEEF;
+        client.handle_message(raw_message(opcode, vec![0x42; 12]));
+
+        match event_rx.try_recv().expect("expected an Unhandled event") {
+            ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                assert_eq!(unhandled.opcode, opcode);
+                assert_eq!(unhandled.data, vec![0x42; 12]);
+                assert_eq!(unhandled.reason, "unknown S2C opcode");
+            }
+            other => panic!("expected Unhandled, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn ignored_game_event_is_surfaced_as_unhandled() {
+        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (mut client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+
+        client.handle_message(ordered_game_event_message_for(
+            GameEventType::AllegianceAllegianceUpdate,
+        ));
+
+        match event_rx.try_recv().expect("expected an Unhandled event") {
+            ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                assert!(
+                    unhandled.reason.contains("ignored game event"),
+                    "unexpected reason: {}",
+                    unhandled.reason
+                );
+            }
+            other => panic!("expected Unhandled, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_game_event_opcode_is_surfaced_as_unhandled() {
+        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (mut client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+
+        let mut message = ordered_game_event_message_for(GameEventType::TradeOpenTrade);
+        let event_type_offset = 12;
+        message.data[event_type_offset..event_type_offset + 4]
+            .copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        client.handle_message(message);
+
+        match event_rx.try_recv().expect("expected an Unhandled event") {
+            ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                assert!(
+                    unhandled.reason.contains("unknown game event opcode"),
+                    "unexpected reason: {}",
+                    unhandled.reason
+                );
+            }
+            other => panic!("expected Unhandled, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn unhandled_message_log_line_is_stable() {
+        let message = raw_message(0xDEAD_BEEF, vec![0x42; 3]);
+
+        assert_eq!(UNHANDLED_LOG_TARGET, "net");
+        assert_eq!(
+            unhandled_log_message(&message, "detection test"),
+            "Unhandled message opcode=0xDEADBEEF type=test seq=7 bytes=3 reason=detection test"
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_s2c_handler_still_emits_its_typed_event() {
+        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (mut client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+
+        let opcode = S2CMessage::LoginLogOffCharacter as u32;
+        client.handle_message(raw_message(opcode, opcode.to_le_bytes().to_vec()));
+
+        match event_rx.try_recv().expect("expected a typed S2C event") {
+            ClientEvent::Protocol(ProtocolEvent::S2C(
+                gromnie_events::S2CEvent::CharacterLogOff,
+            )) => {}
+            other => panic!("expected CharacterLogOff, got {:?}", other),
+        }
+        assert!(event_rx.try_recv().is_err());
     }
 
     #[test]

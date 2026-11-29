@@ -14,6 +14,20 @@ use serde::{Deserialize, Serialize};
 pub enum ProtocolEvent {
     S2C(S2CEvent),
     GameEvent(OrderedGameEvent),
+    /// A message that arrived on the wire but could not be represented as a
+    /// typed `S2CEvent`. This is not a protocol.xml message; it exists so
+    /// unhandled traffic is visible and loggable instead of silently dropped.
+    Unhandled(UnhandledMessage),
+}
+
+/// A wire message that the client did not map to a typed protocol event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnhandledMessage {
+    pub opcode: u32,
+    pub message_type: String,
+    pub sequence: u32,
+    pub data: Vec<u8>,
+    pub reason: String,
 }
 
 /// Top-level S2C message events
@@ -236,6 +250,7 @@ impl ProtocolEvent {
         match self {
             ProtocolEvent::S2C(s2c) => s2c.as_chat_message(),
             ProtocolEvent::GameEvent(ordered) => ordered.event.as_chat_message(),
+            ProtocolEvent::Unhandled(_) => None,
         }
     }
 }

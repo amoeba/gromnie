@@ -212,7 +212,11 @@ impl HostScript for WasmScript {
     }
 
     fn on_event(&mut self, event: &ClientEvent, ctx: Arc<ScriptContext>) {
-        let wasm_event = client_event_to_wasm(event);
+        let Some(wasm_event) = client_event_to_wasm(event) else {
+            // Events with no WIT representation (e.g. Unhandled) are logged by
+            // their producer and intentionally not delivered to scripts.
+            return;
+        };
         self.set_context(ctx);
         let guest = self.script.gromnie_scripting_guest();
         let result = guest.call_on_event(&mut self.store, &wasm_event);
@@ -263,16 +267,18 @@ impl WasmScript {
 }
 
 /// Convert Rust ClientEvent to WIT ScriptEvent
-fn client_event_to_wasm(event: &ClientEvent) -> gromnie::scripting::host::ScriptEvent {
+fn client_event_to_wasm(event: &ClientEvent) -> Option<gromnie::scripting::host::ScriptEvent> {
     use gromnie::scripting::host::ScriptEvent as WitScriptEvent;
 
     match event {
         ClientEvent::Protocol(protocol_event) => {
-            WitScriptEvent::Protocol(protocol_event_to_wit(protocol_event))
+            protocol_event_to_wit(protocol_event).map(WitScriptEvent::Protocol)
         }
-        ClientEvent::State(state_event) => WitScriptEvent::State(state_event_to_wasm(state_event)),
+        ClientEvent::State(state_event) => {
+            Some(WitScriptEvent::State(state_event_to_wasm(state_event)))
+        }
         ClientEvent::System(system_event) => {
-            WitScriptEvent::System(system_event_to_wasm(system_event))
+            Some(WitScriptEvent::System(system_event_to_wasm(system_event)))
         }
     }
 }
@@ -328,38 +334,42 @@ fn system_event_to_wasm(event: &ClientSystemEvent) -> gromnie::scripting::host::
 }
 
 /// Convert Rust ProtocolEvent to WIT ProtocolEvent
-fn protocol_event_to_wit(event: &ProtocolEvent) -> gromnie::scripting::host::ProtocolEvent {
+fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::host::ProtocolEvent> {
     use gromnie::scripting::host::{
-        LoginCreatePlayerMsg, OrderedGameEvent as WitOrderedGameEvent,
-        ProtocolEvent as WitProtocolEvent, S2cEvent as WitS2cEvent,
+        OrderedGameEvent as WitOrderedGameEvent, ProtocolEvent as WitProtocolEvent,
     };
 
     match event {
-        ProtocolEvent::S2C(s2c_event) => WitProtocolEvent::S2c(s2c_event_to_wit(s2c_event)),
-        ProtocolEvent::GameEvent(game_event) => WitProtocolEvent::GameEvent(WitOrderedGameEvent {
-            object_id: game_event.object_id,
-            sequence: game_event.sequence,
-            event: game_event_msg_to_wit(&game_event.event),
-        }),
-        // Ignore unknown protocol events (future variants added via #[non_exhaustive])
+        ProtocolEvent::S2C(s2c_event) => s2c_event_to_wit(s2c_event).map(WitProtocolEvent::S2c),
+        ProtocolEvent::GameEvent(game_event) => {
+            game_event_msg_to_wit(&game_event.event).map(|event| {
+                WitProtocolEvent::GameEvent(WitOrderedGameEvent {
+                    object_id: game_event.object_id,
+                    sequence: game_event.sequence,
+                    event,
+                })
+            })
+        }
+        // Unhandled and future non-exhaustive variants have no WIT form. Skip
+        // them instead of inventing a fake typed event for scripts.
         _ => {
-            warn!(target: "scripting", "Unknown protocol event variant, skipping");
-            // Return a placeholder event - this will be filtered out before reaching scripts
-            WitProtocolEvent::S2c(WitS2cEvent::LoginCreatePlayer(LoginCreatePlayerMsg {
-                character_id: 0,
-            }))
+            warn!(target: "scripting", "Protocol event has no script representation; skipping");
+            None
         }
     }
 }
 
-/// Convert Rust S2CEvent to WIT S2CEvent
-fn s2c_event_to_wit(event: &S2CEvent) -> gromnie::scripting::host::S2cEvent {
+/// Convert Rust S2CEvent to WIT S2CEvent.
+///
+/// Returns `None` for Rust events that have no WIT representation so callers can
+/// skip them instead of inventing a placeholder event for scripts.
+fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEvent> {
     use gromnie::scripting::host::{
         CharacterIdentity, DddInterrogationMsg, HearRangedSpeechMsg, HearSpeechMsg,
         ItemCreateObjectMsg, LoginCharacterSetMsg, LoginCreatePlayerMsg, S2cEvent as WitS2cEvent,
     };
 
-    match event {
+    let mapped = match event {
         S2CEvent::LoginCreatePlayer { character_id } => {
             WitS2cEvent::LoginCreatePlayer(LoginCreatePlayerMsg {
                 character_id: *character_id,
@@ -486,23 +496,28 @@ fn s2c_event_to_wit(event: &S2CEvent) -> gromnie::scripting::host::S2cEvent {
                 object_teleport_sequence: *object_teleport_sequence,
             })
         }
-        // Ignore unknown S2C events (future variants added via #[non_exhaustive])
+        // S2CEvent is non_exhaustive. Any Rust event without a WIT form is
+        // deliberately skipped rather than delivered as a fake typed event.
         _ => {
-            warn!(target: "scripting", "Unknown S2C event variant, returning placeholder");
-            WitS2cEvent::LoginCreatePlayer(LoginCreatePlayerMsg { character_id: 0 })
+            warn!(target: "scripting", "S2C event has no script representation; skipping");
+            return None;
         }
-    }
+    };
+    Some(mapped)
 }
 
-/// Convert Rust GameEventMsg to WIT GameEventMsg
-fn game_event_msg_to_wit(event: &GameEventMsg) -> gromnie::scripting::host::GameEventMsg {
+/// Convert Rust GameEventMsg to WIT GameEventMsg.
+///
+/// Returns `None` for Rust events that have no WIT representation so callers can
+/// skip them instead of inventing a placeholder event for scripts.
+fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::host::GameEventMsg> {
     use gromnie::scripting::host::{
         EnchantmentRemovedMsg, EnchantmentUpdatedMsg, GameEventMsg as WitGameEventMsg,
         HearDirectSpeechMsg, TradeFailureMsg, TradeItemAddedMsg, TradeItemRemovedMsg,
         TradeOpenedMsg, TradeRegisteredMsg, TransientStringMsg,
     };
 
-    match event {
+    let mapped = match event {
         GameEventMsg::HearDirectSpeech {
             message,
             sender_name,
@@ -562,12 +577,54 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> gromnie::scripting::host::Game
                 spell_id: *spell_id,
             })
         }
-        // Ignore unknown game event messages (future variants added via #[non_exhaustive])
+        // GameEventMsg is non_exhaustive. Any event without a WIT form is
+        // deliberately skipped rather than delivered as a fake typed event.
         _ => {
-            warn!(target: "scripting", "Unknown game event message variant, returning placeholder");
-            WitGameEventMsg::TransientString(TransientStringMsg {
-                message: String::new(),
-            })
+            warn!(target: "scripting", "Game event has no script representation; skipping");
+            return None;
         }
+    };
+    Some(mapped)
+}
+
+#[cfg(test)]
+mod tests {
+    use gromnie::scripting::host::{ProtocolEvent as WitProtocolEvent, S2cEvent as WitS2cEvent};
+    use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent, UnhandledMessage};
+
+    use super::*;
+
+    #[test]
+    fn supported_s2c_events_are_delivered_to_scripts() {
+        let event = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::LoginCreatePlayer {
+            character_id: 42,
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            gromnie::scripting::host::ScriptEvent::Protocol(WitProtocolEvent::S2c(
+                WitS2cEvent::LoginCreatePlayer(msg),
+            )) => assert_eq!(msg.character_id, 42),
+            other => panic!("expected LoginCreatePlayer, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn unhandled_events_are_not_delivered_to_scripts() {
+        let event = ClientEvent::Protocol(ProtocolEvent::Unhandled(UnhandledMessage {
+            opcode: 0xF7B0,
+            message_type: "OrderedGameEvent".to_string(),
+            sequence: 7,
+            data: vec![1, 2, 3, 4],
+            reason: "ignored game event: not implemented yet".to_string(),
+        }));
+
+        assert!(client_event_to_wasm(&event).is_none());
+    }
+
+    #[test]
+    fn s2c_events_without_wit_representation_are_not_delivered_to_scripts() {
+        let event = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff));
+
+        assert!(client_event_to_wasm(&event).is_none());
     }
 }
