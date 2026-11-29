@@ -69,6 +69,8 @@ pub enum EventFilter {
     ProtocolCharacterError,
     /// Chat message received (`ProtocolEvent::as_chat_message`)
     ProtocolChatMessage,
+    /// Parsed protocol message without a dedicated typed event
+    ProtocolParsed,
 
     // State events
     /// Client state: Connecting
@@ -136,6 +138,9 @@ impl EventFilter {
                 event,
                 ClientEvent::Protocol(protocol) if protocol.as_chat_message().is_some()
             ),
+            EventFilter::ProtocolParsed => {
+                matches!(event, ClientEvent::Protocol(ProtocolEvent::Parsed(_)))
+            }
 
             // State event filters
             EventFilter::StateConnecting => {
@@ -245,6 +250,7 @@ impl EventFilter {
             1 => Some(EventFilter::ProtocolLoginCharacterSet),
             2 => Some(EventFilter::ProtocolCharacterError),
             3 => Some(EventFilter::ProtocolChatMessage),
+            4 => Some(EventFilter::ProtocolParsed),
             // State events (100-199)
             100 => Some(EventFilter::StateConnecting),
             101 => Some(EventFilter::StateConnected),
@@ -279,6 +285,7 @@ impl EventFilter {
             EventFilter::ProtocolLoginCharacterSet => 1,
             EventFilter::ProtocolCharacterError => 2,
             EventFilter::ProtocolChatMessage => 3,
+            EventFilter::ProtocolParsed => 4,
             // State events (100-199)
             EventFilter::StateConnecting => 100,
             EventFilter::StateConnected => 101,
@@ -302,5 +309,39 @@ impl EventFilter {
             EventFilter::SystemReloadScripts => 207,
             EventFilter::SystemShutdown => 208,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gromnie_events::{ClientEvent, ParsedProtocolMessage, ProtocolEvent, S2CEvent};
+    use gromnie_scripting_api::events::EVENT_PROTOCOL_PARSED;
+
+    #[test]
+    fn parsed_filter_matches_only_parsed_events() {
+        let parsed = ClientEvent::Protocol(ProtocolEvent::Parsed(ParsedProtocolMessage {
+            opcode: 0xF7E3,
+            message_type: "DDDErrorMessage".to_string(),
+            sequence: 7,
+            game_event: None,
+            fields: Default::default(),
+        }));
+        let typed = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff));
+
+        assert!(EventFilter::ProtocolParsed.matches(&parsed));
+        assert!(!EventFilter::ProtocolParsed.matches(&typed));
+    }
+
+    #[test]
+    fn parsed_filter_discriminant_round_trips() {
+        assert_eq!(
+            EventFilter::from_discriminant(EVENT_PROTOCOL_PARSED),
+            Some(EventFilter::ProtocolParsed)
+        );
+        assert_eq!(
+            EventFilter::ProtocolParsed.to_discriminant(),
+            EVENT_PROTOCOL_PARSED
+        );
     }
 }

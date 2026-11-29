@@ -243,6 +243,25 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
     }
 }
 
+### Parsed protocol events
+
+Messages without a dedicated typed WIT variant are delivered as
+`ProtocolEvent::Parsed`:
+
+```rust,ignore
+host::ProtocolEvent::Parsed(parsed) => {
+    host::log(&format!(
+        "{} (0x{:08X}): {}",
+        parsed.message_type, parsed.opcode, parsed.fields_json
+    ));
+}
+```
+
+`fields_json` contains the complete parsed payload as JSON. For nested game
+events, `game_event` carries the `object_id` and `sequence` from the
+`OrderedGameEvent` wrapper. Subscribe with `EVENT_PROTOCOL_PARSED` (ID `4`) or
+`EVENT_ALL`.
+
 fn handle_state_event(state_event: host::StateEvent) {
     match state_event {
         host::StateEvent::InWorld => {

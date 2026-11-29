@@ -301,12 +301,29 @@ interface host {
         event: game-event-msg,
     }
 
+    /// Metadata from the OrderedGameEvent wrapper around a parsed game event
+    record parsed-game-event-context {
+        object-id: u32,
+        sequence: u32,
+    }
+
+    /// Full-fidelity parsed protocol message without a typed WIT variant
+    record parsed-protocol-msg {
+        opcode: u32,
+        message-type: string,
+        sequence: u32,
+        game-event: option<parsed-game-event-context>,
+        fields-json: string,
+    }
+
     /// Protocol event from server (unified wrapper)
     variant protocol-event {
         /// Top-level S2C message
         s2c(s2c-event),
         /// Nested game event with metadata
         game-event(ordered-game-event),
+        /// Parsed message with no dedicated typed WIT variant
+        parsed(parsed-protocol-msg),
     }
 
     /// Client state change events
