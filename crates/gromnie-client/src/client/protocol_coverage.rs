@@ -7,8 +7,11 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{C2SMessage, GameEvent, S2CMessage};
+use asheron_rs::message::{GameEventMessage, S2CMessage as S2CMessageData};
 use asheron_rs::network::RawMessage;
 use asheron_rs::readers::ACDataType;
+use gromnie_events::{ParsedGameEventContext, ParsedProtocolMessage};
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::client::Client;
@@ -16,13 +19,13 @@ use crate::client::ClientEvent;
 use crate::client::game_event_handler::dispatch_game_event;
 use crate::client::message_handler::dispatch_message;
 use crate::client::protocol_conversions::{
-    hear_direct_speech_to_game_event_msg, magic_remove_enchantment_to_game_event_msg,
-    magic_update_enchantment_to_game_event_msg, trade_accept_trade_event_to_game_event_msg,
-    trade_add_to_trade_to_game_event_msg, trade_close_trade_to_game_event_msg,
-    trade_decline_trade_event_to_game_event_msg, trade_failure_to_game_event_msg,
-    trade_open_trade_to_game_event_msg, trade_register_trade_to_game_event_msg,
-    trade_remove_from_trade_to_game_event_msg, trade_reset_trade_event_to_game_event_msg,
-    transient_string_to_game_event_msg,
+    communication_pop_up_string_to_game_event_msg, hear_direct_speech_to_game_event_msg,
+    magic_remove_enchantment_to_game_event_msg, magic_update_enchantment_to_game_event_msg,
+    trade_accept_trade_event_to_game_event_msg, trade_add_to_trade_to_game_event_msg,
+    trade_close_trade_to_game_event_msg, trade_decline_trade_event_to_game_event_msg,
+    trade_failure_to_game_event_msg, trade_open_trade_to_game_event_msg,
+    trade_register_trade_to_game_event_msg, trade_remove_from_trade_to_game_event_msg,
+    trade_reset_trade_event_to_game_event_msg, transient_string_to_game_event_msg,
 };
 
 use tracing::debug;
@@ -37,6 +40,9 @@ pub enum S2cCoverage {
     Typed(S2cHandler),
     /// Parsed by a purpose-built handler (state machine or tolerant parser).
     Custom(S2cHandler),
+    /// Parsed with the generated `asheron_rs` message enum and emitted as a
+    /// full-fidelity `ProtocolEvent::Parsed` payload.
+    Parsed(S2cHandler),
     /// Explicitly not implemented yet. The reason is required.
     Ignored(&'static str),
 }
@@ -54,6 +60,9 @@ impl S2cCoverage {
 #[derive(Clone, Copy, Debug)]
 pub enum GameEventCoverage {
     Typed(GameEventHandlerFn),
+    /// Parsed with the generated `asheron_rs` game-event enum and emitted as a
+    /// full-fidelity `ProtocolEvent::Parsed` payload.
+    Parsed(GameEventHandlerFn),
     Ignored(&'static str),
 }
 
@@ -91,6 +100,68 @@ fn emit_parse_failure(client: &mut Client, message: &RawMessage, reason: String)
     client.emit_unhandled(message, reason);
 }
 
+/// Serialize a parsed generated message with full field fidelity.
+///
+/// Generated messages implement `Serialize`, so consumers can read fields that
+/// have not been mapped to a typed event (or to WIT) yet. If serialization
+/// fails (for example, a non-finite float), keep a debug representation rather
+/// than dropping the message.
+fn parsed_fields<T: Serialize + std::fmt::Debug>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value)
+        .unwrap_or_else(|_| serde_json::Value::String(format!("{:?}", value)))
+}
+
+/// Parse any top-level S2C message that has no dedicated typed handler.
+fn parse_s2c_message(client: &mut Client, message: RawMessage) {
+    if message.data.len() < 4 {
+        emit_parse_failure(client, &message, "short S2C message header".to_string());
+        return;
+    }
+
+    let mut cursor = Cursor::new(&message.data[..]);
+    match S2CMessageData::read(&mut cursor) {
+        Ok(parsed) => client.emit_parsed(ParsedProtocolMessage {
+            opcode: message.opcode,
+            message_type: message.message_type.clone(),
+            sequence: message.sequence,
+            game_event: None,
+            fields: parsed_fields(&parsed),
+        }),
+        Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {}", e)),
+    }
+}
+
+/// Parse any nested game event that has no dedicated typed handler.
+fn parse_game_event_message(
+    client: &mut Client,
+    message: &RawMessage,
+    object_id: u32,
+    sequence: u32,
+    _tx: &mpsc::Sender<ClientEvent>,
+) {
+    if message.data.len() < 16 {
+        emit_parse_failure(client, message, "short OrderedGameEvent header".to_string());
+        return;
+    }
+
+    // The nested event opcode starts at byte 12; `GameEventMessage::read`
+    // consumes it along with the payload.
+    let mut cursor = Cursor::new(&message.data[12..]);
+    match GameEventMessage::read(&mut cursor) {
+        Ok(parsed) => client.emit_parsed(ParsedProtocolMessage {
+            opcode: message.opcode,
+            message_type: message.message_type.clone(),
+            sequence: message.sequence,
+            game_event: Some(ParsedGameEventContext {
+                object_id,
+                sequence,
+            }),
+            fields: parsed_fields(&parsed),
+        }),
+        Err(e) => emit_parse_failure(client, message, format!("game event parse error: {}", e)),
+    }
+}
+
 fn dispatch_s2c<T>(client: &mut Client, message: RawMessage)
 where
     T: ACDataType,
@@ -118,6 +189,14 @@ fn communication_hear_ranged_speech_handler(client: &mut Client, message: RawMes
 
 fn communication_hear_speech_handler(client: &mut Client, message: RawMessage) {
     dispatch_s2c::<asheron_rs::messages::s2c::CommunicationHearSpeech>(client, message);
+}
+
+fn communication_hear_emote_handler(client: &mut Client, message: RawMessage) {
+    dispatch_s2c::<asheron_rs::messages::s2c::CommunicationHearEmote>(client, message);
+}
+
+fn communication_hear_soul_emote_handler(client: &mut Client, message: RawMessage) {
+    dispatch_s2c::<asheron_rs::messages::s2c::CommunicationHearSoulEmote>(client, message);
 }
 
 fn d_d_d_interrogation_message_handler(client: &mut Client, message: RawMessage) {
@@ -215,6 +294,23 @@ fn communication_transient_string_game_handler(
         sequence,
         tx,
         transient_string_to_game_event_msg,
+    );
+}
+
+fn communication_pop_up_string_game_handler(
+    client: &mut Client,
+    message: &RawMessage,
+    object_id: u32,
+    sequence: u32,
+    tx: &mpsc::Sender<ClientEvent>,
+) {
+    dispatch_game::<asheron_rs::gameevents::CommunicationPopUpString, _>(
+        client,
+        message,
+        object_id,
+        sequence,
+        tx,
+        communication_pop_up_string_to_game_event_msg,
     );
 }
 
@@ -533,57 +629,51 @@ pub const ALL_S2C_OPCODES: &[S2CMessage] = &[
 
 pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
     match opcode {
-        S2CMessage::ItemServerSaysRemove => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::ItemServerSaysRemove => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::CharacterServerSaysAttemptFailed => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::CharacterServerSaysAttemptFailed => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::ItemUpdateStackSize => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::ItemUpdateStackSize => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::CombatHandlePlayerDeathEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::CombatHandlePlayerDeathEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateRemoveIntEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateRemoveIntEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesRemoveIntEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesRemoveIntEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateRemoveBoolEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateRemoveBoolEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesRemoveBoolEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesRemoveBoolEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateRemoveFloatEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateRemoveFloatEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesRemoveFloatEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesRemoveFloatEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateRemoveStringEvent => {
-            S2cCoverage::Ignored("not implemented yet")
+        S2CMessage::QualitiesPrivateRemoveStringEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesRemoveStringEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesPrivateRemoveDataIdEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesRemoveDataIdEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesPrivateRemoveInstanceIdEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesRemoveInstanceIdEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesPrivateRemovePositionEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::QualitiesRemovePositionEvent => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::CommunicationHearEmote => S2cCoverage::Typed(communication_hear_emote_handler),
+
+        S2CMessage::CommunicationHearSoulEmote => {
+            S2cCoverage::Typed(communication_hear_soul_emote_handler)
         }
 
-        S2CMessage::QualitiesRemoveStringEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateRemoveInt64Event => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateRemoveDataIdEvent => {
-            S2cCoverage::Ignored("not implemented yet")
-        }
-
-        S2CMessage::QualitiesRemoveDataIdEvent => S2cCoverage::Ignored("not implemented yet"),
-
-        S2CMessage::QualitiesPrivateRemoveInstanceIdEvent => {
-            S2cCoverage::Ignored("not implemented yet")
-        }
-
-        S2CMessage::QualitiesRemoveInstanceIdEvent => S2cCoverage::Ignored("not implemented yet"),
-
-        S2CMessage::QualitiesPrivateRemovePositionEvent => {
-            S2cCoverage::Ignored("not implemented yet")
-        }
-
-        S2CMessage::QualitiesRemovePositionEvent => S2cCoverage::Ignored("not implemented yet"),
-
-        S2CMessage::CommunicationHearEmote => S2cCoverage::Ignored("not implemented yet"),
-
-        S2CMessage::CommunicationHearSoulEmote => S2cCoverage::Ignored("not implemented yet"),
-
-        S2CMessage::QualitiesPrivateRemoveInt64Event => S2cCoverage::Ignored("not implemented yet"),
-
-        S2CMessage::QualitiesRemoveInt64Event => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesRemoveInt64Event => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::CommunicationHearSpeech => {
             S2cCoverage::Typed(communication_hear_speech_handler)
@@ -597,91 +687,85 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
             S2cCoverage::Typed(qualities_private_update_int_handler)
         }
 
-        S2CMessage::QualitiesUpdateInt => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateInt => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateInt64 => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateInt64 => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateInt64 => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateInt64 => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateBool => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateBool => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateBool => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateBool => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateFloat => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateFloat => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateFloat => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateFloat => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateString => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateString => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateString => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateString => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateDataId => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateDataId => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateDataId => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateDataId => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateInstanceId => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateInstanceId => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateInstanceId => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateInstanceId => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdatePosition => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdatePosition => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdatePosition => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdatePosition => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateSkill => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateSkill => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateSkill => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateSkill => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateSkillLevel => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateSkillLevel => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateSkillLevel => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateSkillLevel => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateSkillAC => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateSkillAC => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateSkillAC => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateSkillAC => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateAttribute => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesPrivateUpdateAttribute => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateAttribute => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateAttribute => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateAttributeLevel => {
-            S2cCoverage::Ignored("not implemented yet")
-        }
+        S2CMessage::QualitiesPrivateUpdateAttributeLevel => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateAttributeLevel => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateAttributeLevel => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesPrivateUpdateAttribute2nd => {
-            S2cCoverage::Ignored("not implemented yet")
-        }
+        S2CMessage::QualitiesPrivateUpdateAttribute2nd => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::QualitiesUpdateAttribute2nd => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateAttribute2nd => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel => {
-            S2cCoverage::Ignored("not implemented yet")
+            S2cCoverage::Parsed(parse_s2c_message)
         }
 
-        S2CMessage::QualitiesUpdateAttribute2ndLevel => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::QualitiesUpdateAttribute2ndLevel => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::AdminEnvirons => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::AdminEnvirons => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::MovementPositionAndMovementEvent => {
             S2cCoverage::Typed(movement_position_and_movement_event_handler)
         }
 
-        S2CMessage::ItemObjDescEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::ItemObjDescEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::CharacterSetPlayerVisualDesc => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::CharacterSetPlayerVisualDesc => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::CharacterCharGenVerificationResponse => {
             S2cCoverage::Typed(character_char_gen_verification_response_handler)
         }
 
-        S2CMessage::LoginAwaitingSubscriptionExpiration => {
-            S2cCoverage::Ignored("not implemented yet")
-        }
+        S2CMessage::LoginAwaitingSubscriptionExpiration => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::LoginLogOffCharacter => S2cCoverage::Custom(handle_character_logoff),
 
-        S2CMessage::CharacterCharacterDelete => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::CharacterCharacterDelete => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::LoginLoginCharacterSet => S2cCoverage::Typed(login_login_character_set_handler),
 
@@ -697,9 +781,9 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
 
         S2CMessage::MovementPositionEvent => S2cCoverage::Typed(movement_position_event_handler),
 
-        S2CMessage::ItemParentEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::ItemParentEvent => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::InventoryPickupEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::InventoryPickupEvent => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::ItemSetState => S2cCoverage::Typed(item_set_state_handler),
 
@@ -707,23 +791,23 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
             S2cCoverage::Typed(movement_set_object_movement_handler)
         }
 
-        S2CMessage::MovementVectorUpdate => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::MovementVectorUpdate => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::EffectsSoundEvent => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::EffectsSoundEvent => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::EffectsPlayerTeleport => S2cCoverage::Typed(effects_player_teleport_handler),
 
-        S2CMessage::EffectsPlayScriptId => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::EffectsPlayScriptId => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::EffectsPlayScriptType => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::EffectsPlayScriptType => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::LoginAccountBanned => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::LoginAccountBanned => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::AdminReceiveAccountData => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::AdminReceiveAccountData => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::AdminReceivePlayerData => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::AdminReceivePlayerData => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::ItemUpdateObject => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::ItemUpdateObject => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::LoginAccountBooted => S2cCoverage::Custom(Client::handle_login_account_booted),
 
@@ -735,19 +819,19 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
 
         S2CMessage::CommunicationTextboxString => S2cCoverage::Custom(Client::handle_chat_message),
 
-        S2CMessage::LoginWorldInfo => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::LoginWorldInfo => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::DDDDataMessage => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::DDDDataMessage => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::DDDErrorMessage => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::DDDErrorMessage => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::DDDInterrogationMessage => {
             S2cCoverage::Typed(d_d_d_interrogation_message_handler)
         }
 
-        S2CMessage::DDDBeginDDDMessage => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::DDDBeginDDDMessage => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::DDDOnEndDDD => S2cCoverage::Ignored("not implemented yet"),
+        S2CMessage::DDDOnEndDDD => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::OrderedGameEvent => S2cCoverage::Custom(handle_ordered_game_event),
     }
@@ -859,116 +943,130 @@ pub const ALL_GAME_EVENT_OPCODES: &[GameEvent] = &[
 pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
     match opcode {
         GameEvent::AllegianceAllegianceUpdateAborted => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::CommunicationPopUpString => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CommunicationPopUpString => {
+            GameEventCoverage::Typed(communication_pop_up_string_game_handler)
+        }
 
-        GameEvent::LoginPlayerDescription => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::LoginPlayerDescription => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::AllegianceAllegianceUpdate => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::AllegianceAllegianceUpdate => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
-        GameEvent::SocialFriendsUpdate => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::SocialFriendsUpdate => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemServerSaysContainId => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemServerSaysContainId => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemWearItem => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemWearItem => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::SocialCharacterTitleTable => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::SocialCharacterTitleTable => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::SocialAddOrSetCharacterTitle => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::ItemStopViewingObjectContents => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::VendorVendorInfo => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::VendorVendorInfo => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::CharacterStartBarber => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CharacterStartBarber => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::FellowshipQuit => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipQuit => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::FellowshipDismiss => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipDismiss => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::WritingBookOpen => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::WritingBookOpen => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::WritingBookAddPageResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::WritingBookAddPageResponse => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
         GameEvent::WritingBookDeletePageResponse => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::WritingBookPageDataResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::WritingBookPageDataResponse => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
-        GameEvent::ItemGetInscriptionResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemGetInscriptionResponse => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
-        GameEvent::ItemSetAppraiseInfo => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemSetAppraiseInfo => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CommunicationChannelBroadcast => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::CommunicationChannelList => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CommunicationChannelList => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::CommunicationChannelIndex => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CommunicationChannelIndex => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemOnViewContents => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemOnViewContents => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemServerSaysMoveItem => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemServerSaysMoveItem => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::CombatHandleAttackDoneEvent => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CombatHandleAttackDoneEvent => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
-        GameEvent::MagicRemoveSpell => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MagicRemoveSpell => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CombatHandleVictimNotificationEventSelf => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CombatHandleVictimNotificationEventOther => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CombatHandleAttackerNotificationEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CombatHandleDefenderNotificationEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CombatHandleEvasionAttackerNotificationEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CombatHandleEvasionDefenderNotificationEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CombatHandleCommenceAttackEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::CombatQueryHealthResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CombatQueryHealthResponse => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::CharacterQueryAgeResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CharacterQueryAgeResponse => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemUseDone => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemUseDone => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::AllegianceAllegianceUpdateDone => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::FellowshipFellowUpdateDone => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipFellowUpdateDone => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
-        GameEvent::FellowshipFellowStatsDone => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipFellowStatsDone => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemAppraiseDone => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemAppraiseDone => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::CharacterReturnPing => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CharacterReturnPing => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::CommunicationSetSquelchDB => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CommunicationSetSquelchDB => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::TradeRegisterTrade => {
             GameEventCoverage::Typed(trade_register_trade_game_handler)
@@ -992,85 +1090,87 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::TradeTradeFailure => GameEventCoverage::Typed(trade_trade_failure_game_handler),
 
-        GameEvent::TradeClearTradeAcceptance => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::TradeClearTradeAcceptance => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseHouseProfile => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseHouseProfile => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseHouseData => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseHouseData => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseHouseStatus => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseHouseStatus => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseUpdateRentTime => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseUpdateRentTime => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseUpdateRentPayment => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseUpdateRentPayment => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseUpdateRestrictions => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseUpdateRestrictions => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseUpdateHAR => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseUpdateHAR => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseHouseTransaction => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseHouseTransaction => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::ItemQueryItemManaResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::ItemQueryItemManaResponse => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::HouseAvailableHouses => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::HouseAvailableHouses => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CharacterConfirmationRequest => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::CharacterConfirmationDone => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CharacterConfirmationDone => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::AllegianceAllegianceLoginNotificationEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::AllegianceAllegianceInfoResponseEvent => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::GameJoinGameResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::GameJoinGameResponse => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::GameStartGame => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::GameStartGame => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::GameMoveResponse => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::GameMoveResponse => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::GameOpponentTurn => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::GameOpponentTurn => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::GameOpponentStalemateState => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::GameOpponentStalemateState => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
-        GameEvent::CommunicationWeenieError => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::CommunicationWeenieError => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CommunicationWeenieErrorWithString => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::GameGameOver => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::GameGameOver => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CommunicationChatRoomTracker => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::AdminQueryPluginList => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::AdminQueryPluginList => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::AdminQueryPlugin => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::AdminQueryPlugin => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::AdminQueryPluginResponse2 => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::AdminQueryPluginResponse2 => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::InventorySalvageOperationsResultData => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::CommunicationHearDirectSpeech => {
             GameEventCoverage::Typed(communication_hear_direct_speech_game_handler)
         }
 
-        GameEvent::FellowshipFullUpdate => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipFullUpdate => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::FellowshipDisband => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipDisband => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::FellowshipUpdateFellow => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::FellowshipUpdateFellow => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::MagicUpdateSpell => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MagicUpdateSpell => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::MagicUpdateEnchantment => {
             GameEventCoverage::Typed(magic_update_enchantment_game_handler)
@@ -1081,41 +1181,41 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
         }
 
         GameEvent::MagicUpdateMultipleEnchantments => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::MagicRemoveMultipleEnchantments => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::MagicPurgeEnchantments => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MagicPurgeEnchantments => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::MagicDispelEnchantment => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MagicDispelEnchantment => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::MagicDispelMultipleEnchantments => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::MiscPortalStormBrewing => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MiscPortalStormBrewing => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::MiscPortalStormImminent => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MiscPortalStormImminent => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::MiscPortalStorm => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MiscPortalStorm => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::MiscPortalStormSubsided => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MiscPortalStormSubsided => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CommunicationTransientString => {
             GameEventCoverage::Typed(communication_transient_string_game_handler)
         }
 
-        GameEvent::MagicPurgeBadEnchantments => GameEventCoverage::Ignored("not implemented yet"),
+        GameEvent::MagicPurgeBadEnchantments => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::SocialSendClientContractTrackerTable => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
 
         GameEvent::SocialSendClientContractTracker => {
-            GameEventCoverage::Ignored("not implemented yet")
+            GameEventCoverage::Parsed(parse_game_event_message)
         }
     }
 }
@@ -1142,37 +1242,35 @@ pub fn c2s_coverage(opcode: C2SMessage) -> C2sCoverage {
     match opcode {
         C2SMessage::LoginLogOffCharacter => C2sCoverage::Typed,
 
-        C2SMessage::CharacterCharacterDelete => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::CharacterCharacterDelete => C2sCoverage::Typed,
 
-        C2SMessage::CharacterSendCharGenResult => C2sCoverage::Typed,
+        C2SMessage::CharacterSendCharGenResult => {
+            C2sCoverage::Custom("ACE character creation uses a hand-built payload")
+        }
 
         C2SMessage::LoginSendEnterWorld => C2sCoverage::Typed,
 
-        C2SMessage::ObjectSendForceObjdesc => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::ObjectSendForceObjdesc => C2sCoverage::Typed,
 
         C2SMessage::LoginSendEnterWorldRequest => C2sCoverage::Typed,
 
-        C2SMessage::AdminSendAdminGetServerVersion => {
-            C2sCoverage::Unsupported("not implemented yet")
-        }
+        C2SMessage::AdminSendAdminGetServerVersion => C2sCoverage::Typed,
 
-        C2SMessage::SocialSendFriendsCommand => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::SocialSendFriendsCommand => C2sCoverage::Typed,
 
-        C2SMessage::AdminSendAdminRestoreCharacter => {
-            C2sCoverage::Unsupported("not implemented yet")
-        }
+        C2SMessage::AdminSendAdminRestoreCharacter => C2sCoverage::Typed,
 
-        C2SMessage::CommunicationTurbineChat => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::CommunicationTurbineChat => C2sCoverage::Typed,
 
-        C2SMessage::DDDRequestDataMessage => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::DDDRequestDataMessage => C2sCoverage::Typed,
 
         C2SMessage::DDDInterrogationResponseMessage => {
             C2sCoverage::Custom("raw up-to-date DDD response bytes")
         }
 
-        C2SMessage::DDDOnEndDDD => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::DDDOnEndDDD => C2sCoverage::Typed,
 
-        C2SMessage::DDDEndDDDMessage => C2sCoverage::Unsupported("not implemented yet"),
+        C2SMessage::DDDEndDDDMessage => C2sCoverage::Typed,
 
         C2SMessage::OrderedGameAction => C2sCoverage::Typed,
     }
@@ -1234,11 +1332,18 @@ mod tests {
             .iter()
             .filter(|opcode| matches!(s2c_coverage((*opcode).clone()), S2cCoverage::Custom(_)))
             .count();
+        let s2c_parsed = ALL_S2C_OPCODES
+            .iter()
+            .filter(|opcode| matches!(s2c_coverage((*opcode).clone()), S2cCoverage::Parsed(_)))
+            .count();
         let s2c_ignored = ALL_S2C_OPCODES
             .iter()
             .filter(|opcode| matches!(s2c_coverage((*opcode).clone()), S2cCoverage::Ignored(_)))
             .count();
-        assert_eq!((s2c_typed, s2c_custom, s2c_ignored), (15, 6, 71));
+        assert_eq!(
+            (s2c_typed, s2c_custom, s2c_parsed, s2c_ignored),
+            (17, 6, 69, 0)
+        );
 
         let game_typed = ALL_GAME_EVENT_OPCODES
             .iter()
@@ -1246,6 +1351,15 @@ mod tests {
                 matches!(
                     game_event_coverage((*opcode).clone()),
                     GameEventCoverage::Typed(_)
+                )
+            })
+            .count();
+        let game_parsed = ALL_GAME_EVENT_OPCODES
+            .iter()
+            .filter(|opcode| {
+                matches!(
+                    game_event_coverage((*opcode).clone()),
+                    GameEventCoverage::Parsed(_)
                 )
             })
             .count();
@@ -1258,7 +1372,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!((game_typed, game_ignored), (13, 87));
+        assert_eq!((game_typed, game_parsed, game_ignored), (14, 86, 0));
 
         let c2s_typed = ALL_C2S_OPCODES
             .iter()
@@ -1272,7 +1386,35 @@ mod tests {
             .iter()
             .filter(|opcode| matches!(c2s_coverage((*opcode).clone()), C2sCoverage::Unsupported(_)))
             .count();
-        assert_eq!((c2s_typed, c2s_custom, c2s_unsupported), (5, 1, 9));
+        assert_eq!((c2s_typed, c2s_custom, c2s_unsupported), (13, 2, 0));
+    }
+
+    #[test]
+    fn no_opcode_is_left_ignored_or_unsupported() {
+        for opcode in ALL_S2C_OPCODES {
+            assert!(
+                !matches!(s2c_coverage(opcode.clone()), S2cCoverage::Ignored(_)),
+                "S2C {:?} is still ignored",
+                opcode
+            );
+        }
+        for opcode in ALL_GAME_EVENT_OPCODES {
+            assert!(
+                !matches!(
+                    game_event_coverage(opcode.clone()),
+                    GameEventCoverage::Ignored(_)
+                ),
+                "game event {:?} is still ignored",
+                opcode
+            );
+        }
+        for opcode in ALL_C2S_OPCODES {
+            assert!(
+                !matches!(c2s_coverage(opcode.clone()), C2sCoverage::Unsupported(_)),
+                "C2S {:?} is still unsupported",
+                opcode
+            );
+        }
     }
 
     #[test]
@@ -1332,9 +1474,15 @@ mod tests {
             C2SMessage::LoginSendEnterWorld,
         );
 
+        // Every C2S opcode now goes through the generic serializer except the
+        // two documented custom byte formats.
         assert!(matches!(
             c2s_coverage(C2SMessage::CharacterCharacterDelete),
-            C2sCoverage::Unsupported(_)
+            C2sCoverage::Typed
+        ));
+        assert!(matches!(
+            c2s_coverage(C2SMessage::DDDInterrogationResponseMessage),
+            C2sCoverage::Custom(_)
         ));
     }
 }

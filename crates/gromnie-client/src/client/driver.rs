@@ -297,11 +297,7 @@ fn apply_commands(
             }
             ClientCommand::LogOff => {
                 info!(target: "net", "ClientCommand::LogOff received");
-                client
-                    .outgoing_message_queue
-                    .push_back(OutgoingMessage::new(OutgoingMessageContent::C2S(Arc::new(
-                        C2SMessage::LoginLogOffCharacter(LoginLogOffCharacter {}),
-                    ))));
+                client.queue_c2s_message(C2SMessage::LoginLogOffCharacter(LoginLogOffCharacter {}));
             }
             ClientCommand::Disconnect => {
                 info!(target: "net", "ClientCommand::Disconnect received");

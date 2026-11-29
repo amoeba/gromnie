@@ -77,6 +77,22 @@ impl MessageHandler<asheron_rs::messages::s2c::CommunicationHearRangedSpeech> fo
     }
 }
 
+/// Handle CommunicationHearEmote messages
+impl MessageHandler<asheron_rs::messages::s2c::CommunicationHearEmote> for Client {
+    fn handle(&mut self, emote: asheron_rs::messages::s2c::CommunicationHearEmote) {
+        info!(target: "net", "Emote from {}: {}", emote.sender_name, emote.text);
+        self.emit_protocol(emote.to_protocol_event());
+    }
+}
+
+/// Handle CommunicationHearSoulEmote messages
+impl MessageHandler<asheron_rs::messages::s2c::CommunicationHearSoulEmote> for Client {
+    fn handle(&mut self, emote: asheron_rs::messages::s2c::CommunicationHearSoulEmote) {
+        info!(target: "net", "Soul emote from {}: {}", emote.sender_name, emote.text);
+        self.emit_protocol(emote.to_protocol_event());
+    }
+}
+
 /// Handle CharacterCharacterError messages
 impl MessageHandler<asheron_rs::messages::s2c::CharacterCharacterError> for Client {
     fn handle(&mut self, char_error: asheron_rs::messages::s2c::CharacterCharacterError) {

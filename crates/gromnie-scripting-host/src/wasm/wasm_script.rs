@@ -350,8 +350,8 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
                 })
             })
         }
-        // Unhandled and future non-exhaustive variants have no WIT form. Skip
-        // them instead of inventing a fake typed event for scripts.
+        // Unhandled, Parsed, and future non-exhaustive variants have no WIT
+        // form. Skip them instead of inventing a fake typed event for scripts.
         _ => {
             warn!(target: "scripting", "Protocol event has no script representation; skipping");
             None
@@ -590,7 +590,9 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
 #[cfg(test)]
 mod tests {
     use gromnie::scripting::host::{ProtocolEvent as WitProtocolEvent, S2cEvent as WitS2cEvent};
-    use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent, UnhandledMessage};
+    use gromnie_events::{
+        ClientEvent, ParsedProtocolMessage, ProtocolEvent, S2CEvent, UnhandledMessage,
+    };
 
     use super::*;
 
@@ -616,6 +618,19 @@ mod tests {
             sequence: 7,
             data: vec![1, 2, 3, 4],
             reason: "ignored game event: not implemented yet".to_string(),
+        }));
+
+        assert!(client_event_to_wasm(&event).is_none());
+    }
+
+    #[test]
+    fn parsed_events_are_not_delivered_to_scripts() {
+        let event = ClientEvent::Protocol(ProtocolEvent::Parsed(ParsedProtocolMessage {
+            opcode: 0xF7E3,
+            message_type: "DDDErrorMessage".to_string(),
+            sequence: 7,
+            game_event: None,
+            fields: Default::default(),
         }));
 
         assert!(client_event_to_wasm(&event).is_none());
