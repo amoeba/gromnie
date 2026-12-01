@@ -21,3 +21,19 @@ pub const DDD_RESPONSE_UP_TO_DATE: [u8; 12] = [
     0x01, 0x00, 0x00, 0x00, // Language: 1 (little-endian u32)
     0x00, 0x00, 0x00, 0x00, // CAllIterationList count: 0 (little-endian i32)
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::DDD_RESPONSE_UP_TO_DATE;
+
+    #[test]
+    fn ddd_response_is_up_to_date_layout() {
+        assert_eq!(DDD_RESPONSE_UP_TO_DATE.len(), 12);
+        // Opcode 0xF7E6 (u32, little-endian)
+        assert_eq!(&DDD_RESPONSE_UP_TO_DATE[0..4], &0xF7E6u32.to_le_bytes());
+        // Language = 1
+        assert_eq!(&DDD_RESPONSE_UP_TO_DATE[4..8], &1u32.to_le_bytes());
+        // CAllIterationList count = 0 ("up-to-date")
+        assert_eq!(&DDD_RESPONSE_UP_TO_DATE[8..12], &0u32.to_le_bytes());
+    }
+}
