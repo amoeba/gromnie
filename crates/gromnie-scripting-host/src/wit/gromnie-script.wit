@@ -266,6 +266,18 @@ interface host {
         quat-y: option<f32>,
         /// Orientation quaternion Z component
         quat-z: option<f32>,
+        /// PositionPack flags (bitfield; see asheron_rs::enums::PositionFlags)
+        position-flags: u32,
+        /// Placement id when present
+        placement-id: option<u32>,
+        /// Object instance sequence
+        object-instance-sequence: u16,
+        /// Object position sequence
+        object-position-sequence: u16,
+        /// Object teleport sequence
+        object-teleport-sequence: u16,
+        /// Object force position sequence
+        object-force-position-sequence: u16,
     }
 
     /// Movement_PositionEvent (0xF748) - sets position/motion of an object

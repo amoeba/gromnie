@@ -153,6 +153,16 @@ pub enum S2CEvent {
         quat_x: Option<f32>,
         quat_y: Option<f32>,
         quat_z: Option<f32>,
+        /// PositionPack flags (bitfield; see asheron_rs::enums::PositionFlags)
+        flags: u32,
+        /// Velocity vector when PositionFlags::HAS_VELOCITY is set
+        velocity: Option<asheron_rs::types::Vector3>,
+        /// Placement id when PositionFlags::HAS_PLACEMENT_ID is set
+        placement_id: Option<u32>,
+        object_instance_sequence: u16,
+        object_position_sequence: u16,
+        object_teleport_sequence: u16,
+        object_force_position_sequence: u16,
     },
     /// Movement_PositionAndMovementEvent (0xF619) - position + movement (e.g. lifestone recall)
     MovementPositionAndMovementEvent {
@@ -165,11 +175,25 @@ pub enum S2CEvent {
         quat_x: Option<f32>,
         quat_y: Option<f32>,
         quat_z: Option<f32>,
+        /// PositionPack flags (bitfield; see asheron_rs::enums::PositionFlags)
+        flags: u32,
+        /// Velocity vector when PositionFlags::HAS_VELOCITY is set
+        velocity: Option<asheron_rs::types::Vector3>,
+        /// Placement id when PositionFlags::HAS_PLACEMENT_ID is set
+        placement_id: Option<u32>,
+        object_instance_sequence: u16,
+        object_position_sequence: u16,
+        object_teleport_sequence: u16,
+        object_force_position_sequence: u16,
+        /// Movement data (sequenced animation/movement state)
+        movement_data: asheron_rs::types::MovementData,
     },
     /// Movement_SetObjectMovement (0xF74C) - animation/movement state for an object
     MovementSetObjectMovement {
         object_id: u32,
         object_instance_sequence: u16,
+        /// Movement data (sequenced animation/movement state)
+        movement_data: asheron_rs::types::MovementData,
     },
     /// Effects_PlayerTeleport (0xF751) - server signals a teleport occurred
     EffectsPlayerTeleport {

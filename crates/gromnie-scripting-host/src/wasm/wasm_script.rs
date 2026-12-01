@@ -551,6 +551,13 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             quat_x,
             quat_y,
             quat_z,
+            flags,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+            ..
         } => WitS2cEvent::MovementPosition(gromnie::scripting::host::MovementPositionEventMsg {
             object_id: *object_id,
             position: gromnie::scripting::host::PositionPack {
@@ -562,6 +569,12 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
                 quat_x: *quat_x,
                 quat_y: *quat_y,
                 quat_z: *quat_z,
+                position_flags: *flags,
+                placement_id: *placement_id,
+                object_instance_sequence: *object_instance_sequence,
+                object_position_sequence: *object_position_sequence,
+                object_teleport_sequence: *object_teleport_sequence,
+                object_force_position_sequence: *object_force_position_sequence,
             },
         }),
         S2CEvent::MovementPositionAndMovementEvent {
@@ -574,6 +587,13 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             quat_x,
             quat_y,
             quat_z,
+            flags,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+            ..
         } => WitS2cEvent::MovementPositionAndMovement(
             gromnie::scripting::host::MovementPositionAndMovementEventMsg {
                 object_id: *object_id,
@@ -586,12 +606,19 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
                     quat_x: *quat_x,
                     quat_y: *quat_y,
                     quat_z: *quat_z,
+                    position_flags: *flags,
+                    placement_id: *placement_id,
+                    object_instance_sequence: *object_instance_sequence,
+                    object_position_sequence: *object_position_sequence,
+                    object_teleport_sequence: *object_teleport_sequence,
+                    object_force_position_sequence: *object_force_position_sequence,
                 },
             },
         ),
         S2CEvent::MovementSetObjectMovement {
             object_id,
             object_instance_sequence,
+            ..
         } => WitS2cEvent::MovementSetObjectMovement(
             gromnie::scripting::host::MovementSetObjectMovementMsg {
                 object_id: *object_id,

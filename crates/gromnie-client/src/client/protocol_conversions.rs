@@ -136,6 +136,13 @@ type PositionPackFields = (
     Option<f32>,
     Option<f32>,
     Option<f32>,
+    u32,
+    Option<asheron_rs::types::Vector3>,
+    Option<u32>,
+    u16,
+    u16,
+    u16,
+    u16,
 );
 
 /// Extract position fields from an acprotocol PositionPack
@@ -149,13 +156,35 @@ fn position_pack_fields(pos: &asheron_rs::types::PositionPack) -> PositionPackFi
         pos.x_quat,
         pos.y_quat,
         pos.z_quat,
+        pos.flags.bits(),
+        pos.velocity.clone(),
+        pos.placement_id,
+        pos.object_instance_sequence,
+        pos.object_position_sequence,
+        pos.object_teleport_sequence,
+        pos.object_force_position_sequence,
     )
 }
 
 impl ToProtocolEvent for asheron_rs::messages::s2c::MovementPositionEvent {
     fn to_protocol_event(&self) -> S2CEvent {
-        let (landcell, x, y, z, quat_w, quat_x, quat_y, quat_z) =
-            position_pack_fields(&self.position);
+        let (
+            landcell,
+            x,
+            y,
+            z,
+            quat_w,
+            quat_x,
+            quat_y,
+            quat_z,
+            flags,
+            velocity,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+        ) = position_pack_fields(&self.position);
         S2CEvent::MovementPositionEvent {
             object_id: self.object_id.0,
             landcell,
@@ -166,14 +195,36 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::MovementPositionEvent {
             quat_x,
             quat_y,
             quat_z,
+            flags,
+            velocity,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
         }
     }
 }
 
 impl ToProtocolEvent for asheron_rs::messages::s2c::MovementPositionAndMovementEvent {
     fn to_protocol_event(&self) -> S2CEvent {
-        let (landcell, x, y, z, quat_w, quat_x, quat_y, quat_z) =
-            position_pack_fields(&self.position);
+        let (
+            landcell,
+            x,
+            y,
+            z,
+            quat_w,
+            quat_x,
+            quat_y,
+            quat_z,
+            flags,
+            velocity,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+        ) = position_pack_fields(&self.position);
         S2CEvent::MovementPositionAndMovementEvent {
             object_id: self.object_id.0,
             landcell,
@@ -184,6 +235,14 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::MovementPositionAndMovementE
             quat_x,
             quat_y,
             quat_z,
+            flags,
+            velocity,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+            movement_data: self.movement_data.clone(),
         }
     }
 }
@@ -193,6 +252,7 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::MovementSetObjectMovement {
         S2CEvent::MovementSetObjectMovement {
             object_id: self.object_id.0,
             object_instance_sequence: self.object_instance_sequence,
+            movement_data: self.movement_data.clone(),
         }
     }
 }
