@@ -44,8 +44,11 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                 }
             }
             S2cEvent::ItemCreateObject(msg) => {
+                let obj_desc = msg.obj_desc.as_ref();
+                let physics_desc = msg.physics_desc.as_ref();
+                let weenie_desc = msg.weenie_desc.as_ref();
                 gromnie::log(&format!(
-                    "[Protocol] ItemCreateObject - {} (ID: 0x{:08X}, type={}, container={:?}, burden={}, value={}, items={:?}, container_cap={:?})",
+                    "[Protocol] ItemCreateObject - {} (ID: 0x{:08X}, type={}, container={:?}, burden={}, value={}, items={:?}, container_cap={:?}, obj_desc={}, physics_state={}, instance_seq={}, weenie_header={})",
                     msg.name,
                     msg.object_id,
                     msg.item_type,
@@ -53,7 +56,11 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                     msg.burden,
                     msg.value,
                     msg.items_capacity,
-                    msg.container_capacity
+                    msg.container_capacity,
+                    obj_desc.map(|_| "present").unwrap_or("absent"),
+                    physics_desc.map(|p| p.state.as_str()).unwrap_or("absent"),
+                    physics_desc.map(|p| p.object_instance_sequence).unwrap_or(0),
+                    weenie_desc.map(|w| w.header).unwrap_or(0)
                 ));
             }
             S2cEvent::CharacterError(err) => {
