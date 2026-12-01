@@ -462,6 +462,11 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             value,
             items_capacity,
             container_capacity,
+            plural_name,
+            stack_size,
+            max_stack_size,
+            cooldown_id,
+            cooldown_duration,
         } => WitS2cEvent::ItemCreateObject(ItemCreateObjectMsg {
             object_id: *object_id,
             name: name.clone(),
@@ -471,6 +476,11 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             value: *value,
             items_capacity: *items_capacity,
             container_capacity: *container_capacity,
+            plural_name: plural_name.clone(),
+            stack_size: *stack_size,
+            max_stack_size: *max_stack_size,
+            cooldown_id: *cooldown_id,
+            cooldown_duration: *cooldown_duration,
         }),
         S2CEvent::CharacterError {
             error_code,
@@ -516,12 +526,16 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             message,
             speaker_id,
             chat_type,
+            extra_data_size,
+            h_result,
         } => WitS2cEvent::TurbineChat(TurbineChatMsg {
             room_id: *room_id,
             sender_name: sender_name.clone(),
             message: message.clone(),
             speaker_id: *speaker_id,
             chat_type: *chat_type,
+            extra_data_size: *extra_data_size,
+            h_result: *h_result,
         }),
         S2CEvent::HearEmote {
             sender_name,
@@ -827,6 +841,11 @@ mod tests {
             value: 2000,
             items_capacity: Some(8),
             container_capacity: None,
+            plural_name: Some("Magic Swords".to_string()),
+            stack_size: Some(4),
+            max_stack_size: Some(16),
+            cooldown_id: Some(0x1),
+            cooldown_duration: Some(5000),
         }));
 
         match client_event_to_wasm(&event).expect("expected a script event") {
@@ -839,6 +858,11 @@ mod tests {
                 assert_eq!(msg.value, 2000);
                 assert_eq!(msg.items_capacity, Some(8));
                 assert_eq!(msg.container_capacity, None);
+                assert_eq!(msg.plural_name, Some("Magic Swords".to_string()));
+                assert_eq!(msg.stack_size, Some(4));
+                assert_eq!(msg.max_stack_size, Some(16));
+                assert_eq!(msg.cooldown_id, Some(0x1));
+                assert_eq!(msg.cooldown_duration, Some(5000));
             }
             other => panic!("expected ItemCreateObject, got {:?}", other),
         }
@@ -857,6 +881,8 @@ mod tests {
                 message: "hello".to_string(),
                 speaker_id: 0x5000_0001,
                 chat_type: 2,
+                extra_data_size: 0x0C,
+                h_result: 0,
             })),
             ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearEmote {
                 sender_name: "Bob".to_string(),
@@ -881,6 +907,8 @@ mod tests {
                         assert_eq!(msg.message, "hello");
                         assert_eq!(msg.speaker_id, 0x5000_0001);
                         assert_eq!(msg.chat_type, 2);
+                        assert_eq!(msg.extra_data_size, 0x0C);
+                        assert_eq!(msg.h_result, 0);
                     }
                     WitS2cEvent::HearEmote(msg) => {
                         assert_eq!(msg.sender_name, "Bob");

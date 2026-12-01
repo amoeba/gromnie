@@ -125,6 +125,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
       in the existing WIT records.
 - [x] Restore movement blobs on typed receive conversions and extend the WIT
       `position-pack` record in sync.
+- [x] Preserve turbine-chat extra data and `ItemCreateObject` weenie fields,
+      mirroring them in the existing WIT records.
 
 ## Implementation status (2026-11-29)
 
@@ -182,6 +184,11 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   were extended in sync (`position-flags`, `velocity`, `placement-id`, and the four
   sequences on `position-pack`); the `MovementData` blob itself is intentionally
   Rust-only and kept out of the script-facing WIT.
+- Typed receive conversions now preserve flat weenie fields: `ItemCreateObject` now carries
+  `plural_name`, `stack_size`, `max_stack_size`, `cooldown_id`, and `cooldown_duration`
+  from `PublicWeenieDesc` (the full `ObjDesc`/`PhysicsDesc` structures remain deferred).
+- Typed receive conversions now preserve chat-blob fields: `TurbineChat` now carries
+  `extra_data_size` and `h_result` alongside the existing fields.
 - Typed receive conversions now preserve the simple fields they previously
   dropped: `LoginCharacterSet` status, deleted characters, Turbine chat flag, and
   Throne of Destiny flag; speech sender IDs and ranged speech range;
@@ -215,9 +222,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - No S2C, game-event, or C2S opcode is ignored or unsupported anymore. Messages
   without a dedicated typed event are available to Rust/JSON consumers and to
   scripts as `Parsed` JSON.
-- Simple and movement receive fields are now preserved on typed paths. Deeper
-  `asheron-rs` fields still need work: chat blobs, `ObjDesc` / `PhysicsDesc` /
-  `PublicWeenieDesc` data, and the remaining complex typed conversions.
+- Simple, movement, flat weenie, and chat-blob receive fields are now preserved on typed
+  paths. Deeper `asheron-rs` fields still need work: complex `ObjDesc` / `PhysicsDesc` /
+  `PublicWeenieDesc` data is still flattened or omitted by the typed conversions.
 - A few typed Rust events still have no WIT variant (`ItemDeleteObject`,
   `ItemOnViewContents`, `PlayerContainersReceived`, `ItemSetState`,
   `QualitiesPrivateUpdateInt`, `CharacterLogOff`), so scripts skip those typed
