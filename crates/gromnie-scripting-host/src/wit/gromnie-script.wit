@@ -513,6 +513,10 @@ interface host {
 
     /// ===== Action Methods =====
 
+    /// Send a game action to the server by JSON-serialized action name and payload
+    /// (serde-tagged `GameActionMessage`; see asheron-rs for the variant/field names)
+    send-game-action: func(action-json: string) -> bool;
+
     /// Send a chat message to the server (say, visible to nearby players)
     send-chat: func(message: string);
 

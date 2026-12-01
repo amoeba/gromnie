@@ -28,6 +28,11 @@ fn get_context(state: &WasmScriptState) -> Arc<ScriptContext> {
 }
 
 impl gromnie::scripting::host::Host for WasmScriptState {
+    fn send_game_action(&mut self, action_json: String) -> bool {
+        let ctx = get_context(self);
+        ctx.send_game_action(&action_json)
+    }
+
     fn send_chat(&mut self, message: String) {
         let ctx = get_context(self);
         ctx.send_chat(message);

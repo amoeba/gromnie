@@ -121,6 +121,20 @@ impl ScriptContext {
         });
     }
 
+    // ===== Generic Game Actions ====
+
+    /// Send a game action by JSON-serialized `GameActionMessage`.
+    ///
+    /// The JSON is a serde-tagged `GameActionMessage` value (e.g.
+    /// `{"CommunicationTalk": {"message": "hello"}}`), serialized exactly as
+    /// asheron-rs writes it. Returns true when the action was parsed and queued.
+    pub fn send_game_action(&self, action_json: &str) -> bool {
+        let Some(action) = parse_game_action(action_json) else {
+            return false;
+        };
+        self.game_action_tx.send(action).is_ok()
+    }
+
     // ===== Trading =====
 
     pub fn open_trade(&self, partner_id: u32) {
@@ -274,5 +288,41 @@ impl ScriptContext {
     /// Get the timestamp when the current event occurred
     pub fn event_time(&self) -> SystemTime {
         self.event_time
+    }
+}
+
+/// Parse a JSON-serialized `GameActionMessage`.
+///
+/// Returns `None` (with a warn) when the JSON does not match a known variant.
+pub(crate) fn parse_game_action(action_json: &str) -> Option<GameActionMessage> {
+    match serde_json::from_str::<GameActionMessage>(action_json) {
+        Ok(action) => Some(action),
+        Err(e) => {
+            tracing::warn!(target: "scripting", "send_game_action rejected JSON: {}", e);
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_game_action;
+
+    #[test]
+    fn parses_known_variant() {
+        let json = r#"{"CommunicationTalk": {"Message": "hello"}}"#;
+        let action = parse_game_action(json).expect("should parse");
+        match action {
+            asheron_rs::message::GameActionMessage::CommunicationTalk(msg) => {
+                assert_eq!(msg.message, "hello");
+            }
+            other => panic!("expected CommunicationTalk, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_game_action("not json").is_none());
+        assert!(parse_game_action(r#"{"NoSuchVariant": {}}"#).is_none());
     }
 }
