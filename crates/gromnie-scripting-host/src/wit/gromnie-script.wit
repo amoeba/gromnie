@@ -320,6 +320,38 @@ interface host {
         object-teleport-sequence: u16,
     }
 
+    /// Item_DeleteObject (0xF664) - server deletes an object (e.g. expired item)
+    record item-delete-object-msg {
+        object-id: u32,
+    }
+
+    /// Item_OnViewContents (0xF651) - server reports the contents of a container
+    record item-on-view-contents-msg {
+        container-id: u32,
+        items: list<u32>,
+    }
+
+    /// Player_ContainersReceived (0xF642) - server reports the player's containers
+    record player-containers-received-msg {
+        player-id: u32,
+        containers: list<u32>,
+    }
+
+    /// Item_SetState (0xF660) - item state changed
+    record item-set-state-msg {
+        object-id: u32,
+        state: string,
+        object-instance-sequence: u16,
+        object-state-sequence: u16,
+    }
+
+    /// Qualities_PrivateUpdateInt (0xF6C4) - private quality value update
+    record qualities-private-update-int-msg {
+        sequence: u8,
+        property: string,
+        value: s32,
+    }
+
     // ----- Top-level S2C Messages -----
 
     /// Top-level server-to-client messages
@@ -336,6 +368,12 @@ interface host {
         hear-soul-emote(hear-soul-emote-msg),
         ddd-interrogation(ddd-interrogation-msg),
         chargen-verification-response,
+        character-log-off,
+        item-delete-object(item-delete-object-msg),
+        item-on-view-contents(item-on-view-contents-msg),
+        player-containers-received(player-containers-received-msg),
+        item-set-state(item-set-state-msg),
+        qualities-private-update-int(qualities-private-update-int-msg),
         movement-position(movement-position-event-msg),
         movement-position-and-movement(movement-position-and-movement-event-msg),
         movement-set-object-movement(movement-set-object-movement-msg),
