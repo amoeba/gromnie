@@ -136,6 +136,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - [x] Pin the two documented custom byte formats with tests: the DDD
       up-to-date response layout and the ACE `CharGenResult` serialization
       (u32 heritage/gender, no account string).
+- [x] Preserve the full `ObjDesc` / `PhysicsDesc` / `PublicWeenieDesc` on the
+      typed `ItemCreateObject` event (boxed, Rust-only; WIT stays flat).
 ## Implementation status (2026-11-29)
 
 ### What changed

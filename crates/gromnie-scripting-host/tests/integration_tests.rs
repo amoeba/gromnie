@@ -261,6 +261,9 @@ async fn test_protocol_event_flow() {
             max_stack_size: None,
             cooldown_id: None,
             cooldown_duration: None,
+            obj_desc: None,
+            physics_desc: None,
+            weenie_desc: None,
         }),
         // CharacterError event
         ProtocolEvent::S2C(S2CEvent::CharacterError {
