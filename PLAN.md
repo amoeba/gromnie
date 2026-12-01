@@ -1,6 +1,8 @@
 # Protocol completeness and uniformity audit
 
-Date: 2026-11-29
+Date: 2026-11-29 — refreshed 2026-11-29 to reflect shipped work (full descriptors to scripts,
+typed WIT parity, WIT-copy enforcement, ACE/DDD pins). The audit tables and uniformity
+list below are historical records; the current state lives in Implementation status.
 
 ## Question
 
@@ -8,14 +10,18 @@ Can gromnie receive and send every protocol message in a complete and uniform wa
 
 ## Verdict
 
-**No.** The protocol layer is neither complete nor uniform.
+**No — for the original audit question; mostly superseded now.** This plan opened
+with a "No" to the question in this file, and the audit tables below remain as a
+historical record. Since then, every opcode has a receive and send path, no
+wire message is silently dropped, and typed receive conversions preserve the
+fields already mirrored — including the full `ObjDesc` / `PhysicsDesc` /
+`PublicWeenieDesc` on `ItemCreateObject`. The current status lives in
+[Implementation status](#implementation-status-2026-11-29).
 
-The tables below are the original audit that motivated phase 1. Since then,
-every opcode has a receive and send path (see
-[Implementation status](#implementation-status-2026-11-29)). The remaining
-receive-side gap is field fidelity in the typed conversion paths; the remaining
-send-side gap is a generic nested game-action API. Silent omission is no longer
-the problem.
+The remaining structural gaps: the two dead game-event variants
+(`ItemOnViewContents` / `PlayerContainersReceived`, consumed by the TUI but
+never constructed) and the flat, hand-written WIT records (full typed codegen
+remains deferred).
 
 Scope: the pinned protocol library `asheron-rs = "=0.2.0"` (`Cargo.toml:38`), whose generated enums define the protocol surface available to this workspace:
 
@@ -25,6 +31,9 @@ Scope: the pinned protocol library `asheron-rs = "=0.2.0"` (`Cargo.toml:38`), wh
 - 156 `GameActionMessage` variants
 
 ## Receive coverage
+
+*Historical — the pre-work audit baseline. The gaps in these tables are
+closed; see Implementation status below.*
 
 | Protocol layer | Defined | Handled | Gap |
 |---|---:|---:|---|
@@ -43,9 +52,13 @@ Of the 20 handled S2C messages:
   - `LoginEnterGameServerReady` (`client.rs:1694-1722`)
 - The `OrderedGameEvent` wrapper itself is parsed inline (`client.rs:1362-1382`).
 
-There is no raw-network event fallback — only a TODO acknowledging this (`client.rs:1358-1360`).
+There is no raw-network event fallback — only a TODO acknowledging this (`client.rs:1358-1360`). *Since superseded: `ProtocolEvent::Parsed` provides a full-fidelity fallback for every parseable message, and unknown/unparseable messages are emitted as `Unhandled`.*
 
 ## Send coverage
+
+*Historical — the pre-work audit baseline. The game-action row is no longer
+accurate: `send-game-action` is exposed to scripts and every action is queueing
+natively today.*
 
 | Protocol layer | Defined | Reachable from gromnie |
 |---|---:|---|
@@ -56,25 +69,32 @@ The outgoing queue is a closed six-variant enum (`crates/gromnie-client/src/clie
 
 ## Uniformity problems
 
-1. **Two different handler contracts.** `MessageHandler` requires each S2C handler to emit its own `ProtocolEvent` (`crates/gromnie-client/src/client/message_handler.rs:6-26`); `GameEventHandler` has the dispatcher emit it automatically (`crates/gromnie-client/src/client/game_event_handler.rs:11-23,74-82`). Both are documented as "the" uniform pattern.
-2. **Wildcard matches hide drift.** Both dispatch matches end in `_ =>` arms. Adding a variant to `asheron-rs` will not fail compilation — it will silently join the unhandled pile.
-3. **Errors are swallowed.** Every `dispatch_message`/`dispatch_game_event` call ends in `.ok()`; parse failures are logged only.
-4. **Script event loss is worse than omission.** `s2c_event_to_wit` maps 12 of 20 Rust variants; unrecognized variants return a fake `LoginCreatePlayer { character_id: 0 }` (`crates/gromnie-scripting-host/src/wasm/wasm_script.rs:489-493`). The comment says it is filtered, but `client_event_to_wasm` (`wasm_script.rs:265-278`) performs no filtering, so scripts receive a bogus event. `ItemDeleteObject`, `ItemSetState`, `QualitiesPrivateUpdateInt`, `TextboxChatMessage`, `TurbineChat`, and `CharacterLogOff` are affected.
-5. **Two dead event variants.** `S2CEvent::ItemOnViewContents` and `PlayerContainersReceived` are consumed by the TUI (`crates/gromnie/src/app.rs:583,603`) but never constructed by the client.
-6. **Field loss in conversions.** For example, `TradeAddToTrade` drops `side` (`protocol_conversions.rs:254-260`), `CommunicationHearDirectSpeech` drops `secret_flags` (`protocol_conversions.rs:205-215`), and WIT `ItemCreateObjectMsg` keeps only `object_id` and `name` (`wasm_script.rs:384-389`) despite the Rust event carrying eight fields.
-7. **Two WIT copies** (`crates/gromnie-scripting-api/src/wit/gromnie-script.wit` and `crates/gromnie-scripting-host/src/wit/gromnie-script.wit`) are currently byte-identical, and a test now enforces that.
+1. **Two different handler contracts (open).** `MessageHandler` requires each S2C handler to emit its own `ProtocolEvent` (`crates/gromnie-client/src/client/message_handler.rs:6-26`); `GameEventHandler` has the dispatcher emit it automatically (`crates/gromnie-client/src/client/game_event_handler.rs:11-23,74-82`). One contract remains a deferral, not a defect.
+2. **Wildcard matches hide drift (closed).** Receive dispatch is routed through `s2c_coverage` / `game_event_coverage` (`crates/gromnie-client/src/client/protocol_coverage.rs`); the only wildcard arm remains the defensive `S2cCoverage::Ignored` diagnostic path. Adding a variant to `asheron-rs` fails compilation until it is classified.
+3. **Errors are swallowed (closed).** Every `dispatch_message` / `dispatch_game_event` call ends in a typed registry match with no `.ok()` — parse failures are logged on the stable `net` target and emitted as `Unhandled`.
+4. **Script event loss is worse than omission (closed).** `s2c_event_to_wit` returns `Option` at every layer; unrecognized variants are skipped, and all 20 Rust variants map to WIT variants now. No fake `LoginCreatePlayer` placeholder is emitted.
+5. **Two dead event variants (still open).** `S2CEvent::ItemOnViewContents` and `PlayerContainersReceived` are consumed by the TUI (`crates/gromnie/src/app.rs:583,603`) but never constructed by the client. No producer exists today; scripts receive these only through synthetic/test events.
+6. **Field loss in conversions (closed).** Simple scalars, movement blobs, chat blobs, flat weenie fields, and the full `ObjDesc` / `PhysicsDesc` / `PublicWeenieDesc` are all preserved on the typed paths and mirrored to WIT (`ItemCreateObject` carries the full descriptors via nested `obj-desc-msg` / `physics-desc-msg` / `public-weenie-desc-msg` records).
+7. **Two WIT copies (closed).** The host and guest-facing WIT copies are byte-identical, enforced by `wit_copies_are_identical`.
 
-## Tests do not guard completeness
 
-Existing protocol tests cover a few conversions and one game-event dispatch (`protocol_conversions.rs:320-481`, `client.rs:2578-2648`). There is no test that enumerates the dependency's message enums and asserts a handler/sender exists for every variant, so the gaps above are silent by design.
+## Tests guarding completeness
 
-## What would make the answer "yes"
+Current coverage: ratchet + drift tests that enumerate the 92/100/15 opcodes
+against the coverage registry (`protocol_coverage.rs`); dispatch tests asserting
+typed/parsed/unhandled behavior; conversion tests asserting the restored
+receive fields survive both the `asheron-rs` -> `S2CEvent`/`GameEventMsg` step
+and the Rust -> WIT step; a byte-identical WIT-parity test; and pinned
+ACE/DDD byte-layout tests. Adding a variant to the pinned `asheron-rs` fails
+compilation until it is classified.
 
-1. **Exhaustive receiver registry:** one dispatch table keyed by `S2CMessage`/`GameEvent` variant, with no wildcard fallback; a CI parity test enumerating all 92 + 100 variants and asserting registration.
-2. **One dispatch abstraction:** have S2C and game-event paths share the same parse -> emit -> handle contract; convert the five hand-rolled S2C paths into handlers, keeping the tolerant boot-message parser as an explicitly documented exception.
-3. **Raw fidelity fallback:** emit a `RawNetworkMessage` (or equivalent) for unhandled/unparseable messages instead of dropping them.
-4. **Uniform sender:** add `OutgoingMessageContent::C2S(C2SMessage)` plus `queue_message(C2SMessage)`, and expose a generic game-action API to scripts instead of per-action WIT functions.
-5. **WIT parity enforcement:** generate or test WIT <-> Rust event parity, eliminate the placeholder fallback, and add fields currently lost in conversions.
+## What would make the answer "yes" — status
+
+1. **Exhaustive receiver registry (done).** One dispatch table keyed by `S2CMessage`/`GameEvent` variant, with no wildcard fallback; ratchet/drift tests enumerate all 92 + 100 variants.
+2. **One dispatch abstraction (open).** S2C and game-event paths still carry two contracts (`MessageHandler` vs `GameEventHandler`); the five hand-rolled S2C paths still exist. A single shared contract remains the standing deferral.
+3. **Raw fidelity fallback (done).** `ProtocolEvent::Parsed` preserves the full payload as JSON for every message without a dedicated typed event; `Unhandled` carries unknown opcodes and parse failures with raw bytes.
+4. **Uniform sender (done).** `OutgoingMessageContent::C2S(C2SMessage)` + `queue_c2s_message` cover every top-level C2S opcode; the generic `send-game-action` WIT function exposes all 156 game actions to scripts.
+5. **WIT parity enforcement (done).** WIT copies are byte-identical and enforced by a test; the placeholder fallback is eliminated; the flat and nested WIT records preserve the fields that were lost. Full per-variant WIT codegen remains deferred.
 
 ## Design decisions (2026-11-29)
 
@@ -100,9 +120,11 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
    metadata) instead of a generated typed variant per message. Typed WIT parity
    is filled selectively where a typed event already exists; full codegen stays
    separate follow-up work.
-8. This phase focuses on typed receive-side field fidelity. Low-risk scalar and
-   list fields land first; movement blobs and complex object descriptors stay
-   deferred until the simple gaps are closed.
+8. This phase focused on typed receive-side field fidelity. Low-risk scalar and
+   list fields landed first; movement blobs and the complex `ObjDesc` /
+   `PhysicsDesc` / `PublicWeenieDesc` descriptors followed and are now preserved
+   on the typed paths (and the full descriptors are now mirrored to WIT as
+   nested records).
 
 ## Implementation progress
 
@@ -236,25 +258,26 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - Conversion tests assert that the newly restored receive fields survive both
   the `asheron-rs` -> `S2CEvent`/`GameEventMsg` step and the Rust -> WIT step.
 - Full `ObjDesc`/`PhysicsDesc`/`PublicWeenieDesc` fields are preserved on the typed
-  `ItemCreateObject` event and mirrored into the WIT record; wasm-script conversion
-  tests assert that the flat weenie fields and the nested records both arrive at the script.
+  `ItemCreateObject` event and mirrored into the WIT record; wasm-script conversion tests
+  (e.g. `item_create_object_full_descriptors_are_delivered_to_scripts`) assert that the
+  flat weenie fields and the nested records both arrive at the script.
 
 ### Remaining gaps (intentional for this phase)
 
 - No S2C, game-event, or C2S opcode is ignored or unsupported anymore. Messages
   without a dedicated typed event are available to Rust/JSON consumers and to
   scripts as `Parsed` JSON.
-- Simple, movement, flat weenie, chat-blob, and full-descriptor receive fields are
-  now preserved on typed Rust events and mirrored to WIT for the typed paths.
-  Remaining complex cases: the `movement-data` blob field is deliberately Rust-only
-  (kept out of the script-facing WIT to keep payloads small).
-- A few typed Rust events still have no WIT variant (`ItemDeleteObject`,
-  `ItemOnViewContents`, `PlayerContainersReceived`, `ItemSetState`,
-  `QualitiesPrivateUpdateInt`, `CharacterLogOff`), so scripts skip those typed
-  events. Messages with no typed Rust event continue to use generic `Parsed`
-  JSON, which remains the full-fidelity fallback.
+- Simple, movement, chat-blob, flat weenie, and full-descriptor receive fields
+  are now preserved on typed Rust events and mirrored to WIT for the typed
+  paths. The `movement-data` blob itself remains deliberately Rust-only (kept
+  out of the script-facing WIT to keep payloads small).
 - ACE character creation and the DDD up-to-date response still use custom byte
   formats, now pinned by layout tests.
 - Game-action scripting now exposes a generic `send-game-action` function that
   accepts a serde-tagged `GameActionMessage` as JSON, alongside the existing
   per-action helpers.
+- `S2CEvent::ItemOnViewContents` and `S2CEvent::PlayerContainersReceived` are
+  consumed by the TUI and mirrored to WIT, but no client code constructs them
+  yet — they remain dead events pending real producers.
+- Full per-variant WIT codegen is still deferred; the typed records are flat
+  and hand-written, with `Parsed` JSON as the full-fidelity fallback.
