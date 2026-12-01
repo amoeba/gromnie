@@ -381,6 +381,28 @@ mod tests {
     }
 
     #[test]
+    fn wit_copies_are_identical() {
+        // The host and the guest-facing API each ship a copy of the same WIT
+        // interface. If they drift, guests and hosts disagree about the event
+        // schema silently, so keep them byte-identical.
+        let host_dir = env!("CARGO_MANIFEST_DIR");
+        let host_wit = std::fs::read_to_string(
+            std::path::Path::new(host_dir).join("src/wit/gromnie-script.wit"),
+        )
+        .expect("host WIT should be readable");
+        let api_wit = std::fs::read_to_string(
+            std::path::Path::new(host_dir)
+                .join("../gromnie-scripting-api/src/wit/gromnie-script.wit"),
+        )
+        .expect("guest-facing WIT should be readable");
+
+        assert_eq!(
+            host_wit, api_wit,
+            "gromnie-script.wit is out of sync between gromnie-scripting-host and gromnie-scripting-api"
+        );
+    }
+
+    #[test]
     fn parsed_filter_discriminant_round_trips() {
         assert_eq!(
             EventFilter::from_discriminant(EVENT_PROTOCOL_PARSED),
