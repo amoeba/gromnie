@@ -227,6 +227,7 @@ async fn test_protocol_event_flow() {
         }),
         // LoginCharacterSet event with multiple characters
         ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
+            status: 1,
             account: "TestAccount".to_string(),
             characters: vec![
                 CharacterIdentity {
@@ -240,7 +241,10 @@ async fn test_protocol_event_flow() {
                     seconds_greyed_out: 3600,
                 },
             ],
+            deleted_characters: Vec::new(),
             num_slots: 5,
+            use_turbine_chat: true,
+            has_throneof_destiny: false,
         }),
         // ItemCreateObject event
         ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
@@ -261,6 +265,7 @@ async fn test_protocol_event_flow() {
         // HearSpeech event
         ProtocolEvent::S2C(S2CEvent::HearSpeech {
             sender_name: "PlayerOne".to_string(),
+            sender_id: 0x5000_0001,
             message: "Hello world!".to_string(),
             message_type: 0x01,
         }),
@@ -283,6 +288,7 @@ async fn test_protocol_event_flow() {
                 sender_id: 0x111,
                 target_id: 0x222,
                 message_type: 0x01,
+                secret_flags: 0x80,
             },
         }),
         // TransientString game event
@@ -323,6 +329,7 @@ async fn test_protocol_event_data_integrity() {
 
     // Test with complex data structures
     let character_set_event = ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
+        status: 2,
         account: "ComplexAccount@test.com".to_string(),
         characters: vec![
             CharacterIdentity {
@@ -336,7 +343,10 @@ async fn test_protocol_event_data_integrity() {
                 seconds_greyed_out: 7200,
             },
         ],
+        deleted_characters: Vec::new(),
         num_slots: 10,
+        use_turbine_chat: false,
+        has_throneof_destiny: true,
     });
 
     runner
@@ -353,6 +363,7 @@ async fn test_protocol_event_data_integrity() {
             sender_id: 0x11111111,
             target_id: 0x22222222,
             message_type: 0xFF,
+            secret_flags: 0xFF,
         },
     });
 

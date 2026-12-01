@@ -25,6 +25,7 @@ fn log_common_protocol_event(event: &ProtocolEvent) -> bool {
             account,
             characters,
             num_slots,
+            ..
         }) => {
             let names = characters
                 .iter()
@@ -168,10 +169,14 @@ impl EventConsumer for LoggingConsumer {
                         S2CEvent::ItemDeleteObject { object_id } => {
                             info!(target: "events", "ITEM DELETE: Object ID {}", object_id);
                         }
-                        S2CEvent::QualitiesPrivateUpdateInt { property, value } => {
+                        S2CEvent::QualitiesPrivateUpdateInt {
+                            property, value, ..
+                        } => {
                             info!(target: "events", "QUALITY UPDATE: property {} = {}", property, value);
                         }
-                        S2CEvent::ItemSetState { object_id, state } => {
+                        S2CEvent::ItemSetState {
+                            object_id, state, ..
+                        } => {
                             info!(target: "events", "ITEM SET STATE: Object {} state = {}", object_id, state);
                         }
                         _ => {}

@@ -363,6 +363,7 @@ fn forward_event(
             account,
             characters,
             num_slots,
+            ..
         })) => {
             let characters = characters
                 .into_iter()
@@ -572,9 +573,13 @@ mod tests {
         forward_event(
             &mut emitter,
             ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
+                status: 0,
                 account: "acct".to_string(),
                 characters: vec![character(1, "Alice"), character(2, "Bob")],
+                deleted_characters: Vec::new(),
                 num_slots: 5,
+                use_turbine_chat: false,
+                has_throneof_destiny: false,
             })),
             &mut names,
         );

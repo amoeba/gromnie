@@ -12,8 +12,10 @@ Can gromnie receive and send every protocol message in a complete and uniform wa
 
 The tables below are the original audit that motivated phase 1. Since then,
 every opcode has a receive and send path (see
-[Implementation status](#implementation-status-2026-11-29)); the remaining
-gap is typed/WIT parity, not silent omission.
+[Implementation status](#implementation-status-2026-11-29)). The remaining
+receive-side gap is field fidelity in the typed conversion paths; the remaining
+send-side gap is a generic nested game-action API. Silent omission is no longer
+the problem.
 
 Scope: the pinned protocol library `asheron-rs = "=0.2.0"` (`Cargo.toml:38`), whose generated enums define the protocol surface available to this workspace:
 
@@ -82,7 +84,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
    **not** an `S2CEvent`. It will be represented as a sibling
    `ProtocolEvent::Unhandled(UnhandledMessage)` and, most importantly, logged
    cleanly so it can be detected.
-3. Full WIT/field parity is deferred.
+3. Full WIT codegen is deferred, but typed receive conversions are being made
+   field-complete in small layers, with existing WIT records kept in sync.
 4. The coverage registry is the single source of truth used by production
    dispatch and by tests.
 5. Phase 2 closes the receive gaps with a generic full-fidelity path: every
@@ -97,6 +100,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
    metadata) instead of a generated typed variant per message. Typed WIT parity
    is filled selectively where a typed event already exists; full codegen stays
    separate follow-up work.
+8. This phase focuses on typed receive-side field fidelity. Low-risk scalar and
+   list fields land first; movement blobs and complex object descriptors stay
+   deferred until the simple gaps are closed.
 
 ## Implementation progress
 
@@ -115,6 +121,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - [x] Deliver `Parsed` events to scripts through a generic WIT record and filter.
 - [x] Restore missing fields on typed WIT events, add typed chat variants, and
       add filters for the newly distinct system lifecycle events.
+- [x] Restore simple fields dropped by typed receive conversions and mirror them
+      in the existing WIT records.
 
 ## Implementation status (2026-11-29)
 
@@ -165,6 +173,13 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   events with no WIT mapping are skipped
   rather than replaced with fake `LoginCreatePlayer { character_id: 0 }` / empty
   `TransientString` events.
+- Typed receive conversions now preserve the simple fields they previously
+  dropped: `LoginCharacterSet` status, deleted characters, Turbine chat flag, and
+  Throne of Destiny flag; speech sender IDs and ranged speech range;
+  `DDDInterrogation` supported languages; `ItemSetState` and
+  `QualitiesPrivateUpdateInt` sequences; and the `HearDirectSpeech` secret flags
+  and `TradeAddToTrade` side game-event fields. Existing WIT records were
+  extended so scripts see the same data.
 
 ### Tests
 
@@ -181,19 +196,26 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - Generic C2S serialization writes the declared opcode, and
   `queue_c2s_message` places a typed message on the outgoing queue.
 - Scripting delivers `Parsed` events with JSON fields and game-event metadata,
-  preserves typed `ItemCreateObject`, system lifecycle, and chat fields, and
-  skips `Unhandled` plus typed events with no WIT mapping.
+  preserves typed `ItemCreateObject`, system lifecycle, chat, and receive-field
+  fidelity details, and skips `Unhandled` plus typed events with no WIT mapping.
+- Conversion tests assert that the newly restored receive fields survive both
+  the `asheron-rs` -> `S2CEvent`/`GameEventMsg` step and the Rust -> WIT step.
 
 ### Remaining gaps (intentional for this phase)
 
 - No S2C, game-event, or C2S opcode is ignored or unsupported anymore. Messages
   without a dedicated typed event are available to Rust/JSON consumers and to
   scripts as `Parsed` JSON.
-- Selective typed WIT parity is complete for item creation, system lifecycle,
-  and chat events. Other typed Rust events and deeper `asheron-rs` fields still
-  lose fields in WIT; scripts see those messages either through the lossy typed
-  variant or through the generic `Parsed` form when no typed variant exists.
+- Simple receive fields are now preserved on typed paths. Deeper `asheron-rs`
+  fields still need work: movement blobs and `PositionPack` flags, chat blobs,
+  and complex `ObjDesc` / `PhysicsDesc` / `PublicWeenieDesc` data are still
+  flattened or omitted by the typed conversions.
+- A few typed Rust events still have no WIT variant (`ItemDeleteObject`,
+  `ItemOnViewContents`, `PlayerContainersReceived`, `ItemSetState`,
+  `QualitiesPrivateUpdateInt`, `CharacterLogOff`), so scripts skip those typed
+  events. Messages with no typed Rust event continue to use generic `Parsed`
+  JSON, which remains the full-fidelity fallback.
 - ACE character creation and the DDD up-to-date response still use custom byte
   formats.
 - Game-action scripting still exposes per-action helpers rather than a generic
-  game-action API.
+  game-action API; this is the main remaining send-side gap.

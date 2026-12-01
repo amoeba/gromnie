@@ -415,10 +415,15 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             })
         }
         S2CEvent::LoginCharacterSet {
+            status,
             account,
             characters,
+            deleted_characters,
             num_slots,
+            use_turbine_chat,
+            has_throneof_destiny,
         } => WitS2cEvent::LoginCharacterSet(LoginCharacterSetMsg {
+            status: *status,
             account: account.clone(),
             characters: characters
                 .iter()
@@ -428,7 +433,17 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
                     seconds_greyed_out: c.seconds_greyed_out,
                 })
                 .collect(),
+            deleted_characters: deleted_characters
+                .iter()
+                .map(|c| CharacterIdentity {
+                    character_id: c.character_id.0,
+                    name: c.name.clone(),
+                    seconds_greyed_out: c.seconds_greyed_out,
+                })
+                .collect(),
             num_slots: *num_slots,
+            use_turbine_chat: *use_turbine_chat,
+            has_throneof_destiny: *has_throneof_destiny,
         }),
         S2CEvent::ItemCreateObject {
             object_id,
@@ -458,19 +473,25 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
         }),
         S2CEvent::HearSpeech {
             sender_name,
+            sender_id,
             message,
             message_type,
         } => WitS2cEvent::HearSpeech(HearSpeechMsg {
             sender_name: sender_name.clone(),
+            sender_id: *sender_id,
             message: message.clone(),
             message_type: *message_type,
         }),
         S2CEvent::HearRangedSpeech {
             sender_name,
+            sender_id,
+            range,
             message,
             message_type,
         } => WitS2cEvent::HearRangedSpeech(HearRangedSpeechMsg {
             sender_name: sender_name.clone(),
+            sender_id: *sender_id,
+            range: *range,
             message: message.clone(),
             message_type: *message_type,
         }),
@@ -512,10 +533,12 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             language,
             region,
             product,
+            supported_languages,
         } => WitS2cEvent::DddInterrogation(DddInterrogationMsg {
             language: language.clone(),
             region: region.clone(),
             product: product.clone(),
+            supported_languages: supported_languages.clone(),
         }),
         S2CEvent::CharGenVerificationResponse => WitS2cEvent::ChargenVerificationResponse,
         S2CEvent::MovementPositionEvent {
@@ -610,12 +633,14 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
             sender_id,
             target_id,
             message_type,
+            secret_flags,
         } => WitGameEventMsg::HearDirectSpeech(HearDirectSpeechMsg {
             message: message.clone(),
             sender_name: sender_name.clone(),
             sender_id: *sender_id,
             target_id: *target_id,
             message_type: *message_type,
+            secret_flags: *secret_flags,
         }),
         GameEventMsg::TransientString { message } => {
             WitGameEventMsg::TransientString(TransientStringMsg {
@@ -638,8 +663,11 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
             object_id: *object_id,
         }),
         GameEventMsg::TradeClosed => WitGameEventMsg::TradeClosed,
-        GameEventMsg::TradeItemAdded { item_id } => {
-            WitGameEventMsg::TradeItemAdded(TradeItemAddedMsg { item_id: *item_id })
+        GameEventMsg::TradeItemAdded { item_id, side } => {
+            WitGameEventMsg::TradeItemAdded(TradeItemAddedMsg {
+                item_id: *item_id,
+                side: *side,
+            })
         }
         GameEventMsg::TradeItemRemoved { item_id } => {
             WitGameEventMsg::TradeItemRemoved(TradeItemRemovedMsg { item_id: *item_id })
@@ -888,6 +916,113 @@ mod tests {
                     other => panic!("unexpected system event: {:?}", other),
                 },
                 other => panic!("expected a system event, got {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn receive_field_fidelity_is_delivered_to_scripts() {
+        use asheron_rs::types::{CharacterIdentity, ObjectId};
+
+        let active = CharacterIdentity {
+            character_id: ObjectId(0x1),
+            name: "Active".to_string(),
+            seconds_greyed_out: 0,
+        };
+        let deleted = CharacterIdentity {
+            character_id: ObjectId(0x2),
+            name: "PendingDelete".to_string(),
+            seconds_greyed_out: 3600,
+        };
+
+        let s2c_events = [
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
+                status: 3,
+                account: "account".to_string(),
+                characters: vec![active],
+                deleted_characters: vec![deleted],
+                num_slots: 8,
+                use_turbine_chat: true,
+                has_throneof_destiny: true,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
+                sender_name: "Alice".to_string(),
+                sender_id: 0x1111,
+                message: "hello".to_string(),
+                message_type: 0x02,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearRangedSpeech {
+                sender_name: "Bob".to_string(),
+                sender_id: 0x2222,
+                range: 12.5,
+                message: "hello".to_string(),
+                message_type: 0x02,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::DDDInterrogation {
+                language: "EN".to_string(),
+                region: "NA".to_string(),
+                product: "AC".to_string(),
+                supported_languages: vec![1, 2, 3],
+            })),
+        ];
+
+        for event in s2c_events {
+            match client_event_to_wasm(&event).expect("expected a script event") {
+                WitScriptEvent::Protocol(WitProtocolEvent::S2c(s2c)) => match s2c {
+                    WitS2cEvent::LoginCharacterSet(msg) => {
+                        assert_eq!(msg.status, 3);
+                        assert_eq!(msg.characters.len(), 1);
+                        assert_eq!(msg.deleted_characters.len(), 1);
+                        assert_eq!(msg.deleted_characters[0].name, "PendingDelete");
+                        assert_eq!(msg.deleted_characters[0].seconds_greyed_out, 3600);
+                        assert_eq!(msg.num_slots, 8);
+                        assert!(msg.use_turbine_chat);
+                        assert!(msg.has_throneof_destiny);
+                    }
+                    WitS2cEvent::HearSpeech(msg) => assert_eq!(msg.sender_id, 0x1111),
+                    WitS2cEvent::HearRangedSpeech(msg) => {
+                        assert_eq!(msg.sender_id, 0x2222);
+                        assert_eq!(msg.range, 12.5);
+                    }
+                    WitS2cEvent::DddInterrogation(msg) => {
+                        assert_eq!(msg.supported_languages, vec![1, 2, 3])
+                    }
+                    other => panic!("unexpected S2C event: {:?}", other),
+                },
+                other => panic!("expected a protocol S2C event, got {:?}", other),
+            }
+        }
+
+        let game_events = [
+            GameEventMsg::HearDirectSpeech {
+                message: "secret".to_string(),
+                sender_name: "Spy".to_string(),
+                sender_id: 0x111,
+                target_id: 0x222,
+                message_type: 0x03,
+                secret_flags: 0x80,
+            },
+            GameEventMsg::TradeItemAdded {
+                item_id: 0x999,
+                side: 2,
+            },
+        ];
+
+        for event in game_events {
+            let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
+                object_id: 0x5000_0001,
+                sequence: 7,
+                event,
+            }));
+            match client_event_to_wasm(&event).expect("expected a script event") {
+                WitScriptEvent::Protocol(WitProtocolEvent::GameEvent(game)) => match game.event {
+                    WitGameEventMsg::HearDirectSpeech(msg) => {
+                        assert_eq!(msg.secret_flags, 0x80)
+                    }
+                    WitGameEventMsg::TradeItemAdded(msg) => assert_eq!(msg.side, 2),
+                    other => panic!("unexpected game event: {:?}", other),
+                },
+                other => panic!("expected a game event, got {:?}", other),
             }
         }
     }

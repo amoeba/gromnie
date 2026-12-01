@@ -21,15 +21,25 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
             }
             S2cEvent::LoginCharacterSet(msg) => {
                 gromnie::log(&format!(
-                    "[Protocol] LoginCharacterSet - Account: {}, {} characters, {} slots",
+                    "[Protocol] LoginCharacterSet - status={}, Account: {}, {} characters, {} deleted, {} slots, turbine={}, ToD={}",
+                    msg.status,
                     msg.account,
                     msg.characters.len(),
-                    msg.num_slots
+                    msg.deleted_characters.len(),
+                    msg.num_slots,
+                    msg.use_turbine_chat,
+                    msg.has_throneof_destiny
                 ));
                 for character in msg.characters {
                     gromnie::log(&format!(
                         "  - {} (ID: 0x{:08X})",
                         character.name, character.character_id
+                    ));
+                }
+                for character in msg.deleted_characters {
+                    gromnie::log(&format!(
+                        "  - pending delete: {} (ID: 0x{:08X}, {}s)",
+                        character.name, character.character_id, character.seconds_greyed_out
                     ));
                 }
             }
@@ -54,14 +64,14 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
             }
             S2cEvent::HearSpeech(msg) => {
                 gromnie::log(&format!(
-                    "[Protocol] HearSpeech - {} says: \"{}\" (type: 0x{:02X})",
-                    msg.sender_name, msg.message, msg.message_type
+                    "[Protocol] HearSpeech - {} (0x{:08X}) says: \"{}\" (type: 0x{:02X})",
+                    msg.sender_name, msg.sender_id, msg.message, msg.message_type
                 ));
             }
             S2cEvent::HearRangedSpeech(msg) => {
                 gromnie::log(&format!(
-                    "[Protocol] HearRangedSpeech - {} says: \"{}\" (type: 0x{:02X})",
-                    msg.sender_name, msg.message, msg.message_type
+                    "[Protocol] HearRangedSpeech - {} (0x{:08X}) says: \"{}\" (range: {:.2}, type: 0x{:02X})",
+                    msg.sender_name, msg.sender_id, msg.message, msg.range, msg.message_type
                 ));
             }
             S2cEvent::TextboxChat(msg) => {
@@ -90,8 +100,8 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
             }
             S2cEvent::DddInterrogation(msg) => {
                 gromnie::log(&format!(
-                    "[Protocol] DDDInterrogation - Language: {}, Region: {}, Product: {}",
-                    msg.language, msg.region, msg.product
+                    "[Protocol] DDDInterrogation - Language: {}, Region: {}, Product: {}, Supported: {:?}",
+                    msg.language, msg.region, msg.product, msg.supported_languages
                 ));
             }
             S2cEvent::ChargenVerificationResponse => {
@@ -148,8 +158,8 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
             match game_event.event {
                 GameEventMsg::HearDirectSpeech(msg) => {
                     gromnie::log(&format!(
-                        "  -> HearDirectSpeech: {} (0x{:08X}) tells you: \"{}\" (type: 0x{:02X})",
-                        msg.sender_name, msg.sender_id, msg.message, msg.message_type
+                        "  -> HearDirectSpeech: {} (0x{:08X}) tells you: \"{}\" (type: 0x{:02X}, secret=0x{:02X})",
+                        msg.sender_name, msg.sender_id, msg.message, msg.message_type, msg.secret_flags
                     ));
                 }
                 GameEventMsg::TransientString(msg) => {
@@ -157,6 +167,12 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                 }
                 GameEventMsg::PopUpString(msg) => {
                     gromnie::log(&format!("  -> PopUpString: {}", msg.message));
+                }
+                GameEventMsg::TradeItemAdded(msg) => {
+                    gromnie::log(&format!(
+                        "  -> TradeItemAdded: item=0x{:08X}, side={}",
+                        msg.item_id, msg.side
+                    ));
                 }
                 _ => {}
             }

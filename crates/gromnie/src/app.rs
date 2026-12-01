@@ -447,7 +447,7 @@ impl App {
             ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
                 account,
                 characters,
-                num_slots: _,
+                ..
             }) => {
                 self.client_status.account_name = account.clone();
                 self.client_status.characters = characters.clone();
@@ -638,7 +638,9 @@ impl App {
                 });
             }
 
-            ProtocolEvent::S2C(S2CEvent::QualitiesPrivateUpdateInt { property, value }) => {
+            ProtocolEvent::S2C(S2CEvent::QualitiesPrivateUpdateInt {
+                property, value, ..
+            }) => {
                 // `QualitiesPrivateUpdateInt` is a global quality update and does
                 // not carry a target object id; the tracker keys on object id, so
                 // record it against object 0 as before.
@@ -655,7 +657,9 @@ impl App {
                 });
             }
 
-            ProtocolEvent::S2C(S2CEvent::ItemSetState { object_id, state }) => {
+            ProtocolEvent::S2C(S2CEvent::ItemSetState {
+                object_id, state, ..
+            }) => {
                 // Update object tracker with the server-reported state string
                 self.object_tracker
                     .handle_item_set_state(*object_id, state.clone());
