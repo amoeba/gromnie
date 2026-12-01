@@ -168,12 +168,6 @@ interface host {
         ap-changes: list<anim-part-change-msg>,
     }
 
-    record vector3-msg {
-        x: f32,
-        y: f32,
-        z: f32,
-    }
-
     record quaternion-msg {
         w: f32,
         x: f32,

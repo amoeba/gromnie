@@ -554,14 +554,6 @@ fn wit_weenie_desc(
 ///
 /// Returns `None` for Rust events that have no WIT representation so callers can
 /// skip them instead of inventing a placeholder event for scripts.
-fn wit_vector3(v: &asheron_rs::types::Vector3) -> gromnie::scripting::host::Vector3Msg {
-    gromnie::scripting::host::Vector3Msg {
-        x: v.x,
-        y: v.y,
-        z: v.z,
-    }
-}
-
 fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEvent> {
     use gromnie::scripting::host::{
         CharacterIdentity, DddInterrogationMsg, HearEmoteMsg, HearRangedSpeechMsg,
@@ -1178,6 +1170,11 @@ mod tests {
             value: 2000,
             items_capacity: None,
             container_capacity: None,
+            plural_name: None,
+            stack_size: None,
+            max_stack_size: None,
+            cooldown_id: None,
+            cooldown_duration: None,
             obj_desc: Some(Box::new(obj_desc)),
             physics_desc: Some(Box::new(physics_desc)),
             weenie_desc: Some(Box::new(weenie_desc)),
