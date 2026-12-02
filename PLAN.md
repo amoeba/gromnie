@@ -62,7 +62,7 @@ The outgoing queue is a closed six-variant enum (`crates/gromnie-client/src/clie
 4. **Script event loss is worse than omission.** `s2c_event_to_wit` maps 12 of 20 Rust variants; unrecognized variants return a fake `LoginCreatePlayer { character_id: 0 }` (`crates/gromnie-scripting-host/src/wasm/wasm_script.rs:489-493`). The comment says it is filtered, but `client_event_to_wasm` (`wasm_script.rs:265-278`) performs no filtering, so scripts receive a bogus event. `ItemDeleteObject`, `ItemSetState`, `QualitiesPrivateUpdateInt`, `TextboxChatMessage`, `TurbineChat`, and `CharacterLogOff` are affected.
 5. **Two dead event variants.** `S2CEvent::ItemOnViewContents` and `PlayerContainersReceived` are consumed by the TUI (`crates/gromnie/src/app.rs:583,603`) but never constructed by the client.
 6. **Field loss in conversions.** For example, `TradeAddToTrade` drops `side` (`protocol_conversions.rs:254-260`), `CommunicationHearDirectSpeech` drops `secret_flags` (`protocol_conversions.rs:205-215`), and WIT `ItemCreateObjectMsg` keeps only `object_id` and `name` (`wasm_script.rs:384-389`) despite the Rust event carrying eight fields.
-7. **Two WIT copies** (`crates/gromnie-scripting-api/src/wit/gromnie-script.wit` and `crates/gromnie-scripting-host/src/wit/gromnie-script.wit`) are currently byte-identical, but nothing enforces that.
+7. **Two WIT copies** (`crates/gromnie-scripting-api/src/wit/gromnie-script.wit` and `crates/gromnie-scripting-host/src/wit/gromnie-script.wit`) are currently byte-identical, and a test now enforces that.
 
 ## Tests do not guard completeness
 
@@ -131,6 +131,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
       `ItemDeleteObject` / `ItemOnViewContents` / `PlayerContainersReceived` /
       `ItemSetState` / `QualitiesPrivateUpdateInt` / `CharacterLogOff`.
 - [x] Expose a generic game-action API to scripts (`send-game-action`).
+- [x] Enforce WIT parity between the host and guest-facing copies (byte-identical
+      test in `gromnie-scripting-host`).
 
 ## Implementation status (2026-11-29)
 
