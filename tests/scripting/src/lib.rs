@@ -95,6 +95,19 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                 ));
             }
         },
+        // Parsed messages without a typed WIT variant
+        ProtocolEvent::Parsed(parsed) => {
+            gromnie::log(&format!(
+                "[Protocol] Parsed {} (0x{:08X}) seq={}: {}",
+                parsed.message_type, parsed.opcode, parsed.sequence, parsed.fields_json
+            ));
+            if let Some(game_event) = parsed.game_event {
+                gromnie::log(&format!(
+                    "  -> OrderedGameEvent obj=0x{:08X} seq={}",
+                    game_event.object_id, game_event.sequence
+                ));
+            }
+        }
         // Nested game events with metadata
         ProtocolEvent::GameEvent(game_event) => {
             gromnie::log(&format!(

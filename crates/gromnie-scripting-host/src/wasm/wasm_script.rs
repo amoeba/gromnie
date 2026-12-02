@@ -336,7 +336,9 @@ fn system_event_to_wasm(event: &ClientSystemEvent) -> gromnie::scripting::host::
 /// Convert Rust ProtocolEvent to WIT ProtocolEvent
 fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::host::ProtocolEvent> {
     use gromnie::scripting::host::{
-        OrderedGameEvent as WitOrderedGameEvent, ProtocolEvent as WitProtocolEvent,
+        OrderedGameEvent as WitOrderedGameEvent,
+        ParsedGameEventContext as WitParsedGameEventContext,
+        ParsedProtocolMsg as WitParsedProtocolMsg, ProtocolEvent as WitProtocolEvent,
     };
 
     match event {
@@ -350,8 +352,24 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
                 })
             })
         }
-        // Unhandled, Parsed, and future non-exhaustive variants have no WIT
-        // form. Skip them instead of inventing a fake typed event for scripts.
+        ProtocolEvent::Parsed(parsed) => {
+            let game_event = parsed
+                .game_event
+                .as_ref()
+                .map(|context| WitParsedGameEventContext {
+                    object_id: context.object_id,
+                    sequence: context.sequence,
+                });
+            Some(WitProtocolEvent::Parsed(WitParsedProtocolMsg {
+                opcode: parsed.opcode,
+                message_type: parsed.message_type.clone(),
+                sequence: parsed.sequence,
+                game_event,
+                fields_json: parsed.fields.to_string(),
+            }))
+        }
+        // Unhandled and future non-exhaustive variants have no WIT form. Skip
+        // them instead of inventing a fake typed event for scripts.
         _ => {
             warn!(target: "scripting", "Protocol event has no script representation; skipping");
             None
@@ -591,7 +609,8 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
 mod tests {
     use gromnie::scripting::host::{ProtocolEvent as WitProtocolEvent, S2cEvent as WitS2cEvent};
     use gromnie_events::{
-        ClientEvent, ParsedProtocolMessage, ProtocolEvent, S2CEvent, UnhandledMessage,
+        ClientEvent, ParsedGameEventContext, ParsedProtocolMessage, ProtocolEvent, S2CEvent,
+        UnhandledMessage,
     };
 
     use super::*;
@@ -624,16 +643,30 @@ mod tests {
     }
 
     #[test]
-    fn parsed_events_are_not_delivered_to_scripts() {
+    fn parsed_events_are_delivered_to_scripts_with_json_fields() {
         let event = ClientEvent::Protocol(ProtocolEvent::Parsed(ParsedProtocolMessage {
-            opcode: 0xF7E3,
-            message_type: "DDDErrorMessage".to_string(),
+            opcode: 0xF7B0,
+            message_type: "CharacterReturnPing".to_string(),
             sequence: 7,
-            game_event: None,
+            game_event: Some(ParsedGameEventContext {
+                object_id: 0x5000_0001,
+                sequence: 0x1234_5678,
+            }),
             fields: Default::default(),
         }));
 
-        assert!(client_event_to_wasm(&event).is_none());
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            gromnie::scripting::host::ScriptEvent::Protocol(WitProtocolEvent::Parsed(parsed)) => {
+                assert_eq!(parsed.opcode, 0xF7B0);
+                assert_eq!(parsed.message_type, "CharacterReturnPing");
+                assert_eq!(parsed.sequence, 7);
+                assert_eq!(parsed.fields_json, "null");
+                let context = parsed.game_event.expect("expected game event context");
+                assert_eq!(context.object_id, 0x5000_0001);
+                assert_eq!(context.sequence, 0x1234_5678);
+            }
+            other => panic!("expected Parsed, got {:?}", other),
+        }
     }
 
     #[test]

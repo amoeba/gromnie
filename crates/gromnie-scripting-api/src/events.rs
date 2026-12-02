@@ -8,6 +8,8 @@ pub const EVENT_ALL: u32 = 0;
 pub const EVENT_PROTOCOL_LOGIN_CHARACTER_SET: u32 = 1;
 pub const EVENT_PROTOCOL_CHARACTER_ERROR: u32 = 2;
 pub const EVENT_PROTOCOL_CHAT_MESSAGE: u32 = 3;
+/// Any parsed protocol message without a dedicated typed event
+pub const EVENT_PROTOCOL_PARSED: u32 = 4;
 
 // State events (100-199)
 pub const EVENT_STATE_CONNECTING: u32 = 100;
