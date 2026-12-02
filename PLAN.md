@@ -127,6 +127,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
       `position-pack` record in sync.
 - [x] Preserve turbine-chat extra data and `ItemCreateObject` weenie fields,
       mirroring them in the existing WIT records.
+- [x] Add WIT variants and host mapping for
+      `ItemDeleteObject` / `ItemOnViewContents` / `PlayerContainersReceived` /
+      `ItemSetState` / `QualitiesPrivateUpdateInt` / `CharacterLogOff`.
 
 ## Implementation status (2026-11-29)
 

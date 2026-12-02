@@ -135,6 +135,8 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                     msg.object_teleport_sequence
                 ));
             }
+            // Events with no fixture handling yet — the match is kept exhaustive.
+            _ => {}
         },
         // Parsed messages without a typed WIT variant
         ProtocolEvent::Parsed(parsed) => {

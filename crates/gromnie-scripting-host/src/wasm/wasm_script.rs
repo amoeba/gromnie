@@ -412,8 +412,10 @@ fn wit_vector3(v: &asheron_rs::types::Vector3) -> gromnie::scripting::host::Vect
 fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEvent> {
     use gromnie::scripting::host::{
         CharacterIdentity, DddInterrogationMsg, HearEmoteMsg, HearRangedSpeechMsg,
-        HearSoulEmoteMsg, HearSpeechMsg, ItemCreateObjectMsg, LoginCharacterSetMsg,
-        LoginCreatePlayerMsg, S2cEvent as WitS2cEvent, TextboxChatMsg, TurbineChatMsg,
+        HearSoulEmoteMsg, HearSpeechMsg, ItemCreateObjectMsg, ItemDeleteObjectMsg,
+        ItemOnViewContentsMsg, ItemSetStateMsg, LoginCharacterSetMsg, LoginCreatePlayerMsg,
+        PlayerContainersReceivedMsg, QualitiesPrivateUpdateIntMsg, S2cEvent as WitS2cEvent,
+        TextboxChatMsg, TurbineChatMsg,
     };
 
     let mapped = match event {
@@ -658,6 +660,46 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
                 object_teleport_sequence: *object_teleport_sequence,
             })
         }
+        S2CEvent::CharacterLogOff => WitS2cEvent::CharacterLogOff,
+        S2CEvent::ItemDeleteObject { object_id } => {
+            WitS2cEvent::ItemDeleteObject(ItemDeleteObjectMsg {
+                object_id: *object_id,
+            })
+        }
+        S2CEvent::ItemOnViewContents {
+            container_id,
+            items,
+        } => WitS2cEvent::ItemOnViewContents(ItemOnViewContentsMsg {
+            container_id: *container_id,
+            items: items.clone(),
+        }),
+        S2CEvent::PlayerContainersReceived {
+            player_id,
+            containers,
+        } => WitS2cEvent::PlayerContainersReceived(PlayerContainersReceivedMsg {
+            player_id: *player_id,
+            containers: containers.clone(),
+        }),
+        S2CEvent::ItemSetState {
+            object_id,
+            state,
+            object_instance_sequence,
+            object_state_sequence,
+        } => WitS2cEvent::ItemSetState(ItemSetStateMsg {
+            object_id: *object_id,
+            state: state.clone(),
+            object_instance_sequence: *object_instance_sequence,
+            object_state_sequence: *object_state_sequence,
+        }),
+        S2CEvent::QualitiesPrivateUpdateInt {
+            sequence,
+            property,
+            value,
+        } => WitS2cEvent::QualitiesPrivateUpdateInt(QualitiesPrivateUpdateIntMsg {
+            sequence: *sequence,
+            property: property.clone(),
+            value: *value,
+        }),
         // S2CEvent is non_exhaustive. Any Rust event without a WIT form is
         // deliberately skipped rather than delivered as a fake typed event.
         _ => {
@@ -784,6 +826,67 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_events_are_delivered_to_scripts_with_their_fields() {
+        let events = [
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff)),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemDeleteObject {
+                object_id: 0x5000_0001,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemOnViewContents {
+                container_id: 0x5000_0002,
+                items: vec![0x5000_0003, 0x5000_0004],
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::PlayerContainersReceived {
+                player_id: 0x5000_0005,
+                containers: vec![0x5000_0006, 0x5000_0007],
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemSetState {
+                object_id: 0x5000_0008,
+                state: "InUse".to_string(),
+                object_instance_sequence: 9,
+                object_state_sequence: 10,
+            })),
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::QualitiesPrivateUpdateInt {
+                sequence: 42,
+                property: "Strength".to_string(),
+                value: 7,
+            })),
+        ];
+
+        for event in events {
+            match client_event_to_wasm(&event).expect("expected a script event") {
+                WitScriptEvent::Protocol(WitProtocolEvent::S2c(s2c)) => match s2c {
+                    WitS2cEvent::CharacterLogOff => {}
+                    WitS2cEvent::ItemDeleteObject(msg) => {
+                        assert_eq!(msg.object_id, 0x5000_0001);
+                    }
+                    WitS2cEvent::ItemOnViewContents(msg) => {
+                        assert_eq!(msg.container_id, 0x5000_0002);
+                        assert_eq!(msg.items, vec![0x5000_0003, 0x5000_0004]);
+                    }
+                    WitS2cEvent::PlayerContainersReceived(msg) => {
+                        assert_eq!(msg.player_id, 0x5000_0005);
+                        assert_eq!(msg.containers, vec![0x5000_0006, 0x5000_0007]);
+                    }
+                    WitS2cEvent::ItemSetState(msg) => {
+                        assert_eq!(msg.object_id, 0x5000_0008);
+                        assert_eq!(msg.state, "InUse");
+                        assert_eq!(msg.object_instance_sequence, 9);
+                        assert_eq!(msg.object_state_sequence, 10);
+                    }
+                    WitS2cEvent::QualitiesPrivateUpdateInt(msg) => {
+                        assert_eq!(msg.sequence, 42);
+                        assert_eq!(msg.property, "Strength");
+                        assert_eq!(msg.value, 7);
+                    }
+                    other => panic!("unexpected lifecycle S2C event: {:?}", other),
+                },
+                other => panic!("expected a protocol S2C event, got {:?}", other),
+            }
+        }
+    }
+
+    #[test]
     fn unhandled_events_are_not_delivered_to_scripts() {
         let event = ClientEvent::Protocol(ProtocolEvent::Unhandled(UnhandledMessage {
             opcode: 0xF7B0,
@@ -821,13 +924,6 @@ mod tests {
             }
             other => panic!("expected Parsed, got {:?}", other),
         }
-    }
-
-    #[test]
-    fn s2c_events_without_wit_representation_are_not_delivered_to_scripts() {
-        let event = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff));
-
-        assert!(client_event_to_wasm(&event).is_none());
     }
 
     #[test]
