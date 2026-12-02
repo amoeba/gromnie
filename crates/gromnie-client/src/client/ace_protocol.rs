@@ -244,3 +244,103 @@ impl ACWritable for AceCharGenResult {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // Mirror of the ACE (not protocol.xml) serialization layout — this is a
+    // documented custom byte format, so pin the layout with a fixture.
+    use super::*;
+    use asheron_rs::enums::{Gender, HeritageGroup};
+    use asheron_rs::types::PackableList;
+    use asheron_rs::writers::ACWritable;
+
+    fn test_config() -> AceCharGenConfig {
+        AceCharGenConfig {
+            heritage: HeritageGroup::Aluvian, // 1
+            gender: Gender::Male,             // 1
+            eyes_strip: 0,
+            nose_strip: 0,
+            mouth_strip: 0,
+            hair_color: 0,
+            eye_color: 0,
+            hair_style: 0,
+            headgear_style: 0,
+            headgear_color: 0,
+            shirt_style: 0,
+            shirt_color: 0,
+            trousers_style: 0,
+            trousers_color: 0,
+            footwear_style: 0,
+            footwear_color: 0,
+            skin_shade: 0,
+            hair_shade: 0,
+            headgear_shade: 0,
+            shirt_shade: 0,
+            trousers_shade: 0,
+            tootwear_shade: 0,
+            template_num: 1,
+            strength: 10,
+            endurance: 0,
+            coordination: 0,
+            quickness: 0,
+            focus: 0,
+            self_: 0,
+            slot: 0,
+            class_id: 0x14,
+            skills: PackableList {
+                count: 1,
+                list: vec![RawSkillAdvancementClass(2)],
+            },
+            name: "TestChar".to_string(),
+            start_area: 0,
+            is_admin: 0,
+            is_envoy: 0,
+            validation: 0,
+        }
+    }
+
+    fn serialized_bytes(result: &AceCharGenResult) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut bytes);
+        result
+            .write(&mut cursor)
+            .expect("serialization should succeed");
+        bytes
+    }
+
+    #[test]
+    fn ace_chargen_result_serializes_as_expected() {
+        let result = AceCharGenResult::from_generic(test_config());
+        let bytes = serialized_bytes(&result);
+
+        assert_eq!(&bytes[0..4], &1u32.to_le_bytes(), "one=1");
+        assert_eq!(
+            &bytes[4..8],
+            &1u32.to_le_bytes(),
+            "heritage as u32 (ACE format, not u8)"
+        );
+        assert_eq!(
+            &bytes[8..12],
+            &1u32.to_le_bytes(),
+            "gender as u32 (ACE format, not u8)"
+        );
+        assert!(
+            bytes.windows(8).any(|w| w == b"TestChar"),
+            "name bytes should be present in the payload"
+        );
+        // validation is the final u32
+        assert_eq!(&bytes[bytes.len() - 4..], &0u32.to_le_bytes());
+    }
+
+    #[test]
+    fn ace_chargen_result_omits_account_string() {
+        // ACE reads the account from the outer wrapper, so the CharGenResult
+        // body must NOT contain an extra account string. Pin the total size.
+        let result = AceCharGenResult::from_generic(test_config());
+        let bytes = serialized_bytes(&result);
+
+        // 17 u32 + 6 u64 + 9 u32 + (count i32 + item i32) + (i16 len + 8 bytes name, padded to 4) + 4 u32
+        let expected = 17 * 4 + 6 * 8 + 9 * 4 + (4 + 4) + 12 + 4 * 4;
+        assert_eq!(bytes.len(), expected);
+    }
+}

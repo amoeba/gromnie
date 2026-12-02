@@ -133,7 +133,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - [x] Expose a generic game-action API to scripts (`send-game-action`).
 - [x] Enforce WIT parity between the host and guest-facing copies (byte-identical
       test in `gromnie-scripting-host`).
-
+- [x] Pin the two documented custom byte formats with tests: the DDD
+      up-to-date response layout and the ACE `CharGenResult` serialization
+      (u32 heritage/gender, no account string).
 ## Implementation status (2026-11-29)
 
 ### What changed
@@ -239,7 +241,7 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   events. Messages with no typed Rust event continue to use generic `Parsed`
   JSON, which remains the full-fidelity fallback.
 - ACE character creation and the DDD up-to-date response still use custom byte
-  formats.
+  formats, now pinned by layout tests.
 - Game-action scripting now exposes a generic `send-game-action` function that
   accepts a serde-tagged `GameActionMessage` as JSON, alongside the existing
   per-action helpers.
