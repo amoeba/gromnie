@@ -123,6 +123,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
       add filters for the newly distinct system lifecycle events.
 - [x] Restore simple fields dropped by typed receive conversions and mirror them
       in the existing WIT records.
+- [x] Restore movement blobs on typed receive conversions and extend the WIT
+      `position-pack` record in sync.
 
 ## Implementation status (2026-11-29)
 
@@ -173,6 +175,13 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   events with no WIT mapping are skipped
   rather than replaced with fake `LoginCreatePlayer { character_id: 0 }` / empty
   `TransientString` events.
+- Typed receive conversions now preserve movement fields: `MovementPositionEvent` and
+  `MovementPositionAndMovementEvent` carry `PositionPack` flags, velocity,
+  placement id, and all four sequence numbers; `MovementPositionAndMovementEvent` and
+  `MovementSetObjectMovement` carry the full `MovementData` blob. Existing WIT records
+  were extended in sync (`position-flags`, `velocity`, `placement-id`, and the four
+  sequences on `position-pack`); the `MovementData` blob itself is intentionally
+  Rust-only and kept out of the script-facing WIT.
 - Typed receive conversions now preserve the simple fields they previously
   dropped: `LoginCharacterSet` status, deleted characters, Turbine chat flag, and
   Throne of Destiny flag; speech sender IDs and ranged speech range;
@@ -206,10 +215,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - No S2C, game-event, or C2S opcode is ignored or unsupported anymore. Messages
   without a dedicated typed event are available to Rust/JSON consumers and to
   scripts as `Parsed` JSON.
-- Simple receive fields are now preserved on typed paths. Deeper `asheron-rs`
-  fields still need work: movement blobs and `PositionPack` flags, chat blobs,
-  and complex `ObjDesc` / `PhysicsDesc` / `PublicWeenieDesc` data are still
-  flattened or omitted by the typed conversions.
+- Simple and movement receive fields are now preserved on typed paths. Deeper
+  `asheron-rs` fields still need work: chat blobs, `ObjDesc` / `PhysicsDesc` /
+  `PublicWeenieDesc` data, and the remaining complex typed conversions.
 - A few typed Rust events still have no WIT variant (`ItemDeleteObject`,
   `ItemOnViewContents`, `PlayerContainersReceived`, `ItemSetState`,
   `QualitiesPrivateUpdateInt`, `CharacterLogOff`), so scripts skip those typed

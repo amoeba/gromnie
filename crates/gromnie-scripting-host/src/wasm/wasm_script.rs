@@ -401,6 +401,14 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
 ///
 /// Returns `None` for Rust events that have no WIT representation so callers can
 /// skip them instead of inventing a placeholder event for scripts.
+fn wit_vector3(v: &asheron_rs::types::Vector3) -> gromnie::scripting::host::Vector3Msg {
+    gromnie::scripting::host::Vector3Msg {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+    }
+}
+
 fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEvent> {
     use gromnie::scripting::host::{
         CharacterIdentity, DddInterrogationMsg, HearEmoteMsg, HearRangedSpeechMsg,
@@ -551,6 +559,14 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             quat_x,
             quat_y,
             quat_z,
+            flags,
+            velocity,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+            ..
         } => WitS2cEvent::MovementPosition(gromnie::scripting::host::MovementPositionEventMsg {
             object_id: *object_id,
             position: gromnie::scripting::host::PositionPack {
@@ -562,6 +578,13 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
                 quat_x: *quat_x,
                 quat_y: *quat_y,
                 quat_z: *quat_z,
+                position_flags: *flags,
+                velocity: velocity.as_ref().map(wit_vector3),
+                placement_id: *placement_id,
+                object_instance_sequence: *object_instance_sequence,
+                object_position_sequence: *object_position_sequence,
+                object_teleport_sequence: *object_teleport_sequence,
+                object_force_position_sequence: *object_force_position_sequence,
             },
         }),
         S2CEvent::MovementPositionAndMovementEvent {
@@ -574,6 +597,14 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             quat_x,
             quat_y,
             quat_z,
+            flags,
+            velocity,
+            placement_id,
+            object_instance_sequence,
+            object_position_sequence,
+            object_teleport_sequence,
+            object_force_position_sequence,
+            ..
         } => WitS2cEvent::MovementPositionAndMovement(
             gromnie::scripting::host::MovementPositionAndMovementEventMsg {
                 object_id: *object_id,
@@ -586,12 +617,20 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
                     quat_x: *quat_x,
                     quat_y: *quat_y,
                     quat_z: *quat_z,
+                    position_flags: *flags,
+                    velocity: velocity.as_ref().map(wit_vector3),
+                    placement_id: *placement_id,
+                    object_instance_sequence: *object_instance_sequence,
+                    object_position_sequence: *object_position_sequence,
+                    object_teleport_sequence: *object_teleport_sequence,
+                    object_force_position_sequence: *object_force_position_sequence,
                 },
             },
         ),
         S2CEvent::MovementSetObjectMovement {
             object_id,
             object_instance_sequence,
+            ..
         } => WitS2cEvent::MovementSetObjectMovement(
             gromnie::scripting::host::MovementSetObjectMovementMsg {
                 object_id: *object_id,
@@ -1024,6 +1063,42 @@ mod tests {
                 },
                 other => panic!("expected a game event, got {:?}", other),
             }
+        }
+
+        let movement_event =
+            ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::MovementPositionEvent {
+                object_id: 0x5000_0001,
+                landcell: 0x1000,
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+                quat_w: Some(1.0),
+                quat_x: None,
+                quat_y: None,
+                quat_z: None,
+                flags: 0x2,
+                velocity: Some(asheron_rs::types::Vector3 {
+                    x: 0.5,
+                    y: 1.5,
+                    z: -2.5,
+                }),
+                placement_id: Some(0x42),
+                object_instance_sequence: 7,
+                object_position_sequence: 8,
+                object_teleport_sequence: 9,
+                object_force_position_sequence: 10,
+            }));
+
+        match client_event_to_wasm(&movement_event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::S2c(WitS2cEvent::MovementPosition(msg))) => {
+                assert_eq!(msg.position.velocity.as_ref().map(|v| v.x), Some(0.5));
+                assert_eq!(msg.position.velocity.as_ref().map(|v| v.y), Some(1.5));
+                assert_eq!(msg.position.velocity.as_ref().map(|v| v.z), Some(-2.5));
+                assert_eq!(msg.position.placement_id, Some(0x42));
+                assert_eq!(msg.position.position_flags, 0x2);
+                assert_eq!(msg.position.object_instance_sequence, 7);
+            }
+            other => panic!("expected MovementPosition, got {:?}", other),
         }
     }
 }
