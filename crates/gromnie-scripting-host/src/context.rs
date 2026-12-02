@@ -126,7 +126,7 @@ impl ScriptContext {
     /// Send a game action by JSON-serialized `GameActionMessage`.
     ///
     /// The JSON is a serde-tagged `GameActionMessage` value (e.g.
-    /// `{"CommunicationTalk": {"message": "hello"}}`), serialized exactly as
+    /// `{"CommunicationTalk": {"Message": "hello"}}`), serialized exactly as
     /// asheron-rs writes it. Returns true when the action was parsed and queued.
     pub fn send_game_action(&self, action_json: &str) -> bool {
         let Some(action) = parse_game_action(action_json) else {
