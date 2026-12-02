@@ -196,7 +196,14 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   Rust-only and kept out of the script-facing WIT.
 - Typed receive conversions now preserve flat weenie fields: `ItemCreateObject` now carries
   `plural_name`, `stack_size`, `max_stack_size`, `cooldown_id`, and `cooldown_duration`
-  from `PublicWeenieDesc` (the full `ObjDesc`/`PhysicsDesc` structures remain deferred).
+  from `PublicWeenieDesc`, mirroring the same values into the WIT record.
+- **Full descriptors to scripts.** `item-create-object-msg` carries `obj-desc` /
+  `physics-desc` / `weenie-desc` as optional nested records (`obj-desc-msg`,
+  `physics-desc-msg`, `public-weenie-desc-msg`) so scripts can react to
+  object-instance-sequence tracking, state/scale changes, and container overflow
+  (items-capacity vs contents). The flat scalar fields are kept; opaque
+  `PackedDWORD` weenie-class-id/icon fields and `RestrictionDB` restrictions are
+  deliberately excluded (parser discards the value / no WIT hash-table type).
 - Typed receive conversions now preserve chat-blob fields: `TurbineChat` now carries
   `extra_data_size` and `h_result` alongside the existing fields.
 - Typed receive conversions now preserve the simple fields they previously
@@ -228,15 +235,19 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   fidelity details, and skips `Unhandled` plus typed events with no WIT mapping.
 - Conversion tests assert that the newly restored receive fields survive both
   the `asheron-rs` -> `S2CEvent`/`GameEventMsg` step and the Rust -> WIT step.
+- Full `ObjDesc`/`PhysicsDesc`/`PublicWeenieDesc` fields are preserved on the typed
+  `ItemCreateObject` event and mirrored into the WIT record; wasm-script conversion
+  tests assert that the flat weenie fields and the nested records both arrive at the script.
 
 ### Remaining gaps (intentional for this phase)
 
 - No S2C, game-event, or C2S opcode is ignored or unsupported anymore. Messages
   without a dedicated typed event are available to Rust/JSON consumers and to
   scripts as `Parsed` JSON.
-- Simple, movement, flat weenie, and chat-blob receive fields are now preserved on typed
-  paths. Deeper `asheron-rs` fields still need work: complex `ObjDesc` / `PhysicsDesc` /
-  `PublicWeenieDesc` data is still flattened or omitted by the typed conversions.
+- Simple, movement, flat weenie, chat-blob, and full-descriptor receive fields are
+  now preserved on typed Rust events and mirrored to WIT for the typed paths.
+  Remaining complex cases: the `movement-data` blob field is deliberately Rust-only
+  (kept out of the script-facing WIT to keep payloads small).
 - A few typed Rust events still have no WIT variant (`ItemDeleteObject`,
   `ItemOnViewContents`, `PlayerContainersReceived`, `ItemSetState`,
   `QualitiesPrivateUpdateInt`, `CharacterLogOff`), so scripts skip those typed

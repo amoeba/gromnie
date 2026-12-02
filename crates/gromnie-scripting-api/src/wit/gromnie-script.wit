@@ -137,6 +137,159 @@ interface host {
         has-throneof-destiny: bool,
     }
 
+    // ----- Full Object Descriptor Records -----
+
+    record subpalette-msg {
+        palette: u32,
+        offset: u8,
+        num-colors: u8,
+    }
+
+    record texture-map-change-msg {
+        part-index: u8,
+        old-tex-id: u32,
+        new-tex-id: u32,
+    }
+
+    record anim-part-change-msg {
+        part-index: u8,
+        part-id: u32,
+    }
+
+    /// Full `ObjDesc` (visual descriptor)
+    record obj-desc-msg {
+        version: u8,
+        palette-count: u8,
+        texture-count: u8,
+        model-count: u8,
+        palette: option<u32>,
+        subpalettes: list<subpalette-msg>,
+        tm-changes: list<texture-map-change-msg>,
+        ap-changes: list<anim-part-change-msg>,
+    }
+
+    record quaternion-msg {
+        w: f32,
+        x: f32,
+        y: f32,
+        z: f32,
+    }
+
+    record frame-msg {
+        origin: vector3-msg,
+        orientation: quaternion-msg,
+    }
+
+    record position-msg {
+        landcell: u32,
+        frame: frame-msg,
+    }
+
+    record equip-location-msg {
+        object-id: u32,
+        slot: string,
+    }
+
+    /// Full `PhysicsDesc` (physical descriptor)
+    record physics-desc-msg {
+        /// Raw bitfield; see `asheron_rs::enums::PhysicsState`-adjacent flags.
+        physics-flags: u32,
+        /// `PhysicsState` bitfield as a flag-name string (e.g. "STATIC")
+        state: string,
+        movement-buffer: option<list<u8>>,
+        autonomous: option<bool>,
+        animation-frame: option<u32>,
+        position: option<position-msg>,
+        motion-id: option<u32>,
+        sound-id: option<u32>,
+        physics-script-id: option<u32>,
+        setup-id: option<u32>,
+        parent-id: option<u32>,
+        /// `ParentLocation` name (e.g. "RightHand")
+        parent-location: option<string>,
+        children: option<list<equip-location-msg>>,
+        scale: option<f32>,
+        friction: option<f32>,
+        elasticity: option<f32>,
+        translucency: option<f32>,
+        velocity: option<vector3-msg>,
+        acceleration: option<vector3-msg>,
+        omega: option<vector3-msg>,
+        default-script: option<u32>,
+        default-script-intensity: option<f32>,
+        object-position-sequence: u16,
+        object-movement-sequence: u16,
+        object-state-sequence: u16,
+        object-vector-sequence: u16,
+        object-teleport-sequence: u16,
+        object-server-control-sequence: u16,
+        object-force-position-sequence: u16,
+        object-visual-desc-sequence: u16,
+        object-instance-sequence: u16,
+    }
+
+    /// Full `PublicWeenieDesc` (behavioral descriptor).
+    ///
+    /// Fields the pinned `asheron-rs` parser cannot preserve are omitted:
+    /// `weenie-class-id`, `icon`, `icon-overlay`, `icon-underlay` are
+    /// opaque `PackedDWORD` values the reader discards, and `restrictions`
+    /// (`RestrictionDB`) holds a hash table that has no WIT representation.
+    record public-weenie-desc-msg {
+        header: u32,
+        name: string,
+        /// `ItemType` bitfield as a flag-name string (e.g. "ARMOR")
+        item-type: string,
+        /// `ObjectDescriptionFlag` bitfield as a flag-name string (e.g. "PLAYER")
+        behavior: string,
+        header2: option<u32>,
+        plural-name: option<string>,
+        items-capacity: option<u8>,
+        container-capacity: option<u8>,
+        /// `AmmoType` as a flag-name string (e.g. "ARROW")
+        ammunition-type: option<string>,
+        value: option<u32>,
+        /// `Usable` bitfield as a flag-name string
+        useability: option<string>,
+        use-radius: option<f32>,
+        /// `ItemType` bitfield as a flag-name string
+        target-type: option<string>,
+        /// `IconHighlight` bitfield as a flag-name string
+        effects: option<string>,
+        /// `WieldType` as a name string (e.g. "MeleeWeapon")
+        combat-use: option<string>,
+        structure: option<u16>,
+        max-structure: option<u16>,
+        stack-size: option<u16>,
+        max-stack-size: option<u16>,
+        container-id: option<u32>,
+        wielder-id: option<u32>,
+        /// `EquipMask` bitfield as a flag-name string
+        valid-slots: option<string>,
+        /// `EquipMask` bitfield as a flag-name string
+        slot: option<string>,
+        /// `CoverageMask` bitfield as a flag-name string
+        priority: option<string>,
+        /// `RadarColor` name string (e.g. "Default")
+        blip-color: option<string>,
+        /// `RadarBehavior` name string (e.g. "Undefined")
+        radar-enum: option<string>,
+        physics-script: option<u16>,
+        workmanship: option<f32>,
+        burden: option<u16>,
+        spell-id: option<u32>,
+        owner-id: option<u32>,
+        /// `HookType` bitfield as a flag-name string
+        hook-item-types: option<string>,
+        monarch-id: option<u32>,
+        /// `HookType` bitfield as a flag-name string
+        hook-type: option<string>,
+        /// `MaterialType` name string (e.g. "Ceramic")
+        material: option<string>,
+        cooldown-id: option<u32>,
+        cooldown-duration: option<u64>,
+        pet-owner-id: option<u32>,
+    }
+
     record item-create-object-msg {
         object-id: u32,
         name: string,
@@ -151,6 +304,12 @@ interface host {
         max-stack-size: option<u16>,
         cooldown-id: option<u32>,
         cooldown-duration: option<u64>,
+        /// Full `ObjDesc`; `none` when the event was not built from a parsed protocol message
+        obj-desc: option<obj-desc-msg>,
+        /// Full `PhysicsDesc`; `none` when the event was not built from a parsed protocol message
+        physics-desc: option<physics-desc-msg>,
+        /// Full `PublicWeenieDesc`; `none` when the event was not built from a parsed protocol message
+        weenie-desc: option<public-weenie-desc-msg>,
     }
 
     record hear-speech-msg {

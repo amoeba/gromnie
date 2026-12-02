@@ -397,10 +397,35 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
     }
 }
 
-/// Convert Rust S2CEvent to WIT S2CEvent.
-///
-/// Returns `None` for Rust events that have no WIT representation so callers can
-/// skip them instead of inventing a placeholder event for scripts.
+/// Render a `bitflags` value as its flag-name string (e.g. "STATIC"), appending
+/// any bits that don't correspond to a named flag as a hex suffix — the same
+/// output format the `bitflags` Display impl produces.
+macro_rules! render_flags {
+    ($flags:expr) => {{
+        let mut iter = $flags.iter_names();
+        let mut names: Vec<&'static str> = Vec::new();
+        for (name, _) in &mut iter {
+            names.push(name);
+        }
+        let remaining = iter.remaining();
+        let mut out = names.join(" | ");
+        if !remaining.is_empty() {
+            if !out.is_empty() {
+                out.push_str(" | ");
+            }
+            let bits = remaining.bits();
+            out.push_str(&format!("0x{bits:x}"));
+        }
+        if out.is_empty() {
+            "0x0".to_string()
+        } else {
+            out
+        }
+    }};
+}
+
+// ----- Full descriptor helpers (ObjDesc / PhysicsDesc / PublicWeenieDesc) ----
+
 fn wit_vector3(v: &asheron_rs::types::Vector3) -> gromnie::scripting::host::Vector3Msg {
     gromnie::scripting::host::Vector3Msg {
         x: v.x,
@@ -409,6 +434,153 @@ fn wit_vector3(v: &asheron_rs::types::Vector3) -> gromnie::scripting::host::Vect
     }
 }
 
+fn wit_obj_desc(desc: &asheron_rs::types::ObjDesc) -> gromnie::scripting::host::ObjDescMsg {
+    gromnie::scripting::host::ObjDescMsg {
+        version: desc.version,
+        palette_count: desc.palette_count,
+        texture_count: desc.texture_count,
+        model_count: desc.model_count,
+        palette: desc.palette.map(|id| id.0),
+        subpalettes: desc
+            .subpalettes
+            .iter()
+            .map(|sp| gromnie::scripting::host::SubpaletteMsg {
+                palette: sp.palette.0,
+                offset: sp.offset,
+                num_colors: sp.num_colors,
+            })
+            .collect(),
+        tm_changes: desc
+            .tm_changes
+            .iter()
+            .map(|c| gromnie::scripting::host::TextureMapChangeMsg {
+                part_index: c.part_index,
+                old_tex_id: c.old_tex_id.0,
+                new_tex_id: c.new_tex_id.0,
+            })
+            .collect(),
+        ap_changes: desc
+            .ap_changes
+            .iter()
+            .map(|c| gromnie::scripting::host::AnimPartChangeMsg {
+                part_index: c.part_index,
+                part_id: c.part_id.0,
+            })
+            .collect(),
+    }
+}
+
+fn wit_physics_desc(
+    desc: &asheron_rs::types::PhysicsDesc,
+) -> gromnie::scripting::host::PhysicsDescMsg {
+    let position = desc
+        .position
+        .as_ref()
+        .map(|pos| gromnie::scripting::host::PositionMsg {
+            landcell: pos.landcell.0,
+            frame: gromnie::scripting::host::FrameMsg {
+                origin: wit_vector3(&pos.frame.origin),
+                orientation: gromnie::scripting::host::QuaternionMsg {
+                    w: pos.frame.orientation.w,
+                    x: pos.frame.orientation.x,
+                    y: pos.frame.orientation.y,
+                    z: pos.frame.orientation.z,
+                },
+            },
+        });
+    gromnie::scripting::host::PhysicsDescMsg {
+        physics_flags: desc.flags,
+        state: render_flags!(desc.state),
+        movement_buffer: desc.movement_buffer.as_ref().map(|buf| buf.list.clone()),
+        autonomous: desc.autonomous,
+        animation_frame: desc.animation_frame,
+        position,
+        motion_id: desc.motion_id.map(|id| id.0),
+        sound_id: desc.sound_id.map(|id| id.0),
+        physics_script_id: desc.physics_script_id.map(|id| id.0),
+        setup_id: desc.setup_id.map(|id| id.0),
+        parent_id: desc.parent_id.map(|id| id.0),
+        parent_location: desc.parent_location.as_ref().map(|loc| loc.to_string()),
+        children: desc.children.as_ref().map(|children| {
+            children
+                .list
+                .iter()
+                .map(|loc| gromnie::scripting::host::EquipLocationMsg {
+                    object_id: loc.object_id.0,
+                    slot: render_flags!(loc.slot),
+                })
+                .collect()
+        }),
+        scale: desc.scale,
+        friction: desc.friction,
+        elasticity: desc.elasticity,
+        translucency: desc.translucency,
+        velocity: desc.velocity.as_ref().map(wit_vector3),
+        acceleration: desc.acceleration.as_ref().map(wit_vector3),
+        omega: desc.omega.as_ref().map(wit_vector3),
+        default_script: desc.default_script,
+        default_script_intensity: desc.default_script_intensity,
+        object_position_sequence: desc.object_position_sequence,
+        object_movement_sequence: desc.object_movement_sequence,
+        object_state_sequence: desc.object_state_sequence,
+        object_vector_sequence: desc.object_vector_sequence,
+        object_teleport_sequence: desc.object_teleport_sequence,
+        object_server_control_sequence: desc.object_server_control_sequence,
+        object_force_position_sequence: desc.object_force_position_sequence,
+        object_visual_desc_sequence: desc.object_visual_desc_sequence,
+        object_instance_sequence: desc.object_instance_sequence,
+    }
+}
+
+fn wit_weenie_desc(
+    desc: &asheron_rs::types::PublicWeenieDesc,
+) -> gromnie::scripting::host::PublicWeenieDescMsg {
+    gromnie::scripting::host::PublicWeenieDescMsg {
+        header: desc.header,
+        name: desc.name.clone(),
+        item_type: render_flags!(desc.type_),
+        behavior: render_flags!(desc.behavior),
+        header2: desc.header2,
+        plural_name: desc.plural_name.clone(),
+        items_capacity: desc.items_capacity,
+        container_capacity: desc.container_capacity,
+        ammunition_type: desc.ammunition_type.map(|t| render_flags!(t)),
+        value: desc.value,
+        useability: desc.useability.map(|u| render_flags!(u)),
+        use_radius: desc.use_radius,
+        target_type: desc.target_type.map(|t| render_flags!(t)),
+        effects: desc.effects.map(|e| render_flags!(e)),
+        combat_use: desc.combat_use.as_ref().map(|c| c.to_string()),
+        structure: desc.structure,
+        max_structure: desc.max_structure,
+        stack_size: desc.stack_size,
+        max_stack_size: desc.max_stack_size,
+        container_id: desc.container_id.map(|id| id.0),
+        wielder_id: desc.wielder_id.map(|id| id.0),
+        valid_slots: desc.valid_slots.map(|s| render_flags!(s)),
+        slot: desc.slot.map(|s| render_flags!(s)),
+        priority: desc.priority.map(|p| render_flags!(p)),
+        blip_color: desc.blip_color.as_ref().map(|c| c.to_string()),
+        radar_enum: desc.radar_enum.as_ref().map(|r| r.to_string()),
+        physics_script: desc.physics_script,
+        workmanship: desc.workmanship,
+        burden: desc.burden,
+        spell_id: desc.spell_id.map(|id| id.0 as u32),
+        owner_id: desc.owner_id.map(|id| id.0),
+        hook_item_types: desc.hook_item_types.map(|t| render_flags!(t)),
+        monarch_id: desc.monarch_id.map(|id| id.0),
+        hook_type: desc.hook_type.map(|t| render_flags!(t)),
+        material: desc.material.as_ref().map(|m| m.to_string()),
+        cooldown_id: desc.cooldown_id,
+        cooldown_duration: desc.cooldown_duration,
+        pet_owner_id: desc.pet_owner_id.map(|id| id.0),
+    }
+}
+
+/// Convert Rust S2CEvent to WIT S2CEvent.
+///
+/// Returns `None` for Rust events that have no WIT representation so callers can
+/// skip them instead of inventing a placeholder event for scripts.
 fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEvent> {
     use gromnie::scripting::host::{
         CharacterIdentity, DddInterrogationMsg, HearEmoteMsg, HearRangedSpeechMsg,
@@ -469,7 +641,9 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             max_stack_size,
             cooldown_id,
             cooldown_duration,
-            ..
+            obj_desc,
+            physics_desc,
+            weenie_desc,
         } => WitS2cEvent::ItemCreateObject(ItemCreateObjectMsg {
             object_id: *object_id,
             name: name.clone(),
@@ -484,6 +658,9 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             max_stack_size: *max_stack_size,
             cooldown_id: *cooldown_id,
             cooldown_duration: *cooldown_duration,
+            obj_desc: obj_desc.as_deref().map(wit_obj_desc),
+            physics_desc: physics_desc.as_deref().map(wit_physics_desc),
+            weenie_desc: weenie_desc.as_deref().map(wit_weenie_desc),
         }),
         S2CEvent::CharacterError {
             error_code,
@@ -963,6 +1140,94 @@ mod tests {
                 assert_eq!(msg.max_stack_size, Some(16));
                 assert_eq!(msg.cooldown_id, Some(0x1));
                 assert_eq!(msg.cooldown_duration, Some(5000));
+                assert!(msg.obj_desc.is_none());
+                assert!(msg.physics_desc.is_none());
+                assert!(msg.weenie_desc.is_none());
+            }
+            other => panic!("expected ItemCreateObject, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn item_create_object_full_descriptors_are_delivered_to_scripts() {
+        let obj_desc: asheron_rs::types::ObjDesc = serde_json::from_value(serde_json::json!({
+            "Version": 1,
+            "PaletteCount": 2,
+            "TextureCount": 3,
+            "ModelCount": 4,
+            "Subpalettes": [],
+            "TMChanges": [],
+            "APChanges": []
+        }))
+        .expect("fixture should parse");
+        let physics_desc: asheron_rs::types::PhysicsDesc =
+            serde_json::from_value(serde_json::json!({
+                "Flags": 5,
+                "State": "STATIC",
+                "ObjectPositionSequence": 1,
+                "ObjectMovementSequence": 2,
+                "ObjectStateSequence": 3,
+                "ObjectVectorSequence": 4,
+                "ObjectTeleportSequence": 5,
+                "ObjectServerControlSequence": 6,
+                "ObjectForcePositionSequence": 7,
+                "ObjectVisualDescSequence": 8,
+                "ObjectInstanceSequence": 9
+            }))
+            .expect("fixture should parse");
+        let weenie_desc: asheron_rs::types::PublicWeenieDesc =
+            serde_json::from_value(serde_json::json!({
+                "Header": 0xDEAD,
+                "Name": "Magic Sword",
+                "WeenieClassId": {},
+                "Icon": {},
+                "Type": "ARMOR",
+                "Behavior": "PLAYER",
+                "Header2": 7,
+                "PluralName": "Magic Swords"
+            }))
+            .expect("fixture should parse");
+
+        let event = ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+            object_id: 0x5000_0001,
+            name: "Magic Sword".to_string(),
+            item_type: "ARMOR".to_string(),
+            container_id: None,
+            burden: 980,
+            value: 2000,
+            items_capacity: None,
+            container_capacity: None,
+            plural_name: None,
+            stack_size: None,
+            max_stack_size: None,
+            cooldown_id: None,
+            cooldown_duration: None,
+            obj_desc: Some(Box::new(obj_desc)),
+            physics_desc: Some(Box::new(physics_desc)),
+            weenie_desc: Some(Box::new(weenie_desc)),
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::S2c(WitS2cEvent::ItemCreateObject(msg))) => {
+                let obj_desc = msg.obj_desc.expect("expected obj desc");
+                assert_eq!(obj_desc.version, 1);
+                assert_eq!(obj_desc.palette_count, 2);
+                assert_eq!(obj_desc.texture_count, 3);
+                assert_eq!(obj_desc.model_count, 4);
+
+                let physics_desc = msg.physics_desc.expect("expected physics desc");
+                assert_eq!(physics_desc.physics_flags, 5);
+                assert_eq!(physics_desc.state, "STATIC");
+                assert_eq!(physics_desc.object_instance_sequence, 9);
+                assert_eq!(physics_desc.object_position_sequence, 1);
+
+                let weenie_desc = msg.weenie_desc.expect("expected weenie desc");
+                assert_eq!(weenie_desc.header, 0xDEAD);
+                assert_eq!(weenie_desc.name, "Magic Sword");
+                assert_eq!(weenie_desc.item_type, "ARMOR");
+                assert_eq!(weenie_desc.behavior, "PLAYER");
+                assert_eq!(weenie_desc.header2, Some(7));
+                assert_eq!(weenie_desc.plural_name, Some("Magic Swords".to_string()));
             }
             other => panic!("expected ItemCreateObject, got {:?}", other),
         }
