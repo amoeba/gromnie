@@ -469,6 +469,7 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             max_stack_size,
             cooldown_id,
             cooldown_duration,
+            ..
         } => WitS2cEvent::ItemCreateObject(ItemCreateObjectMsg {
             object_id: *object_id,
             name: name.clone(),
@@ -942,6 +943,9 @@ mod tests {
             max_stack_size: Some(16),
             cooldown_id: Some(0x1),
             cooldown_duration: Some(5000),
+            obj_desc: None,
+            physics_desc: None,
+            weenie_desc: None,
         }));
 
         match client_event_to_wasm(&event).expect("expected a script event") {

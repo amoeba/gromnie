@@ -50,6 +50,9 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::ItemCreateObject {
             max_stack_size: self.weenie_description.max_stack_size,
             cooldown_id: self.weenie_description.cooldown_id,
             cooldown_duration: self.weenie_description.cooldown_duration,
+            obj_desc: Some(Box::new(self.object_description.clone())),
+            physics_desc: Some(Box::new(self.physics_description.clone())),
+            weenie_desc: Some(Box::new(self.weenie_description.clone())),
         }
     }
 }
@@ -523,6 +526,84 @@ mod tests {
                 assert_eq!(message, "System notification");
             }
             _ => panic!("Expected TransientString variant"),
+        }
+    }
+
+    /// Test that full ObjDesc/PhysicsDesc/PublicWeenieDesc are preserved on the typed event
+    #[test]
+    fn test_item_create_object_preserves_full_descriptors() {
+        let msg: asheron_rs::messages::s2c::ItemCreateObject =
+            serde_json::from_value(serde_json::json!({
+                "ObjectId": 0x5000_0001,
+                "ObjectDescription": {
+                    "Version": 1,
+                    "PaletteCount": 2,
+                    "TextureCount": 3,
+                    "ModelCount": 4,
+                    "Subpalettes": [],
+                    "TMChanges": [],
+                    "APChanges": []
+                },
+                "PhysicsDescription": {
+                    "Flags": 5,
+                    "State": "STATIC",
+                    "Autonomous": false,
+                    "AnimationFrame": 7,
+                    "MotionId": 100,
+                    "SoundId": 200,
+                    "PhysicsScriptId": 300,
+                    "SetupId": 400,
+                    "ParentId": 0x5000_0002,
+                    "Scale": 1.5,
+                    "Friction": 0.5,
+                    "ObjectPositionSequence": 1,
+                    "ObjectMovementSequence": 2,
+                    "ObjectStateSequence": 3,
+                    "ObjectVectorSequence": 4,
+                    "ObjectTeleportSequence": 5,
+                    "ObjectServerControlSequence": 6,
+                    "ObjectForcePositionSequence": 7,
+                    "ObjectVisualDescSequence": 8,
+                    "ObjectInstanceSequence": 9
+                },
+                "WeenieDescription": {
+                    "Header": 0xDEAD,
+                    "Name": "Magic Sword",
+                    "WeenieClassId": {},
+                    "Icon": {},
+                    "Type": "ARMOR",
+                    "Behavior": "PLAYER"
+                }
+            }))
+            .expect("fixture should parse");
+
+        let event = msg.to_protocol_event();
+        match event {
+            S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                obj_desc,
+                physics_desc,
+                weenie_desc,
+                ..
+            } => {
+                assert_eq!(object_id, 0x5000_0001);
+                assert_eq!(name, "Magic Sword");
+
+                let obj_desc = obj_desc.expect("obj_desc should be preserved");
+                assert_eq!(obj_desc.version, 1);
+                assert_eq!(obj_desc.texture_count, 3);
+                assert_eq!(obj_desc.model_count, 4);
+
+                let physics_desc = physics_desc.expect("physics_desc should be preserved");
+                assert_eq!(physics_desc.flags, 5);
+                assert_eq!(physics_desc.scale, Some(1.5));
+
+                let weenie_desc = weenie_desc.expect("weenie_desc should be preserved");
+                assert_eq!(weenie_desc.header, 0xDEAD);
+                assert_eq!(weenie_desc.name, "Magic Sword");
+            }
+            other => panic!("unexpected event: {:?}", other),
         }
     }
 

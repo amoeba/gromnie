@@ -93,6 +93,12 @@ pub enum S2CEvent {
         max_stack_size: Option<u16>,
         cooldown_id: Option<u32>,
         cooldown_duration: Option<u64>,
+        /// Full `ObjDesc` preserved for hosts that need the complete struct.
+        obj_desc: Option<Box<asheron_rs::types::ObjDesc>>,
+        /// Full `PhysicsDesc` preserved for hosts that need the complete struct.
+        physics_desc: Option<Box<asheron_rs::types::PhysicsDesc>>,
+        /// Full `PublicWeenieDesc` preserved for hosts that need the complete struct.
+        weenie_desc: Option<Box<asheron_rs::types::PublicWeenieDesc>>,
     },
     ItemDeleteObject {
         object_id: u32,
