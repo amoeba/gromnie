@@ -56,11 +56,23 @@ fn on_event(&mut self, event: gromnie::ScriptEvent) {
                     info.character_name, info.character_id
                 ));
             }
-            host::SystemEvent::Disconnected => {
-                host::log("Disconnected from server");
+            host::SystemEvent::Disconnected(info) => {
+                host::log(&format!(
+                    "Disconnected (reconnect={}, attempt={}, delay={}s)",
+                    info.will_reconnect, info.reconnect_attempt, info.delay_secs
+                ));
             }
-            host::SystemEvent::Reconnecting => {
-                host::log("Attempting to reconnect...");
+            host::SystemEvent::Reconnecting(info) => {
+                host::log(&format!(
+                    "Reconnecting attempt {} in {}s",
+                    info.attempt, info.delay_secs
+                ));
+            }
+            host::SystemEvent::ConnectingProgress(progress) => {
+                host::log(&format!("Connecting: {:.0}%", progress * 100.0));
+            }
+            host::SystemEvent::UpdatingProgress(progress) => {
+                host::log(&format!("Patching: {:.0}%", progress * 100.0));
             }
             host::SystemEvent::Shutdown => {
                 host::log("Shutting down");
@@ -224,7 +236,16 @@ impl Guest for MyScript {
 fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
     match protocol_event {
         host::ProtocolEvent::S2c(host::S2cEvent::ItemCreateObject(msg)) => {
-            host::log(&format!("Object: {} created", msg.name));
+            host::log(&format!(
+                "Object {}: {} (type={}, burden={}, value={})",
+                msg.object_id, msg.name, msg.item_type, msg.burden, msg.value
+            ));
+        }
+        host::ProtocolEvent::S2c(host::S2cEvent::TextboxChat(msg)) => {
+            host::log(&format!("Server: {}", msg.message));
+        }
+        host::ProtocolEvent::S2c(host::S2cEvent::TurbineChat(msg)) => {
+            host::log(&format!("[{}] {}: {}", msg.chat_type, msg.sender_name, msg.message));
         }
         host::ProtocolEvent::GameEvent(game) => {
             match game.event {
@@ -235,6 +256,9 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
                     if msg.message.contains("hello") {
                         host::send_chat("Hello there!");
                     }
+                }
+                host::GameEventMsg::PopUpString(msg) => {
+                    host::log(&format!("Server popup: {}", msg.message));
                 }
                 _ => {}
             }
@@ -279,8 +303,11 @@ fn handle_system_event(system_event: host::SystemEvent) {
         host::SystemEvent::LoginSucceeded(info) => {
             host::log(&format!("Welcome back, {}!", info.character_name));
         }
-        host::SystemEvent::Disconnected => {
-            host::log("Lost connection");
+        host::SystemEvent::Disconnected(info) => {
+            host::log(&format!(
+                "Lost connection (reconnect={}, attempt={}, delay={}s)",
+                info.will_reconnect, info.reconnect_attempt, info.delay_secs
+            ));
         }
         _ => {}
     }

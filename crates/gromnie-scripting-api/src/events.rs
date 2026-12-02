@@ -34,3 +34,11 @@ pub const EVENT_SYSTEM_UPDATING_DONE: u32 = 205;
 pub const EVENT_SYSTEM_LOGIN_SUCCEEDED: u32 = 206;
 pub const EVENT_SYSTEM_RELOAD_SCRIPTS: u32 = 207;
 pub const EVENT_SYSTEM_SHUTDOWN: u32 = 208;
+/// Progress within the connecting phase
+pub const EVENT_SYSTEM_CONNECTING_PROGRESS: u32 = 209;
+/// Progress within the updating/patching phase
+pub const EVENT_SYSTEM_UPDATING_PROGRESS: u32 = 210;
+/// Connection was lost
+pub const EVENT_SYSTEM_DISCONNECTED: u32 = 211;
+/// Attempting to reconnect
+pub const EVENT_SYSTEM_RECONNECTING: u32 = 212;

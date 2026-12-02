@@ -103,14 +103,22 @@ pub enum EventFilter {
     SystemAuthenticationFailed,
     /// System: Connecting started
     SystemConnectingStarted,
+    /// System: Connecting progress
+    SystemConnectingProgress,
     /// System: Connecting done
     SystemConnectingDone,
     /// System: Updating started
     SystemUpdatingStarted,
+    /// System: Updating progress
+    SystemUpdatingProgress,
     /// System: Updating done
     SystemUpdatingDone,
     /// System: Login succeeded
     SystemLoginSucceeded,
+    /// System: Connection lost
+    SystemDisconnected,
+    /// System: Attempting to reconnect
+    SystemReconnecting,
     /// System: Reload scripts
     SystemReloadScripts,
     /// System: Shutdown
@@ -204,6 +212,14 @@ impl EventFilter {
                     ClientEvent::System(gromnie_events::ClientSystemEvent::ConnectingStarted)
                 )
             }
+            EventFilter::SystemConnectingProgress => {
+                matches!(
+                    event,
+                    ClientEvent::System(
+                        gromnie_events::ClientSystemEvent::ConnectingProgress { .. }
+                    )
+                )
+            }
             EventFilter::SystemConnectingDone => {
                 matches!(
                     event,
@@ -216,6 +232,12 @@ impl EventFilter {
                     ClientEvent::System(gromnie_events::ClientSystemEvent::UpdatingStarted)
                 )
             }
+            EventFilter::SystemUpdatingProgress => {
+                matches!(
+                    event,
+                    ClientEvent::System(gromnie_events::ClientSystemEvent::UpdatingProgress { .. })
+                )
+            }
             EventFilter::SystemUpdatingDone => {
                 matches!(
                     event,
@@ -226,6 +248,18 @@ impl EventFilter {
                 matches!(
                     event,
                     ClientEvent::System(gromnie_events::ClientSystemEvent::LoginSucceeded { .. })
+                )
+            }
+            EventFilter::SystemDisconnected => {
+                matches!(
+                    event,
+                    ClientEvent::System(gromnie_events::ClientSystemEvent::Disconnected { .. })
+                )
+            }
+            EventFilter::SystemReconnecting => {
+                matches!(
+                    event,
+                    ClientEvent::System(gromnie_events::ClientSystemEvent::Reconnecting { .. })
                 )
             }
             EventFilter::SystemReloadScripts => {
@@ -273,6 +307,10 @@ impl EventFilter {
             206 => Some(EventFilter::SystemLoginSucceeded),
             207 => Some(EventFilter::SystemReloadScripts),
             208 => Some(EventFilter::SystemShutdown),
+            209 => Some(EventFilter::SystemConnectingProgress),
+            210 => Some(EventFilter::SystemUpdatingProgress),
+            211 => Some(EventFilter::SystemDisconnected),
+            212 => Some(EventFilter::SystemReconnecting),
             _ => None,
         }
     }
@@ -308,6 +346,10 @@ impl EventFilter {
             EventFilter::SystemLoginSucceeded => 206,
             EventFilter::SystemReloadScripts => 207,
             EventFilter::SystemShutdown => 208,
+            EventFilter::SystemConnectingProgress => 209,
+            EventFilter::SystemUpdatingProgress => 210,
+            EventFilter::SystemDisconnected => 211,
+            EventFilter::SystemReconnecting => 212,
         }
     }
 }
@@ -315,8 +357,13 @@ impl EventFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gromnie_events::{ClientEvent, ParsedProtocolMessage, ProtocolEvent, S2CEvent};
-    use gromnie_scripting_api::events::EVENT_PROTOCOL_PARSED;
+    use gromnie_events::{
+        ClientEvent, ClientSystemEvent, ParsedProtocolMessage, ProtocolEvent, S2CEvent,
+    };
+    use gromnie_scripting_api::events::{
+        EVENT_PROTOCOL_PARSED, EVENT_SYSTEM_CONNECTING_PROGRESS, EVENT_SYSTEM_DISCONNECTED,
+        EVENT_SYSTEM_RECONNECTING, EVENT_SYSTEM_UPDATING_PROGRESS,
+    };
 
     #[test]
     fn parsed_filter_matches_only_parsed_events() {
@@ -343,5 +390,52 @@ mod tests {
             EventFilter::ProtocolParsed.to_discriminant(),
             EVENT_PROTOCOL_PARSED
         );
+    }
+
+    #[test]
+    fn system_detail_filters_match_their_events() {
+        let connecting =
+            ClientEvent::System(ClientSystemEvent::ConnectingProgress { progress: 0.5 });
+        let updating = ClientEvent::System(ClientSystemEvent::UpdatingProgress { progress: 0.5 });
+        let disconnected = ClientEvent::System(ClientSystemEvent::Disconnected {
+            will_reconnect: true,
+            reconnect_attempt: 1,
+            delay_secs: 5,
+        });
+        let reconnecting = ClientEvent::System(ClientSystemEvent::Reconnecting {
+            attempt: 1,
+            delay_secs: 5,
+        });
+
+        assert!(EventFilter::SystemConnectingProgress.matches(&connecting));
+        assert!(EventFilter::SystemUpdatingProgress.matches(&updating));
+        assert!(EventFilter::SystemDisconnected.matches(&disconnected));
+        assert!(EventFilter::SystemReconnecting.matches(&reconnecting));
+        assert!(!EventFilter::SystemConnectingProgress.matches(&updating));
+        assert!(!EventFilter::SystemDisconnected.matches(&reconnecting));
+    }
+
+    #[test]
+    fn system_detail_filter_discriminants_round_trip() {
+        let cases = [
+            (
+                EventFilter::SystemConnectingProgress,
+                EVENT_SYSTEM_CONNECTING_PROGRESS,
+            ),
+            (
+                EventFilter::SystemUpdatingProgress,
+                EVENT_SYSTEM_UPDATING_PROGRESS,
+            ),
+            (EventFilter::SystemDisconnected, EVENT_SYSTEM_DISCONNECTED),
+            (EventFilter::SystemReconnecting, EVENT_SYSTEM_RECONNECTING),
+        ];
+
+        for (filter, discriminant) in cases {
+            assert_eq!(
+                EventFilter::from_discriminant(discriminant),
+                Some(filter.clone())
+            );
+            assert_eq!(filter.to_discriminant(), discriminant);
+        }
     }
 }

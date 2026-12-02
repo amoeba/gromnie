@@ -94,8 +94,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
    generic `C2SMessage::write` serializer. ACE character creation and the DDD
    up-to-date response remain documented custom byte formats.
 7. Scripts receive a generic `Parsed` WIT record (JSON fields plus wrapper
-   metadata) instead of a generated typed variant per message; typed WIT parity
-   stays separate follow-up work.
+   metadata) instead of a generated typed variant per message. Typed WIT parity
+   is filled selectively where a typed event already exists; full codegen stays
+   separate follow-up work.
 
 ## Implementation progress
 
@@ -112,6 +113,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - [x] Expose `queue_c2s_message` so every C2S opcode uses the generic sender.
 - [x] Update the coverage ratchets and add dispatch/field-fidelity tests.
 - [x] Deliver `Parsed` events to scripts through a generic WIT record and filter.
+- [x] Restore missing fields on typed WIT events, add typed chat variants, and
+      add filters for the newly distinct system lifecycle events.
 
 ## Implementation status (2026-11-29)
 
@@ -155,8 +158,12 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - Scripting conversion returns `Option` at every layer. `Parsed` messages are
   delivered to scripts as a generic WIT record with opcode, message name,
   sequence, optional `OrderedGameEvent` metadata, and the payload as JSON.
-  `Unhandled` and typed events with no WIT mapping are skipped rather than
-  replaced with fake `LoginCreatePlayer { character_id: 0 }` / empty
+  Typed events now preserve the fields already present in Rust for
+  `ItemCreateObject`, connecting/updating progress, disconnects, reconnects, and
+  chat messages. Progress, disconnect, and reconnect filters let scripts
+  subscribe to those formerly hidden lifecycle events. `Unhandled` and typed
+  events with no WIT mapping are skipped
+  rather than replaced with fake `LoginCreatePlayer { character_id: 0 }` / empty
   `TransientString` events.
 
 ### Tests
@@ -174,16 +181,18 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - Generic C2S serialization writes the declared opcode, and
   `queue_c2s_message` places a typed message on the outgoing queue.
 - Scripting delivers `Parsed` events with JSON fields and game-event metadata,
-  and skips `Unhandled` plus typed events with no WIT mapping.
+  preserves typed `ItemCreateObject`, system lifecycle, and chat fields, and
+  skips `Unhandled` plus typed events with no WIT mapping.
 
 ### Remaining gaps (intentional for this phase)
 
 - No S2C, game-event, or C2S opcode is ignored or unsupported anymore. Messages
   without a dedicated typed event are available to Rust/JSON consumers and to
   scripts as `Parsed` JSON.
-- Typed WIT/field parity is deferred. Some typed Rust events still lose fields
-  in WIT; scripts see those messages either through the lossy typed variant or
-  through the generic `Parsed` form when no typed variant exists.
+- Selective typed WIT parity is complete for item creation, system lifecycle,
+  and chat events. Other typed Rust events and deeper `asheron-rs` fields still
+  lose fields in WIT; scripts see those messages either through the lossy typed
+  variant or through the generic `Parsed` form when no typed variant exists.
 - ACE character creation and the DDD up-to-date response still use custom byte
   formats.
 - Game-action scripting still exposes per-action helpers rather than a generic
