@@ -397,6 +397,33 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
     }
 }
 
+/// Render a `bitflags` value as its flag-name string (e.g. "STATIC"), appending
+/// any bits that don't correspond to a named flag as a hex suffix — the same
+/// output format the `bitflags` Display impl produces.
+macro_rules! render_flags {
+    ($flags:expr) => {{
+        let mut iter = $flags.iter_names();
+        let mut names: Vec<&'static str> = Vec::new();
+        for (name, _) in &mut iter {
+            names.push(name);
+        }
+        let remaining = iter.remaining();
+        let mut out = names.join(" | ");
+        if !remaining.is_empty() {
+            if !out.is_empty() {
+                out.push_str(" | ");
+            }
+            let bits = remaining.bits();
+            out.push_str(&format!("0x{bits:x}"));
+        }
+        if out.is_empty() {
+            "0x0".to_string()
+        } else {
+            out
+        }
+    }};
+}
+
 // ----- Full descriptor helpers (ObjDesc / PhysicsDesc / PublicWeenieDesc) ----
 
 fn wit_vector3(v: &asheron_rs::types::Vector3) -> gromnie::scripting::host::Vector3Msg {
@@ -463,7 +490,7 @@ fn wit_physics_desc(
         });
     gromnie::scripting::host::PhysicsDescMsg {
         physics_flags: desc.flags,
-        state: format!("{:?}", desc.state),
+        state: render_flags!(desc.state),
         movement_buffer: desc.movement_buffer.as_ref().map(|buf| buf.list.clone()),
         autonomous: desc.autonomous,
         animation_frame: desc.animation_frame,
@@ -473,14 +500,14 @@ fn wit_physics_desc(
         physics_script_id: desc.physics_script_id.map(|id| id.0),
         setup_id: desc.setup_id.map(|id| id.0),
         parent_id: desc.parent_id.map(|id| id.0),
-        parent_location: desc.parent_location.as_ref().map(|loc| loc.clone() as u32),
+        parent_location: desc.parent_location.as_ref().map(|loc| loc.to_string()),
         children: desc.children.as_ref().map(|children| {
             children
                 .list
                 .iter()
                 .map(|loc| gromnie::scripting::host::EquipLocationMsg {
                     object_id: loc.object_id.0,
-                    slot: format!("{:?}", loc.slot),
+                    slot: render_flags!(loc.slot),
                 })
                 .collect()
         }),
@@ -511,39 +538,39 @@ fn wit_weenie_desc(
     gromnie::scripting::host::PublicWeenieDescMsg {
         header: desc.header,
         name: desc.name.clone(),
-        item_type: format!("{:?}", desc.type_),
-        behavior: format!("{:?}", desc.behavior),
+        item_type: render_flags!(desc.type_),
+        behavior: render_flags!(desc.behavior),
         header2: desc.header2,
         plural_name: desc.plural_name.clone(),
         items_capacity: desc.items_capacity,
         container_capacity: desc.container_capacity,
-        ammunition_type: desc.ammunition_type.map(|t| format!("{:?}", t)),
+        ammunition_type: desc.ammunition_type.map(|t| render_flags!(t)),
         value: desc.value,
-        useability: desc.useability.map(|u| format!("{:?}", u)),
+        useability: desc.useability.map(|u| render_flags!(u)),
         use_radius: desc.use_radius,
-        target_type: desc.target_type.map(|t| format!("{:?}", t)),
-        effects: desc.effects.map(|e| format!("{:?}", e)),
-        combat_use: desc.combat_use.as_ref().map(|c| format!("{:?}", c)),
+        target_type: desc.target_type.map(|t| render_flags!(t)),
+        effects: desc.effects.map(|e| render_flags!(e)),
+        combat_use: desc.combat_use.as_ref().map(|c| c.to_string()),
         structure: desc.structure,
         max_structure: desc.max_structure,
         stack_size: desc.stack_size,
         max_stack_size: desc.max_stack_size,
         container_id: desc.container_id.map(|id| id.0),
         wielder_id: desc.wielder_id.map(|id| id.0),
-        valid_slots: desc.valid_slots.map(|s| format!("{:?}", s)),
-        slot: desc.slot.map(|s| format!("{:?}", s)),
-        priority: desc.priority.map(|p| format!("{:?}", p)),
-        blip_color: desc.blip_color.as_ref().map(|c| format!("{:?}", c)),
-        radar_enum: desc.radar_enum.as_ref().map(|r| format!("{:?}", r)),
+        valid_slots: desc.valid_slots.map(|s| render_flags!(s)),
+        slot: desc.slot.map(|s| render_flags!(s)),
+        priority: desc.priority.map(|p| render_flags!(p)),
+        blip_color: desc.blip_color.as_ref().map(|c| c.to_string()),
+        radar_enum: desc.radar_enum.as_ref().map(|r| r.to_string()),
         physics_script: desc.physics_script,
         workmanship: desc.workmanship,
         burden: desc.burden,
         spell_id: desc.spell_id.map(|id| id.0 as u32),
         owner_id: desc.owner_id.map(|id| id.0),
-        hook_item_types: desc.hook_item_types.map(|t| format!("{:?}", t)),
+        hook_item_types: desc.hook_item_types.map(|t| render_flags!(t)),
         monarch_id: desc.monarch_id.map(|id| id.0),
-        hook_type: desc.hook_type.map(|t| format!("{:?}", t)),
-        material: desc.material.as_ref().map(|m| format!("{:?}", m)),
+        hook_type: desc.hook_type.map(|t| render_flags!(t)),
+        material: desc.material.as_ref().map(|m| m.to_string()),
         cooldown_id: desc.cooldown_id,
         cooldown_duration: desc.cooldown_duration,
         pet_owner_id: desc.pet_owner_id.map(|id| id.0),
@@ -1190,15 +1217,15 @@ mod tests {
 
                 let physics_desc = msg.physics_desc.expect("expected physics desc");
                 assert_eq!(physics_desc.physics_flags, 5);
-                assert_eq!(physics_desc.state, "PhysicsState(STATIC)");
+                assert_eq!(physics_desc.state, "STATIC");
                 assert_eq!(physics_desc.object_instance_sequence, 9);
                 assert_eq!(physics_desc.object_position_sequence, 1);
 
                 let weenie_desc = msg.weenie_desc.expect("expected weenie desc");
                 assert_eq!(weenie_desc.header, 0xDEAD);
                 assert_eq!(weenie_desc.name, "Magic Sword");
-                assert_eq!(weenie_desc.item_type, "ItemType(ARMOR)");
-                assert_eq!(weenie_desc.behavior, "ObjectDescriptionFlag(PLAYER)");
+                assert_eq!(weenie_desc.item_type, "ARMOR");
+                assert_eq!(weenie_desc.behavior, "PLAYER");
                 assert_eq!(weenie_desc.header2, Some(7));
                 assert_eq!(weenie_desc.plural_name, Some("Magic Swords".to_string()));
             }

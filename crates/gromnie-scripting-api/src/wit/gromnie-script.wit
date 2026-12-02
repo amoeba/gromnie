@@ -205,8 +205,8 @@ interface host {
         physics-script-id: option<u32>,
         setup-id: option<u32>,
         parent-id: option<u32>,
-        /// `ParentLocation` enum value (0=None, 1=RightHand, 2=LeftHand, 3=Shield, 4=Belt, 5=Quiver, 6=Hearldry, 7=Mouth, 8=LeftWeapon, 9=LeftUnarmed)
-        parent-location: option<u32>,
+        /// `ParentLocation` name (e.g. "RightHand")
+        parent-location: option<string>,
         children: option<list<equip-location-msg>>,
         scale: option<f32>,
         friction: option<f32>,
