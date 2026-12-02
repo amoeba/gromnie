@@ -124,16 +124,13 @@ Open questions:
 For the bot code, the intended flow (see 2.7.2 for the ergonomic shape):
 
 ```rust
-let spell = LayeredSpellId { id: SpellId(id), layer: 0 };
-// the harness checks the book; ctx.cast refuses otherwise — see 2.7.2
-if state.spellbook.contains_key(&spell) {
-    ctx.cast(id, target, state).await?; // routes through gromnie-client
-}
+// the harness owns the book; ctx.cast does the validation internally
+ctx.cast(id, target).await?; // routes through gromnie-client
 ```
 
-The harness owns this validation — the bot never sees `spell_book` or
-`SimpleClientAction` directly; it calls `ctx.cast(id, target, state)` and gets a
-`Result` back.
+The bot never sees `spell_book` or `SimpleClientAction` directly; it calls
+`ctx.cast(id, target)` and gets a `Result` back — with the refusal (and a
+tell to the operator) happening inside the handle.
 
 ### 2.4 Configuration
 
@@ -209,7 +206,8 @@ target, is-a-tell).
   abstraction.
 
 **Recommendation: Option A** with thin helpers: `BotEvent::from(&ProtocolEvent)`
-and `BotEvent::is_tell()`.
+and `BotEvent::is_tell()`. Two variants for the bot-facing enum — see the
+filtering note below.
 
 The full facade (proposed):
 
@@ -228,26 +226,32 @@ pub enum BotEvent {
     GameEvent(std::sync::Arc<GameEventMsg>),
     /// A character error arrived (e.g., insufficient mana)
     CharacterError { error_code: u32, error_message: String },
-    /// Not a bot-relevant event — bots should ignore it
-    Other(crate::protocol_event::ProtocolEvent),
 }
 
-impl From<&ProtocolEvent> for BotEvent { /* ... */ }
-
 impl BotEvent {
+    /// Returns `None` for events the bot doesn't care about — they never
+    /// reach bot code. Adding a new variant never forces bots to change.
+    pub fn from_protocol(ev: &ProtocolEvent) -> Option<BotEvent> { /* ... */ }
+
     pub fn is_tell(&self) -> bool { matches!(self, BotEvent::Tell { .. }) }
     pub fn sender(&self) -> Option<&str> { /* tell/say only */ }
 }
 ```
 
 Option B (direct match on `ProtocolEvent`) keeps full fidelity at the cost of
-boilerplate — the `Other` catch-all above makes it a *non-breaking* fallback
-for events the facade doesn't model yet, which is why bots can keep matching
-directly if they want.
+boilerplate: every bot arm has to handle unrelated protocol chatter. The facade
+solves it by filtering — only bot-relevant events reach the bot at all.
 
-**Drop the raw `Other` in favor of nothing?** `Other` is deliberately
-non-exhaustive-friendly: adding a new facade variant is backwards compatible
-because callers match `Other` as a wildcard.
+**Filtering or catch-all? (the current recommendation)** `BotEvent::from(&ProtocolEvent)`
+returns `Option<BotEvent>` — `None` means "not bot-relevant", and the harness
+drops that event before it reaches the bot. The bot's `match` is thus
+exhaustive over the variants it actually wants, with no catch-all arm, and
+adding a new facade variant is not a breaking change to bots (they simply don't
+see it unless they match it).
+
+The one case that needs a raw `ProtocolEvent` is a bot that wants full
+visibility — expose `ctx.protocol_event()` as an opt-in escape hatch rather
+than a catch-all. Recommend Option A + filtering for v1.
 
 ## 2.6 Where this lives in the repo
 
@@ -290,7 +294,8 @@ implements `async fn on_event`. The runner subscribes a `Stream` of events
 struct MyBot { /* state */ }
 
 impl MyBot {
-    async fn on_event(&mut self, ev: BotEvent, state: &BotState, ctx: &BotCtx) -> BotResult<()> {
+    // ev: normalized BotEvent | ctx: the action handle (also carries &BotState)
+    async fn on_event(&mut self, ev: BotEvent, ctx: &BotCtx) -> BotResult<()> {
         if let BotEvent::Tell { sender, ref message } = ev {
             ctx.tell(&sender, "hello").await?;
         }
@@ -301,10 +306,9 @@ impl MyBot {
 // in the runner-side harness:
 let mut events = EventStream::new(event_bus_rx);
 let mut state = BotState::default();
-let ctx = BotCtx::new(action_tx, /* operator_channel: */ None);
 loop {
     let Some(ev) = events.next().await else { break };
-    let bot_ev = ev.into_bot();                       // normalize once, not per consumer
+    let Some(bot_ev) = BotEvent::from_protocol(&ev.event) else { continue };  // non-events never reach bots
     if let Some(book) = ev.as_spell_book() {          // harness owns the state machine
         state.apply_spell_book(book);
     }
@@ -314,7 +318,9 @@ loop {
     if let Some(id) = ev.as_enchantment_removed() {
         state.apply_enchantment_removed(id);
     }
-    if bot.on_event(bot_ev, &state, &ctx).await.is_err() {
+    // fresh borrowed handle each event — it borrows the latest state
+    let ctx = BotCtx::for_event(action_tx, &state, /* operator_channel: */ None);
+    if bot.on_event(bot_ev, &ctx).await.is_err() {
         // log + surface the failure (tell the operator / log line) — never panic
     }
 }
@@ -341,12 +347,13 @@ Today a bot constructs `SimpleClientAction::SendChatTell { recipient_name, .. }`
 by hand. Instead the bot gets a typed handle that hides the wire format:
 
 ```rust
-pub struct BotCtx {
+pub struct BotCtx<'a> {
     action_tx: tokio::sync::mpsc::UnboundedSender<SimpleClientAction>,
-    operator_channel: Option<String>, // optional "tell operator" for refusals
+    state: &'a BotState,                               // harness-owned, read-only
+    operator_channel: Option<String>,                  // for refusal tells
 }
 
-impl BotCtx {
+impl<'a> BotCtx<'a> {
     async fn send(&self, action: SimpleClientAction) -> BotResult<()> {
         self.action_tx.send(action).map_err(|_| BotError::ChannelClosed)
     }
@@ -362,30 +369,36 @@ impl BotCtx {
         }).await
     }
 
-    pub async fn cast(&self, spell_id: u32, target: SpellTarget, state: &BotState) -> BotResult<()> {
-        // spellbook check lives in one place, not in every bot
+    // the everyday case — cast on self, no target arg
+    pub async fn cast_self(&self, spell_id: u32) -> BotResult<()> {
+        self.cast(spell_id, SpellTarget::Self_).await
+    }
+
+    pub async fn cast(&self, spell_id: u32, target: SpellTarget) -> BotResult<()> {
         let spell = LayeredSpellId { id: SpellId(spell_id as u16), layer: 0 };
-        if !state.spellbook.contains_key(&spell) {
+        if !self.state.spellbook.contains_key(&spell) {
+            // refuse + tell the operator — one place, every caller gets it
             self.tell("Operator", &format!("refused: spell {spell_id} not in spellbook")).await?;
             return Err(BotError::SpellNotInBook(spell_id));
         }
         self.send(SimpleClientAction::CastSpell { spell_id, target }).await
     }
+
+    // convenience accessors — read-only view of the harness-owned state
+    pub fn state(&self) -> &BotState { self.state }
+    pub fn in_world(&self) -> bool { self.state.in_world }
+    pub fn uptime(&self) -> Option<Duration> { self.state.uptime() }
+    pub fn character(&self) -> Option<&str> { self.state.character_name() }
 }
 ```
 
-Note the `cast()` signature takes `state: &BotState` explicitly: the harness
-owns the state, so `cast()` gets it by reference rather than owning an `Arc`
-(the alternative is sharing `Arc<RwLock<BotState>>` into the handle, which
-forces the async/`Send` dance; a plain `&BotState` is borrow-checked and free).
-
-Option: hand the bot a bare `Arc<RwLock<BotState>>` instead of a handle —
-simpler, but it loses the `cast()` refusal path. Not recommended.
-
 `cast()` does the book validation internally (build `LayeredSpellId`, check
-the map, refuse + tell the operator on miss). The bot never sees the
-`SimpleClientAction` enum. This also centralizes the spell-book state machine:
-the runner owns it, bots query it.
+the map, refuse + tell the operator on miss) — the bot never sees the
+`SimpleClientAction` enum, and never re-tracks the book.
+
+`BotCtx<'a>` carries `&'a BotState` rather than an `Arc<RwLock<BotState>>` —
+the harness builds a fresh handle each event; a plain reference is borrow-checked
+and free, and the async/`Send` dance disappears.
 
 Option A/B noted under 2.2 for where `CastSpell` lives — the handle is where
 it is *consumed*, so the two are separable.
@@ -421,10 +434,10 @@ impl BotState {
 ```
 
 The harness owns this state through the event stream; it is the only place that
-touches `SpellBook`/`Enchantment`. Bots get `&BotState` (or an iterator/view)
-on every `on_event` call. Note this is *shared* mutable state — a bot that
-wraps it too would drift from the harness-owned copy, which is why the handle
-(§2.7.2) is deliberately the only way to query it.
+touches `SpellBook`/`Enchantment`. Bots read `&BotState` via `ctx.state()` on every `on_event` call. Note this is
+*shared* mutable state owned by the harness — a bot that wraps it too would
+drift from the harness-owned copy, which is why the `BotCtx` handle
+(§2.7.2) is the deliberately thin, read-only way to query it.
 
 ### 2.7.4 Declarative rules for the simple cases
 
@@ -434,7 +447,7 @@ Auto-responders don't deserve an `impl` block. A tiny declarative macro:
 let bot = bot! {
     server: "127.0.0.1", character: "MyBot",
     on tell "^hi"   => ctx.tell(sender, "hello!"),
-    on tell "life"  => ctx.cast(123, SpellTarget::Self_, state),
+    on tell "life"  => ctx.cast_self(123),
 };
 ```
 
@@ -498,10 +511,10 @@ handler.
 struct TellSpell { pattern: Regex, spell_id: u32 }
 
 impl TellSpell {
-    async fn on_event(&mut self, ev: BotEvent, state: &BotState, ctx: &BotCtx) -> Result<(), BotError> {
+    async fn on_event(&mut self, ev: BotEvent, ctx: &BotCtx) -> Result<(), BotError> {
         if let BotEvent::Tell { ref message, .. } = ev {
             if self.pattern.is_match(message) {
-                ctx.cast(self.spell_id, SpellTarget::Self_, state).await?;
+                ctx.cast_self(self.spell_id).await?;
             }
         }
         Ok(())
@@ -509,18 +522,155 @@ impl TellSpell {
 }
 ```
 
-No manual book check, no manual construction of actions, no manual task
-spawning. The same goes for `AutoResponder`: one line of `on_event`.
+No manual book check, no manual target arg, no manual construction of
+actions, no manual task spawning. The same goes for `AutoResponder`: one
+line of `on_event`.
 
 ### Summary of recommendations
 
 - Async event loop (`tokio_stream`-wrapped broadcast bus) + `async fn on_event`
-- `BotCtx` handle (`say`/`tell`/`cast`/`spellbook`) owning action construction
-- `BotState` owned by the harness — spellbook, enchantments, in-world flag
+- `BotCtx<'a>` handle: `say`/`tell`/`cast`/`cast_self` + read-only state accessors, owning action construction
+- `BotState` owned by the harness — spellbook, enchantments, in-world flag, uptime — read via `ctx.state()`
+- `BotEvent` facade over `ProtocolEvent` (non-bot-relevant events filtered before they reach bots)
 - Declarative rule sugar (macro, or plain closures) for auto-responders
 - `Result` everywhere; handler failures logged/surfaced, never panicked
 
-## 2.8 In-game bots vs the Discord bot
+## 2.8 Remaining ergonomic gaps (from review)
+
+The seven improvements below close the remaining gaps of the §2.7 shape. Each
+lists options with a recommendation; all are **[proposed]**.
+
+### 2.8.1 Multi-bot fan-out (one connection, many bots)
+
+Today the harness is one bot. For dev/prod, parity with the Discord runner
+isn't needed — a single `EventBus` broadcasts to N consumers naturally:
+
+```rust
+let runtime = BotRuntime::builder()
+    .server("127.0.0.1:9000")
+    .character("MyBot")
+    .bot(AutoResponder::new("hello!"))       // task 1
+    .bot(TellSpell::new(Regex::new("life")?, 123))  // task 2
+    .build()
+    .await?;
+
+runtime.run().await?;
+```
+
+The harness owns the connection and one `BotState`; each bot subscribes to the
+same broadcast stream and gets its own `BotCtx` (fresh borrow per event).
+Spellbook/enchantment state stays shared — it's a character property. Bots
+share the bus but never the state; bot-local logic state stays in `self`.
+
+Option A (recommended): one runtime, N bots — matches `run_client_with_action_channel`'s
+fan-out and the multi-consumer design in `event_bus.rs`.
+
+Option B: one runtime per bot, separate connections per bot. Simpler per
+bot, but doubles connections and wastes the shared spellbook.
+
+### 2.8.2 Lifecycle and shutdown
+
+`run()` should be async and handle shutdown, not return a JoinHandle nobody
+cleans up:
+
+```rust
+// simple case: blocks until ctrl-c / SIGTERM, then cancels the client task
+runtime.run().await?;
+
+// advanced case (bots, tests, Discord surfaces): explicit handle
+let handle = runtime.start().await?;      // spawns tasks, returns handle
+// ... do stuff, inspect state ...
+handle.stop().await?;                      // cancels the client task
+```
+
+Ready detection: bots learn their character is in world via
+`BotEvent::InWorld`; the runtime additionally exposes
+`runtime.when_in_world().await` for UIs/surfaces that need it outside a bot.
+
+Option A (recommended): builder + async `run()` convenience + explicit
+`RuntimeHandle`. Mirrors the `Framework::builder()` + `run()` shape used by
+poise/serenity.
+
+### 2.8.3 Convenience accessors on `BotCtx`
+
+Already added in §2.7.2: `cast_self(spell_id)` and `ctx.state()/.in_world()`/`.uptime()`/`.character()`. Two more useful ones:
+
+```rust
+impl BotCtx<'_> {
+    pub async fn cast_self(&self, spell_id: u32) -> BotResult<()>;     // done
+    pub fn uptime(&self) -> Option<Duration>;                          // in 2.7.2
+    pub fn me(&self) -> Option<&str>;                                  // = character_name, alias
+    pub fn protocol_event(&self) -> Option<&ProtocolEvent>;            // opt-in raw escape hatch
+}
+```
+
+`protocol_event()` is the *only* raw access — a non-bot-relevant event (a
+spellbook update, a chat event the bot ignores) is never visible to bots,
+and a bot that needs fidelity opts in explicitly here.
+
+**Recommendation**: add `me()` as a short alias for `character_name()` and
+`protocol_event()` as the sole raw escape hatch. Skip a bare `uptime_str()`
+formatted helper — format it in the bot with `{:.#?}` / `Duration` directly;
+keeps the handle small.
+
+### 2.8.4 Spawn escape hatch for non-trivial work
+
+`BotCtx` wraps the harness's `tokio::spawn` so fire-and-forget work doesn't
+leak or hide:
+
+```rust
+impl BotCtx<'_> {
+    pub fn spawn(&self, fut: impl Future<Output = ()> + Send + 'static)
+        -> tokio::task::JoinHandle<()>;
+}
+```
+
+Tasks are tracked by the harness and abort on `stop()` — nothing leaks past
+shutdown. This is the promoted Option C from §2.7.1 — Option A for the common
+case, `spawn` for the rare one.
+
+### 2.8.5 Config and secrets
+
+`BotConfig::from_file("bot.toml")` — never `include_str!` in examples. Secrets
+(account/password) are never in the file; resolved from env at runtime.
+
+Option A (recommended): typed serde struct + `from_file` + env resolution at
+runtime.
+Option B: env-only config, no file. Too rigid for repeatable rigs.
+Option C: `include_str!` as shown in the sketch. Convenient for prototypes,
+wrong for anything that gets committed.
+
+### 2.8.6 Test harness ergonomics
+
+```rust
+let mut harness = gromnie_bot::TestHarness::new(MyBot::default());
+harness.feed(BotEvent::Tell { sender: "X".into(), message: "life".into() })
+        .feed(BotEvent::InWorld);      // plain Vec-style feed; returns Self for chaining
+let actions = harness.actions();      // Vec<SimpleClientAction>
+let state   = harness.state();        // &BotState (spellbook, enchantments)
+```
+
+Note the default state fixture: `TestHarness::without_spell(123)` constructs a
+`BotState` missing spell 123 — the refusal path in one line. `TestHarness` is
+the composing type over the `RecordingBotCtx` + `for_test()` primitives from
+§5.
+
+One construction path for unit tests (no server, no event bus); the same
+harness drives the refusal branch. The `RecordingBotCtx`/`for_test()` pieces
+from §5 are the primitives inside this.
+
+**Recommendation**: one `TestHarness` type + `bot.on_event()` directly for the
+nearest-to-unit tests; the full bus+loop integration test only once the
+harness exists.
+
+### 2.8.7 What this means for the example bots
+
+`AutoResponder` becomes a 3-line, state-free bot; `TellSpell` becomes a 6-line,
+state-free bot; a bot with a cooldown timer keeps its own `last_cast: Instant`
+in `self` and calls `ctx.spawn()` for the re-arm task. No shared `Arc`s, no
+hand-rolled tasks, no manual channels.
+
+## 2.9 In-game bots vs the Discord bot
 
 The shipped `discord-bot` binary (`crates/gromnie-cli/src/bin/discord-bot.rs`
 plus `DiscordConsumer` in `gromnie-runner`) is already a *bot*: it consumes the
@@ -550,10 +700,11 @@ let runtime = BotRuntime::builder()
     .server("127.0.0.1:9000")
     .character("MyBot")
     .bot(discord_bridge(config.discord_channel_id))  // forwards chat → Discord
-    .build();
+    .build()
+    .await?;
 
 // serenity-side handler: uptime command talks to the same runtime
-let uptime = runtime.state().uptime();  // typed access, no Arc<Mutex<>>
+let uptime = runtime.state().await?.uptime();  // typed access, no Arc<Mutex<>>
 ```
 
 This keeps the working discord bot (HTTP, slash commands, uptime) alive while
@@ -596,7 +747,7 @@ harness exists and a second surface (TUI) proves the "N surfaces" idea.
 `bots/tell_spell.rs`:
 
 ```rust
-use gromnie_bot::{BotError, BotState, BotCtx, BotEvent, SpellTarget};
+use gromnie_bot::{BotError, BotCtx, BotEvent};
 use regex::Regex;
 
 pub struct TellSpell {
@@ -605,12 +756,12 @@ pub struct TellSpell {
 }
 
 impl TellSpell {
-    pub async fn on_event(&mut self, ev: BotEvent, state: &BotState, ctx: &BotCtx)
+    pub async fn on_event(&mut self, ev: BotEvent, ctx: &BotCtx)
         -> Result<(), BotError>
     {
         if let BotEvent::Tell { ref message, .. } = ev {
             if self.pattern.is_match(message) {
-                ctx.cast(self.spell_id, SpellTarget::Self_, state).await?;
+                ctx.cast_self(self.spell_id).await?;
             }
         }
         Ok(())
@@ -624,7 +775,8 @@ impl TellSpell {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
-    let config: gromnie_bot::BotConfig = toml::from_str(include_str!("bot.toml"))?;
+    // from a file: no secrets in the (committable) file; secrets from env
+    let config = gromnie_bot::BotConfig::from_file("bot.toml")?;
     let mut bot = TellSpell { pattern: Regex::new("life")?, spell_id: 123 };
 
     let runtime = gromnie_bot::BotRuntime::builder()
@@ -644,9 +796,9 @@ What the harness does internally (no code here — this is the *consuming* side)
 ```rust
 // 1. connect + authenticate
 // 2. spawn client task + capture action_tx
-// 3. subscribe to EventBus; normalize events to BotEvent
+// 3. subscribe to EventBus; normalize events to BotEvent (non-events dropped)
 // 4. apply spellbook / enchantment events to BotState
-// 5. loop events -> bot.on_event(...) with &BotState and a BotCtx
+// 5. loop: bot.on_event(&ev, &ctx) — fresh borrowed ctx each event
 // 6. on shutdown: cancel the client task
 ```
 
@@ -662,7 +814,7 @@ let mut bot = bot! {
     server: "127.0.0.1",
     character: "MyBot",
     on tell "^hi"   => ctx.tell(sender, "hello!"),
-    on tell "life"  => ctx.cast(123, SpellTarget::Self_, state),
+    on tell "life"  => ctx.cast_self(123),
 };
 bot.run().await?;
 ```
@@ -684,7 +836,7 @@ Options when the macro is not what you want:
 pub struct AutoResponder { pub auto_reply: String }
 
 impl AutoResponder {
-    async fn on_event(&mut self, ev: BotEvent, state: &BotState, ctx: &BotCtx) -> Result<(), BotError> {
+    async fn on_event(&mut self, ev: BotEvent, ctx: &BotCtx) -> Result<(), BotError> {
         if let BotEvent::Tell { sender, .. } = ev {
             ctx.tell(&sender, &self.auto_reply).await?;
         }
@@ -711,26 +863,25 @@ impl AutoResponder {
 
 ### What to test and how
 
-- **AutoResponder / TellSpell handlers**: drive `on_event` directly with hand-built `BotEvent`s; assert the actions emitted. Use a `RecordingBotCtx` whose `action_tx` sink is a `Vec<SimpleClientAction>` (mirrored on `load-tester` plumbing). No server needed.
+- **AutoResponder / TellSpell handlers**: drive `bot.on_event(...)` directly with hand-built `BotEvent`s; assert actions via a `RecordingBotCtx`. No server, no IPC.
 
 ```rust
 let mut bot = TellSpell { pattern: Regex::new("life")?, spell_id: 123 };
-let (action_tx, mut sink) = tokio::sync::mpsc::unbounded_channel::<SimpleClientAction>();
-let ctx = BotCtx::for_test(action_tx);   // test constructor
-let state = BotState::with_spell(123);
+let mut harness = TestHarness::new(bot);                  // §2.8.6
+harness.feed(BotEvent::Tell { sender: "X".into(), message: "life drain!".into() })
+        .feed(BotEvent::InWorld);
 
-bot.on_event(BotEvent::Tell { sender: "X".into(), message: "life drain!".into() }, &state, &ctx)
-    .await
-    .unwrap();
-
-assert!(matches!(sink.try_recv(), Ok(SimpleClientAction::CastSpell { spell_id: 123, .. })));
+assert!(matches!(
+    harness.actions().as_slice(),
+    [SimpleClientAction::CastSpell { spell_id: 123, .. }]
+));
 ```
 
-- **Refusal branch**: same harness, state *without* the spell — assert `BotError::SpellNotInBook(123)` and no `CastSpell` action.
+- **Refusal branch**: `TestHarness::without_spell(123)` — same bot, state without the spell; assert `BotError::SpellNotInBook(123)` is surfaced and no `CastSpell` action is emitted.
 
 - **Harness-level integration**: a `FakeTransport` + in-memory event bus drives 2–3 scripted `BotEvent`s through the real loop; asserts state application (`spellbook` population, enchantments add/remove) and that `bot.on_event` sees the right state. Heavy test, kept small.
 
-**Recommendation**: start with the unit-level `RecordingBotCtx` tests (cheap, cover the bot logic); add the `FakeTransport` integration test only once the harness exists.
+**Recommendation**: start with the unit-level `TestHarness` tests (cheap, cover the bot logic); add the `FakeTransport` integration test only once the harness exists.
 
 ## 6. Recommended v1 scope
 
