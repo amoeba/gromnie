@@ -1430,7 +1430,15 @@ impl Client {
     /// Handle Communication_TurbineChat (0xF7DE).
     pub(crate) fn handle_turbine_chat(&mut self, message: RawMessage) {
         match parse_turbine_chat(&message.data) {
-            Some(Some((room_id, sender_name, message, speaker_id, chat_type))) => {
+            Some(Some((
+                room_id,
+                sender_name,
+                message,
+                speaker_id,
+                chat_type,
+                extra_data_size,
+                h_result,
+            ))) => {
                 info!(target: "net", "TurbineChat type={} from={}", chat_type, sender_name);
                 self.emit_protocol(gromnie_events::S2CEvent::TurbineChat {
                     room_id,
@@ -1438,6 +1446,8 @@ impl Client {
                     message,
                     speaker_id,
                     chat_type,
+                    extra_data_size,
+                    h_result,
                 });
             }
             Some(None) => debug!(target: "net", "TurbineChat non-event blob ignored"),
@@ -2130,7 +2140,7 @@ impl GameEventHandler<MagicRemoveEnchantment> for Client {
 /// layout ACE's GameMessageTurbineChat writes. Returns `Some(None)` for non-event blobs
 /// (e.g. send acknowledgements) and `None` if the bytes are malformed.
 #[allow(clippy::type_complexity)]
-fn parse_turbine_chat(d: &[u8]) -> Option<Option<(u32, String, String, u32, u32)>> {
+fn parse_turbine_chat(d: &[u8]) -> Option<Option<(u32, String, String, u32, u32, u32, i32)>> {
     fn u32_at(d: &[u8], p: &mut usize) -> Option<u32> {
         let v = d.get(*p..*p + 4)?;
         *p += 4;
@@ -2168,11 +2178,19 @@ fn parse_turbine_chat(d: &[u8]) -> Option<Option<(u32, String, String, u32, u32)
     let room_id = u32_at(d, &mut p)?;
     let sender_name = wstr_at(d, &mut p)?;
     let text = wstr_at(d, &mut p)?;
-    let _extra = u32_at(d, &mut p)?;
+    let extra_data_size = u32_at(d, &mut p)?;
     let speaker_id = u32_at(d, &mut p)?;
-    let _hresult = u32_at(d, &mut p)?;
+    let h_result = u32_at(d, &mut p)? as i32;
     let chat_type = u32_at(d, &mut p)?;
-    Some(Some((room_id, sender_name, text, speaker_id, chat_type)))
+    Some(Some((
+        room_id,
+        sender_name,
+        text,
+        speaker_id,
+        chat_type,
+        extra_data_size,
+        h_result,
+    )))
 }
 
 #[cfg(test)]
@@ -2948,15 +2966,26 @@ mod turbine_chat_tests {
             0x5000_0001,
             2,
         );
-        let (room, name, text, id, ct) = parse_turbine_chat(&b).unwrap().unwrap();
+        let (room, name, text, id, ct, extra_data_size, h_result) =
+            parse_turbine_chat(&b).unwrap().unwrap();
         assert_eq!(
-            (room, name.as_str(), text.as_str(), id, ct),
+            (
+                room,
+                name.as_str(),
+                text.as_str(),
+                id,
+                ct,
+                extra_data_size,
+                h_result
+            ),
             (
                 0x0B00_0002,
                 "Example Player",
                 "hello, anyone around?",
                 0x5000_0001,
-                2
+                2,
+                0x0C,
+                0
             )
         );
     }

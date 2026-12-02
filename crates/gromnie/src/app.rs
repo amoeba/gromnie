@@ -519,6 +519,7 @@ impl App {
                 value,
                 items_capacity,
                 container_capacity,
+                ..
             }) => {
                 let (object_id, container_id) = (*object_id, *container_id);
 

@@ -88,6 +88,11 @@ pub enum S2CEvent {
         value: u32,
         items_capacity: Option<u32>,
         container_capacity: Option<u32>,
+        plural_name: Option<String>,
+        stack_size: Option<u16>,
+        max_stack_size: Option<u16>,
+        cooldown_id: Option<u32>,
+        cooldown_duration: Option<u64>,
     },
     ItemDeleteObject {
         object_id: u32,
@@ -207,6 +212,8 @@ pub enum S2CEvent {
         message: String,
         speaker_id: u32,
         chat_type: u32,
+        extra_data_size: u32,
+        h_result: i32,
     },
     /// Communication_HearEmote - indirect `/e` text from another character.
     HearEmote {

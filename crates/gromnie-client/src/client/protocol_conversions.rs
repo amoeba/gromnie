@@ -45,6 +45,11 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::ItemCreateObject {
             value: self.weenie_description.value.unwrap_or(0),
             items_capacity: self.weenie_description.items_capacity.map(|c| c as u32),
             container_capacity: self.weenie_description.container_capacity.map(|c| c as u32),
+            plural_name: self.weenie_description.plural_name.clone(),
+            stack_size: self.weenie_description.stack_size,
+            max_stack_size: self.weenie_description.max_stack_size,
+            cooldown_id: self.weenie_description.cooldown_id,
+            cooldown_duration: self.weenie_description.cooldown_duration,
         }
     }
 }

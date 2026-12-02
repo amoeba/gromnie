@@ -146,6 +146,11 @@ interface host {
         value: u32,
         items-capacity: option<u32>,
         container-capacity: option<u32>,
+        plural-name: option<string>,
+        stack-size: option<u16>,
+        max-stack-size: option<u16>,
+        cooldown-id: option<u32>,
+        cooldown-duration: option<u64>,
     }
 
     record hear-speech-msg {
@@ -174,6 +179,8 @@ interface host {
         message: string,
         speaker-id: u32,
         chat-type: u32,
+        extra-data-size: u32,
+        h-result: s32,
     }
 
     record hear-emote-msg {

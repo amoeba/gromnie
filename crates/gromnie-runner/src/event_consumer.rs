@@ -148,8 +148,7 @@ impl EventConsumer for LoggingConsumer {
                             container_id,
                             burden,
                             value,
-                            items_capacity: _,
-                            container_capacity: _,
+                            ..
                         } => {
                             info!(target: "events", "ITEM CREATE: {} (ID: {}, Type: {}, Container: {:?}, Burden: {}, Value: {})",
                                 name, object_id, item_type, container_id, burden, value);
