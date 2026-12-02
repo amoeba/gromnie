@@ -130,6 +130,7 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
 - [x] Add WIT variants and host mapping for
       `ItemDeleteObject` / `ItemOnViewContents` / `PlayerContainersReceived` /
       `ItemSetState` / `QualitiesPrivateUpdateInt` / `CharacterLogOff`.
+- [x] Expose a generic game-action API to scripts (`send-game-action`).
 
 ## Implementation status (2026-11-29)
 
@@ -211,6 +212,8 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   verbatim.
 - Parsed S2C and game-event messages preserve all fields and the
   `OrderedGameEvent` wrapper metadata; emote messages emit typed chat events.
+- Game actions are parsed from serde-tagged JSON and queued uniformly; garbage
+  input is rejected with `false`.
 - Custom handlers still emit their typed events.
 - Generic C2S serialization writes the declared opcode, and
   `queue_c2s_message` places a typed message on the outgoing queue.
@@ -235,5 +238,6 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   JSON, which remains the full-fidelity fallback.
 - ACE character creation and the DDD up-to-date response still use custom byte
   formats.
-- Game-action scripting still exposes per-action helpers rather than a generic
-  game-action API; this is the main remaining send-side gap.
+- Game-action scripting now exposes a generic `send-game-action` function that
+  accepts a serde-tagged `GameActionMessage` as JSON, alongside the existing
+  per-action helpers.

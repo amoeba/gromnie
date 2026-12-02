@@ -1397,6 +1397,7 @@ dependencies = [
  "gromnie-client",
  "gromnie-events",
  "gromnie-scripting-api",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml",
