@@ -248,6 +248,13 @@ interface host {
 
     // ----- Movement Types -----
 
+    /// A 3D vector
+    record vector3-msg {
+        x: f32,
+        y: f32,
+        z: f32,
+    }
+
     /// World position (landcell + local coordinates + optional orientation)
     record position-pack {
         /// Landcell ID (encodes region + block + cell)
@@ -268,6 +275,8 @@ interface host {
         quat-z: option<f32>,
         /// PositionPack flags (bitfield; see asheron_rs::enums::PositionFlags)
         position-flags: u32,
+        /// Velocity vector when present (PositionFlags::HAS_VELOCITY)
+        velocity: option<vector3-msg>,
         /// Placement id when present
         placement-id: option<u32>,
         /// Object instance sequence

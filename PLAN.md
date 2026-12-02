@@ -179,8 +179,9 @@ Existing protocol tests cover a few conversions and one game-event dispatch (`pr
   `MovementPositionAndMovementEvent` carry `PositionPack` flags, velocity,
   placement id, and all four sequence numbers; `MovementPositionAndMovementEvent` and
   `MovementSetObjectMovement` carry the full `MovementData` blob. Existing WIT records
-  were extended in sync (`position-flags`, `placement-id`, and the four sequences on
-  `position-pack`).
+  were extended in sync (`position-flags`, `velocity`, `placement-id`, and the four
+  sequences on `position-pack`); the `MovementData` blob itself is intentionally
+  Rust-only and kept out of the script-facing WIT.
 - Typed receive conversions now preserve the simple fields they previously
   dropped: `LoginCharacterSet` status, deleted characters, Turbine chat flag, and
   Throne of Destiny flag; speech sender IDs and ranged speech range;
