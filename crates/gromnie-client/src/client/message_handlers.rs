@@ -305,9 +305,13 @@ impl MessageHandler<asheron_rs::messages::s2c::CharacterCharGenVerificationRespo
             crate::instant::sleep(std::time::Duration::from_millis(UI_DELAY_MS)).await;
             info!(target: "net", "Sending character list after character creation");
             let event = ProtocolEvent::S2C(gromnie_events::S2CEvent::LoginCharacterSet {
+                status: 0,
                 account,
                 characters,
+                deleted_characters: Vec::new(),
                 num_slots: 0,
+                use_turbine_chat: false,
+                has_throneof_destiny: false,
             });
             if raw_tx.send(ClientEvent::Protocol(event)).await.is_err() {
                 error!(target: "net", "Failed to send character list after character creation");

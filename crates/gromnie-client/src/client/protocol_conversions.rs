@@ -23,9 +23,13 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::LoginCreatePlayer {
 impl ToProtocolEvent for asheron_rs::messages::s2c::LoginLoginCharacterSet {
     fn to_protocol_event(&self) -> S2CEvent {
         S2CEvent::LoginCharacterSet {
+            status: self.status,
             account: self.account.clone(),
             characters: self.characters.list.clone(),
+            deleted_characters: self.deleted_characters.list.clone(),
             num_slots: self.num_allowed_characters,
+            use_turbine_chat: self.use_turbine_chat,
+            has_throneof_destiny: self.has_throneof_destiny,
         }
     }
 }
@@ -58,6 +62,7 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::CommunicationHearSpeech {
     fn to_protocol_event(&self) -> S2CEvent {
         S2CEvent::HearSpeech {
             sender_name: self.sender_name.clone(),
+            sender_id: self.sender_id.0,
             message: self.message.clone(),
             message_type: self.type_.clone() as u32,
         }
@@ -68,6 +73,8 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::CommunicationHearRangedSpeec
     fn to_protocol_event(&self) -> S2CEvent {
         S2CEvent::HearRangedSpeech {
             sender_name: self.sender_name.clone(),
+            sender_id: self.sender_id.0,
+            range: self.range,
             message: self.message.clone(),
             message_type: self.type_.clone() as u32,
         }
@@ -80,6 +87,7 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::DDDInterrogationMessage {
             language: self.name_rule_language.to_string(),
             region: self.servers_region.to_string(),
             product: self.product_id.to_string(),
+            supported_languages: self.supported_languages.list.clone(),
         }
     }
 }
@@ -95,6 +103,8 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::ItemSetState {
         S2CEvent::ItemSetState {
             object_id: self.object_id.0,
             state: format!("{:?}", self.new_state),
+            object_instance_sequence: self.object_instance_sequence,
+            object_state_sequence: self.object_state_sequence,
         }
     }
 }
@@ -102,6 +112,7 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::ItemSetState {
 impl ToProtocolEvent for asheron_rs::messages::s2c::QualitiesPrivateUpdateInt {
     fn to_protocol_event(&self) -> S2CEvent {
         S2CEvent::QualitiesPrivateUpdateInt {
+            sequence: self.sequence,
             property: format!("{:?}", self.key),
             value: self.value,
         }
@@ -229,6 +240,7 @@ pub fn hear_direct_speech_to_game_event_msg(
         sender_id: event.sender_id.0,
         target_id: event.target_id.0,
         message_type: event.type_ as u32,
+        secret_flags: event.secret_flags,
     }
 }
 
@@ -283,6 +295,7 @@ pub fn trade_add_to_trade_to_game_event_msg(
 ) -> GameEventMsg {
     GameEventMsg::TradeItemAdded {
         item_id: event.object_id.0,
+        side: event.side as u32,
     }
 }
 
@@ -349,7 +362,8 @@ mod tests {
     use gromnie_events::{GameEventMsg, S2CEvent};
 
     use super::{
-        ToProtocolEvent, hear_direct_speech_to_game_event_msg, transient_string_to_game_event_msg,
+        ToProtocolEvent, hear_direct_speech_to_game_event_msg,
+        trade_add_to_trade_to_game_event_msg, transient_string_to_game_event_msg,
     };
 
     /// Test LoginCreatePlayer conversion extracts character_id correctly
@@ -417,12 +431,14 @@ mod tests {
                 sender_id,
                 target_id,
                 message_type,
+                secret_flags,
             } => {
                 assert_eq!(message, "Secret message");
                 assert_eq!(sender_name, "Spy");
                 assert_eq!(sender_id, 0x111);
                 assert_eq!(target_id, 0x222);
                 assert_eq!(message_type, ChatFragmentType::Tell as u32);
+                assert_eq!(secret_flags, 0);
             }
             _ => panic!("Expected HearDirectSpeech variant"),
         }
@@ -484,10 +500,13 @@ mod tests {
 
         match result {
             S2CEvent::LoginCharacterSet {
+                status,
                 account,
                 characters,
                 num_slots,
+                ..
             } => {
+                assert_eq!(status, 0);
                 assert_eq!(account, "TestAccount");
                 assert_eq!(num_slots, 5);
                 assert_eq!(characters.len(), 2);
@@ -503,6 +522,185 @@ mod tests {
                 assert_eq!(characters[1].seconds_greyed_out, 86400);
             }
             _ => panic!("Expected LoginCharacterSet variant"),
+        }
+    }
+
+    #[test]
+    fn login_character_set_fields_are_preserved() {
+        use asheron_rs::types::{CharacterIdentity, ObjectId, PackableList};
+
+        let msg = asheron_rs::messages::s2c::LoginLoginCharacterSet {
+            status: 7,
+            characters: PackableList {
+                count: 1,
+                list: vec![CharacterIdentity {
+                    character_id: ObjectId(0x1),
+                    name: "Active".to_string(),
+                    seconds_greyed_out: 0,
+                }],
+            },
+            deleted_characters: PackableList {
+                count: 1,
+                list: vec![CharacterIdentity {
+                    character_id: ObjectId(0x2),
+                    name: "PendingDelete".to_string(),
+                    seconds_greyed_out: 3600,
+                }],
+            },
+            num_allowed_characters: 8,
+            account: "account".to_string(),
+            use_turbine_chat: true,
+            has_throneof_destiny: true,
+        };
+
+        match msg.to_protocol_event() {
+            S2CEvent::LoginCharacterSet {
+                status,
+                deleted_characters,
+                use_turbine_chat,
+                has_throneof_destiny,
+                ..
+            } => {
+                assert_eq!(status, 7);
+                assert_eq!(deleted_characters.len(), 1);
+                assert_eq!(deleted_characters[0].name, "PendingDelete");
+                assert_eq!(deleted_characters[0].seconds_greyed_out, 3600);
+                assert!(use_turbine_chat);
+                assert!(has_throneof_destiny);
+            }
+            _ => panic!("Expected LoginCharacterSet variant"),
+        }
+    }
+
+    #[test]
+    fn speech_sender_and_range_are_preserved() {
+        use asheron_rs::{enums::ChatFragmentType, types::ObjectId};
+
+        let speech = asheron_rs::messages::s2c::CommunicationHearSpeech {
+            message: "hello".to_string(),
+            sender_name: "Alice".to_string(),
+            sender_id: ObjectId(0x1111),
+            type_: ChatFragmentType::Tell,
+        };
+        match speech.to_protocol_event() {
+            S2CEvent::HearSpeech { sender_id, .. } => assert_eq!(sender_id, 0x1111),
+            _ => panic!("Expected HearSpeech variant"),
+        }
+
+        let ranged = asheron_rs::messages::s2c::CommunicationHearRangedSpeech {
+            message: "hello".to_string(),
+            sender_name: "Bob".to_string(),
+            sender_id: ObjectId(0x2222),
+            range: 12.5,
+            type_: ChatFragmentType::Speech,
+        };
+        match ranged.to_protocol_event() {
+            S2CEvent::HearRangedSpeech {
+                sender_id, range, ..
+            } => {
+                assert_eq!(sender_id, 0x2222);
+                assert_eq!(range, 12.5);
+            }
+            _ => panic!("Expected HearRangedSpeech variant"),
+        }
+    }
+
+    #[test]
+    fn ddd_supported_languages_are_preserved() {
+        use asheron_rs::types::PackableList;
+
+        let msg = asheron_rs::messages::s2c::DDDInterrogationMessage {
+            servers_region: 1,
+            name_rule_language: 2,
+            product_id: 3,
+            supported_languages: PackableList {
+                count: 3,
+                list: vec![9, 10, 11],
+            },
+        };
+
+        match msg.to_protocol_event() {
+            S2CEvent::DDDInterrogation {
+                supported_languages,
+                ..
+            } => assert_eq!(supported_languages, vec![9, 10, 11]),
+            _ => panic!("Expected DDDInterrogation variant"),
+        }
+    }
+
+    #[test]
+    fn item_set_state_sequences_are_preserved() {
+        use asheron_rs::{enums::PhysicsState, types::ObjectId};
+
+        let msg = asheron_rs::messages::s2c::ItemSetState {
+            object_id: ObjectId(0x5000_0001),
+            new_state: PhysicsState::from_bits_retain(0x2),
+            object_instance_sequence: 17,
+            object_state_sequence: 23,
+        };
+
+        match msg.to_protocol_event() {
+            S2CEvent::ItemSetState {
+                object_instance_sequence,
+                object_state_sequence,
+                ..
+            } => {
+                assert_eq!(object_instance_sequence, 17);
+                assert_eq!(object_state_sequence, 23);
+            }
+            _ => panic!("Expected ItemSetState variant"),
+        }
+    }
+
+    #[test]
+    fn qualities_private_update_int_sequence_is_preserved() {
+        use asheron_rs::enums::PropertyInt;
+
+        let msg = asheron_rs::messages::s2c::QualitiesPrivateUpdateInt {
+            sequence: 42,
+            key: PropertyInt::Value,
+            value: -7,
+        };
+
+        match msg.to_protocol_event() {
+            S2CEvent::QualitiesPrivateUpdateInt { sequence, .. } => assert_eq!(sequence, 42),
+            _ => panic!("Expected QualitiesPrivateUpdateInt variant"),
+        }
+    }
+
+    #[test]
+    fn hear_direct_secret_flags_are_preserved() {
+        use asheron_rs::{enums::ChatFragmentType, types::ObjectId};
+
+        let event = asheron_rs::gameevents::CommunicationHearDirectSpeech {
+            message: "secret".to_string(),
+            sender_name: "Spy".to_string(),
+            sender_id: ObjectId(0x111),
+            target_id: ObjectId(0x222),
+            type_: ChatFragmentType::Tell,
+            secret_flags: 0x80,
+        };
+
+        match hear_direct_speech_to_game_event_msg(event) {
+            GameEventMsg::HearDirectSpeech { secret_flags, .. } => {
+                assert_eq!(secret_flags, 0x80)
+            }
+            _ => panic!("Expected HearDirectSpeech variant"),
+        }
+    }
+
+    #[test]
+    fn trade_item_added_side_is_preserved() {
+        use asheron_rs::{enums::TradeSide, types::ObjectId};
+
+        let event = asheron_rs::gameevents::TradeAddToTrade {
+            object_id: ObjectId(0x999),
+            side: TradeSide::Partner,
+        };
+
+        match trade_add_to_trade_to_game_event_msg(event) {
+            GameEventMsg::TradeItemAdded { side, .. } => assert_eq!(side, 2),
+            _ => panic!("Expected TradeItemAdded variant"),
         }
     }
 }

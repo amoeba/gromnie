@@ -128,9 +128,13 @@ interface host {
     }
 
     record login-character-set-msg {
+        status: u32,
         account: string,
         characters: list<character-identity>,
+        deleted-characters: list<character-identity>,
         num-slots: u32,
+        use-turbine-chat: bool,
+        has-throneof-destiny: bool,
     }
 
     record item-create-object-msg {
@@ -146,12 +150,15 @@ interface host {
 
     record hear-speech-msg {
         sender-name: string,
+        sender-id: u32,
         message: string,
         message-type: u32,
     }
 
     record hear-ranged-speech-msg {
         sender-name: string,
+        sender-id: u32,
+        range: f32,
         message: string,
         message-type: u32,
     }
@@ -183,6 +190,7 @@ interface host {
         language: string,
         region: string,
         product: string,
+        supported-languages: list<u32>,
     }
 
     // ----- Game Event Records -----
@@ -193,6 +201,7 @@ interface host {
         sender-id: u32,
         target-id: u32,
         message-type: u32,
+        secret-flags: u32,
     }
 
     record transient-string-msg {
@@ -213,6 +222,7 @@ interface host {
 
     record trade-item-added-msg {
         item-id: u32,
+        side: u32,
     }
 
     record trade-item-removed-msg {

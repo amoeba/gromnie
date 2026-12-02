@@ -241,6 +241,23 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
                 msg.object_id, msg.name, msg.item_type, msg.burden, msg.value
             ));
         }
+        host::ProtocolEvent::S2c(host::S2cEvent::LoginCharacterSet(msg)) => {
+            host::log(&format!(
+                "Character list for {} (status={}, slots={}, deleted={}, turbine={}, ToD={})",
+                msg.account,
+                msg.status,
+                msg.num_slots,
+                msg.deleted_characters.len(),
+                msg.use_turbine_chat,
+                msg.has_throneof_destiny
+            ));
+        }
+        host::ProtocolEvent::S2c(host::S2cEvent::HearSpeech(msg)) => {
+            host::log(&format!(
+                "{} (0x{:08X}): {}",
+                msg.sender_name, msg.sender_id, msg.message
+            ));
+        }
         host::ProtocolEvent::S2c(host::S2cEvent::TextboxChat(msg)) => {
             host::log(&format!("Server: {}", msg.message));
         }
@@ -260,12 +277,25 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
                 host::GameEventMsg::PopUpString(msg) => {
                     host::log(&format!("Server popup: {}", msg.message));
                 }
+                host::GameEventMsg::TradeItemAdded(msg) => {
+                    host::log(&format!("Trade item 0x{:08X} on side {}", msg.item_id, msg.side));
+                }
                 _ => {}
             }
         }
         _ => {}
     }
 }
+
+### Typed receive fields
+
+Typed WIT records mirror the fields carried by their Rust events. For example,
+`login-character-set-msg` includes `status`, `deleted-characters`,
+`use-turbine-chat`, and `has-throneof-destiny`; speech events include
+`sender-id` (and `range` for ranged speech); `ddd-interrogation-msg` includes
+`supported-languages`; and `hear-direct-speech-msg` / `trade-item-added-msg`
+include `secret-flags` / `side`. Scripts compiled against older WIT shapes need
+to be recompiled.
 
 ### Parsed protocol events
 

@@ -71,9 +71,13 @@ pub enum S2CEvent {
         character_id: u32,
     },
     LoginCharacterSet {
+        status: u32,
         account: String,
         characters: Vec<asheron_rs::types::CharacterIdentity>,
+        deleted_characters: Vec<asheron_rs::types::CharacterIdentity>,
         num_slots: u32,
+        use_turbine_chat: bool,
+        has_throneof_destiny: bool,
     },
     ItemCreateObject {
         object_id: u32,
@@ -102,11 +106,14 @@ pub enum S2CEvent {
     },
     HearSpeech {
         sender_name: String,
+        sender_id: u32,
         message: String,
         message_type: u32,
     },
     HearRangedSpeech {
         sender_name: String,
+        sender_id: u32,
+        range: f32,
         message: String,
         message_type: u32,
     },
@@ -114,13 +121,17 @@ pub enum S2CEvent {
         language: String,
         region: String,
         product: String,
+        supported_languages: Vec<u32>,
     },
     CharGenVerificationResponse,
     ItemSetState {
         object_id: u32,
         state: String,
+        object_instance_sequence: u16,
+        object_state_sequence: u16,
     },
     QualitiesPrivateUpdateInt {
+        sequence: u8,
         property: String,
         value: i32,
     },
@@ -210,6 +221,7 @@ pub enum GameEventMsg {
         sender_id: u32,
         target_id: u32,
         message_type: u32,
+        secret_flags: u32,
     },
     TransientString {
         message: String,
@@ -231,6 +243,7 @@ pub enum GameEventMsg {
     /// An item was added to the trade window (by either side)
     TradeItemAdded {
         item_id: u32,
+        side: u32,
     },
     /// An item was removed from the trade window
     TradeItemRemoved {
@@ -315,11 +328,13 @@ impl S2CEvent {
                 sender_name,
                 message,
                 message_type,
+                ..
             }
             | S2CEvent::HearRangedSpeech {
                 sender_name,
                 message,
                 message_type,
+                ..
             } => Some(ChatMessage {
                 text: format!("{} says, \"{}\"", sender_name, message),
                 message_type: *message_type,
