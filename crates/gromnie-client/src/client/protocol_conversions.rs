@@ -194,6 +194,24 @@ impl ToProtocolEvent for asheron_rs::messages::s2c::EffectsPlayerTeleport {
     }
 }
 
+impl ToProtocolEvent for asheron_rs::messages::s2c::CommunicationHearEmote {
+    fn to_protocol_event(&self) -> S2CEvent {
+        S2CEvent::HearEmote {
+            sender_name: self.sender_name.clone(),
+            message: self.text.clone(),
+        }
+    }
+}
+
+impl ToProtocolEvent for asheron_rs::messages::s2c::CommunicationHearSoulEmote {
+    fn to_protocol_event(&self) -> S2CEvent {
+        S2CEvent::HearSoulEmote {
+            sender_name: self.sender_name.clone(),
+            message: self.text.clone(),
+        }
+    }
+}
+
 // ============================================================================
 // Conversion from game event types to GameEventMsg
 // ============================================================================
@@ -219,6 +237,15 @@ pub fn transient_string_to_game_event_msg(
     event: asheron_rs::gameevents::CommunicationTransientString,
 ) -> GameEventMsg {
     GameEventMsg::TransientString {
+        message: event.message,
+    }
+}
+
+/// Convert Communication_PopUpString to GameEventMsg.
+pub fn communication_pop_up_string_to_game_event_msg(
+    event: asheron_rs::gameevents::CommunicationPopUpString,
+) -> GameEventMsg {
+    GameEventMsg::PopUpString {
         message: event.message,
     }
 }

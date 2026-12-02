@@ -14,10 +14,41 @@ use serde::{Deserialize, Serialize};
 pub enum ProtocolEvent {
     S2C(S2CEvent),
     GameEvent(OrderedGameEvent),
+    /// A protocol message that was parsed successfully but does not have a
+    /// dedicated typed `S2CEvent` / `GameEventMsg` representation yet.
+    ///
+    /// This keeps every protocol.xml message observable without inventing a
+    /// lossy typed variant. The full parsed payload is preserved as JSON, so
+    /// consumers can handle fields that WIT/scripting does not mirror yet.
+    Parsed(ParsedProtocolMessage),
     /// A message that arrived on the wire but could not be represented as a
     /// typed `S2CEvent`. This is not a protocol.xml message; it exists so
     /// unhandled traffic is visible and loggable instead of silently dropped.
     Unhandled(UnhandledMessage),
+}
+
+/// A successfully parsed protocol message without a dedicated typed event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedProtocolMessage {
+    /// The outer wire opcode (`S2CMessage::*` for top-level messages and
+    /// `S2CMessage::OrderedGameEvent` for nested game events).
+    pub opcode: u32,
+    /// Name of the parsed message variant, e.g. `Item_UpdateStackSize`.
+    pub message_type: String,
+    /// Network sequence of the containing wire message.
+    pub sequence: u32,
+    /// `OrderedGameEvent` wrapper metadata, present for nested game events.
+    pub game_event: Option<ParsedGameEventContext>,
+    /// The complete parsed payload, including fields that typed events may
+    /// not expose yet.
+    pub fields: serde_json::Value,
+}
+
+/// Metadata from the `OrderedGameEvent` wrapper around a parsed game event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedGameEventContext {
+    pub object_id: u32,
+    pub sequence: u32,
 }
 
 /// A wire message that the client did not map to a typed protocol event.
@@ -142,6 +173,16 @@ pub enum S2CEvent {
         speaker_id: u32,
         chat_type: u32,
     },
+    /// Communication_HearEmote - indirect `/e` text from another character.
+    HearEmote {
+        sender_name: String,
+        message: String,
+    },
+    /// Communication_HearSoulEmote - text from a soul emote.
+    HearSoulEmote {
+        sender_name: String,
+        message: String,
+    },
     /// Character_LogOff (0xF653) from the server: the character has left the world
     /// and the session is back at character select.
     CharacterLogOff,
@@ -218,6 +259,12 @@ pub enum GameEventMsg {
     EnchantmentRemoved {
         spell_id: u32,
     },
+
+    // ===== Text / notification events =====
+    /// Communication_PopUpString - a message the server asks the client to show.
+    PopUpString {
+        message: String,
+    },
 }
 
 // ============================================================================
@@ -241,6 +288,9 @@ pub struct ChatMessage {
 /// Message type used for `TransientString` (system/error notices).
 const TRANSIENT_STRING_TYPE: u32 = 0x05;
 
+/// Message type used for emote text, which has no server `ChatFragmentType`.
+const EMOTE_MESSAGE_TYPE: u32 = 0x06;
+
 impl ProtocolEvent {
     /// Render this event as a chat line, if it carries player-visible text.
     ///
@@ -250,7 +300,9 @@ impl ProtocolEvent {
         match self {
             ProtocolEvent::S2C(s2c) => s2c.as_chat_message(),
             ProtocolEvent::GameEvent(ordered) => ordered.event.as_chat_message(),
-            ProtocolEvent::Unhandled(_) => None,
+            // Parsed events have no typed chat representation. Chat-bearing
+            // messages that need normalization get a typed variant instead.
+            ProtocolEvent::Parsed(_) | ProtocolEvent::Unhandled(_) => None,
         }
     }
 }
@@ -293,6 +345,17 @@ impl S2CEvent {
                 ),
                 message_type: 0x1000 + *chat_type,
             }),
+            S2CEvent::HearEmote {
+                sender_name,
+                message,
+            }
+            | S2CEvent::HearSoulEmote {
+                sender_name,
+                message,
+            } => Some(ChatMessage {
+                text: format!("{} {}", sender_name, message),
+                message_type: EMOTE_MESSAGE_TYPE,
+            }),
             _ => None,
         }
     }
@@ -329,6 +392,10 @@ impl GameEventMsg {
                 message_type: *message_type,
             }),
             GameEventMsg::TransientString { message } => Some(ChatMessage {
+                text: message.clone(),
+                message_type: TRANSIENT_STRING_TYPE,
+            }),
+            GameEventMsg::PopUpString { message } => Some(ChatMessage {
                 text: message.clone(),
                 message_type: TRANSIENT_STRING_TYPE,
             }),

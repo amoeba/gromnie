@@ -48,7 +48,7 @@ use crate::crypto::magic_number::get_magic_number;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::NativeUdpTransport;
 use crate::transport::{ClientTransport, TransportChannel};
-use gromnie_events::ProtocolEvent;
+use gromnie_events::{ParsedProtocolMessage, ProtocolEvent};
 
 /// Maximum number of packets we can send without receiving before considering connection dead
 const MAX_UNACKED_SENDS: u32 = 20;
@@ -448,10 +448,9 @@ impl Client {
 
         // Step 1: Send CharacterEnterWorldRequest (0xF7C8)
         // This tells the server we want to enter the world
-        self.outgoing_message_queue
-            .push_back(OutgoingMessage::new(OutgoingMessageContent::C2S(Arc::new(
-                C2SMessage::LoginSendEnterWorldRequest(LoginSendEnterWorldRequest {}),
-            ))));
+        self.queue_c2s_message(C2SMessage::LoginSendEnterWorldRequest(
+            LoginSendEnterWorldRequest {},
+        ));
 
         // Update scene to begin entering world
         if let Some(char_select) = self.scene.as_character_select_mut() {
@@ -469,6 +468,22 @@ impl Client {
         let _ = self
             .raw_event_tx
             .try_send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
+    }
+
+    /// Emit a successfully parsed message that has no dedicated typed event.
+    ///
+    /// The parsed payload is logged on the stable `net` target and forwarded
+    /// with full field fidelity, so no protocol message is silently dropped
+    /// just because WIT/scripting does not mirror it yet.
+    pub(crate) fn emit_parsed(&self, parsed: ParsedProtocolMessage) {
+        debug!(
+            target: UNHANDLED_LOG_TARGET,
+            "Parsed message opcode=0x{:08X} type={} seq={}",
+            parsed.opcode, parsed.message_type, parsed.sequence
+        );
+        let _ = self
+            .raw_event_tx
+            .try_send(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
     }
 
     /// Surface a wire message that has no typed handler (or failed to parse).
@@ -622,6 +637,18 @@ impl Client {
     }
 
     // ===== Direct Game Actions =====
+
+    /// Queue any top-level C2S message for the generic serializer.
+    ///
+    /// `OutgoingMessageContent::C2S` writes the message with
+    /// `C2SMessage::write`, so callers only need to construct the typed
+    /// `asheron_rs::message::C2SMessage` variant.
+    pub fn queue_c2s_message(&mut self, message: C2SMessage) {
+        self.outgoing_message_queue
+            .push_back(OutgoingMessage::new(OutgoingMessageContent::C2S(Arc::new(
+                message,
+            ))));
+    }
 
     /// Get a reference to cached pending trade data (needed by scripting host to build AcceptTrade)
     pub fn pending_trade(&self) -> Option<&PendingTradeState> {
@@ -1308,9 +1335,11 @@ impl Client {
 
         match S2CMessage::try_from(message.opcode) {
             Ok(msg_type) => match s2c_coverage(msg_type) {
-                S2cCoverage::Typed(handler) | S2cCoverage::Custom(handler) => {
-                    handler(self, message)
-                }
+                S2cCoverage::Typed(handler)
+                | S2cCoverage::Custom(handler)
+                | S2cCoverage::Parsed(handler) => handler(self, message),
+                // Defensive: no opcode is currently ignored, but keep the
+                // diagnostic path if a future enum entry is classified that way.
                 S2cCoverage::Ignored(reason) => {
                     self.emit_unhandled(&message, format!("ignored S2C message: {}", reason))
                 }
@@ -1358,9 +1387,10 @@ impl Client {
 
         let event_tx = self.raw_event_tx.clone();
         match game_event_coverage(event_type) {
-            GameEventCoverage::Typed(handler) => {
+            GameEventCoverage::Typed(handler) | GameEventCoverage::Parsed(handler) => {
                 handler(self, &message, object_id, sequence, &event_tx)
             }
+            // Defensive: no game event is currently ignored.
             GameEventCoverage::Ignored(reason) => {
                 self.emit_unhandled(&message, format!("ignored game event: {}", reason))
             }
@@ -1389,9 +1419,7 @@ impl Client {
             };
 
             // Queue the message for sending
-            self.outgoing_message_queue.push_back(OutgoingMessage::new(
-                OutgoingMessageContent::C2S(Arc::new(C2SMessage::LoginSendEnterWorld(enter_world))),
-            ));
+            self.queue_c2s_message(C2SMessage::LoginSendEnterWorld(enter_world));
 
             info!(target: "net", "Queued EnterWorld (0xF657) for character: {} (ID: {})", char_name, char_id);
         } else {
@@ -2007,6 +2035,14 @@ impl GameEventHandler<asheron_rs::gameevents::CommunicationTransientString> for 
     }
 }
 
+/// Handle Communication_PopUpString game events. The protocol event is emitted
+/// by the dispatcher; here we only make the text visible in the net log.
+impl GameEventHandler<asheron_rs::gameevents::CommunicationPopUpString> for Client {
+    fn handle(&mut self, event: asheron_rs::gameevents::CommunicationPopUpString) {
+        info!(target: "net", "Pop-up string: {}", event.message);
+    }
+}
+
 // ============================================================================
 // Trade game event handlers
 // ============================================================================
@@ -2254,17 +2290,19 @@ mod tests {
     }
 
     fn raw_message(opcode: u32, data: Vec<u8>) -> RawMessage {
-        RawMessage {
+        let mut message = RawMessage {
             id: 0x8000_0000,
             opcode,
-            message_type: "test".to_string(),
+            message_type: String::new(),
             direction: "Recv".to_string(),
             queue: None,
             data,
             sequence: 7,
             iteration: None,
             header_flags: None,
-        }
+        };
+        message.message_type = message.message_type_name();
+        message
     }
 
     fn ordered_game_event_message_for(event_type: GameEventType) -> RawMessage {
@@ -2278,6 +2316,37 @@ mod tests {
         ] {
             data.extend_from_slice(&value.to_le_bytes());
         }
+        raw_message(S2CMessage::OrderedGameEvent as u32, data)
+    }
+
+    /// Build a wire message from a generated S2C message (opcode + payload).
+    fn s2c_wire_message(message: asheron_rs::message::S2CMessage, opcode: u32) -> RawMessage {
+        let mut data = Vec::new();
+        message.write(&mut Cursor::new(&mut data)).unwrap();
+        raw_message(opcode, data)
+    }
+
+    /// Build an OrderedGameEvent wrapper around a generated game event.
+    fn game_event_wire_message(
+        event: asheron_rs::message::GameEventMessage,
+        event_type: GameEventType,
+    ) -> RawMessage {
+        let mut payload = Vec::new();
+        event.write(&mut Cursor::new(&mut payload)).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(payload[..4].try_into().unwrap()),
+            event_type as u32
+        );
+
+        let mut data = Vec::new();
+        for value in [
+            S2CMessage::OrderedGameEvent as u32,
+            0x5000_0001,
+            0x1234_5678,
+        ] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.extend_from_slice(&payload);
         raw_message(S2CMessage::OrderedGameEvent as u32, data)
     }
 
@@ -2339,7 +2408,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignored_s2c_message_is_surfaced_as_unhandled() {
+    async fn unparseable_s2c_message_is_surfaced_as_unhandled() {
         let (event_tx, mut event_rx) = mpsc::channel(8);
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
@@ -2361,7 +2430,7 @@ mod tests {
                 assert_eq!(unhandled.opcode, opcode);
                 assert_eq!(unhandled.data, opcode.to_le_bytes());
                 assert!(
-                    unhandled.reason.contains("ignored S2C message"),
+                    unhandled.reason.contains("S2C parse error"),
                     "unexpected reason: {}",
                     unhandled.reason
                 );
@@ -2400,7 +2469,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignored_game_event_is_surfaced_as_unhandled() {
+    async fn unparseable_game_event_is_surfaced_as_unhandled() {
         let (event_tx, mut event_rx) = mpsc::channel(8);
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
@@ -2421,7 +2490,7 @@ mod tests {
         match event_rx.try_recv().expect("expected an Unhandled event") {
             ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
                 assert!(
-                    unhandled.reason.contains("ignored game event"),
+                    unhandled.reason.contains("game event parse error"),
                     "unexpected reason: {}",
                     unhandled.reason
                 );
@@ -2470,7 +2539,7 @@ mod tests {
         assert_eq!(UNHANDLED_LOG_TARGET, "net");
         assert_eq!(
             unhandled_log_message(&message, "detection test"),
-            "Unhandled message opcode=0xDEADBEEF type=test seq=7 bytes=3 reason=detection test"
+            "Unhandled message opcode=0xDEADBEEF type=Unknown seq=7 bytes=3 reason=detection test"
         );
     }
 
@@ -2499,6 +2568,122 @@ mod tests {
             other => panic!("expected CharacterLogOff, got {:?}", other),
         }
         assert!(event_rx.try_recv().is_err());
+    }
+
+    async fn test_client() -> (
+        Client,
+        mpsc::Receiver<ClientEvent>,
+        mpsc::UnboundedSender<gromnie_events::SimpleClientAction>,
+    ) {
+        let (event_tx, event_rx) = mpsc::channel(8);
+        let (client, action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+        (client, event_rx, action_tx)
+    }
+
+    #[tokio::test]
+    async fn parsed_s2c_message_preserves_all_fields() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let opcode = S2CMessage::DDDErrorMessage as u32;
+        client.handle_message(s2c_wire_message(
+            asheron_rs::message::S2CMessage::DDDErrorMessage(
+                asheron_rs::messages::s2c::DDDErrorMessage {
+                    resource_type: 7,
+                    resource_id: asheron_rs::types::DataId(9),
+                    r_error: 11,
+                },
+            ),
+            opcode,
+        ));
+
+        match event_rx.try_recv().expect("expected a parsed event") {
+            ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)) => {
+                assert_eq!(parsed.opcode, opcode);
+                assert_eq!(parsed.message_type, "DDDErrorMessage");
+                assert_eq!(parsed.sequence, 7);
+                assert!(parsed.game_event.is_none());
+                let fields = &parsed.fields["DDDErrorMessage"];
+                assert_eq!(fields["ResourceType"].as_u64(), Some(7));
+                assert_eq!(fields["ResourceId"].as_u64(), Some(9));
+                assert_eq!(fields["RError"].as_u64(), Some(11));
+            }
+            other => panic!("expected Parsed, got {:?}", other),
+        }
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn parsed_game_event_keeps_ordered_game_event_metadata() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        client.handle_message(game_event_wire_message(
+            asheron_rs::message::GameEventMessage::CharacterReturnPing(
+                asheron_rs::gameevents::CharacterReturnPing {},
+            ),
+            GameEventType::CharacterReturnPing,
+        ));
+
+        match event_rx.try_recv().expect("expected a parsed event") {
+            ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)) => {
+                assert_eq!(parsed.message_type, "CharacterReturnPing");
+                let context = parsed.game_event.expect("expected game event metadata");
+                assert_eq!(context.object_id, 0x5000_0001);
+                assert_eq!(context.sequence, 0x1234_5678);
+                assert!(parsed.fields["CharacterReturnPing"].is_object());
+            }
+            other => panic!("expected Parsed, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn emote_messages_are_emitted_as_typed_chat_events() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let opcode = S2CMessage::CommunicationHearEmote as u32;
+        client.handle_message(s2c_wire_message(
+            asheron_rs::message::S2CMessage::CommunicationHearEmote(
+                asheron_rs::messages::s2c::CommunicationHearEmote {
+                    sender_id: asheron_rs::types::ObjectId(0x5000_0002),
+                    sender_name: "Bob".to_string(),
+                    text: "waves".to_string(),
+                },
+            ),
+            opcode,
+        ));
+
+        match event_rx.try_recv().expect("expected a typed S2C event") {
+            ClientEvent::Protocol(ProtocolEvent::S2C(event)) => {
+                let chat = event.as_chat_message().expect("expected chat text");
+                assert_eq!(chat.text, "Bob waves");
+            }
+            other => panic!("expected typed S2C event, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_c2s_message_uses_the_generic_sender() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        client.queue_c2s_message(asheron_rs::message::C2SMessage::DDDOnEndDDD(
+            asheron_rs::messages::c2s::DDDOnEndDDD {},
+        ));
+
+        let queued = client
+            .outgoing_message_queue
+            .front()
+            .expect("queued message");
+        match &queued.content {
+            OutgoingMessageContent::C2S(message) => {
+                assert!(matches!(message.as_ref(), C2SMessage::DDDOnEndDDD(_)));
+            }
+            other => panic!("expected generic C2S message, got {:?}", other),
+        }
     }
 
     #[test]
