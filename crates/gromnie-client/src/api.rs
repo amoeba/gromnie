@@ -51,6 +51,7 @@ use crate::client::{
     Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientSystemEvent, ErrorScene,
     InWorldScene, LoopExit, Scene, spawn_client_loop,
 };
+use crate::handlers::{ClientControls, Ctx, EventHandler, dispatch_loop};
 use crate::transport::ClientTransport;
 
 /// Capacity of the internal `ClientEvent` channel.
@@ -328,6 +329,7 @@ impl GromnieClientBuilder {
             _terminal_tx: terminal_tx,
             terminal_rx,
             pump: Some(pump),
+            handlers: Vec::new(),
         };
 
         client.await_character_select(self.connect_timeout).await?;
@@ -353,12 +355,94 @@ pub struct GromnieClient {
     _terminal_tx: watch::Sender<Option<ApiError>>,
     terminal_rx: watch::Receiver<Option<ApiError>>,
     pump: Option<JoinHandle<()>>,
+    /// User-registered event handlers.
+    handlers: Vec<EventHandler>,
 }
 
 impl GromnieClient {
     /// Start building a client.
     pub fn builder() -> GromnieClientBuilder {
         GromnieClientBuilder::new()
+    }
+
+    /// Construct a builder from `GROMNIE_SERVER`, `GROMNIE_ACCOUNT`, and
+    /// `GROMNIE_PASSWORD` (optionally `GROMNIE_CHARACTER`).
+    ///
+    /// Explicit opt-in: libraries should prefer the explicit
+    /// [`GromnieClient::builder`] path; this exists for programs and
+    /// scripts that genuinely want environment-driven configuration.
+    pub fn builder_from_env() -> Result<GromnieClientBuilder, ApiError> {
+        let server = std::env::var("GROMNIE_SERVER").map_err(|_| ApiError::MissingServer)?;
+        let account = std::env::var("GROMNIE_ACCOUNT").map_err(|_| ApiError::MissingAccount)?;
+        let password = std::env::var("GROMNIE_PASSWORD").map_err(|_| ApiError::MissingPassword)?;
+
+        let mut builder = GromnieClientBuilder::new()
+            .with_server(server)
+            .with_account(account, password);
+
+        if let Ok(character) = std::env::var("GROMNIE_CHARACTER")
+            && !character.trim().is_empty()
+        {
+            builder = builder.with_character(character);
+        }
+
+        Ok(builder)
+    }
+
+    /// Register an event handler. Handlers are called in registration order,
+    /// one event at a time. Register before [`GromnieClient::run`].
+    ///
+    /// The handler captures its own state; pass it along the closure, e.g.
+    /// `move |event, ctx| async move { ... }`.
+    ///
+    /// The handler receives every event the client emits. Dispatch is
+    /// serial and errors are logged and swallowed; panics kill the dispatch
+    /// task (not the client).
+    pub fn on_event<F, Fut>(&mut self, mut handler: F) -> &mut Self
+    where
+        F: FnMut(ClientEvent, Ctx) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), ApiError>> + Send + 'static,
+    {
+        self.handlers
+            .push(Box::new(move |event, ctx| Box::pin(handler(event, ctx))));
+        self
+    }
+
+    /// A cheap, cloneable handle to the client's lifecycle.
+    ///
+    /// Use it to request shutdown from a second task (e.g. on `Ctrl+C`) or
+    /// to observe the scene / exit reason. See [`ClientControls`].
+    pub fn handle(&self) -> ClientControls {
+        ClientControls::new(
+            self.handle.shutdown_sender(),
+            self.handle.scene_watch(),
+            self.handle.exit_watch(),
+        )
+    }
+
+    /// Run the event loop until the client shuts down or exits.
+    ///
+    /// Handlers registered with [`GromnieClient::on_event`] are driven by a
+    /// per-client dispatch task. The client is consumed; the event loop ends
+    /// when the driver loop stops (either via [`GromnieClient::disconnect`],
+    /// a shutdown from [`ClientControls::shutdown`], or an unrecoverable
+    /// error).
+    ///
+    /// Returns the loop's exit reason.
+    pub async fn run(mut self) -> Result<LoopExit, ApiError> {
+        let handlers = std::mem::take(&mut self.handlers);
+        let rx = self.subscribe();
+        let dispatch = tokio::spawn(dispatch_loop(
+            handlers,
+            rx,
+            self.handle.game_action_tx(),
+            self.handle.scene_watch(),
+        ));
+
+        let exit = self.handle.wait_for_exit().await;
+        dispatch.abort();
+        drop(self);
+        Ok(exit.unwrap_or(LoopExit::Shutdown))
     }
 
     /// The characters on this account.

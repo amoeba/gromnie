@@ -1,186 +1,159 @@
-# The gromnie API: a practical guide
+# gromnie in-game API: a practical guide
 
-This guide is a practical path to your first in-game program. It reflects the ergonomics
-recommendations in [`ingame-api.md`](./ingame-api.md) §2.7–2.8 (async loop,
-`Ctx` carrying state, harness-owned state, factory helpers). Anything marked
-**[proposed]** does not exist in the repo yet.
+This guide walks through writing a small Rust program against gromnie —
+logging in as a character, reacting to game events, and sending actions.
 
-The recommended shape is informed by two well-trodden Rust references:
-[poise/serenity](https://github.com/serenity-rs/poise) (single async `event_handler`
-+ `framework.user_data` state) for the event loop, and
-[oxidized-client-headless](https://github.com/oxidized-mc/client-headless) (builder-pattern
-client + high-level program API) for the construction flow.
+> Scope: this is a working sketch. The API exists today for the chat paths
+> and scene queries; spell casting and the event facade are still future
+> work (see `docs/ingame-api.md` §7).
 
-## 1. Mental model
+## 1. Build a client
 
-A program is a struct holding its own logic state, plus an `async fn on_event` that
-reads events off the bus and issues actions through a `Ctx` handle. The
-harness owns everything that's shared: connection, lifecycle, event bus, the
-spellbook/enchantment state, and action construction.
-
-```
-server ──► gromnie-client ──► EventWrapper ──► EventBus ──► harness ──► your program (&Ctx)
-              ▲                                                     │
-              └──────────── SimpleClientAction (action_tx) ◄────────┘
-```
-
-## 2. Layout
-
-**[proposed]** a new `gromnie-api` crate holds the harness and example programs;
-binaries in `gromnie-cli` link it. Existing pieces stay where they are:
-
-| Concern | Crate |
-| --- | --- |
-| `ProtocolEvent` / `SimpleClientAction` types | `gromnie-events` |
-| Action dispatch to acprotocol | `gromnie-client` |
-| Event bus, consumer tasks, lifecycle | `gromnie-runner` |
-| The harness, `Event`, `Ctx`, `State`, examples | `gromnie-api` (new) |
-| Binaries | `gromnie-cli` |
-
-## 3. A program, in the shape we want
-
-Hand-written, when the program is stateful or needs async logic:
+The library never reads the environment behind your back. Give it explicit
+values, or ask it to read the environment on purpose:
 
 ```rust
-struct AutoResponder { auto_reply: String }
+use gromnie_client::api::GromnieClient;
 
-impl AutoResponder {
-    async fn on_event(&mut self, ev: Event, ctx: &Ctx) -> Result<()> {
-        if let Event::Tell { sender, .. } = ev {
-            ctx.tell(&sender, &self.auto_reply).await?;
-        }
-        Ok(())
-    }
-}
-
-// No `trait` — a plain struct with an inherent `on_event` is the ergonomic
-// surface. (The sketch deliberately removes the trait: an in-game program is
-// *mostly* an async fn.)
-```
-
-The simple shapes have factory helpers, so you can write the whole thing in
-one line — `gromnie_api::auto_respond(Regex::new("^hi")?, "hello!")` for an
-auto-responder, `gromnie_api::cast_on_tell(Regex::new("life")?, 123)` for
-cast-on-tell — but anything stateful keeps the hand-written `impl`.
-
-The harness gives you a `Ctx` handle per event (`ctx.say/tell/cast_self`,
-plus read-only accessors like `ctx.state()`/`ctx.in_world()`), and a stream of
-program-relevant `Event`s — non-relevant protocol noise is filtered before it
-reaches you. **You never** touch `SimpleClientAction`, `EventEnvelope`, or the
-client loop yourself. (No `State` param: the program reads it through
-`ctx.state()`.)
-
-To run it end to end:
-
-```rust
-let config = Config::from_file("config.toml")?;
-let program = gromnie_api::auto_respond(Regex::new("^hi")?, "hello!");
-
-let runtime = Runtime::builder()
-    .server(config.server)
-    .character(config.character)
-    .program(program)
-    .build()
+// Explicit:
+let client = GromnieClient::builder()
+    .with_server("127.0.0.1:9000")
+    .with_account("me", "hunter2")
+    .with_character("MyCharacter")   // optional: auto-enter the world
+    .connect()
     .await?;
-runtime.run().await?;
+
+// Opt-in env-driven:
+let client = GromnieClient::builder_from_env()?
+    .with_character("MyCharacter")
+    .connect()
+    .await?;
 ```
 
-## 4. The `Ctx` handle
+`builder_from_env()` reads `GROMNIE_SERVER`, `GROMNIE_ACCOUNT`,
+`GROMNIE_PASSWORD` (required) and `GROMNIE_CHARACTER` (optional). It fails
+with `ApiError::MissingServer` / `MissingAccount` / `MissingPassword` if any
+required variable is unset.
+
+## 2. Register handlers
 
 ```rust
-impl Ctx<'_> {
-    pub async fn say(&self, message: &str) -> Result<()>;
-    pub async fn tell(&self, name: &str, message: &str) -> Result<()>;
-    pub async fn cast(&self, spell_id: u32, target: SpellTarget) -> Result<()>;
-    pub async fn cast_self(&self, spell_id: u32) -> Result<()>;   // no target arg
-    pub fn state(&self) -> &State;     // spellbook, enchantments, in_world
-    pub fn in_world(&self) -> bool;
-    pub fn uptime(&self) -> Option<Duration>;
-    pub fn me(&self) -> Option<&str>;     // = character_name()
-    pub fn spawn(&self, fut: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()>;
+use gromnie_client::client::{ClientEvent, ProtocolEvent, S2CEvent};
+
+let mut client = GromnieClient::builder_from_env()?
+    .with_character("MyCharacter")
+    .connect()
+    .await?;
+
+client.on_event(|event, ctx| async move {
+    match event {
+        // direct (@) tells — note there is no sender on TextboxChatMessage;
+        // direct speech carries sender_name.
+        ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearDirectSpeech {
+            sender_name,
+            message,
+            ..
+        })) => {
+            if message.starts_with('@') {
+                ctx.tell(&sender_name, "hello!").await?;
+            }
+        }
+        // nearby chat
+        ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
+            sender_name,
+            message,
+            ..
+        })) => {
+            println!("{sender_name}: {message}");
+        }
+        _ => {}
+    }
+    Ok(())
+});
+```
+
+Handlers are registered before `run()`. You can register more than one; they
+run in registration order, one event at a time. Mutable state lives in the
+closure's captured environment — handlers are `FnMut`, so `let mut lines =
+0; client.on_event(move |event, _ctx| async move { lines += 1; ... })` works.
+
+A handler that returns `Err` is logged and skipped. A handler that panics
+kills the dispatch task (and with it event delivery), so keep handlers total
+and small.
+
+## 3. Run until you're done
+
+```rust
+let handle = client.handle();                 // cheap clone; e.g. for Ctrl+C
+
+// optional: request a graceful shutdown from a second task
+tokio::spawn(async move {
+    tokio::signal::ctrl_c().await.ok();
+    handle.shutdown();
+});
+
+let exit = client.run().await?;   // consumes `client`; blocks until shutdown
+println!("loop exited: {exit:?}");
+```
+
+`run()` consumes the client and blocks until the driver loop stops — via
+`handle.shutdown()`, an explicit `client.disconnect()`, an unrecoverable
+error, or an external signal. It returns the `LoopExit`.
+
+`client.handle()` returns a cloneable `ClientControls` with:
+
+- `shutdown()` — ask the loop to stop
+- `exit_reason()` — why it stopped (after the fact)
+- `wait_for_exit()` — resolve once it stops
+- `when_in_world()` — resolve with the `InWorldScene` once you're in the world
+
+## 4. Things you can do inside a handler
+
+### Chat
+
+```rust
+ctx.say("hello world").await?;
+ctx.tell("Some Character", "hello!").await?;
+```
+
+### Read the scene
+
+```rust
+let scene = ctx.scene();       // Scene::Connecting / CharacterSelect / InWorld / ...
+if let Some(name) = ctx.character_name() {
+    println!("I am {name}");
 }
+if ctx.in_world() { /* ... */ }
 ```
 
-`cast()` validates the spell against the spellbook before sending and refuses
-(with a tell-back to the operator) when the character doesn't have it. Spell
-book state is owned by the harness (see below) — programs query it, never re-track
-it.
+### Spawn work
 
-## 5. The spell-book state (for casting)
-
-Protocol facts (see the sketch §2.3):
-
-- The spell list lives in `ACQualities.spell_book`:
-  `PackableHashTable<LayeredSpellId, SpellBookPage>`, where
-  `LayeredSpellId = { id: SpellId /* u16 */, layer: u16 }`.
-- `ACQualities.enchantments` (`EnchantmentRegistry`) tracks active enchantments;
-  `MagicUpdateSpell` / `MagicRemoveSpell` game events carry `LayeredSpellId`.
-- gromnie today does not surface `ACQualities` at all. **[proposed]** capture
-  it at login and expose it as a `ProtocolEvent::SpellBook { ... }` variant;
-  the harness then maintains:
+`Ctx` is `'static`, so it can be captured by spawned futures:
 
 ```rust
-pub struct SpellBook { inner: HashMap<LayeredSpellId, SpellBookPage> }
-pub struct ActiveSpells { inner: HashMap<LayeredSpellId, Enchantment> }
+ctx.say("long task starting").await?;
+tokio::spawn(async move { /* clone ctx if you need sends */ });
 ```
 
-Programs read `ctx.state().spellbook` for validation; the *refusal path* lives
-next to `ctx.cast()` so every caller gets it for free.
+## 5. What is not there yet
 
-## 6. Testing
+- **Spell casting** — there is no `Ctx::cast`. Casting needs an instruction
+  payload and spellbook state that the client does not surface yet. The
+  sketch in `docs/ingame-api.md` §7 is the direction to iterate on.
+- **Event facade** — handlers match on raw `ClientEvent`. A small
+  `Event` facade (`Tell`/`Say`/...) would make handlers match on meaningful
+  variants, not `S2CEvent`. Not built yet.
+- **Client-owned state** — no `State` type yet. Scene access via `Ctx` is
+  the current way to keep state.
 
-**[proposed]** a `TestHarness` (composing a `RecordingCtx` and a recording
-`Vec<SimpleClientAction>` sink, mirroring `load-tester`'s plumbing): feed
-`Event`s straight in and assert the actions and the state. No server, no
-IPC:
+## 6. Error semantics
 
-```rust
-let mut harness = TestHarness::new(AutoResponder::new("hi!"));
-harness.feed(Event::Tell { sender: "X".into(), message: "hey".into() });
-assert!(matches!(harness.actions().as_slice(),
-    [SimpleClientAction::SendChatTell { recipient_name: n, .. }] if n == "X"));
-```
-
-`TestHarness::without_spell(123)` swaps the state for one missing spell 123 —
-the refusal branch, in one line.
-
-## 7. Ergonomic notes
-
-- `on_event` takes `(ev, ctx)` — no state parameter. State is read through
-  `ctx.state()` (harness-owned, read-only); your own logic state stays in
-  `self`.
-- `ctx.cast(id, target)` validates against the spellbook; `ctx.cast_self(id)`
-  covers the common case. Never hand-check the spellbook or construct
-  `SimpleClientAction::CastSpell`.
-- `ctx.spawn(future)` is the escape hatch for timers/re-arms (tracked, aborted
-  on shutdown). Everything else stays in the handler.
-- Multi-program: `Runtime::builder().program(a).program(b)` — one connection, one bus,
-  one shared character state; programs never share each other.
-- Config comes from `Config::from_file("config.toml")`; secrets from env.
-
-## 8. What NOT to do
-
-- Don't extend the WASM scripting system (`gromnie-scripting-*`) to cover programs
-  — it's for live-reloadable scripts, not stateful programs.
-- Don't parse `ACQualities` in the program — the conversion lives in
-  `gromnie-client`/`gromnie-events`.
-- Don't hand-construct `SimpleClientAction` in program code — the `Ctx` handle
-  exists for that.
-- Don't write `handle_event`-style sync code if you can avoid it — prefer the
-  async loop; that's the default ergonomic surface.
-
-## 9. Open questions
-
-- Exact cast payload (targeted vs untargeted, `layer`, object-id selection) —
-  needs a protocol spike; the existing cast path lives behind the
-  scripting-host's separate `game_action_tx` and is a spike starting point,
-  not a copy-paste target.
-- Concurrency model: multiple programs on one bus (dev) vs one program per process
-  (prod).
-- Whether factory sugar (`auto_respond`, `cast_on_tell`) is enough in v1, or
-  whether a `macro_rules!` sugar earns its place.
-- Factory sugar vs `Ctx::spawn` for fire-and-forget — both; factories for known
-  shapes, `spawn` inside a handler.
-- Raw `ProtocolEvent` access via `ctx.protocol_event()` as the only opt-in
-  escape hatch — recommended.
-- Spell name table ("Life Drain") — separate data question; v1 stays id-based.
+- A handler returning `Err(ApiError)` is logged and skipped — the loop keeps
+  going.
+- `client.connect()` failing returns `Err(ApiError)` — the program's entry
+  point decides what to do (log and exit, retry, ...).
+- `run()` returns the `LoopExit`, which explains how the loop ended
+  (`Shutdown`, `Error { .. }`).
+- There is no `Result` threading *inside* the dispatch loop: refusal-ish
+  events (e.g. a tell the character can't process) are silent skips, not
+  fatal errors.

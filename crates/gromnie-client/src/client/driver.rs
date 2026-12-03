@@ -157,6 +157,21 @@ impl ClientHandle {
         self.shutdown.clone()
     }
 
+    /// A cheap cloneable sender for game actions, for the handler context.
+    pub fn game_action_tx(&self) -> mpsc::UnboundedSender<GameActionMessage> {
+        self.game_actions.clone()
+    }
+
+    /// A cheap cloneable snapshot source for the scene.
+    pub fn scene_watch(&self) -> watch::Receiver<Scene> {
+        self.scene.clone()
+    }
+
+    /// A cheap cloneable view of the loop's exit signal.
+    pub fn exit_watch(&self) -> watch::Receiver<Option<LoopExit>> {
+        self.exit.clone()
+    }
+
     /// Wait for the loop to finish without requesting shutdown.
     ///
     /// This mirrors [`tokio::task::JoinHandle::join`]: it does not stop the
