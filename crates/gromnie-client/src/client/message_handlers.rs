@@ -8,7 +8,6 @@ use tracing::{error, info, warn};
 
 use crate::client::Client;
 use crate::client::ClientEvent;
-use crate::client::constants::UI_DELAY_MS;
 use crate::client::message_handler::MessageHandler;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::protocol_conversions::ToProtocolEvent;
@@ -279,9 +278,10 @@ impl MessageHandler<asheron_rs::messages::s2c::DDDInterrogationMessage> for Clie
         self.ddd_response = Some(response_content.clone());
 
         // Queue the response with delay (to make UI progress visible)
+        let delay_ms = self.ui_delay.as_millis() as u64;
         self.outgoing_message_queue
-            .push_back(OutgoingMessage::new(response_content).with_delay_ms(UI_DELAY_MS));
-        info!(target: "net", "DDD response cached and queued for sending with {}ms delay", UI_DELAY_MS);
+            .push_back(OutgoingMessage::new(response_content).with_delay_ms(delay_ms));
+        info!(target: "net", "DDD response cached and queued for sending with {}ms delay", delay_ms);
     }
 }
 
@@ -301,8 +301,9 @@ impl MessageHandler<asheron_rs::messages::s2c::CharacterCharGenVerificationRespo
         let characters = self.known_characters.clone();
         let account = self.account.name.clone();
         let raw_tx = self.raw_event_tx.clone();
+        let ui_delay = self.ui_delay;
         crate::instant::spawn_detached(async move {
-            crate::instant::sleep(std::time::Duration::from_millis(UI_DELAY_MS)).await;
+            crate::instant::sleep(ui_delay).await;
             info!(target: "net", "Sending character list after character creation");
             let event = ProtocolEvent::S2C(gromnie_events::S2CEvent::LoginCharacterSet {
                 status: 0,
