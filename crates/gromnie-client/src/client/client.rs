@@ -99,6 +99,9 @@ pub struct Client {
     /// rejected login surfaces quickly via the server's `LoginAccountBooted`
     /// message. Opt in with `set_login_retry(true)`.
     retry_login: bool,
+    /// Artificial pause used to let a progress bar animate. UIs that render
+    /// progress keep the default; headless callers set zero.
+    pub(crate) ui_delay: std::time::Duration,
     /// Optional character name to auto-login with after receiving character list
     pub(crate) character: Option<String>,
     /// Pending auto-login action to be processed after character list is received
@@ -256,6 +259,7 @@ impl Client {
             reconnect_at: None,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             retry_login: false,
+            ui_delay: std::time::Duration::from_millis(UI_DELAY_MS),
             character,
             pending_auto_login: None,
             pending_trade: None,
@@ -899,6 +903,12 @@ impl Client {
     /// `check_state_timeout` fails it. Defaults to 20 seconds.
     pub fn set_login_timeout(&mut self, timeout: std::time::Duration) {
         self.login_timeout = timeout;
+    }
+
+    /// Override the artificial UI-animation pause used during the handshake.
+    /// Defaults to `UI_DELAY_MS`; headless callers should pass `Duration::ZERO`.
+    pub fn set_ui_delay(&mut self, delay: std::time::Duration) {
+        self.ui_delay = delay;
     }
 
     /// Check if client should attempt to reconnect
@@ -1613,7 +1623,7 @@ impl Client {
             }
 
             // Delay before sending ConnectResponse (to make UI progress visible)
-            crate::instant::sleep(std::time::Duration::from_millis(UI_DELAY_MS)).await;
+            crate::instant::sleep(self.ui_delay).await;
 
             // Send ConnectResponse
             let _ = self.do_connect_response().await;
