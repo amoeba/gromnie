@@ -51,7 +51,9 @@ use crate::client::{
     Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientSystemEvent, ErrorScene,
     InWorldScene, LoopExit, Scene, spawn_client_loop,
 };
+use crate::object_tracker::{ObjectTracker, WorldObject};
 use crate::transport::ClientTransport;
+use gromnie_events::{ProtocolEvent, S2CEvent};
 
 /// Capacity of the internal `ClientEvent` channel.
 ///
@@ -313,10 +315,12 @@ impl GromnieClientBuilder {
 
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (terminal_tx, terminal_rx) = watch::channel(None);
+        let object_tracker = Arc::new(std::sync::Mutex::new(ObjectTracker::new()));
         let pump = tokio::spawn(pump_events(
             raw_event_rx,
             broadcast_tx.clone(),
             terminal_tx.clone(),
+            object_tracker.clone(),
         ));
 
         let mut client = GromnieClient {
@@ -328,6 +332,7 @@ impl GromnieClientBuilder {
             _terminal_tx: terminal_tx,
             terminal_rx,
             pump: Some(pump),
+            object_tracker,
         };
 
         client.await_character_select(self.connect_timeout).await?;
@@ -353,6 +358,8 @@ pub struct GromnieClient {
     _terminal_tx: watch::Sender<Option<ApiError>>,
     terminal_rx: watch::Receiver<Option<ApiError>>,
     pump: Option<JoinHandle<()>>,
+    /// Objects tracked from the protocol stream, for headless callers.
+    object_tracker: Arc<std::sync::Mutex<ObjectTracker>>,
 }
 
 impl GromnieClient {
@@ -373,6 +380,28 @@ impl GromnieClient {
     /// Look up a character by name, case-insensitively.
     pub fn character(&self, name: &str) -> Option<&CharacterIdentity> {
         find_character(&self.characters, name)
+    }
+
+    /// Snapshot of the tracked world objects, sorted by object id.
+    ///
+    /// This reflects the protocol stream the client actually saw: server
+    /// `ItemCreateObject`/`ItemDeleteObject`/`ItemSetState`/quality update
+    /// messages are applied as they arrive. Objects marked deleted are kept
+    /// in the list (with their final state), matching the in-app tracker.
+    pub fn list_objects(&self) -> Vec<WorldObject> {
+        let tracker = self.object_tracker.lock().unwrap();
+        let mut objects: Vec<WorldObject> = tracker.objects.values().cloned().collect();
+        objects.sort_by_key(|obj| obj.object_id);
+        objects
+    }
+
+    /// Look up a single tracked world object by id.
+    pub fn object(&self, object_id: u32) -> Option<WorldObject> {
+        self.object_tracker
+            .lock()
+            .unwrap()
+            .get_object(object_id)
+            .cloned()
     }
 
     /// Queue an ACE-format character creation request (only valid at character select).
@@ -627,6 +656,7 @@ async fn pump_events(
     mut rx: mpsc::Receiver<ClientEvent>,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     terminal_tx: watch::Sender<Option<ApiError>>,
+    tracker: Arc<std::sync::Mutex<ObjectTracker>>,
 ) {
     while let Some(event) = rx.recv().await {
         if let ClientEvent::System(ClientSystemEvent::Disconnected {
@@ -637,8 +667,63 @@ async fn pump_events(
             record_terminal(&terminal_tx, ApiError::ConnectionLost);
         }
 
+        if let ClientEvent::Protocol(protocol) = &event {
+            update_object_tracker(&tracker, protocol);
+        }
+
         // No subscribers yet is normal and not an error.
         let _ = broadcast_tx.send(event);
+    }
+}
+
+/// Apply a protocol event to the shared object tracker.
+///
+/// Mirrors the handling the in-app UI performs for the same events.
+fn update_object_tracker(tracker: &Arc<std::sync::Mutex<ObjectTracker>>, event: &ProtocolEvent) {
+    let mut tracker = tracker.lock().unwrap();
+    match event {
+        ProtocolEvent::S2C(S2CEvent::LoginCreatePlayer { character_id }) => {
+            tracker.set_player_id(*character_id);
+        }
+        ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+            object_id,
+            name,
+            item_type,
+            container_id,
+            burden,
+            value,
+            items_capacity,
+            container_capacity,
+            stack_size,
+            max_stack_size,
+            ..
+        }) => {
+            let mut obj = WorldObject::new(*object_id, name.clone(), item_type.clone());
+            obj.container_id = *container_id;
+            obj.burden = *burden;
+            obj.value = *value;
+            obj.items_capacity = *items_capacity;
+            obj.container_capacity = *container_capacity;
+            obj.stack_size = stack_size.map(|n| n as u32);
+            obj.max_stack_size = max_stack_size.map(|n| n as u32);
+            tracker.handle_item_create(obj);
+        }
+        ProtocolEvent::S2C(S2CEvent::ItemDeleteObject { object_id }) => {
+            tracker.handle_item_delete(*object_id);
+        }
+        ProtocolEvent::S2C(S2CEvent::QualitiesPrivateUpdateInt {
+            property, value, ..
+        }) => {
+            // Global quality update with no target object id; record it against
+            // object 0, matching the in-app tracker.
+            tracker.handle_quality_update(0, property.clone(), *value);
+        }
+        ProtocolEvent::S2C(S2CEvent::ItemSetState {
+            object_id, state, ..
+        }) => {
+            tracker.handle_item_set_state(*object_id, state.clone());
+        }
+        _ => {}
     }
 }
 
@@ -794,6 +879,56 @@ mod tests {
             rx.borrow().clone()
         });
         assert!(matches!(observed, Some(ApiError::Authentication(_))));
+    }
+
+    #[test]
+    fn object_tracker_tracks_lifecycle() {
+        let tracker = Arc::new(std::sync::Mutex::new(ObjectTracker::new()));
+
+        update_object_tracker(
+            &tracker,
+            &ProtocolEvent::S2C(S2CEvent::LoginCreatePlayer { character_id: 7 }),
+        );
+        assert_eq!(tracker.lock().unwrap().player_id, Some(7));
+
+        update_object_tracker(
+            &tracker,
+            &ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id: 100,
+                name: "Belt Pouch".to_string(),
+                item_type: "CONTAINER".to_string(),
+                container_id: Some(7),
+                burden: 500,
+                value: 195725,
+                items_capacity: Some(24),
+                container_capacity: None,
+                plural_name: None,
+                stack_size: None,
+                max_stack_size: None,
+                cooldown_id: None,
+                cooldown_duration: None,
+                obj_desc: None,
+                physics_desc: None,
+                weenie_desc: None,
+            }),
+        );
+
+        {
+            let guard = tracker.lock().unwrap();
+            assert_eq!(guard.object_count(), 1);
+            assert_eq!(guard.get_object(100).unwrap().name, "Belt Pouch");
+        }
+
+        update_object_tracker(
+            &tracker,
+            &ProtocolEvent::S2C(S2CEvent::ItemDeleteObject { object_id: 100 }),
+        );
+        let guard = tracker.lock().unwrap();
+        let obj = guard.get_object(100).unwrap();
+        assert!(matches!(
+            obj.state,
+            crate::object_tracker::ObjectState::Deleted
+        ));
     }
 
     #[test]

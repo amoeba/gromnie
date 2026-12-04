@@ -6,6 +6,7 @@ pub mod client;
 pub mod config;
 pub mod crypto;
 pub mod instant;
+pub mod object_tracker;
 pub mod transport;
 
 // Re-export for backward compatibility during migration
