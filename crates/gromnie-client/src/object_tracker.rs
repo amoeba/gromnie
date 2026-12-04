@@ -1,5 +1,5 @@
+use crate::instant::Instant;
 use std::collections::HashMap;
-use std::time::Instant;
 
 /// State of an object for display purposes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

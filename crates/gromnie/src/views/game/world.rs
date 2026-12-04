@@ -236,7 +236,7 @@ fn render_map_tab(frame: &mut Frame, area: Rect) {
 /// Render the Inventory tab
 /// Render the Objects tab - displays all tracked objects from ObjectTracker
 fn render_objects_tab(frame: &mut Frame, area: Rect, app: &App) {
-    use crate::object_tracker::ObjectState;
+    use gromnie_client::object_tracker::ObjectState;
 
     let object_count = app.object_tracker.object_count();
 

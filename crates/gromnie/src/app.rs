@@ -1,7 +1,7 @@
 use asheron_rs::types::CharacterIdentity;
 use gromnie_events::{ClientStateEvent, ProtocolEvent, S2CEvent, SimpleClientAction};
 
-use crate::object_tracker::ObjectTracker;
+use gromnie_client::object_tracker::ObjectTracker;
 use std::collections::{HashMap, VecDeque};
 use tokio::sync::{broadcast, mpsc};
 
@@ -548,7 +548,7 @@ impl App {
                 }
 
                 // Also track in object tracker
-                let mut obj = crate::object_tracker::WorldObject::new(
+                let mut obj = gromnie_client::object_tracker::WorldObject::new(
                     object_id,
                     name.clone(),
                     item_type.clone(),
