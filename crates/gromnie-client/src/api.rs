@@ -158,6 +158,7 @@ pub struct GromnieClientBuilder {
     client_id: u32,
     reconnect: bool,
     login_timeout: Option<Duration>,
+    ui_delay: Duration,
     connect_timeout: Duration,
     enter_world_timeout: Duration,
     transport: Option<Box<dyn ClientTransport>>,
@@ -173,6 +174,7 @@ impl Default for GromnieClientBuilder {
             client_id: 1,
             reconnect: false,
             login_timeout: None,
+            ui_delay: Duration::ZERO,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             enter_world_timeout: DEFAULT_ENTER_WORLD_TIMEOUT,
             transport: None,
@@ -236,6 +238,14 @@ impl GromnieClientBuilder {
         self
     }
 
+    /// Override the UI pacing delay (progress-bar animation pauses inside the
+    /// handshake). Defaults to zero for headless operation; set it to
+    /// `Duration::from_millis(1000)` to mimic the TUI.
+    pub fn with_ui_delay(mut self, delay: Duration) -> Self {
+        self.ui_delay = delay;
+        self
+    }
+
     /// Override how long [`GromnieClient::connect`] waits for character
     /// select. Defaults to 30 seconds.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
@@ -264,9 +274,6 @@ impl GromnieClientBuilder {
     /// rejected login, a dropped connection, a handshake timeout, or a driver
     /// failure all return `Err`.
     ///
-    /// Note this takes ~1.3s even against a healthy server: the handshake
-    /// contains a hardcoded one-second pause that exists to animate a progress
-    /// bar. Measured against `play.coldeve.ac`; see `plan.md`.
     pub async fn connect(self) -> Result<GromnieClient, ApiError> {
         let server = self.server.ok_or(ApiError::MissingServer)?;
         let account = self.account.clone().ok_or(ApiError::MissingAccount)?;
@@ -305,6 +312,7 @@ impl GromnieClientBuilder {
         if let Some(timeout) = self.login_timeout {
             client.set_login_timeout(timeout);
         }
+        client.set_ui_delay(self.ui_delay);
 
         // `Duration::ZERO` skips the runner's artificial pre-login pause: there
         // is no progress bar here to animate. The pauses inside the handshake
