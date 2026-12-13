@@ -461,6 +461,11 @@ impl Client {
             char_select.begin_entering_world(character_id, character_name.clone(), account.clone());
         }
 
+        // Notify observers that we are entering the world (auto-login path included)
+        let _ = self.raw_event_tx.try_send(ClientEvent::State(
+            crate::client::ClientStateEvent::EnteringWorld,
+        ));
+
         info!(target: "net", "Sent CharacterEnterWorldRequest for character: {} (ID: {})", character_name, character_id);
         Ok(())
     }
@@ -579,6 +584,7 @@ impl Client {
 
         // Transition to InWorld scene now that login is complete
         self.scene = Scene::InWorld(InWorldScene::new(character_id, character_name));
+        self.emit_scene_changed();
         info!(target: "net", "Scene transition: CharacterSelect -> InWorld");
     }
 
