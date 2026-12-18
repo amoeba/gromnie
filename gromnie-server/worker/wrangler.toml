@@ -1,0 +1,12 @@
+name = "gromnie-server"
+main = "build/index.js"
+compatibility_date = "2026-12-18"
+compatibility_flags = ["udp_ingress"]
+
+# Inbound UDP: the worker is invoked once per new inbound UDP flow.
+[[connect]]
+protocol = "udp"
+port = 9000
+
+[build]
+command = "worker-build --release --panic-unwind"

@@ -1,0 +1,249 @@
+//! AC wire-protocol helpers for the prototype server.
+//!
+//! Hand-rolled framing + asheron-rs message payloads, matching what the
+//! native gromnie client expects on the wire.
+
+use std::io::Cursor;
+
+use asheron_rs::readers::{ACReader, read_i32, read_string, read_u32};
+use asheron_rs::writers::ACWritable;
+
+pub const PACKET_HEADER_SIZE: usize = 20;
+pub const FRAGMENT_HEADER_SIZE: usize = 16;
+
+pub const FLAG_BLOB_FRAGMENTS: u32 = 0x00000004;
+pub const FLAG_CONNECT_REQUEST: u32 = 0x00040000;
+pub const FLAG_LOGIN_REQUEST: u32 = 0x00010000;
+
+pub const OPCODE_DDD_INTERROGATION: u32 = 0xF7E5;
+pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = 0xF658;
+pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = 0xF746;
+pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 = 0xF7C8;
+pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = 0xF7E6;
+
+/// Magic-number checksum (same algorithm as gromnie-client's crypto.rs).
+pub fn magic_number(buffer: &[u8], size: usize, include_size: bool) -> u32 {
+    let mut magic: u32 = 0;
+    if include_size {
+        magic += (size as u32) << 16;
+    }
+    let mut i: i32 = 0;
+    for _ in 0..(size / 4) {
+        let start = (i * 4) as usize;
+        magic = magic.wrapping_add(u32::from_le_bytes([
+            buffer[start],
+            buffer[start + 1],
+            buffer[start + 2],
+            buffer[start + 3],
+        ]));
+        i += 1;
+    }
+    let mut shift = 3;
+    i *= 4;
+    for j in i..(size as i32) {
+        magic = magic.wrapping_add((buffer[j as usize] as u32) << (shift * 8));
+        shift -= 1;
+    }
+    magic
+}
+
+/// Build a 20-byte packet header + payload, patching in the checksum.
+pub fn build_packet(
+    sequence: u32,
+    flags: u32,
+    id: u16,
+    time: u16,
+    size: u16,
+    iteration: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + payload.len());
+    buf.extend_from_slice(&sequence.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    buf.extend_from_slice(&id.to_le_bytes());
+    buf.extend_from_slice(&time.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+    buf.extend_from_slice(&iteration.to_le_bytes());
+
+    let header_snapshot = buf.clone();
+    let header_checksum = magic_number(&header_snapshot, PACKET_HEADER_SIZE, true);
+    let payload_checksum = magic_number(payload, payload.len(), true);
+    let checksum = header_checksum.wrapping_add(payload_checksum);
+    buf[8..12].copy_from_slice(&checksum.to_le_bytes());
+    buf.extend_from_slice(payload);
+    buf
+}
+
+/// Build a single-fragment BlobFragments S2C packet.
+///
+/// Wire format: 20-byte packet header + 16-byte fragment header + opcode+payload.
+pub fn build_blob_fragment_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    client_id: u32,
+    fragment_sequence: u32,
+    message_opcode: u32,
+    message_payload: &[u8],
+) -> Vec<u8> {
+    let mut msg_data = Vec::with_capacity(4 + message_payload.len());
+    msg_data.extend_from_slice(&message_opcode.to_le_bytes());
+    msg_data.extend_from_slice(message_payload);
+
+    let frag_size = FRAGMENT_HEADER_SIZE + msg_data.len();
+
+    // Fragment header (16 bytes): sequence, id, count, size, index, group
+    let mut frag = Vec::with_capacity(frag_size);
+    frag.extend_from_slice(&fragment_sequence.to_le_bytes()); // sequence
+    frag.extend_from_slice(&client_id.to_le_bytes()); // id
+    frag.extend_from_slice(&1u16.to_le_bytes()); // count = 1 fragment
+    frag.extend_from_slice(&(frag_size as u16).to_le_bytes()); // size = 16 + data
+    frag.extend_from_slice(&0u16.to_le_bytes()); // index = 0
+    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = Object
+    frag.extend_from_slice(&msg_data);
+
+    // Packet header
+    let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + frag_size);
+    buf.extend_from_slice(&sequence.to_le_bytes());
+    buf.extend_from_slice(&FLAG_BLOB_FRAGMENTS.to_le_bytes());
+    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes()); // checksum placeholder
+    buf.extend_from_slice(&server_id.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // time
+    buf.extend_from_slice(&(frag_size as u16).to_le_bytes()); // size
+    buf.extend_from_slice(&table.to_le_bytes()); // iteration
+    buf.extend_from_slice(&frag);
+
+    // Checksum: header(placeholder) + fragment_header + fragment_data (client-compatible)
+    let header_checksum = magic_number(&buf[0..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE, true);
+    let fragment_header_checksum =
+        magic_number(&frag[0..FRAGMENT_HEADER_SIZE], FRAGMENT_HEADER_SIZE, true);
+    let fragment_data_checksum = magic_number(
+        &frag[FRAGMENT_HEADER_SIZE..],
+        frag.len() - FRAGMENT_HEADER_SIZE,
+        true,
+    );
+    let total = header_checksum
+        .wrapping_add(fragment_header_checksum)
+        .wrapping_add(fragment_data_checksum);
+    buf[8..12].copy_from_slice(&total.to_le_bytes());
+
+    buf
+}
+
+/// Encode a message payload using asheron-rs writers.
+pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    msg.write(&mut cursor).expect("message encode failed");
+    cursor.into_inner()
+}
+
+/// Connection handshake payload (ConnectRequestHeader: 32 bytes).
+pub fn encode_connect_request(
+    server_time: f64,
+    cookie: u64,
+    net_id: i32,
+    outgoing_seed: u32,
+    incoming_seed: u32,
+    unknown: u32,
+) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(32);
+    payload.extend_from_slice(&server_time.to_le_bytes());
+    payload.extend_from_slice(&cookie.to_le_bytes());
+    payload.extend_from_slice(&net_id.to_le_bytes());
+    payload.extend_from_slice(&outgoing_seed.to_le_bytes());
+    payload.extend_from_slice(&incoming_seed.to_le_bytes());
+    payload.extend_from_slice(&unknown.to_le_bytes());
+    payload
+}
+
+#[allow(dead_code)]
+pub struct ParsedLoginRequest {
+    pub client_version: String,
+    pub length: u32,
+    pub login_type: u32,
+    pub timestamp: i32,
+    pub account: String,
+    pub password: String,
+}
+
+/// Parse a CustomLoginRequest (everything after the 20-byte packet header).
+pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    if datagram.len() < PACKET_HEADER_SIZE {
+        return None;
+    }
+    let flags = u32::from_le_bytes(datagram[4..8].try_into().ok()?);
+    if flags & FLAG_LOGIN_REQUEST == 0 {
+        return None;
+    }
+    let payload = &datagram[PACKET_HEADER_SIZE..];
+    let mut cursor = Cursor::new(payload);
+
+    let client_version = read_string(&mut cursor).ok()?;
+    let length = read_u32(&mut cursor).ok()?;
+    let login_type = read_u32(&mut cursor).ok()?;
+    let _unknown = read_u32(&mut cursor).ok()?;
+    let timestamp = read_i32(&mut cursor).ok()?;
+    let account = read_string(&mut cursor).ok()?;
+    let _account_to_login_as = read_u32(&mut cursor).ok()?;
+    let _total = read_u32(&mut cursor).ok()?;
+
+    // Packed password length
+    let pos = cursor.position() as usize;
+    let first_byte = *cursor.get_ref().get(pos)?;
+    let (pw_len, packed_len) = if first_byte & 0x80 != 0 {
+        let b2 = *cursor.get_ref().get(pos + 1)?;
+        let n = ((first_byte as u16 & 0x7F) << 8) | b2 as u16;
+        (n as usize, 2)
+    } else {
+        (first_byte as usize, 1)
+    };
+    cursor.set_position((pos + packed_len) as u64);
+    let mut pw_bytes = vec![0u8; pw_len];
+    std::io::Read::read_exact(&mut cursor, &mut pw_bytes).ok()?;
+    let password = String::from_utf8_lossy(&pw_bytes).to_string();
+
+    Some(ParsedLoginRequest {
+        client_version,
+        length,
+        login_type,
+        timestamp,
+        account,
+        password,
+    })
+}
+
+/// Parse a received BlobFragments packet. Returns (fragment_id, opcode, payload).
+pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if datagram.len() < PACKET_HEADER_SIZE + FRAGMENT_HEADER_SIZE {
+        return None;
+    }
+    let flags = u32::from_le_bytes(datagram[4..8].try_into().ok()?);
+    if flags & FLAG_BLOB_FRAGMENTS == 0 {
+        return None;
+    }
+    // Optional payload fields precede the fragment header, per flag:
+    let mut offset = PACKET_HEADER_SIZE;
+    if flags & 0x4000 != 0 {
+        // ACK_SEQUENCE: u32
+        offset += 4;
+    }
+    if datagram.len() < offset + FRAGMENT_HEADER_SIZE {
+        return None;
+    }
+    let frag_data = &datagram[offset..];
+    let id = u32::from_le_bytes(frag_data[4..8].try_into().ok()?);
+    let count = u16::from_le_bytes(frag_data[8..10].try_into().ok()?);
+    let _size = u16::from_le_bytes(frag_data[10..12].try_into().ok()?);
+    let group = u16::from_le_bytes(frag_data[14..16].try_into().ok()?);
+    if count != 1 || group != 0x0A {
+        return None;
+    }
+    let payload = &frag_data[FRAGMENT_HEADER_SIZE..];
+    let opcode = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+    Some((id, opcode, payload[4..].to_vec()))
+}
+
+/// Assert the ACReader trait is in scope for generic reads through `Cursor<&[u8]>`.
+#[allow(dead_code)]
+fn _assert_acreader<T: ACReader>() {}
