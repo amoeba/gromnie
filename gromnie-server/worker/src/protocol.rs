@@ -32,6 +32,43 @@ pub const OPCODE_COMMUNICATION_TEXTBOX_STRING: u32 = 0xF7E0;
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = 0x15;
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 = 0x5D;
 
+/// Every C2S message opcode known to the protocol, for logging purposes.
+pub fn name_of_c2s_opcode(opcode: u32) -> &'static str {
+    match opcode {
+        0xF653 => "Login_LogOffCharacter",
+        0xF655 => "Character_CharacterDelete",
+        0xF656 => "Character_SendCharGenResult",
+        0xF657 => "Login_SendEnterWorld",
+        0xF6EA => "Object_SendForceObjdesc",
+        0xF7B1 => "Ordered_GameAction",
+        0xF7C8 => "Login_SendEnterWorldRequest",
+        0xF7CC => "Admin_SendAdminGetServerVersion",
+        0xF7CD => "Social_SendFriendsCommand",
+        0xF7D9 => "Admin_SendAdminRestoreCharacter",
+        0xF7DE => "Communication_TurbineChat",
+        0xF7E3 => "DDD_RequestDataMessage",
+        0xF7E6 => "DDD_InterrogationResponseMessage",
+        0xF7EA => "DDD_OnEndDDD",
+        0xF7EB => "DDD_EndDDDMessage",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Hex preview of the first 32 bytes of a payload, for unhandled-message logs.
+pub fn hex_preview(payload: &[u8]) -> String {
+    let mut out = String::new();
+    for (i, b) in payload.iter().take(32).enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(&format!("{:02x}", b));
+    }
+    if payload.len() > 32 {
+        out.push_str(&format!(" ... (+{} more bytes)", payload.len() - 32));
+    }
+    out
+}
+
 /// Magic-number checksum (same algorithm as gromnie-client's crypto.rs).
 pub fn magic_number(buffer: &[u8], size: usize, include_size: bool) -> u32 {
     let mut magic: u32 = 0;

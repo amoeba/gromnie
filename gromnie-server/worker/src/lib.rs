@@ -39,8 +39,29 @@ use protocol::{
     OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
     OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_SEND_ENTER_WORLD,
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO, OPCODE_MOVEMENT_POSITION_EVENT,
-    OPCODE_ORDERED_GAME_ACTION,
+    OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode,
 };
+
+#[derive(Clone, Copy)]
+enum PhaseName {
+    AwaitLogin,
+    AwaitDDDResponse,
+    AwaitEnterWorldRequest,
+    AwaitEnterWorld,
+    Ready,
+}
+
+impl PhaseName {
+    fn as_str(self) -> &'static str {
+        match self {
+            PhaseName::AwaitLogin => "AwaitLogin",
+            PhaseName::AwaitDDDResponse => "AwaitDDDResponse",
+            PhaseName::AwaitEnterWorldRequest => "AwaitEnterWorldRequest",
+            PhaseName::AwaitEnterWorld => "AwaitEnterWorld",
+            PhaseName::Ready => "Ready",
+        }
+    }
+}
 
 #[derive(Clone)]
 struct StoredCharacter {
@@ -318,7 +339,11 @@ async fn handle_char_gen_result(
             ));
         }
     } else {
-        console_log("Failed to parse Character_SendCharGenResult payload");
+        console_log(&format!(
+            "UNPARSEABLE_CHARGEN_RESULT size={} payload={}",
+            payload.len(),
+            hex_preview(payload),
+        ));
     }
     Ok(())
 }
@@ -351,14 +376,64 @@ async fn handle_ordered_game_action(
                     .await?;
                 }
             }
-            _ => {}
+            // Character_LoginCompleteNotification (0xa1): normal client action
+            // after entering the world. Known and ignored.
+            0xA1 => {}
+            _ => {
+                console_log(&format!(
+                    "UNHANDLED_ORDERED_GAME_ACTION opcode=0x{:04x} size={} payload={}",
+                    action.action_opcode,
+                    action.action_data.len(),
+                    hex_preview(&action.action_data),
+                ));
+            }
         }
+    } else {
+        console_log(&format!(
+            "UNPARSEABLE_ORDERED_GAME_ACTION size={} payload={}",
+            payload.len(),
+            hex_preview(payload),
+        ));
     }
     Ok(())
 }
 
 fn console_log(message: &str) {
     worker::console_log!("{}", message);
+}
+
+/// Log a datagram we could not handle, with a full debug trail so an agent
+/// attached to the server can see what the client sent (phase, flags,
+/// opcode name/hex, payload size, hex preview).
+fn log_unhandled(phase: PhaseName, datagram: &[u8], parsed: Option<(u32, u32, &[u8])>) {
+    let flags = if datagram.len() >= 8 {
+        u32::from_le_bytes(datagram[4..8].try_into().unwrap_or([0, 0, 0, 0]))
+    } else {
+        0
+    };
+    match parsed {
+        Some((id, opcode, payload)) => {
+            console_log(&format!(
+                "UNHANDLED_MESSAGE phase={} frag_id={} flags=0x{:08x} opcode=0x{:04x} ({}) size={} payload={}",
+                phase.as_str(),
+                id,
+                flags,
+                opcode,
+                name_of_c2s_opcode(opcode),
+                payload.len(),
+                hex_preview(payload),
+            ));
+        }
+        None => {
+            console_log(&format!(
+                "UNHANDLED_MESSAGE phase={} flags=0x{:08x} size={} (unparseable datagram) payload={}",
+                phase.as_str(),
+                flags,
+                datagram.len(),
+                hex_preview(datagram),
+            ));
+        }
+    }
 }
 
 #[event(connect(udp))]
@@ -378,79 +453,130 @@ async fn connect(mut socket: UdpSocket, _env: Env, _ctx: Context) -> Result<()> 
     while let Some(datagram) = socket.recv().await? {
         // Character creation can arrive in any phase (user may create a
         // character on the character-select screen before entering the world).
-        if let Some((_id, opcode, payload)) = protocol::parse_fragment(&datagram)
-            && opcode == OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT
+        let parsed = protocol::parse_fragment(&datagram);
+        if let Some((_id, opcode, payload)) = &parsed
+            && *opcode == OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT
         {
-            handle_char_gen_result(&mut socket, &mut state, &payload).await?;
+            handle_char_gen_result(&mut socket, &mut state, payload).await?;
             continue;
         }
 
+        let phase_name = match state.phase {
+            Phase::AwaitLogin => PhaseName::AwaitLogin,
+            Phase::AwaitDDDResponse => PhaseName::AwaitDDDResponse,
+            Phase::AwaitEnterWorldRequest => PhaseName::AwaitEnterWorldRequest,
+            Phase::AwaitEnterWorld => PhaseName::AwaitEnterWorld,
+            Phase::Ready => PhaseName::Ready,
+        };
+
         match state.phase {
             Phase::AwaitLogin => {
-                let parsed = protocol::parse_login_request(&datagram);
-                if let Some(req) = parsed {
+                if let Some(req) = protocol::parse_login_request(&datagram) {
                     let _account = get_or_create_account(&req.account, &req.password);
                     state.account = Some(req.account.clone());
                     let server_time = server_time_seconds();
                     send_connect_request(&mut socket, &mut state, server_time).await?;
                     send_ddd_interrogation(&mut socket, &mut state).await?;
                     state.phase = Phase::AwaitDDDResponse;
+                } else {
+                    log_unhandled(
+                        phase_name,
+                        &datagram,
+                        parsed
+                            .as_ref()
+                            .map(|(id, opcode, payload)| (*id, *opcode, payload.as_slice())),
+                    );
                 }
             }
-            Phase::AwaitDDDResponse => {
-                let parsed = protocol::parse_fragment(&datagram);
-                if let Some((_id, opcode, _payload)) = parsed
-                    && opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE
-                {
+            Phase::AwaitDDDResponse => match &parsed {
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE => {
                     if let Some(account) = state.account.clone() {
                         send_login_character_set(&mut socket, &mut state, &account).await?;
                     }
                     state.phase = Phase::AwaitEnterWorldRequest;
                 }
-            }
-            Phase::AwaitEnterWorldRequest => {
-                let parsed = protocol::parse_fragment(&datagram);
-                if let Some((_id, opcode, _payload)) = parsed
-                    && opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST
+                Some((_id, opcode, payload)) => {
+                    console_log(&format!(
+                        "UNEXPECTED_IN_PHASE phase={} opcode=0x{:04x} ({})",
+                        phase_name.as_str(),
+                        opcode,
+                        name_of_c2s_opcode(*opcode),
+                    ));
+                    log_unhandled(
+                        phase_name,
+                        &datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => log_unhandled(phase_name, &datagram, None),
+            },
+            Phase::AwaitEnterWorldRequest => match &parsed {
+                Some((_id, opcode, _payload))
+                    if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
                 {
                     send_login_enter_game_server_ready(&mut socket, &mut state).await?;
                     state.phase = Phase::AwaitEnterWorld;
                 }
-            }
-            Phase::AwaitEnterWorld => {
-                let parsed = protocol::parse_fragment(&datagram);
-                if let Some((_id, opcode, payload)) = parsed
-                    && opcode == OPCODE_LOGIN_SEND_ENTER_WORLD
-                    && let Some(parsed_enter) = protocol::parse_send_enter_world(&payload)
-                {
-                    state.character_id = Some(parsed_enter.character_id);
-                    state.account = Some(parsed_enter.account.clone());
-
-                    send_world_info(&mut socket, &mut state).await?;
-                    send_login_create_player(
-                        &mut socket,
-                        &mut state,
-                        parsed_enter.character_id,
-                    )
-                    .await?;
-                    send_movement_position_event(
-                        &mut socket,
-                        &mut state,
-                        parsed_enter.character_id,
-                    )
-                    .await?;
-
-                    state.phase = Phase::Ready;
+                Some((_id, opcode, payload)) => {
+                    log_unhandled(
+                        phase_name,
+                        &datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
                 }
-            }
-            Phase::Ready => {
-                let parsed = protocol::parse_fragment(&datagram);
-                if let Some((_id, opcode, payload)) = parsed
-                    && opcode == OPCODE_ORDERED_GAME_ACTION
-                {
-                    handle_ordered_game_action(&mut socket, &mut state, &payload).await?;
+                None => log_unhandled(phase_name, &datagram, None),
+            },
+            Phase::AwaitEnterWorld => match &parsed {
+                Some((_id, opcode, payload)) if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD => {
+                    if let Some(parsed_enter) = protocol::parse_send_enter_world(payload) {
+                        state.character_id = Some(parsed_enter.character_id);
+                        state.account = Some(parsed_enter.account.clone());
+
+                        send_world_info(&mut socket, &mut state).await?;
+                        send_login_create_player(
+                            &mut socket,
+                            &mut state,
+                            parsed_enter.character_id,
+                        )
+                        .await?;
+                        send_movement_position_event(
+                            &mut socket,
+                            &mut state,
+                            parsed_enter.character_id,
+                        )
+                        .await?;
+
+                        state.phase = Phase::Ready;
+                    } else {
+                        log_unhandled(
+                            phase_name,
+                            &datagram,
+                            Some((*_id, *opcode, payload.as_slice())),
+                        );
+                    }
                 }
-            }
+                Some((_id, opcode, payload)) => {
+                    log_unhandled(
+                        phase_name,
+                        &datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => log_unhandled(phase_name, &datagram, None),
+            },
+            Phase::Ready => match &parsed {
+                Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
+                    handle_ordered_game_action(&mut socket, &mut state, payload).await?;
+                }
+                Some((_id, opcode, payload)) => {
+                    log_unhandled(
+                        phase_name,
+                        &datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => log_unhandled(phase_name, &datagram, None),
+            },
         }
     }
     Ok(())
