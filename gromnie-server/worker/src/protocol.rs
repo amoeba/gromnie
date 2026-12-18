@@ -5,7 +5,7 @@
 
 use std::io::Cursor;
 
-use asheron_rs::readers::{ACReader, read_i32, read_string, read_u32};
+use asheron_rs::readers::{ACDataType, ACReader, read_i32, read_string, read_u32, read_u64};
 use asheron_rs::writers::ACWritable;
 
 pub const PACKET_HEADER_SIZE: usize = 20;
@@ -20,6 +20,17 @@ pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = 0xF658;
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = 0xF746;
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 = 0xF7C8;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = 0xF7E6;
+pub const OPCODE_LOGIN_ENTER_GAME_SERVER_READY: u32 = 0xF7DF;
+pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 = 0xF656;
+pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = 0xF657;
+pub const OPCODE_ORDERED_GAME_ACTION: u32 = 0xF7B1;
+pub const OPCODE_LOGIN_WORLD_INFO: u32 = 0xF7E1;
+pub const OPCODE_MOVEMENT_POSITION_EVENT: u32 = 0xF748;
+pub const OPCODE_COMMUNICATION_TEXTBOX_STRING: u32 = 0xF7E0;
+
+/// GameAction opcodes (nested inside OrderedGameAction payloads).
+pub const GAME_ACTION_COMMUNICATION_TALK: u32 = 0x15;
+pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 = 0x5D;
 
 /// Magic-number checksum (same algorithm as gromnie-client's crypto.rs).
 pub fn magic_number(buffer: &[u8], size: usize, include_size: bool) -> u32 {
@@ -247,3 +258,114 @@ pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 /// Assert the ACReader trait is in scope for generic reads through `Cursor<&[u8]>`.
 #[allow(dead_code)]
 fn _assert_acreader<T: ACReader>() {}
+
+/// Parsed `Character_SendCharGenResult` (0xF656) — account + character name.
+pub struct ParsedCharGenResult {
+    pub account: String,
+    pub name: String,
+}
+
+/// Parse a Character_SendCharGenResult payload (outer account string +
+/// standard-protocol CharGenResult with the redundant inner account string).
+/// Returns None if the payload is unparseable.
+pub fn parse_char_gen_result(payload: &[u8]) -> Option<ParsedCharGenResult> {
+    parse_char_gen_result_any(payload)
+}
+
+/// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.
+pub struct ParsedSendEnterWorld {
+    pub character_id: u32,
+    pub account: String,
+}
+
+pub fn parse_send_enter_world(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
+    let mut cursor = Cursor::new(payload);
+    let character_id = read_u32(&mut cursor).ok()?;
+    let account = read_string(&mut cursor).ok()?;
+    Some(ParsedSendEnterWorld {
+        character_id,
+        account,
+    })
+}
+
+/// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
+pub struct ParsedOrderedGameAction {
+    pub action_opcode: u32,
+    pub action_data: Vec<u8>,
+}
+
+pub fn parse_ordered_game_action(payload: &[u8]) -> Option<ParsedOrderedGameAction> {
+    if payload.len() < 8 {
+        return None;
+    }
+    let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+    let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
+    Some(ParsedOrderedGameAction {
+        action_opcode,
+        action_data: payload[8..].to_vec(),
+    })
+}
+
+/// Extract the character name from a Communication_Talk payload.
+pub fn parse_communication_talk(action_data: &[u8]) -> Option<String> {
+    let mut cursor = Cursor::new(action_data);
+    read_string(&mut cursor).ok()
+}
+
+/// Extract (message, target) from a Communication_TalkDirectByName payload.
+pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(String, String)> {
+    let mut cursor = Cursor::new(action_data);
+    let message = read_string(&mut cursor).ok()?;
+    let target = read_string(&mut cursor).ok()?;
+    Some((message, target))
+}
+
+/// Best-effort parse of an ACE-format `Character_SendCharGenResult` payload.
+///
+/// ACE does not include the redundant inner account string and encodes
+/// heritage/gender as u32. We only need the character name, so we skip the
+/// known field layout and read the name string.
+fn parse_char_gen_result_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
+    let mut cursor = Cursor::new(payload);
+    let outer_account = read_string(&mut cursor).ok()?;
+
+    // one, heritage, gender, then 14 more u32 style/color fields
+    for _ in 0..17 {
+        let _ = read_u32(&mut cursor).ok()?;
+    }
+    // six u64 shades
+    for _ in 0..6 {
+        let _ = read_u64(&mut cursor).ok()?;
+    }
+    // nine attribute/class u32s
+    for _ in 0..9 {
+        let _ = read_u32(&mut cursor).ok()?;
+    }
+    // skills: u32 count + u32 per skill
+    let count = read_u32(&mut cursor).ok()? as usize;
+    for _ in 0..count {
+        let _ = read_u32(&mut cursor).ok()?;
+    }
+    let name = read_string(&mut cursor).ok()?;
+    Some(ParsedCharGenResult {
+        account: outer_account,
+        name,
+    })
+}
+
+impl ParsedCharGenResult {
+    fn from_standard(payload: &[u8]) -> Option<ParsedCharGenResult> {
+        let mut cursor = Cursor::new(payload);
+        let outer_account = read_string(&mut cursor).ok()?;
+        let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
+        Some(ParsedCharGenResult {
+            account: outer_account,
+            name: result.name,
+        })
+    }
+}
+
+/// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
+pub fn parse_char_gen_result_any(payload: &[u8]) -> Option<ParsedCharGenResult> {
+    ParsedCharGenResult::from_standard(payload).or_else(|| parse_char_gen_result_ace(payload))
+}

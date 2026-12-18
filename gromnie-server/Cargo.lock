@@ -1185,7 +1185,9 @@ dependencies = [
 name = "gromnie-server-test-client"
 version = "0.1.0"
 dependencies = [
+ "asheron-rs",
  "gromnie-client",
+ "gromnie-events",
  "tokio",
  "tracing-subscriber",
 ]

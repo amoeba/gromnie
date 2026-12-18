@@ -1,13 +1,20 @@
 //! gromnie-server: a minimal AC game server on Cloudflare Workers inbound UDP.
 //!
-//! Implements just enough of the Asheron's Call login flow:
+//! Implements the Asheron's Call login flow plus the basics needed to play:
 //!   LoginRequest -> ConnectRequest -> (DDD) -> DDDInterrogationMessage
 //!   -> DDD_RESPONSE_UP_TO_DATE (client) -> LoginLoginCharacterSet
-//!   -> LoginSendEnterWorldRequest (client) -> LoginCreatePlayer
+//!   -> LoginSendEnterWorldRequest (client) -> LoginEnterGameServerReady
+//!   -> LoginSendEnterWorld (client) -> LoginWorldInfo + LoginCreatePlayer
+//!   + MovementPositionEvent
+//!
+//! Also supports character creation (Character_SendCharGenResult) and chat
+//! (Ordered_GameAction / Communication_Talk + Communication_TalkDirectByName,
+//! echoed back via Communication_TextboxString).
 //!
 //! Accounts are auto-created on first login (any credentials accepted) in
-//! per-isolate memory; no durable storage. One sentinel character is created
-//! per account so the client can reach CharacterSelect and enter the world.
+//! per-isolate memory; no durable storage. Characters are held in the same
+//! per-isolate store; the first character is a sentinel so the flow works
+//! out of the box.
 
 mod protocol;
 
@@ -16,15 +23,23 @@ use std::sync::{Mutex, OnceLock};
 
 use worker::{Context, Date, Env, Result, UdpSocket, event};
 
+use asheron_rs::enums::{ChatFragmentType, PositionFlags};
 use asheron_rs::messages::s2c::{
-    DDDInterrogationMessage, LoginCreatePlayer, LoginLoginCharacterSet,
+    CommunicationTextboxString, DDDInterrogationMessage, LoginCreatePlayer,
+    LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo, MovementPositionEvent,
 };
-use asheron_rs::types::{CharacterIdentity, ObjectId, PackableList};
+use asheron_rs::types::{
+    CharacterIdentity, LandcellId, ObjectId, Origin, PackableList, PositionPack, Vector3,
+};
 
 use protocol::{
-    FLAG_CONNECT_REQUEST, OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE,
-    OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST,
+    FLAG_CONNECT_REQUEST, GAME_ACTION_COMMUNICATION_TALK,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
+    OPCODE_COMMUNICATION_TEXTBOX_STRING, OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE,
+    OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
+    OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO, OPCODE_MOVEMENT_POSITION_EVENT,
+    OPCODE_ORDERED_GAME_ACTION,
 };
 
 #[derive(Clone)]
@@ -45,7 +60,7 @@ fn accounts() -> &'static Mutex<HashMap<String, StoredAccount>> {
 }
 
 /// Auto-create an account on first login (any credentials accepted).
-/// Returns a clone of the account (or the existing one).
+/// One sentinel character is created so the flow works out of the box.
 #[allow(unused_variables)]
 fn get_or_create_account(name: &str, password: &str) -> StoredAccount {
     let mut guard = accounts().lock().unwrap();
@@ -60,10 +75,16 @@ fn get_or_create_account(name: &str, password: &str) -> StoredAccount {
         .clone()
 }
 
-fn existing_character_id(account_name: &str) -> Option<u32> {
-    let guard = accounts().lock().unwrap();
-    let account = guard.get(account_name)?;
-    account.characters.first().map(|c| c.id)
+/// Add a character to the account. Returns the new character id.
+fn add_character(account_name: &str, name: &str) -> Option<u32> {
+    let mut guard = accounts().lock().unwrap();
+    let account = guard.get_mut(account_name)?;
+    let id = account.characters.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    account.characters.push(StoredCharacter {
+        id,
+        name: name.to_string(),
+    });
+    Some(id)
 }
 
 fn server_time_seconds() -> f64 {
@@ -74,8 +95,9 @@ fn server_time_seconds() -> f64 {
 enum Phase {
     AwaitLogin,
     AwaitDDDResponse,
+    AwaitEnterWorldRequest,
     AwaitEnterWorld,
-    Done,
+    Ready,
 }
 
 struct FlowState {
@@ -86,11 +108,33 @@ struct FlowState {
     table: u16,
     phase: Phase,
     account: Option<String>,
+    character_id: Option<u32>,
 }
 
 async fn send_packet_datagram(socket: &mut UdpSocket, bytes: &[u8]) -> Result<()> {
     socket.send(bytes).await?;
     Ok(())
+}
+
+/// Build a single-fragment S2C packet and send it; bumps the sequence numbers.
+async fn send_s2c_message(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    opcode: u32,
+    payload: &[u8],
+) -> Result<()> {
+    let pkt = protocol::build_blob_fragment_packet(
+        state.server_sequence,
+        state.table,
+        0,
+        state.net_id as u32,
+        state.fragment_sequence,
+        opcode,
+        payload,
+    );
+    state.server_sequence += 1;
+    state.fragment_sequence += 1;
+    send_packet_datagram(socket, &pkt).await
 }
 
 async fn send_connect_request(
@@ -130,18 +174,7 @@ async fn send_ddd_interrogation(socket: &mut UdpSocket, state: &mut FlowState) -
         },
     };
     let payload = protocol::encode_message(&msg);
-    let pkt = protocol::build_blob_fragment_packet(
-        state.server_sequence,
-        state.table,
-        0,
-        state.net_id as u32,
-        state.fragment_sequence,
-        OPCODE_DDD_INTERROGATION,
-        &payload,
-    );
-    state.server_sequence += 1;
-    state.fragment_sequence += 1;
-    send_packet_datagram(socket, &pkt).await
+    send_s2c_message(socket, state, OPCODE_DDD_INTERROGATION, &payload).await
 }
 
 async fn send_login_character_set(
@@ -176,47 +209,160 @@ async fn send_login_character_set(
         has_throneof_destiny: false,
     };
     let payload = protocol::encode_message(&msg);
-    let pkt = protocol::build_blob_fragment_packet(
-        state.server_sequence,
-        state.table,
-        0,
-        state.net_id as u32,
-        state.fragment_sequence,
-        OPCODE_LOGIN_LOGIN_CHARACTER_SET,
+    send_s2c_message(socket, state, OPCODE_LOGIN_LOGIN_CHARACTER_SET, &payload).await
+}
+
+async fn send_login_enter_game_server_ready(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+) -> Result<()> {
+    let msg = LoginEnterGameServerReady {};
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(
+        socket,
+        state,
+        OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
         &payload,
-    );
-    state.server_sequence += 1;
-    state.fragment_sequence += 1;
-    send_packet_datagram(socket, &pkt).await
+    )
+    .await
+}
+
+async fn send_world_info(socket: &mut UdpSocket, state: &mut FlowState) -> Result<()> {
+    let msg = LoginWorldInfo {
+        connections: 1,
+        max_connections: 1,
+        world_name: "gromnie".to_string(),
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(socket, state, OPCODE_LOGIN_WORLD_INFO, &payload).await
 }
 
 async fn send_login_create_player(
     socket: &mut UdpSocket,
     state: &mut FlowState,
-    account_name: &str,
+    character_id: u32,
 ) -> Result<()> {
-    let character_id = existing_character_id(account_name).unwrap_or(1);
     let msg = LoginCreatePlayer {
         character_id: ObjectId(character_id),
     };
     let payload = protocol::encode_message(&msg);
-    let pkt = protocol::build_blob_fragment_packet(
-        state.server_sequence,
-        state.table,
-        0,
-        state.net_id as u32,
-        state.fragment_sequence,
-        OPCODE_LOGIN_CREATE_PLAYER,
-        &payload,
-    );
-    state.server_sequence += 1;
-    state.fragment_sequence += 1;
-    send_packet_datagram(socket, &pkt).await
+    send_s2c_message(socket, state, OPCODE_LOGIN_CREATE_PLAYER, &payload).await
+}
+
+/// Position of the character in world space (origin at landcell 0, spawn point).
+async fn send_movement_position_event(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    character_id: u32,
+) -> Result<()> {
+    let msg = MovementPositionEvent {
+        object_id: ObjectId(character_id),
+        position: PositionPack {
+            flags: PositionFlags::empty(),
+            origin: Origin {
+                landcell: LandcellId(0),
+                location: Vector3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+            w_quat: None,
+            x_quat: None,
+            y_quat: None,
+            z_quat: None,
+            velocity: None,
+            placement_id: None,
+            object_instance_sequence: 0,
+            object_position_sequence: 0,
+            object_teleport_sequence: 0,
+            object_force_position_sequence: 0,
+        },
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(socket, state, OPCODE_MOVEMENT_POSITION_EVENT, &payload).await
+}
+
+async fn send_chat_textbox_string(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    text: &str,
+    chat_type: ChatFragmentType,
+) -> Result<()> {
+    let msg = CommunicationTextboxString {
+        text: text.to_string(),
+        type_: chat_type,
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(socket, state, OPCODE_COMMUNICATION_TEXTBOX_STRING, &payload).await
+}
+
+/// Handle a Character_SendCharGenResult: add the character and re-send the roster.
+async fn handle_char_gen_result(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    payload: &[u8],
+) -> Result<()> {
+    if let Some(parsed) = protocol::parse_char_gen_result(payload) {
+        if let Some(id) = add_character(&parsed.account, &parsed.name) {
+            console_log(&format!(
+                "Created character {} (id {}) for account {}",
+                parsed.name, id, parsed.account
+            ));
+            let account = parsed.account;
+            send_login_character_set(socket, state, &account).await?;
+        } else {
+            console_log(&format!(
+                "Failed to add character {} to unknown account {}",
+                parsed.name, parsed.account
+            ));
+        }
+    } else {
+        console_log("Failed to parse Character_SendCharGenResult payload");
+    }
+    Ok(())
+}
+
+/// Respond to chat: echo the message back as a textbox line.
+async fn handle_ordered_game_action(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    payload: &[u8],
+) -> Result<()> {
+    if let Some(action) = protocol::parse_ordered_game_action(payload) {
+        match action.action_opcode {
+            GAME_ACTION_COMMUNICATION_TALK => {
+                if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
+                    send_chat_textbox_string(socket, state, &text, ChatFragmentType::Speech)
+                        .await?;
+                }
+            }
+            GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
+                if let Some((message, target)) =
+                    protocol::parse_communication_talk_direct_by_name(&action.action_data)
+                {
+                    // Tell is only visible to the speaker; echo as an outgoing tell.
+                    send_chat_textbox_string(
+                        socket,
+                        state,
+                        &format!("[to {}] {}", target, message),
+                        ChatFragmentType::OutgoingTell,
+                    )
+                    .await?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn console_log(message: &str) {
+    worker::console_log!("{}", message);
 }
 
 #[event(connect(udp))]
 async fn connect(mut socket: UdpSocket, _env: Env, _ctx: Context) -> Result<()> {
-    // Prototype: one sentinel cookie per flow; per-isolate account store.
     let state = FlowState {
         server_sequence: 1,
         fragment_sequence: 1,
@@ -225,10 +371,20 @@ async fn connect(mut socket: UdpSocket, _env: Env, _ctx: Context) -> Result<()> 
         table: 1,
         phase: Phase::AwaitLogin,
         account: None,
+        character_id: None,
     };
     let mut state = state;
 
     while let Some(datagram) = socket.recv().await? {
+        // Character creation can arrive in any phase (user may create a
+        // character on the character-select screen before entering the world).
+        if let Some((_id, opcode, payload)) = protocol::parse_fragment(&datagram)
+            && opcode == OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT
+        {
+            handle_char_gen_result(&mut socket, &mut state, &payload).await?;
+            continue;
+        }
+
         match state.phase {
             Phase::AwaitLogin => {
                 let parsed = protocol::parse_login_request(&datagram);
@@ -249,20 +405,52 @@ async fn connect(mut socket: UdpSocket, _env: Env, _ctx: Context) -> Result<()> 
                     if let Some(account) = state.account.clone() {
                         send_login_character_set(&mut socket, &mut state, &account).await?;
                     }
+                    state.phase = Phase::AwaitEnterWorldRequest;
+                }
+            }
+            Phase::AwaitEnterWorldRequest => {
+                let parsed = protocol::parse_fragment(&datagram);
+                if let Some((_id, opcode, _payload)) = parsed
+                    && opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST
+                {
+                    send_login_enter_game_server_ready(&mut socket, &mut state).await?;
                     state.phase = Phase::AwaitEnterWorld;
                 }
             }
             Phase::AwaitEnterWorld => {
-                if let Some((_id, opcode, _payload)) = protocol::parse_fragment(&datagram)
-                    && opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST
+                let parsed = protocol::parse_fragment(&datagram);
+                if let Some((_id, opcode, payload)) = parsed
+                    && opcode == OPCODE_LOGIN_SEND_ENTER_WORLD
+                    && let Some(parsed_enter) = protocol::parse_send_enter_world(&payload)
                 {
-                    if let Some(account) = state.account.clone() {
-                        send_login_create_player(&mut socket, &mut state, &account).await?;
-                    }
-                    state.phase = Phase::Done;
+                    state.character_id = Some(parsed_enter.character_id);
+                    state.account = Some(parsed_enter.account.clone());
+
+                    send_world_info(&mut socket, &mut state).await?;
+                    send_login_create_player(
+                        &mut socket,
+                        &mut state,
+                        parsed_enter.character_id,
+                    )
+                    .await?;
+                    send_movement_position_event(
+                        &mut socket,
+                        &mut state,
+                        parsed_enter.character_id,
+                    )
+                    .await?;
+
+                    state.phase = Phase::Ready;
                 }
             }
-            Phase::Done => {}
+            Phase::Ready => {
+                let parsed = protocol::parse_fragment(&datagram);
+                if let Some((_id, opcode, payload)) = parsed
+                    && opcode == OPCODE_ORDERED_GAME_ACTION
+                {
+                    handle_ordered_game_action(&mut socket, &mut state, &payload).await?;
+                }
+            }
         }
     }
     Ok(())

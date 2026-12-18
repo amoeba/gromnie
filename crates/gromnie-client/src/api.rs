@@ -38,7 +38,7 @@
 //! This module is native-only. The wasm build drives its own loop over a WISP
 //! transport and does not use this.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use asheron_rs::gameactions::{CommunicationTalk, CommunicationTalkDirectByName};
@@ -46,6 +46,8 @@ use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::CharacterIdentity;
 use tokio::sync::{RwLock, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
+
+use gromnie_events::{ProtocolEvent, S2CEvent};
 
 use crate::client::{
     Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientSystemEvent, ErrorScene,
@@ -321,16 +323,18 @@ impl GromnieClientBuilder {
 
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (terminal_tx, terminal_rx) = watch::channel(None);
+        let characters: Arc<Mutex<Vec<CharacterIdentity>>> = Arc::new(Mutex::new(Vec::new()));
         let pump = tokio::spawn(pump_events(
             raw_event_rx,
             broadcast_tx.clone(),
             terminal_tx.clone(),
+            Arc::clone(&characters),
         ));
 
         let mut client = GromnieClient {
             handle,
             account,
-            characters: Vec::new(),
+            characters,
             enter_world_timeout: self.enter_world_timeout,
             broadcast_tx,
             _terminal_tx: terminal_tx,
@@ -350,9 +354,10 @@ impl GromnieClientBuilder {
 pub struct GromnieClient {
     handle: ClientHandle,
     account: String,
-    /// Snapshot taken at character select. `Scene` stops carrying the list once
-    /// the client enters the world, so we keep our own copy.
-    characters: Vec<CharacterIdentity>,
+    /// Character roster, kept up to date from roster events so later reads see
+    /// characters created after the initial snapshot. `Scene` does not carry
+    /// the list once the client enters the world, so we keep our own copy.
+    characters: Arc<Mutex<Vec<CharacterIdentity>>>,
     enter_world_timeout: Duration,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     /// Held so the terminal-error channel never closes while the client lives,
@@ -375,12 +380,14 @@ impl GromnieClient {
     /// returns. Characters pending deletion are excluded, matching the
     /// auto-login rules in the client.
     pub fn list_characters(&self) -> Vec<CharacterIdentity> {
-        active_characters(&self.characters).cloned().collect()
+        let characters = self.characters.lock().expect("characters mutex");
+        active_characters(&characters).cloned().collect()
     }
 
     /// Look up a character by name, case-insensitively.
-    pub fn character(&self, name: &str) -> Option<&CharacterIdentity> {
-        find_character(&self.characters, name)
+    pub fn character(&self, name: &str) -> Option<CharacterIdentity> {
+        let characters = self.characters.lock().expect("characters mutex");
+        find_character(&characters, name).cloned()
     }
 
     /// Queue an ACE-format character creation request (only valid at character select).
@@ -450,7 +457,6 @@ impl GromnieClient {
     pub async fn enter_world(&self, name: &str) -> Result<InWorldScene, ApiError> {
         let character = self
             .character(name)
-            .cloned()
             .ok_or_else(|| ApiError::NoSuchCharacter(name.to_string()))?;
 
         self.handle
@@ -506,7 +512,7 @@ impl GromnieClient {
         loop {
             match scene.borrow_and_update().clone() {
                 Scene::CharacterSelect(select) => {
-                    self.characters = select.characters;
+                    *self.characters.lock().expect("characters mutex") = select.characters.clone();
                     return Ok(());
                 }
                 Scene::Error(scene) => return Err(error_from_scene(scene)),
@@ -588,7 +594,10 @@ impl std::fmt::Debug for GromnieClient {
         // opaque, and the scene is the only useful summary.
         f.debug_struct("GromnieClient")
             .field("scene", &self.handle.scene())
-            .field("characters", &self.characters.len())
+            .field(
+                "characters",
+                &self.characters.lock().map(|c| c.len()).unwrap_or(0),
+            )
             .field("running", &self.handle.exit_reason().is_none())
             .finish()
     }
@@ -635,6 +644,7 @@ async fn pump_events(
     mut rx: mpsc::Receiver<ClientEvent>,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     terminal_tx: watch::Sender<Option<ApiError>>,
+    characters: Arc<Mutex<Vec<CharacterIdentity>>>,
 ) {
     while let Some(event) = rx.recv().await {
         if let ClientEvent::System(ClientSystemEvent::Disconnected {
@@ -643,6 +653,15 @@ async fn pump_events(
         }) = &event
         {
             record_terminal(&terminal_tx, ApiError::ConnectionLost);
+        }
+
+        // Keep the API-side roster up to date with the server's latest list.
+        if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
+            characters: listed,
+            ..
+        })) = &event
+        {
+            *characters.lock().expect("characters mutex") = listed.clone();
         }
 
         // No subscribers yet is normal and not an error.

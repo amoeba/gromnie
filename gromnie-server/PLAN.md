@@ -30,10 +30,29 @@ CustomLoginRequest):
    has_throneof_destiny bool. Client transitions to CharacterSelect.
 6. **LoginSendEnterWorldRequest** (client→server): GameAction fragment with
    opcode 0xF7C8 + empty payload.
-7. **LoginCreatePlayer** (server→client): fragment with opcode 0xF7CE? (check
-   generated opcodes) + ObjectId. Client emits LoginSucceeded and enters InWorld.
-8. Client then sends LoginComplete notification (GameAction, opcode from
-   OrderedGameAction + CharacterLoginCompleteNotification) — we ignore it.
+7. **LoginEnterGameServerReady** (server→client): opcode 0xF7DF, empty payload.
+8. **LoginSendEnterWorld** (client→server): GameAction fragment with opcode
+   0xF657 + ObjectId + account string.
+9. **LoginWorldInfo** (server→client): opcode 0xF7E1 — connections,
+   max_connections, world_name. **LoginCreatePlayer** (server→client): opcode
+   0xF746 + ObjectId. **MovementPositionEvent** (server→client): opcode
+   0xF748 + ObjectId + PositionPack (origin at landcell 0, spawn at 0,0,0).
+   Client emits LoginSucceeded and enters InWorld.
+10. Client then sends LoginComplete notification (GameAction, opcode from
+    OrderedGameAction + CharacterLoginCompleteNotification) — we ignore it.
+
+Character creation (either phase, before the world or after):
+**Character_SendCharGenResult** (client→server): opcode 0xF656 + outer account
+string + CharGenResult. Accepted in two formats: the standard protocol
+(asheron-rs) format — redundant inner account string, u8 heritage/gender —
+used by retail clients, and the ACE format — no inner account string, u32
+heritage/gender, u32 skill classes — used by the gromnie test client. The new
+character is appended to the account and the roster is re-sent (LoginLoginCharacterSet).
+
+Chat (in world): **Ordered_GameAction** (client→server): opcode 0xF7B1 +
+u32 sequence + GameAction opcode + action data. For Communication_Talk (0x15)
+and Communication_TalkDirectByName (0x5D) the server echoes a
+**Communication_TextboxString** (opcode 0xF7E0, text + u32 ChatFragmentType) back to the speaker.
 
 ## Workspace layout (new, excluded from root gromnie workspace)
 
@@ -54,7 +73,7 @@ gromnie-server/
 - Characters: a single sentinel character per account (or empty list) —
   enough for a client to reach CharacterSelect and enter the world.
 - ConnectResponse world-port send will fail silently (client ignores it).
-- No game logic beyond login.
+- No game logic beyond the login flow; the world reports a single cell at origin.
 
 ## Testing
 
@@ -81,13 +100,20 @@ The prototype is built and verified end-to-end locally:
 - Inbound dev server: bundled workerd 1.20261216.1 does **not** handle inbound
   UDP; use the newer standalone binary via `MINIFLARE_WORKERD_PATH`.
 
-Verified (3/3 runs):
+Verified (full flow):
 
     gromnie-server/target/debug/test-client
     -> LoginRequest -> ConnectRequest -> DDDInterrogationMessage
        -> DDDInterrogationResponse (client) -> LoginLoginCharacterSet
-       -> LoginSendEnterWorldRequest (client) -> LoginCreatePlayer
-       -> InWorld -> SUCCESS
+       -> LoginSendEnterWorldRequest (client) -> LoginEnterGameServerReady
+       -> LoginSendEnterWorld (client) -> LoginWorldInfo + LoginCreatePlayer
+       + MovementPositionEvent -> InWorld -> SUCCESS
+
+    CREATE=Testling -> roster re-sent with the new character -> client enters
+       the world as it -> SUCCESS
+
+    CHAT="hello gromnie" -> client sends Ordered_GameAction -> server echoes
+       TextboxString -> SUCCESS
 
 ## Deployment
 

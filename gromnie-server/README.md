@@ -8,10 +8,19 @@ real gromnie client through login.
 
 - `worker/` — the Cloudflare Worker (Rust, `wasm32-unknown-unknown`).
   Handles inbound UDP via `#[event(connect(udp))]` and implements the AC
-  login flow: `LoginRequest` → `ConnectRequest`/`ConnectResponse` →
+  flow: `LoginRequest` → `ConnectRequest`/`ConnectResponse` →
   `DDDInterrogationMessage` → `DDDInterrogationResponse` (client) →
   `LoginLoginCharacterSet` → `LoginSendEnterWorldRequest` (client) →
-  `LoginCreatePlayer` → client enters the world.
+  `LoginEnterGameServerReady` → `LoginSendEnterWorld` (client) →
+  `LoginWorldInfo` + `LoginCreatePlayer` + `MovementPositionEvent` → client
+  enters the world.
+- Character creation: a retail `Character_SendCharGenResult` (0xF656) is
+  parsed in the standard (asheron-rs) format, with a tolerant fallback for
+  the ACE format used by the gromnie test client; the character is added to
+  the account and the roster is re-sent.
+- Chat: an `Ordered_GameAction` (0xF7B1) carrying `Communication_Talk`
+  (0x15) or `Communication_TalkDirectByName` (0x5D) is echoed back as a
+  `Communication_TextboxString` (0xF7E0).
 - `test-client/` — headless driver binary using the native gromnie client.
   Prints SUCCESS when it reaches the world.
 - `worker-patches/worker-0.9.0/` — vendored `worker` crate with a small
@@ -57,23 +66,33 @@ and Node + Wrangler (no `cf dev` support for Rust Workers yet).
    ```
 
    Env vars: `SERVER` (default `127.0.0.1:9000`), `ACCOUNT` (`testuser`),
-   `PASSWORD` (`testpass`), `CHARACTER` (`Hero`).
+   `PASSWORD` (`testpass`), `CHARACTER` (`Hero`), `CREATE` (optional —
+   create this character, then check it appears in the roster), `CHAT`
+   (optional — send this message after entering the world and wait for the
+   server echo).
 
 Expected output: the client reaches `InWorld` and prints
 `SUCCESS: connected to worker, listed characters, and entered the world`.
+With `CREATE=<name>`: the roster gains the new character and the client
+enters the world as it. With `CHAT=<text>`: the server echoes the text
+back as a textbox line and the client prints `SUCCESS: chat echo received`.
 
 ## Design notes / limitations
 
 - Accounts are auto-created on first login (any credentials accepted);
   a single sentinel character (`Hero`, id 1) is created per account.
+- Characters created via `Character_SendCharGenResult` are kept in the
+  same per-isolate store.
 - State is per-isolate memory — no durable storage. Restarting the dev
   server resets everything.
 - A single Spectrum port can't serve both the login (9000) and world
   (9001) ports; the client's ConnectResponse fire-and-forget send to the
   world port fails silently (the client ignores that error). Known and
   acceptable for this prototype.
-- No game logic beyond login. The InWorld scene is reached but the game
-  world itself is not implemented.
+- No game logic beyond the login flow: the world is reported as a single
+  cell with the character at origin (`MovementPositionEvent`), and chat is
+  echoed back to the speaker. One pawn in an empty world — no NPCs,
+  no movement, no combat.
 - Prototype scope only — do not deploy to a real zone without fleshing
   out durable accounts, character management, and the world port.
 
