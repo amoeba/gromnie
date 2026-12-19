@@ -1,0 +1,12 @@
+[package]
+name = "gromnie-server-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Shared AC server logic (native binary + Cloudflare Worker)"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+asheron-rs = "=0.2.0"

@@ -209,7 +209,8 @@ async fn main() -> ExitCode {
             }
             match events.recv().await {
                 Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
-                    message, ..
+                    message,
+                    ..
                 }))) if message == text => {
                     println!("SUCCESS: chat echo received: {message:?}");
                     break;
@@ -240,7 +241,8 @@ async fn main() -> ExitCode {
             }
             match events.recv().await {
                 Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearEmote {
-                    message, ..
+                    message,
+                    ..
                 }))) if message == text => {
                     println!("SUCCESS: emote echo received: {message:?}");
                     return ExitCode::SUCCESS;
@@ -271,7 +273,8 @@ async fn main() -> ExitCode {
             }
             match events.recv().await {
                 Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSoulEmote {
-                    message, ..
+                    message,
+                    ..
                 }))) if message == text => {
                     println!("SUCCESS: soul emote echo received: {message:?}");
                     return ExitCode::SUCCESS;
@@ -313,10 +316,14 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             match events.recv().await {
-                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::EffectsPlayerTeleport {
-                    object_teleport_sequence,
-                }))) => {
-                    println!("SUCCESS: teleport acknowledged (sequence {object_teleport_sequence})");
+                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(
+                    S2CEvent::EffectsPlayerTeleport {
+                        object_teleport_sequence,
+                    },
+                ))) => {
+                    println!(
+                        "SUCCESS: teleport acknowledged (sequence {object_teleport_sequence})"
+                    );
                     return ExitCode::SUCCESS;
                 }
                 Ok(_) => {}

@@ -52,24 +52,34 @@ character is appended to the account and the roster is re-sent (LoginLoginCharac
 Chat (in world): **Ordered_GameAction** (client→server): opcode 0xF7B1 +
 u32 sequence + GameAction opcode + action data. For Communication_Talk (0x15)
 and Communication_TalkDirectByName (0x5D) the server echoes a
-**Communication_TextboxString** (opcode 0xF7E0, text + u32 ChatFragmentType) back to the speaker.
+**Communication_HearSpeech** (opcode 0x2BB, sender id/name + text +
+ChatFragmentType) back to the speaker.
 
 ## Workspace layout (new, excluded from root gromnie workspace)
 
 ```
 gromnie-server/
   Cargo.toml            # [workspace]
-  worker/               # Cloudflare Worker crate (worker crate, wasm)
+  core/                 # gromnie-server-core — pure logic (Connection, protocol, accounts)
+    Cargo.toml
+    src/lib.rs          # Connection: handle_datagram -> Vec<Vec<u8>>
+    src/protocol.rs     # framing, parsing, message builders, opcodes
+    tests/flow.rs       # integration tests for the full flow
+  worker/               # Cloudflare Worker crate (worker crate, wasm) — thin glue
     Cargo.toml
     wrangler.toml
-    src/lib.rs          # connect(udp) handler + protocol state machine
+    src/lib.rs          # connect(udp) handler wiring socket <-> Connection
+  local/                # gromnie-server — native binary (tokio UDP, per-peer Connection)
+    Cargo.toml
+    src/main.rs
+  test-client/          # headless driver (native gromnie client)
   README.md
 ```
 
 ## Prototype scope / limitations
 
 - Accounts: auto-created on first login (any credentials accepted), stored in
-  per-isolate memory. No durable storage yet (prototype).
+  per-process memory. No durable storage yet (prototype).
 - Characters: a single sentinel character per account (or empty list) —
   enough for a client to reach CharacterSelect and enter the world.
 - ConnectResponse world-port send will fail silently (client ignores it).
@@ -77,8 +87,14 @@ gromnie-server/
 
 ## Testing
 
-Local: `cf dev` (or `wrangler dev`) → UDP port; `gromnie-cli connect
-127.0.0.1:9000` (or native gromnie client) with a real/test account.
+Local (no Cloudflare): `cargo run --release -p gromnie-server-local` →
+UDP port (default 127.0.0.1:9000, override with HOST/PORT); run the test
+client against it. Or `wrangler dev` → UDP port for the Worker. Both drivers
+share `core/`, so the flow is identical.
+
+Tests: `cargo test -p gromnie-server-core` covers the flow (login → DDD →
+roster → world entry → chat/emote/soul-emote/teleport/AFK echoes →
+unhandled logging).
 Deploy: `wrangler deploy`; Spectrum UDP worker-origin app on a zone —
 **requires Pro/Business plan** (Free zones don't support Spectrum UDP worker
 apps; one UDP app per zone). Local dev does NOT require that.
@@ -100,8 +116,10 @@ The prototype is built and verified end-to-end locally:
 - Inbound dev server: bundled workerd 1.20261216.1 does **not** handle inbound
   UDP; use the newer standalone binary via `MINIFLARE_WORKERD_PATH`.
 
-Verified (full flow):
+Verified (full flow) — locally against **both** drivers (native binary and
+`wrangler dev` Worker):
 
+    cargo run --release -p gromnie-server-local
     gromnie-server/target/debug/test-client
     -> LoginRequest -> ConnectRequest -> DDDInterrogationMessage
        -> DDDInterrogationResponse (client) -> LoginLoginCharacterSet
@@ -113,7 +131,7 @@ Verified (full flow):
        the world as it -> SUCCESS
 
     CHAT="hello gromnie" -> client sends Ordered_GameAction -> server echoes
-       TextboxString -> SUCCESS
+       Communication_HearSpeech -> SUCCESS
 
 ## Deployment
 

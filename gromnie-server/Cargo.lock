@@ -1182,6 +1182,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gromnie-server-core"
+version = "0.1.0"
+dependencies = [
+ "asheron-rs",
+]
+
+[[package]]
+name = "gromnie-server-local"
+version = "0.1.0"
+dependencies = [
+ "gromnie-server-core",
+ "tokio",
+]
+
+[[package]]
 name = "gromnie-server-test-client"
 version = "0.1.0"
 dependencies = [
@@ -1196,7 +1211,7 @@ dependencies = [
 name = "gromnie-server-worker"
 version = "0.1.0"
 dependencies = [
- "asheron-rs",
+ "gromnie-server-core",
  "worker",
 ]
 

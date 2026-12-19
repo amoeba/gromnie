@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["worker", "test-client"]
+members = ["core", "worker", "test-client", "local"]
 
 [workspace.package]
 version = "0.1.0"

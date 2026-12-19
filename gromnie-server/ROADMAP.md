@@ -7,7 +7,7 @@ S2C handlers (all of which exist already; the worker just never sends
 the messages to trigger them).
 
 Already implemented: /say (Communication_Talk 0x15) and /tell
-(Communication_TalkDirectByName 0x5D) echoed as `Communication_TextboxString`.
+(Communication_TalkDirectByName 0x5D) echoed as `Communication_HearSpeech`.
 
 ---
 
@@ -35,11 +35,7 @@ Already implemented: /say (Communication_Talk 0x15) and /tell
 - `Communication_HearSpeech` = `{ message, sender_name, sender_id: ObjectId,
   type: ChatFragmentType }` — the standard "player speaks" message, carried
   as both `GameEventMsg` and `S2CEvent::HearSpeech` (already handled).
-- The server currently echoes say/tell as `Communication_TextboxString`.
-  Worth ALSO sending `Communication_HearSpeech` (or switching to it) so the
-  client emits `S2CEvent::HearSpeech` and displays "Hero says: ...".
-- Double-echo (TextboxString + HearSpeech) risks double-display in real
-  clients; switch, don't double up.
+- The server echoes say/tell as `Communication_HearSpeech`.
 - **Effort**: small. Swap the existing `send_chat_textbox_string` path for
   a `send_hear_speech` helper with the same ChatFragmentType mapping.
 

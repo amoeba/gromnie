@@ -10,4 +10,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 worker = "0.9.0"
-asheron-rs = "=0.2.0"
+gromnie-server-core = { path = "../core" }

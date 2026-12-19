@@ -1,17 +1,27 @@
 # gromnie-server
 
-A prototype Asheron's Call (AC) game server core running on Cloudflare's
-inbound UDP support, paired with a headless driver client that drives the
-real gromnie client through login.
+A prototype Asheron's Call (AC) game server core. The same logic runs in
+two drivers — a Cloudflare Worker (inbound UDP) and a native local binary
+(`gromnie-server`) — plus a headless driver client that drives the real
+gromnie client through login.
 
 ## Layout
 
+- `core/` — `gromnie-server-core`, the pure server logic. No worker/WASM/async
+  dependencies: a `Connection` owns the flow state and turns each inbound
+  datagram into outbound datagrams (`handle_datagram`). Account auto-creation,
+  character storage (per-process `OnceLock<Mutex<HashMap>>`) and all the
+  message builders live here so every driver shares them.
 - `worker/` — the Cloudflare Worker (Rust, `wasm32-unknown-unknown`).
-  Handles inbound UDP via `#[event(connect(udp))]` and implements the AC
-  flow: `LoginRequest` → `ConnectRequest`/`ConnectResponse` →
-  `DDDInterrogationMessage` → `DDDInterrogationResponse` (client) →
-  `LoginLoginCharacterSet` → `LoginSendEnterWorldRequest` (client) →
-  `LoginEnterGameServerReady` → `LoginSendEnterWorld` (client) →
+  Thin glue: builds a `Connection` per socket, loops `recv()`/`handle_datagram`/
+  `send()`.
+- `local/` — `gromnie-server`, the native local binary. Binds a UDP port,
+  tracks one `Connection` per peer (re-created on a fresh `LoginRequest`),
+  and prints the same log lines. No Cloudflare required.
+- The AC flow itself (in `core/`): `LoginRequest` → `ConnectRequest`/
+  `ConnectResponse` → `DDDInterrogationMessage` → `DDDInterrogationResponse`
+  (client) → `LoginLoginCharacterSet` → `LoginSendEnterWorldRequest`
+  (client) → `LoginEnterGameServerReady` → `LoginSendEnterWorld` (client) →
   `LoginWorldInfo` + `LoginCreatePlayer` + `MovementPositionEvent` → client
   enters the world.
 - Character creation: a retail `Character_SendCharGenResult` (0xF656) is
@@ -42,6 +52,26 @@ real gromnie client through login.
 - `PLAN.md` — protocol notes and deployment plan.
 
 ## Quick start
+
+Prereqs: Rust. For the local binary, that's all — build and run:
+
+```bash
+cd gromnie-server
+cargo run --release -p gromnie-server-local
+```
+
+The server listens on `127.0.0.1:9000` by default (override with `HOST` and
+`PORT`) and prints the same log lines as the worker: emotes, chat echoes,
+teleports, AFK acks, and any unhandled message. Then run the test client in
+another terminal:
+
+```bash
+cargo run -p gromnie-server-test-client
+```
+
+For the Worker instead, see the deployment section below.
+
+### Quick start — Worker
 
 Prereqs: Rust (with `wasm32-unknown-unknown` target), `worker-build`,
 and Node + Wrangler (no `cf dev` support for Rust Workers yet).
@@ -93,14 +123,25 @@ With `CREATE=<name>`: the roster gains the new character and the client
 enters the world as it. With `CHAT=<text>`: the server echoes the text
 back as a HearSpeech line and the client prints `SUCCESS: chat echo received`.
 
+## Tests
+
+The `core/` crate carries the integration tests for the full flow
+(login → DDD → roster → world entry → chat/emote/teleport/AFK echoes,
+unhandled-message logging):
+
+```bash
+cd gromnie-server
+cargo test -p gromnie-server-core
+```
+
 ## Design notes / limitations
 
 - Accounts are auto-created on first login (any credentials accepted);
   a single sentinel character (`Hero`, id 1) is created per account.
 - Characters created via `Character_SendCharGenResult` are kept in the
-  same per-isolate store.
-- State is per-isolate memory — no durable storage. Restarting the dev
-  server resets everything.
+  same per-process store.
+- State is per-process memory — no durable storage. Restarting the server
+  (worker dev session or local binary) resets everything.
 - A single Spectrum port can't serve both the login (9000) and world
   (9001) ports; the client's ConnectResponse fire-and-forget send to the
   world port fails silently (the client ignores that error). Known and
