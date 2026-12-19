@@ -52,3 +52,24 @@ async fn connect(mut socket: UdpSocket, env: Env, _ctx: Context) -> Result<()> {
     }
     Ok(())
 }
+
+/// Lightweight health endpoint so the storage backend used by this worker is
+/// observable (useful for smoke tests and monitoring). The worker is
+/// UDP-only for game traffic; this handler only serves HTTP.
+#[event(fetch)]
+async fn fetch(_req: worker::Request, env: Env, _ctx: Context) -> Result<worker::Response> {
+    let body = match d1_store::D1Store::from_env(&env) {
+        Some(store) => match store.migrate().await {
+            Ok(()) => r#"{"service":"gromnie-server","storage":"d1","migrated":true}"#.to_string(),
+            Err(err) => format!(
+                "{{\"service\":\"gromnie-server\",\"storage\":\"d1\",\"migrated\":false,\"error\":\"{}\"}}",
+                err
+            ),
+        },
+        None => r#"{"service":"gromnie-server","storage":"memory","migrated":false}"#.to_string(),
+    };
+    let mut response = worker::Response::ok(body)?;
+    let headers = response.headers_mut();
+    headers.set("Content-Type", "application/json")?;
+    Ok(response)
+}
