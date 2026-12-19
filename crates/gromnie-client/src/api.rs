@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use asheron_rs::gameactions::{
-    CommunicationEmote, CommunicationTalk, CommunicationTalkDirectByName,
+    CommunicationEmote, CommunicationSoulEmote, CommunicationTalk, CommunicationTalkDirectByName,
 };
 use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::CharacterIdentity;
@@ -442,6 +442,17 @@ impl GromnieClient {
             .send_game_action(GameActionMessage::CommunicationEmote(CommunicationEmote {
                 message: message.into(),
             }))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Perform a soul emote, echoed back by the server to the character.
+    pub async fn soul_emote(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationSoulEmote(
+                CommunicationSoulEmote {
+                    message: message.into(),
+                },
+            ))
             .map_err(|_| ApiError::ConnectionLost)
     }
 

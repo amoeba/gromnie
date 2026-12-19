@@ -25,9 +25,9 @@ use worker::{Context, Date, Env, Result, UdpSocket, event};
 
 use asheron_rs::enums::{ChatFragmentType, PositionFlags};
 use asheron_rs::messages::s2c::{
-    CommunicationHearEmote, CommunicationTextboxString, DDDInterrogationMessage,
-    LoginCreatePlayer, LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
-    MovementPositionEvent,
+    CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationTextboxString,
+    DDDInterrogationMessage, LoginCreatePlayer, LoginEnterGameServerReady,
+    LoginLoginCharacterSet, LoginWorldInfo, MovementPositionEvent,
 };
 use asheron_rs::types::{
     CharacterIdentity, LandcellId, ObjectId, Origin, PackableList, PositionPack, Vector3,
@@ -35,10 +35,11 @@ use asheron_rs::types::{
 
 use protocol::{
     FLAG_CONNECT_REQUEST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
-    GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_TALK,
+    GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
+    GAME_ACTION_COMMUNICATION_TALK,
     GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_TEXTBOX_STRING,
+    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_TEXTBOX_STRING,
     OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_CREATE_PLAYER,
     OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
     OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO,
@@ -345,6 +346,21 @@ async fn send_hear_emote(
     send_s2c_message(socket, state, OPCODE_COMMUNICATION_HEAR_EMOTE, &payload).await
 }
 
+async fn send_hear_soul_emote(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    text: &str,
+) -> Result<()> {
+    let (id, name) = actor_identity(state);
+    let msg = CommunicationHearSoulEmote {
+        sender_id: ObjectId(id),
+        sender_name: name,
+        text: text.to_string(),
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(socket, state, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, &payload).await
+}
+
 async fn send_chat_textbox_string(
     socket: &mut UdpSocket,
     state: &mut FlowState,
@@ -402,6 +418,13 @@ async fn handle_ordered_game_action(
                     let (id, name) = actor_identity(state);
                     console_log(&format!("Emote from {} ({}): {}", name, id, text));
                     send_hear_emote(socket, state, &text).await?;
+                }
+            }
+            GAME_ACTION_COMMUNICATION_SOUL_EMOTE => {
+                if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
+                    let (id, name) = actor_identity(state);
+                    console_log(&format!("Soul emote from {} ({}): {}", name, id, text));
+                    send_hear_soul_emote(socket, state, &text).await?;
                 }
             }
             GAME_ACTION_COMMUNICATION_TALK => {

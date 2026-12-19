@@ -33,7 +33,9 @@ pub const GAME_ACTION_COMMUNICATION_TALK: u32 = 0x15;
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 = 0x5D;
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 = 0xA1;
 pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = 0x1DF;
+pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = 0x1E1;
 pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = 0x1E0;
+pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = 0x1E2;
 
 /// Every C2S message opcode known to the protocol, for logging purposes.
 pub fn name_of_c2s_opcode(opcode: u32) -> &'static str {
@@ -69,6 +71,7 @@ pub fn name_of_game_action_opcode(opcode: u32) -> &'static str {
         0x58 => "Communication_ModifyCharacterSquelch",
         0x59 => "Communication_ModifyAccountSquelch",
         0x1DF => "Communication_Emote",
+        0x1E1 => "Communication_SoulEmote",
         _ => "UNKNOWN",
     }
 }

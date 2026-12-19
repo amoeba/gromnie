@@ -13,6 +13,8 @@
 //!               wait for the server echo
 //!   EMOTE     - if set, perform this emote after entering the world and
 //!               wait for the server echo
+//!   SOUL_EMOTE - if set, perform this soul emote after entering the world and
+//!               wait for the server echo
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -38,6 +40,7 @@ async fn main() -> ExitCode {
     let create_name = std::env::var("CREATE").ok();
     let chat_text = std::env::var("CHAT").ok();
     let emote_text = std::env::var("EMOTE").ok();
+    let soul_emote_text = std::env::var("SOUL_EMOTE").ok();
 
     println!("Connecting to {server} ...");
 
@@ -233,6 +236,37 @@ async fn main() -> ExitCode {
                     message, ..
                 }))) if message == text => {
                     println!("SUCCESS: emote echo received: {message:?}");
+                    return ExitCode::SUCCESS;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => {
+                    eprintln!("event stream closed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
+    // Optional soul emote test: perform the soul emote and wait for echo.
+    if let Some(text) = soul_emote_text {
+        let mut events = client.subscribe();
+        if let Err(e) = client.soul_emote(&text).await {
+            eprintln!("failed to send soul emote: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("Sent soul emote: {text:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                eprintln!("timed out waiting for soul emote echo");
+                return ExitCode::FAILURE;
+            }
+            match events.recv().await {
+                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSoulEmote {
+                    message, ..
+                }))) if message == text => {
+                    println!("SUCCESS: soul emote echo received: {message:?}");
                     return ExitCode::SUCCESS;
                 }
                 Ok(_) => {}
