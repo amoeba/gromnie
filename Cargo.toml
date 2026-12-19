@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+exclude = ["gromnie-server"]
+
 members = [
   "crates/gromnie-cli",
   "crates/gromnie-client",

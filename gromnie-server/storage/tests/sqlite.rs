@@ -1,0 +1,101 @@
+//! Storage-adapter tests: the SQLite adapter must produce the same observable
+//! behavior as the in-memory adapter over the shared `Store` trait.
+
+use gromnie_server_core::store::{AccountRecord, CharacterRecord, MemoryStore, Store, WorldInfo};
+
+#[tokio::test]
+async fn accounts_are_created_once_and_remembered() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        let store: Box<dyn Store> = store; // dyn, to keep both branches equal
+        store.create_account("alice", "secret", 1.0).await.unwrap();
+        let acct = store.get_account("alice").await.unwrap().unwrap();
+        assert_eq!(acct.name, "alice");
+        assert_eq!(acct.password, "secret");
+        assert_eq!(acct.created_at, 1.0);
+
+        // INSERT OR IGNORE: the original password is kept.
+        store.create_account("alice", "changed", 2.0).await.unwrap();
+        let acct = store.get_account("alice").await.unwrap().unwrap();
+        assert_eq!(acct.password, "secret");
+
+        assert!(store.get_account("nobody").await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn characters_are_listed_in_id_order() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        store.create_account("bob", "pw", 1.0).await.unwrap();
+        let id1 = store
+            .add_character("bob", "Hero", 1.0)
+            .await
+            .unwrap()
+            .unwrap();
+        let id2 = store
+            .add_character("bob", "Hero-2", 2.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((id1, id2), (1, 2));
+
+        let chars = store.list_characters("bob").await.unwrap();
+        assert_eq!(chars.len(), 2);
+        assert_eq!(chars[0].name, "Hero");
+        assert_eq!(chars[1].name, "Hero-2");
+        assert_eq!(chars[1].id, 2);
+
+        assert!(store.list_characters("nobody").await.unwrap().is_empty());
+        // Characters cannot be added to an unknown account.
+        assert_eq!(
+            store.add_character("nobody", "Ghost", 1.0).await.unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn world_info_has_defaults_and_reads_back() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        let info = store.world_info().await.unwrap();
+        assert_eq!(
+            info,
+            WorldInfo {
+                name: "gromnie".to_string(),
+                max_connections: 1
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn sqlite_file_mode_round_trips() {
+    let dir = std::env::temp_dir().join(format!("gromnie-storage-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    {
+        let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+        store.migrate().unwrap();
+        store.create_account("files", "pw", 10.0).await.unwrap();
+        store.add_character("files", "Hero", 10.0).await.unwrap();
+    }
+
+    // Re-open the same directory and read back what was written.
+    let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+    store.migrate().unwrap();
+    let acct: AccountRecord = store.get_account("files").await.unwrap().unwrap();
+    assert_eq!(acct.name, "files");
+    let chars: Vec<CharacterRecord> = store.list_characters("files").await.unwrap();
+    assert_eq!(chars.len(), 1);
+    assert_eq!(chars[0].name, "Hero");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

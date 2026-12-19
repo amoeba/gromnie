@@ -1,0 +1,373 @@
+//! Integration tests for the AC login + game flow against the core
+//! `Connection`. Each test gets a fresh in-memory `MemoryStore`, so tests
+//! stay isolated and never depend on process-wide state.
+
+use std::sync::{Arc, Mutex};
+
+use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::{Connection, protocol};
+
+// ---------- datagram constructors ----------
+
+fn string_bytes(s: &str) -> Vec<u8> {
+    // Wire format: i16 length + bytes, padded to 4-byte alignment.
+    let mut v = Vec::new();
+    v.extend_from_slice(&(s.len() as i16).to_le_bytes());
+    v.extend_from_slice(s.as_bytes());
+    let padding = (4 - (v.len() % 4)) % 4;
+    v.extend_from_slice(&vec![0u8; padding]);
+    v
+}
+
+fn login_request_datagram(account: &str, password: &str) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&string_bytes("1.0"));
+    payload.extend_from_slice(&100u32.to_le_bytes()); // length
+    payload.extend_from_slice(&1u32.to_le_bytes()); // login_type
+    payload.extend_from_slice(&0u32.to_le_bytes()); // unknown
+    payload.extend_from_slice(&0i32.to_le_bytes()); // timestamp
+    payload.extend_from_slice(&string_bytes(account));
+    payload.extend_from_slice(&0u32.to_le_bytes()); // account_to_login_as
+    // password: u32 total_data_len + packed byte + data + padding
+    let data_len = 1 + password.len();
+    payload.extend_from_slice(&(data_len as u32).to_le_bytes());
+    payload.push(password.len() as u8); // packed password length (<128)
+    payload.extend_from_slice(password.as_bytes());
+    let padding = (4 - (data_len % 4)) % 4;
+    payload.extend_from_slice(&vec![0u8; padding]);
+
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&7u32.to_le_bytes()); // sequence
+    datagram.extend_from_slice(&0x00010000u32.to_le_bytes()); // FLAG_LOGIN_REQUEST
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // id
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&(payload.len() as u16).to_le_bytes()); // size
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram.extend_from_slice(&payload);
+    datagram
+}
+
+fn c2s_fragment(opcode: u32, payload: &[u8]) -> Vec<u8> {
+    let mut frag = Vec::new();
+    frag.extend_from_slice(&1u32.to_le_bytes()); // fragment sequence
+    frag.extend_from_slice(&0u32.to_le_bytes()); // client id
+    frag.extend_from_slice(&1u16.to_le_bytes()); // count = 1
+    frag.extend_from_slice(&((16 + 4 + payload.len()) as u16).to_le_bytes()); // size
+    frag.extend_from_slice(&0u16.to_le_bytes()); // index
+    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = Object
+    frag.extend_from_slice(&opcode.to_le_bytes());
+    frag.extend_from_slice(payload);
+
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&2u32.to_le_bytes()); // sequence
+    datagram.extend_from_slice(&0x00000004u32.to_le_bytes()); // FLAG_BLOB_FRAGMENTS
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // id
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&(frag.len() as u16).to_le_bytes()); // size
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram.extend_from_slice(&frag);
+    datagram
+}
+
+fn ordered_game_action_payload(action_opcode: u32, action_data: Vec<u8>) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&0u32.to_le_bytes()); // sequence
+    v.extend_from_slice(&action_opcode.to_le_bytes());
+    v.extend_from_slice(&action_data);
+    v
+}
+
+fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&character_id.to_le_bytes());
+    v.extend_from_slice(&string_bytes(account));
+    v
+}
+
+fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
+    // ACE-format fallback (standard parse fails first, ACE fallback reads the name).
+    let mut payload = string_bytes(account);
+    for _ in 0..17 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..6 {
+        payload.extend_from_slice(&0u64.to_le_bytes());
+    }
+    for _ in 0..9 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    payload.extend_from_slice(&2u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&string_bytes(name));
+    payload
+}
+
+// ---------- test harness ----------
+
+struct TestConn {
+    conn: Connection,
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+impl TestConn {
+    fn new() -> Self {
+        Self::with_store(Arc::new(MemoryStore::new()))
+    }
+
+    fn with_store(store: Arc<MemoryStore>) -> Self {
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let logs2 = logs.clone();
+        Self {
+            conn: Connection::new(
+                || 1_700_000_000.0,
+                move |msg| logs2.lock().unwrap().push(msg.to_string()),
+                store,
+            ),
+            logs,
+        }
+    }
+
+    async fn handle(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        self.conn.handle_datagram(datagram).await
+    }
+
+    fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
+        datagrams
+            .iter()
+            .map(|d| {
+                protocol::parse_fragment(d)
+                    .map(|(_id, opcode, _payload)| opcode)
+                    .unwrap_or(0)
+            })
+            .collect()
+    }
+
+    fn payload_of(&self, datagram: &[u8]) -> Vec<u8> {
+        protocol::parse_fragment(datagram)
+            .map(|(_id, _opcode, payload)| payload)
+            .unwrap_or_default()
+    }
+
+    fn log_contains(&self, needle: &str) -> bool {
+        self.logs.lock().unwrap().iter().any(|l| l.contains(needle))
+    }
+}
+
+async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32) {
+    conn.handle(&login_request_datagram(account, "pw")).await;
+    conn.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD_InterrogationResponse (up to date)
+    conn.handle(&c2s_fragment(0xF7C8, &[])).await; // Login_SendEnterWorldRequest
+    let replies = conn
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(character_id, account),
+        ))
+        .await;
+    assert_eq!(replies.len(), 3, "expected 3 replies on world entry");
+}
+
+// ---------- tests ----------
+
+#[tokio::test]
+async fn full_login_flow() {
+    let mut t = TestConn::new();
+    let replies = t.handle(&login_request_datagram("flow-alice", "pw")).await;
+    assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
+    // first reply is the ConnectRequest (non-fragment packet); second is DDD_Interrogation
+    let codes = t.codes(&replies);
+    assert_eq!(codes[1], 0xF7E5, "DDD interrogation opcode");
+
+    let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    assert_eq!(t.codes(&replies), vec![0xF658], "LoginCharacterSet");
+
+    let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
+
+    let replies = t
+        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-alice")))
+        .await;
+    assert_eq!(
+        t.codes(&replies),
+        vec![0xF7E1, 0xF746, 0xF748],
+        "WorldInfo + CreatePlayer + PositionEvent"
+    );
+}
+
+#[tokio::test]
+async fn chat_echo_as_hearing_speech() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-chat", 1).await;
+
+    let action_data = string_bytes("hello world");
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x15, action_data),
+        ))
+        .await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(t.codes(&replies), vec![0x2BB]);
+    let payload = t.payload_of(&replies[0]);
+    assert!(
+        payload.windows(11).any(|w| w == b"hello world"),
+        "echo should contain the message, payload={payload:02x?}"
+    );
+}
+
+#[tokio::test]
+async fn emote_echo() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-emote", 1).await;
+
+    let action_data = string_bytes("looks over the bridge");
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x1DF, action_data),
+        ))
+        .await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(t.codes(&replies), vec![0x1E0]);
+}
+
+#[tokio::test]
+async fn soul_emote_echo() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-souleemote", 1).await;
+
+    let action_data = string_bytes("soul tremble");
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x1E1, action_data),
+        ))
+        .await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(t.codes(&replies), vec![0x1E2]);
+}
+
+#[tokio::test]
+async fn teleport_ack() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-teleport", 1).await;
+
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x27, vec![]),
+        ))
+        .await;
+    assert_eq!(t.codes(&replies), vec![0xF619, 0xF751]);
+}
+
+#[tokio::test]
+async fn afk_and_squelch_are_acked_silently() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-afk", 1).await;
+
+    for opcode in [0xF, 0x10, 0x58, 0x59] {
+        let replies = t
+            .handle(&c2s_fragment(
+                0xF7B1,
+                &ordered_game_action_payload(opcode, string_bytes("x")),
+            ))
+            .await;
+        assert!(replies.is_empty(), "AFK/squelch sends no replies");
+    }
+    assert!(t.log_contains("Acking"));
+}
+
+#[tokio::test]
+async fn unknown_game_action_is_logged() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-unknown", 1).await;
+
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x4242, vec![1, 2, 3, 4]),
+        ))
+        .await;
+    assert!(replies.is_empty());
+    assert!(t.log_contains("UNHANDLED_ORDERED_GAME_ACTION"));
+}
+
+#[tokio::test]
+async fn character_creation_sends_roster() {
+    let mut t = TestConn::new();
+    t.handle(&login_request_datagram("flow-created", "pw"))
+        .await; // creates account + sentinel Hero
+    t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> roster
+
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF656,
+            &chargen_payload("flow-created", "Testling"),
+        ))
+        .await;
+    assert_eq!(t.codes(&replies), vec![0xF658], "roster re-sent");
+
+    t.handle(&c2s_fragment(0xF7C8, &[])).await; // EnterWorldRequest -> ready
+
+    // Entering the world as the new character resolves its name.
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(2, "flow-created"),
+        ))
+        .await;
+    assert_eq!(t.codes(&replies), vec![0xF7E1, 0xF746, 0xF748]);
+}
+
+#[tokio::test]
+async fn unhandled_c2s_is_logged_not_crashing() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-unhandled", 1).await;
+
+    let replies = t.handle(&c2s_fragment(0xF653, &[])).await; // Login_LogOffCharacter
+    assert!(replies.is_empty());
+    assert!(t.log_contains("UNHANDLED_MESSAGE"));
+}
+
+#[tokio::test]
+async fn login_with_wrong_password_is_rejected() {
+    let store = Arc::new(MemoryStore::new());
+    // First login creates the account with password "pw".
+    let mut a = TestConn::with_store(store.clone());
+    a.handle(&login_request_datagram("flow-pw", "pw")).await;
+
+    // A fresh connection with a wrong password: no reply, LOGIN_FAILED logged.
+    let mut b = TestConn::with_store(store.clone());
+    let replies = b
+        .handle(&login_request_datagram("flow-pw", "wrong-pw"))
+        .await;
+    assert!(replies.is_empty(), "rejected login sends no replies");
+    assert!(b.log_contains("LOGIN_FAILED"));
+
+    // A fresh connection with the right password succeeds.
+    let mut c = TestConn::with_store(store);
+    let replies = c.handle(&login_request_datagram("flow-pw", "pw")).await;
+    assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
+}
+
+#[tokio::test]
+async fn account_persists_across_connections() {
+    let store = Arc::new(MemoryStore::new());
+    let mut a = TestConn::with_store(store.clone());
+    a.handle(&login_request_datagram("flow-persist", "pw"))
+        .await;
+
+    // A fresh connection sees the same account and roster.
+    let mut b = TestConn::with_store(store.clone());
+    b.handle(&login_request_datagram("flow-persist", "pw"))
+        .await;
+    let replies = b.handle(&c2s_fragment(0xF7E6, &[])).await;
+    assert_eq!(
+        b.codes(&replies),
+        vec![0xF658],
+        "roster for existing account"
+    );
+}
