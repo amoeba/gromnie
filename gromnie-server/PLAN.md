@@ -105,7 +105,12 @@ share `core/`, so the flow is identical.
 
 Tests: `cargo test -p gromnie-server-core` covers the flow (login → DDD →
 roster → world entry → chat/emote/soul-emote/teleport/AFK echoes →
-unhandled logging).
+unhandled logging). `local/tests/e2e_sqlite.rs` drives the real binary over
+real UDP (login + roster + world + chat, login failure, character creation,
+persistence across restart). `worker/tests/e2e_d1.rs` boots `wrangler dev`
+(local D1) and drives the worker over UDP (login + world entry with D1
+persistence across restart, chat echo) — gated behind
+`GROMNIE_E2E_WORKER=1`, needs `wrangler` + a built `build/index.js`.
 Deploy: `wrangler deploy`; Spectrum UDP worker-origin app on a zone —
 **requires Pro/Business plan** (Free zones don't support Spectrum UDP worker
 apps; one UDP app per zone). Local dev does NOT require that.

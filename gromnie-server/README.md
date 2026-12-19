@@ -109,6 +109,14 @@ and Node + Wrangler (no `cf dev` support for Rust Workers yet).
    (e.g. `node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd` from a
    fresh `npx` cache — anything ≥ 1.20261217.)
 
+   **Local D1**: to exercise the durable path without deploying, uncomment
+   the `[[d1_databases]]` bindings in `worker/wrangler.toml` and create the
+   three databases with `wrangler d1 create gromnie-auth` (and `gromnie-shard`,
+   `gromnie-world`), then paste the printed `database_id` values into the
+   config. Migrations run automatically on the first `connect()` event, and
+   the health endpoint (`curl http://127.0.0.1:8788/`) reports whether the
+   D1 store is active and migrations succeeded.
+
 3. Run the test client (in another terminal):
 
    ```bash
@@ -145,10 +153,34 @@ cd gromnie-server
 cargo test
 ```
 
+Two end-to-end test suites drive real drivers with the real gromnie
+client:
+
+- `local/tests/e2e_sqlite.rs` — spawns the actual `gromnie-server` binary
+  with a temp `DATA_DIR` and covers login+roster+world+chat, login
+  failure (wrong password for an existing account), character creation
+  + world entry, and persistence across restart. Covered by `cargo test`
+  and runs in seconds.
+- `worker/tests/e2e_d1.rs` — boots `wrangler dev` (local D1) and drives
+  the worker over UDP, covering the full login + world entry flow with
+  D1 persistence (account/character survive a restart) and chat echo.
+  These are gated behind `GROMNIE_E2E_WORKER=1` (they need `wrangler`,
+  a built `build/index.js`, and take ~30-60s):
+
+  ```bash
+  cd worker && worker-build --release --panic-unwind
+  cd gromnie-server && GROMNIE_E2E_WORKER=1 cargo test -p gromnie-server-worker --test e2e_d1
+  ```
+
 ## Design notes / limitations
 
-- Accounts are auto-created on first login (any credentials accepted);
-  a single sentinel character (`Hero`, id 1) is created per account.
+- Accounts are auto-created on first login; a single sentinel character
+  (`Hero`, id 1) is created per account. Existing accounts are checked:
+  wrong passwords are rejected (no replies) — accounts with mismatched
+  credentials never appear in the roster.
+- The worker exposes a small HTTP health endpoint (`GET /` → JSON) reporting
+  which storage backend is active and whether migrations succeeded — useful
+  for smoke tests and monitoring.
 - Characters created via `Character_SendCharGenResult` are kept in the
   same store.
 - Storage is pluggable via the `Store` trait (`core/src/store.rs`). The
