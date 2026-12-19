@@ -1199,6 +1199,9 @@ dependencies = [
 name = "gromnie-server-local"
 version = "0.1.0"
 dependencies = [
+ "asheron-rs",
+ "gromnie-client",
+ "gromnie-events",
  "gromnie-server-core",
  "gromnie-server-storage",
  "tokio",
@@ -1228,8 +1231,12 @@ dependencies = [
 name = "gromnie-server-worker"
 version = "0.1.0"
 dependencies = [
+ "asheron-rs",
+ "gromnie-client",
+ "gromnie-events",
  "gromnie-server-core",
  "serde",
+ "tokio",
  "worker",
 ]
 

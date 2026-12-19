@@ -13,3 +13,8 @@ path = "src/main.rs"
 gromnie-server-core = { path = "../core" }
 gromnie-server-storage = { path = "../storage" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+gromnie-client = { path = "../../crates/gromnie-client" }
+gromnie-events = { path = "../../crates/gromnie-events" }
+asheron-rs = { version = "0.2.0" }
