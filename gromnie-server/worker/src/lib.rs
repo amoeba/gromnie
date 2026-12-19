@@ -25,7 +25,7 @@ use worker::{Context, Date, Env, Result, UdpSocket, event};
 
 use asheron_rs::enums::{ChatFragmentType, PositionFlags};
 use asheron_rs::messages::s2c::{
-    CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationTextboxString,
+    CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
     DDDInterrogationMessage, LoginCreatePlayer, LoginEnterGameServerReady,
     LoginLoginCharacterSet, LoginWorldInfo, MovementPositionEvent,
 };
@@ -39,7 +39,7 @@ use protocol::{
     GAME_ACTION_COMMUNICATION_TALK,
     GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_TEXTBOX_STRING,
+    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_CREATE_PLAYER,
     OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
     OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO,
@@ -361,18 +361,21 @@ async fn send_hear_soul_emote(
     send_s2c_message(socket, state, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, &payload).await
 }
 
-async fn send_chat_textbox_string(
+async fn send_hear_speech(
     socket: &mut UdpSocket,
     state: &mut FlowState,
     text: &str,
     chat_type: ChatFragmentType,
 ) -> Result<()> {
-    let msg = CommunicationTextboxString {
-        text: text.to_string(),
+    let (id, name) = actor_identity(state);
+    let msg = CommunicationHearSpeech {
+        message: text.to_string(),
+        sender_name: name,
+        sender_id: ObjectId(id),
         type_: chat_type,
     };
     let payload = protocol::encode_message(&msg);
-    send_s2c_message(socket, state, OPCODE_COMMUNICATION_TEXTBOX_STRING, &payload).await
+    send_s2c_message(socket, state, OPCODE_COMMUNICATION_HEAR_SPEECH, &payload).await
 }
 
 /// Handle a Character_SendCharGenResult: add the character and re-send the roster.
@@ -429,8 +432,7 @@ async fn handle_ordered_game_action(
             }
             GAME_ACTION_COMMUNICATION_TALK => {
                 if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
-                    send_chat_textbox_string(socket, state, &text, ChatFragmentType::Speech)
-                        .await?;
+                    send_hear_speech(socket, state, &text, ChatFragmentType::Speech).await?;
                 }
             }
             GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
@@ -438,7 +440,7 @@ async fn handle_ordered_game_action(
                     protocol::parse_communication_talk_direct_by_name(&action.action_data)
                 {
                     // Tell is only visible to the speaker; echo as an outgoing tell.
-                    send_chat_textbox_string(
+                    send_hear_speech(
                         socket,
                         state,
                         &format!("[to {}] {}", target, message),

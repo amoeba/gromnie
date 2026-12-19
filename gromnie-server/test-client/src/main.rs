@@ -200,9 +200,8 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             match events.recv().await {
-                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::TextboxChatMessage {
-                    message,
-                    ..
+                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
+                    message, ..
                 }))) if message == text => {
                     println!("SUCCESS: chat echo received: {message:?}");
                     break;
