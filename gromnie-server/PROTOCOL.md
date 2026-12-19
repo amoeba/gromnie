@@ -18,7 +18,7 @@ Every message in asheron-rs 0.2.0 (`C2SMessage` and `S2CMessage` in
 | 0xF657 | Login_SendEnterWorld | Parsed; drives world entry |
 | 0xF7C8 | Login_SendEnterWorldRequest | Empty payload; drives LoginEnterGameServerReady |
 | 0xF7E6 | DDD_InterrogationResponseMessage | Only the "up to date" sub-case is handled (other iterations logged and ignored) |
-| 0xF7B1 | Ordered_GameAction | Only nested `Communication_Talk` (0x15) and `Communication_TalkDirectByName` (0x5D) are acted on (echoed back as textbox lines). Nested `Character_LoginCompleteNotification` (0xa1) is known-and-ignored. All other nested game actions are logged as `UNHANDLED_ORDERED_GAME_ACTION` |
+| 0xF7B1 | Ordered_GameAction | Nested `Communication_Talk` (0x15) and `Communication_TalkDirectByName` (0x5D) are echoed back as `Communication_HearSpeech` lines; `Communication_Emote` (0x1DF) and `Communication_SoulEmote` (0x1E1) are echoed back as `Communication_HearEmote` (0x1E0) / `Communication_HearSoulEmote` (0x1E2); the six empty-payload teleport actions (0x26/0x27/0x63/0x262/0x278/0x28D) relocate the actor to the origin and reply with `Movement_PositionAndMovementEvent` + `Effects_PlayerTeleport`; AFK/squelch actions (0xF/0x10/0x58/0x59) are accepted and logged; nested `Character_LoginCompleteNotification` (0xa1) is known-and-ignored. All other nested game actions are logged as `UNHANDLED_ORDERED_GAME_ACTION` |
 
 ### Not supported
 
@@ -52,7 +52,11 @@ Writing, Admin, Character, Game, etc.) — logged per message.
 | 0xF7E1 | Login_WorldInfo | connections 1/1, world_name "gromnie" |
 | 0xF746 | Login_CreatePlayer | Character's ObjectId |
 | 0xF748 | Movement_PositionEvent | PositionPack at origin (landcell 0, 0,0,0) |
-| 0xF7E0 | Communication_TextboxString | Chat echo (Speech for say, OutgoingTell for tells) |
+| 0x1E0 | Communication_HearEmote | Emote echo (sender id, name, text) |
+| 0x1E2 | Communication_HearSoulEmote | Soul emote echo |
+| 0x2BB | Communication_HearSpeech | Say (Speech) and tell (OutgoingTell) echo with sender id + name |
+| 0xF619 | Movement_PositionAndMovementEvent | MovementDataType0 at origin (teleport) |
+| 0xF751 | Effects_PlayerTeleport | object_teleport_sequence 1 (teleport) |
 
 ### Not supported (not sent; the client may still receive others)
 
@@ -67,17 +71,13 @@ Entire categories, not individual messages:
 - **Qualities** (36 messages, 0x01D1–0x02EA): Private/Remove Int, Bool, Float, String, DataId,
   InstanceId, Position, Int64; Update Int, Bool, Float, String, DataId, InstanceId, Position,
   Skill, SkillLevel, SkillAC, Attribute, AttributeLevel, Attribute2nd, Attribute2ndLevel
-- **Communication**: Communication_HearEmote (0x01E0), Communication_HearSoulEmote (0x01E2),
-  Communication_HearSpeech (0x02BB), Communication_HearRangedSpeech (0x02BC),
-  Communication_TurbineChat (0xF7DE)
-- **Movement**: Movement_PositionAndMovementEvent (0xF619), Movement_SetObjectMovement (0xF74C),
-  Movement_VectorUpdate (0xF74E)
+- **Communication**: Communication_HearRangedSpeech (0x02BC), Communication_TurbineChat (0xF7DE)
+- **Movement**: Movement_SetObjectMovement (0xF74C), Movement_VectorUpdate (0xF74E)
 - **Items/inventory**: Item_ObjDescEvent (0xF625), Item_CreateObject (0xF745),
   Item_DeleteObject (0xF747), Item_ParentEvent (0xF749), Inventory_PickupEvent (0xF74A),
   Item_SetState (0xF74B), Item_UpdateObject (0xF7DB), Item_ServerSaysRemove (0x0024),
   Item_UpdateStackSize (0x0197)
-- **Effects**: Effects_SoundEvent (0xF750), Effects_PlayerTeleport (0xF751),
-  Effects_PlayScriptId (0xF754), Effects_PlayScriptType (0xF755)
+- **Effects**: Effects_SoundEvent (0xF750), Effects_PlayScriptId (0xF754), Effects_PlayScriptType (0xF755)
 - **Admin**: Admin_Environs (0xEA60), Admin_ReceiveAccountData (0xF7CA),
   Admin_ReceivePlayerData (0xF7CB)
 - **DDD**: DDD_DataMessage (0xF7E2), DDD_ErrorMessage (0xF7E4), DDD_BeginDDDMessage (0xF7E7),
