@@ -114,13 +114,17 @@ struct TestConn {
 
 impl TestConn {
     fn new() -> Self {
+        Self::with_store(Arc::new(MemoryStore::new()))
+    }
+
+    fn with_store(store: Arc<MemoryStore>) -> Self {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let logs2 = logs.clone();
         Self {
             conn: Connection::new(
                 || 1_700_000_000.0,
                 move |msg| logs2.lock().unwrap().push(msg.to_string()),
-                Arc::new(MemoryStore::new()),
+                store,
             ),
             logs,
         }
@@ -326,4 +330,44 @@ async fn unhandled_c2s_is_logged_not_crashing() {
     let replies = t.handle(&c2s_fragment(0xF653, &[])).await; // Login_LogOffCharacter
     assert!(replies.is_empty());
     assert!(t.log_contains("UNHANDLED_MESSAGE"));
+}
+
+#[tokio::test]
+async fn login_with_wrong_password_is_rejected() {
+    let store = Arc::new(MemoryStore::new());
+    // First login creates the account with password "pw".
+    let mut a = TestConn::with_store(store.clone());
+    a.handle(&login_request_datagram("flow-pw", "pw")).await;
+
+    // A fresh connection with a wrong password: no reply, LOGIN_FAILED logged.
+    let mut b = TestConn::with_store(store.clone());
+    let replies = b
+        .handle(&login_request_datagram("flow-pw", "wrong-pw"))
+        .await;
+    assert!(replies.is_empty(), "rejected login sends no replies");
+    assert!(b.log_contains("LOGIN_FAILED"));
+
+    // A fresh connection with the right password succeeds.
+    let mut c = TestConn::with_store(store);
+    let replies = c.handle(&login_request_datagram("flow-pw", "pw")).await;
+    assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
+}
+
+#[tokio::test]
+async fn account_persists_across_connections() {
+    let store = Arc::new(MemoryStore::new());
+    let mut a = TestConn::with_store(store.clone());
+    a.handle(&login_request_datagram("flow-persist", "pw"))
+        .await;
+
+    // A fresh connection sees the same account and roster.
+    let mut b = TestConn::with_store(store.clone());
+    b.handle(&login_request_datagram("flow-persist", "pw"))
+        .await;
+    let replies = b.handle(&c2s_fragment(0xF7E6, &[])).await;
+    assert_eq!(
+        b.codes(&replies),
+        vec![0xF658],
+        "roster for existing account"
+    );
 }

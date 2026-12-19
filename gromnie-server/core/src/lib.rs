@@ -172,14 +172,16 @@ impl Connection {
 
     /// Auto-create an account on first login (any credentials accepted).
     /// One sentinel character is created so the flow works out of the box.
-    async fn ensure_account(&self, name: &str, password: &str) -> Result<(), StoreError> {
-        if self.store.get_account(name).await?.is_some() {
-            return Ok(());
+    /// An existing account with a non-matching password is rejected — the
+    /// login proceeds without a reply, which leaves the client hanging.
+    async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
+        if let Some(existing) = self.store.get_account(name).await? {
+            return Ok(existing.password == password);
         }
         let now = (self.now_fn)();
         self.store.create_account(name, password, now).await?;
         self.store.add_character(name, "Hero", now).await?;
-        Ok(())
+        Ok(true)
     }
 
     /// List the characters of an account (empty if the account is unknown).
@@ -233,11 +235,19 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = protocol::parse_login_request(datagram) {
-                    if let Err(err) = self.ensure_account(&req.account, &req.password).await {
-                        self.log(&format!(
-                            "STORE_ERROR ensure_account({}): {err}",
-                            req.account
-                        ));
+                    let authenticated = match self.ensure_account(&req.account, &req.password).await
+                    {
+                        Ok(ok) => ok,
+                        Err(err) => {
+                            self.log(&format!(
+                                "STORE_ERROR ensure_account({}): {err}",
+                                req.account
+                            ));
+                            return outputs;
+                        }
+                    };
+                    if !authenticated {
+                        self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
                         return outputs;
                     }
                     self.flow.account = Some(req.account.clone());
