@@ -42,7 +42,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use asheron_rs::gameactions::{
-    CommunicationEmote, CommunicationSoulEmote, CommunicationTalk, CommunicationTalkDirectByName,
+    CharacterTeleToLifestone, CharacterTeleToMarketplace, CharacterTeleToPKArena,
+    CharacterTeleToPKLArena, CommunicationEmote, CommunicationSoulEmote, CommunicationTalk,
+    CommunicationTalkDirectByName, HouseTeleToHouse, HouseTeleToMansion,
 };
 use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::CharacterIdentity;
@@ -349,6 +351,23 @@ impl GromnieClientBuilder {
     }
 }
 
+/// Teleport targets the server understands. All are empty-payload game actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeleportTarget {
+    /// Pocket Knife Leader arena (`Character_TeleToPKLArena`, 0x26).
+    PKLArena,
+    /// Pocket Knife arena (`Character_TeleToPKArena`, 0x27).
+    PKArena,
+    /// Lifestone (`Character_TeleToLifestone`, 0x63).
+    Lifestone,
+    /// House (`House_TeleToHouse`, 0x262).
+    House,
+    /// Mansion (`House_TeleToMansion`, 0x278).
+    Mansion,
+    /// Marketplace (`Character_TeleToMarketplace`, 0x28D).
+    Marketplace,
+}
+
 /// A connected headless client.
 ///
 /// Obtained from [`GromnieClientBuilder::connect`]. Dropping it shuts the driver
@@ -453,6 +472,30 @@ impl GromnieClient {
                     message: message.into(),
                 },
             ))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Teleport the actor. The server responds with a PositionAndMovementEvent
+    /// and an EffectsPlayerTeleport event.
+    pub async fn teleport_to(&self, target: TeleportTarget) -> Result<(), ApiError> {
+        let action = match target {
+            TeleportTarget::PKLArena => {
+                GameActionMessage::CharacterTeleToPKLArena(CharacterTeleToPKLArena {})
+            }
+            TeleportTarget::PKArena => {
+                GameActionMessage::CharacterTeleToPKArena(CharacterTeleToPKArena {})
+            }
+            TeleportTarget::Lifestone => {
+                GameActionMessage::CharacterTeleToLifestone(CharacterTeleToLifestone {})
+            }
+            TeleportTarget::House => GameActionMessage::HouseTeleToHouse(HouseTeleToHouse {}),
+            TeleportTarget::Mansion => GameActionMessage::HouseTeleToMansion(HouseTeleToMansion {}),
+            TeleportTarget::Marketplace => {
+                GameActionMessage::CharacterTeleToMarketplace(CharacterTeleToMarketplace {})
+            }
+        };
+        self.handle
+            .send_game_action(action)
             .map_err(|_| ApiError::ConnectionLost)
     }
 

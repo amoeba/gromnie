@@ -23,23 +23,29 @@ use std::sync::{Mutex, OnceLock};
 
 use worker::{Context, Date, Env, Result, UdpSocket, event};
 
-use asheron_rs::enums::{ChatFragmentType, PositionFlags};
+use asheron_rs::enums::{ChatFragmentType, MovementOption, PositionFlags, StanceMode};
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
-    DDDInterrogationMessage, LoginCreatePlayer, LoginEnterGameServerReady,
-    LoginLoginCharacterSet, LoginWorldInfo, MovementPositionEvent,
+    DDDInterrogationMessage, EffectsPlayerTeleport, LoginCreatePlayer,
+    LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
+    MovementPositionAndMovementEvent, MovementPositionEvent,
 };
 use asheron_rs::types::{
-    CharacterIdentity, LandcellId, ObjectId, Origin, PackableList, PositionPack, Vector3,
+    CharacterIdentity, InterpretedMotionState, LandcellId, MovementData, MovementDataType0,
+    ObjectId, Origin, PackableList, PositionPack, Vector3,
 };
 
 use protocol::{
     FLAG_CONNECT_REQUEST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
+    GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
+    GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
     GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
     GAME_ACTION_COMMUNICATION_TALK,
-    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
+    GAME_ACTION_HOUSE_TELE_TO_MANSION, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
+    OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_EFFECTS_PLAYER_TELEPORT,
+    OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
     OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_CREATE_PLAYER,
     OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
     OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO,
@@ -310,6 +316,86 @@ async fn send_movement_position_event(
     send_s2c_message(socket, state, OPCODE_MOVEMENT_POSITION_EVENT, &payload).await
 }
 
+/// Send the character's position + movement event (after the player teleports).
+async fn send_movement_position_and_movement_event(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    character_id: u32,
+) -> Result<()> {
+    let msg = MovementPositionAndMovementEvent {
+        object_id: ObjectId(character_id),
+        position: PositionPack {
+            flags: PositionFlags::empty(),
+            origin: Origin {
+                landcell: LandcellId(0),
+                location: Vector3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+            w_quat: None,
+            x_quat: None,
+            y_quat: None,
+            z_quat: None,
+            velocity: None,
+            placement_id: None,
+            object_instance_sequence: 0,
+            object_position_sequence: 0,
+            object_teleport_sequence: 1,
+            object_force_position_sequence: 0,
+        },
+        movement_data: MovementData::Type0(MovementDataType0 {
+            object_movement_sequence: 1,
+            object_server_control_sequence: 1,
+            autonomous: 0,
+            option_flags: MovementOption::None,
+            stance: StanceMode::NonCombat,
+            state: InterpretedMotionState {
+                flags: 0,
+                current_style: None,
+                forward_command: None,
+                sidestep_command: None,
+                turn_command: None,
+                forward_speed: None,
+                sidestep_speed: None,
+                turn_speed: None,
+                commands: vec![],
+            },
+            sticky_object: None,
+        }),
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(
+        socket,
+        state,
+        OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
+        &payload,
+    )
+    .await
+}
+
+/// Send the Effects_PlayerTeleport event so the client applies the teleport.
+async fn send_effects_player_teleport(socket: &mut UdpSocket, state: &mut FlowState) -> Result<()> {
+    let msg = EffectsPlayerTeleport {
+        object_teleport_sequence: 1,
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(socket, state, OPCODE_EFFECTS_PLAYER_TELEPORT, &payload).await
+}
+
+/// Handle a teleport game action: relocate the actor to the sentinel origin.
+async fn handle_teleport(socket: &mut UdpSocket, state: &mut FlowState, name: &str) -> Result<()> {
+    let (id, actor_name) = actor_identity(state);
+    console_log(&format!(
+        "Teleporting {} ({}) via {}",
+        actor_name, id, name
+    ));
+    send_movement_position_and_movement_event(socket, state, id).await?;
+    send_effects_player_teleport(socket, state).await?;
+    Ok(())
+}
+
 /// Look up a character by id within an account.
 fn character_name_for(account: &str, character_id: u32) -> Option<String> {
     let guard = accounts().lock().unwrap();
@@ -448,6 +534,16 @@ async fn handle_ordered_game_action(
                     )
                     .await?;
                 }
+            }
+            GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA | GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA
+            | GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE | GAME_ACTION_HOUSE_TELE_TO_HOUSE
+            | GAME_ACTION_HOUSE_TELE_TO_MANSION | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
+                handle_teleport(
+                    socket,
+                    state,
+                    name_of_game_action_opcode(action.action_opcode),
+                )
+                .await?;
             }
             // Character_LoginCompleteNotification (0xa1): normal client action
             // after entering the world. Known and ignored.

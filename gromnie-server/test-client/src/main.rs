@@ -15,11 +15,14 @@
 //!               wait for the server echo
 //!   SOUL_EMOTE - if set, perform this soul emote after entering the world and
 //!               wait for the server echo
+//!   TELEPORT   - if set (pk_arena, pkl_arena, lifestone, house, mansion,
+//!               marketplace), teleport and wait for the server's
+//!               EffectsPlayerTeleport
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use gromnie_client::api::GromnieClient;
+use gromnie_client::api::{GromnieClient, TeleportTarget};
 use gromnie_client::client::ace_protocol::{
     AceCharGenConfig, AceCharGenResult, RawSkillAdvancementClass,
 };
@@ -41,6 +44,7 @@ async fn main() -> ExitCode {
     let chat_text = std::env::var("CHAT").ok();
     let emote_text = std::env::var("EMOTE").ok();
     let soul_emote_text = std::env::var("SOUL_EMOTE").ok();
+    let teleport_name = std::env::var("TELEPORT").ok();
 
     println!("Connecting to {server} ...");
 
@@ -266,6 +270,49 @@ async fn main() -> ExitCode {
                     message, ..
                 }))) if message == text => {
                     println!("SUCCESS: soul emote echo received: {message:?}");
+                    return ExitCode::SUCCESS;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => {
+                    eprintln!("event stream closed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
+    // Optional teleport test: teleport and wait for the EffectsPlayerTeleport echo.
+    if let Some(name) = teleport_name {
+        let target = match name.to_lowercase().as_str() {
+            "pk_arena" | "pkarena" => TeleportTarget::PKArena,
+            "pkl_arena" | "pklarena" => TeleportTarget::PKLArena,
+            "lifestone" => TeleportTarget::Lifestone,
+            "house" => TeleportTarget::House,
+            "mansion" => TeleportTarget::Mansion,
+            "marketplace" => TeleportTarget::Marketplace,
+            other => {
+                eprintln!("unknown TELEPORT target: {other:?}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut events = client.subscribe();
+        if let Err(e) = client.teleport_to(target).await {
+            eprintln!("failed to send teleport: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("Sent teleport: {}", name);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                eprintln!("timed out waiting for EffectsPlayerTeleport");
+                return ExitCode::FAILURE;
+            }
+            match events.recv().await {
+                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::EffectsPlayerTeleport {
+                    object_teleport_sequence,
+                }))) => {
+                    println!("SUCCESS: teleport acknowledged (sequence {object_teleport_sequence})");
                     return ExitCode::SUCCESS;
                 }
                 Ok(_) => {}

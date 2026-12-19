@@ -34,8 +34,16 @@ pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 = 0x5D;
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 = 0xA1;
 pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = 0x1DF;
 pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = 0x1E1;
+pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = 0x26;
+pub const GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA: u32 = 0x27;
+pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = 0x63;
+pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = 0x262;
+pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = 0x278;
+pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 = 0x28D;
 pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = 0x1E0;
 pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = 0x1E2;
+pub const OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT: u32 = 0xF619;
+pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = 0xF751;
 
 /// Every C2S message opcode known to the protocol, for logging purposes.
 pub fn name_of_c2s_opcode(opcode: u32) -> &'static str {
@@ -72,6 +80,12 @@ pub fn name_of_game_action_opcode(opcode: u32) -> &'static str {
         0x59 => "Communication_ModifyAccountSquelch",
         0x1DF => "Communication_Emote",
         0x1E1 => "Communication_SoulEmote",
+        0x26 => "Character_TeleToPKLArena",
+        0x27 => "Character_TeleToPKArena",
+        0x63 => "Character_TeleToLifestone",
+        0x262 => "House_TeleToHouse",
+        0x278 => "House_TeleToMansion",
+        0x28D => "Character_TeleToMarketplace",
         _ => "UNKNOWN",
     }
 }
