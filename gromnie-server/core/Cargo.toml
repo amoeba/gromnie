@@ -10,3 +10,6 @@ crate-type = ["rlib"]
 
 [dependencies]
 asheron-rs = "=0.2.0"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

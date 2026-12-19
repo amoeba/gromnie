@@ -10,3 +10,28 @@ port = 9000
 
 [build]
 command = "worker-build --release --panic-unwind"
+
+# Optional: persistent storage via three D1 databases.
+#
+# 1. Create the three databases (once per account):
+#    wrangler d1 create gromnie-auth
+#    wrangler d1 create gromnie-shard
+#    wrangler d1 create gromnie-world
+# 2. Uncomment the bindings below and set the database IDs from step 1.
+# 3. Migrations run automatically on every connect (cheap; a few statements).
+# Without these bindings the worker falls back to in-memory storage.
+#
+# [[d1_databases]]
+# binding = "AUTH"
+# database_name = "gromnie-auth"
+# database_id = "<your-d1-database-id>"
+#
+# [[d1_databases]]
+# binding = "SHARD"
+# database_name = "gromnie-shard"
+# database_id = "<your-d1-database-id>"
+#
+# [[d1_databases]]
+# binding = "WORLD"
+# database_name = "gromnie-world"
+# database_id = "<your-d1-database-id>"

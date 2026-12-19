@@ -7,17 +7,27 @@ gromnie client through login.
 
 ## Layout
 
-- `core/` — `gromnie-server-core`, the pure server logic. No worker/WASM/async
+- `core/` — `gromnie-server-core`, the pure server logic. No worker/WASM
   dependencies: a `Connection` owns the flow state and turns each inbound
-  datagram into outbound datagrams (`handle_datagram`). Account auto-creation,
-  character storage (per-process `OnceLock<Mutex<HashMap>>`) and all the
-  message builders live here so every driver shares them.
+  datagram into outbound datagrams (`handle_datagram`, async). Account
+  auto-creation, character storage and all the message builders live here,
+  backed by a `Store` trait (`core/src/store.rs`) so every driver can inject
+  its own persistence.
+- `storage/` — `gromnie-server-storage`, the SQLite adapter for the `Store`
+  trait. Mirrors the classic three-database layout (auth/shard/world) over
+  an attached-database connection: `open_file(dir)` attaches `auth.db`,
+  `shard.db`, `world.db`; `in_memory()` uses three `:memory:` databases with
+  the same schema and queries.
 - `worker/` — the Cloudflare Worker (Rust, `wasm32-unknown-unknown`).
-  Thin glue: builds a `Connection` per socket, loops `recv()`/`handle_datagram`/
-  `send()`.
+  Thin glue: builds a `Connection` per socket, loops `recv()`/
+  `handle_datagram`/`send()`. Uses a D1 adapter (`worker/src/d1_store.rs`)
+  when `AUTH`/`SHARD`/`WORLD` bindings are configured; otherwise falls back
+  to in-memory storage.
 - `local/` — `gromnie-server`, the native local binary. Binds a UDP port,
   tracks one `Connection` per peer (re-created on a fresh `LoginRequest`),
-  and prints the same log lines. No Cloudflare required.
+  and prints the same log lines. No Cloudflare required. Storage is
+  SQLite by default (`DATA_DIR`, default `./gromnie-data`); falls back to
+  in-memory storage if SQLite can't open.
 - The AC flow itself (in `core/`): `LoginRequest` → `ConnectRequest`/
   `ConnectResponse` → `DDDInterrogationMessage` → `DDDInterrogationResponse`
   (client) → `LoginLoginCharacterSet` → `LoginSendEnterWorldRequest`
@@ -127,11 +137,12 @@ back as a HearSpeech line and the client prints `SUCCESS: chat echo received`.
 
 The `core/` crate carries the integration tests for the full flow
 (login → DDD → roster → world entry → chat/emote/teleport/AFK echoes,
-unhandled-message logging):
+unhandled-message logging), and `storage/` carries the SQLite-adapter
+tests (contract-parity with the in-memory adapter + a file round-trip):
 
 ```bash
 cd gromnie-server
-cargo test -p gromnie-server-core
+cargo test
 ```
 
 ## Design notes / limitations
@@ -139,9 +150,13 @@ cargo test -p gromnie-server-core
 - Accounts are auto-created on first login (any credentials accepted);
   a single sentinel character (`Hero`, id 1) is created per account.
 - Characters created via `Character_SendCharGenResult` are kept in the
-  same per-process store.
-- State is per-process memory — no durable storage. Restarting the server
-  (worker dev session or local binary) resets everything.
+  same store.
+- Storage is pluggable via the `Store` trait (`core/src/store.rs`). The
+  local binary uses three SQLite databases (auth/shard/world) under
+  `DATA_DIR` (default `./gromnie-data`) and falls back to in-memory
+  storage if SQLite can't open. The worker uses three D1 databases when
+  the `AUTH`/`SHARD`/`WORLD` bindings are configured in `wrangler.toml`
+  (see below) and falls back to in-memory storage without them.
 - A single Spectrum port can't serve both the login (9000) and world
   (9001) ports; the client's ConnectResponse fire-and-forget send to the
   world port fails silently (the client ignores that error). Known and

@@ -1,14 +1,22 @@
 //! gromnie-server-core: the shared AC server logic.
 //!
-//! Pure and synchronous — no worker, no async, no I/O. The Cloudflare Worker
-//! and the native local binary both drive a `Connection` the same way:
+//! Driven identically by the Cloudflare Worker and the native local binary,
+//! both of which inject a storage adapter (`Store`) — SQLite, in-memory
+//! SQLite, or Cloudflare D1 (see `store`):
 //!
-//! ```
-//! let mut conn = gromnie_server_core::Connection::new(
+//! ```no_run
+//! use std::sync::Arc;
+//! use gromnie_server_core::store::MemoryStore;
+//! use gromnie_server_core::Connection;
+//!
+//! # async fn f() {
+//! let mut conn = Connection::new(
 //!     || 0.0,
 //!     |_msg| {},
+//!     Arc::new(MemoryStore::new()),
 //! );
-//! let replies = conn.handle_datagram(&[]);
+//! let replies = conn.handle_datagram(&[]).await;
+//! # }
 //! ```
 //!
 //! Handles the Asheron's Call login flow plus the basics needed to play:
@@ -24,14 +32,17 @@
 //! Communication_SoulEmote), teleports (empty-payload teleport game actions),
 //! and AFK/squelch acks.
 //!
-//! Accounts are auto-created on first login (any credentials accepted) in
-//! per-process memory; no durable storage. Characters are held in the same
-//! store; the first character is a sentinel so the flow works out of the box.
+//! Accounts are auto-created on first login (any credentials accepted);
+//! durable accounts/characters live in the configured `Store` (SQLite
+//! locally, D1 on the Worker). The first character is a sentinel so the
+//! flow works out of the box.
 
 pub mod protocol;
+pub mod store;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use store::{CharacterRecord, Store, StoreError, WorldInfo};
 
 use asheron_rs::enums::{ChatFragmentType, MovementOption, PositionFlags, StanceMode};
 use asheron_rs::messages::s2c::{
@@ -82,50 +93,6 @@ impl PhaseName {
             PhaseName::Ready => "Ready",
         }
     }
-}
-
-#[derive(Clone)]
-struct StoredCharacter {
-    id: u32,
-    name: String,
-}
-
-#[derive(Clone)]
-struct StoredAccount {
-    characters: Vec<StoredCharacter>,
-}
-
-static ACCOUNTS: OnceLock<Mutex<HashMap<String, StoredAccount>>> = OnceLock::new();
-
-fn accounts() -> &'static Mutex<HashMap<String, StoredAccount>> {
-    ACCOUNTS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Auto-create an account on first login (any credentials accepted).
-/// One sentinel character is created so the flow works out of the box.
-fn get_or_create_account(name: &str) -> StoredAccount {
-    let mut guard = accounts().lock().unwrap();
-    guard
-        .entry(name.to_string())
-        .or_insert_with(|| StoredAccount {
-            characters: vec![StoredCharacter {
-                id: 1,
-                name: "Hero".to_string(),
-            }],
-        })
-        .clone()
-}
-
-/// Add a character to the account. Returns the new character id.
-fn add_character(account_name: &str, name: &str) -> Option<u32> {
-    let mut guard = accounts().lock().unwrap();
-    let account = guard.get_mut(account_name)?;
-    let id = account.characters.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-    account.characters.push(StoredCharacter {
-        id,
-        name: name.to_string(),
-    });
-    Some(id)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -181,22 +148,56 @@ impl FlowState {
 /// `handle_datagram`.
 pub struct Connection {
     flow: FlowState,
+    store: Arc<dyn Store>,
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
 
 impl Connection {
     /// `now` supplies the server time in seconds; `log` receives every
-    /// server-side log line. Both are called per use, never cached across
-    /// datagrams.
+    /// server-side log line; `store` backs accounts/characters/world info.
+    /// All are called per use, never cached across datagrams.
     pub fn new(
         now: impl Fn() -> f64 + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
+        store: Arc<dyn Store>,
     ) -> Self {
         Self {
             flow: FlowState::new(),
+            store,
             log_fn: Arc::new(log),
             now_fn: Arc::new(now),
+        }
+    }
+
+    /// Auto-create an account on first login (any credentials accepted).
+    /// One sentinel character is created so the flow works out of the box.
+    async fn ensure_account(&self, name: &str, password: &str) -> Result<(), StoreError> {
+        if self.store.get_account(name).await?.is_some() {
+            return Ok(());
+        }
+        let now = (self.now_fn)();
+        self.store.create_account(name, password, now).await?;
+        self.store.add_character(name, "Hero", now).await?;
+        Ok(())
+    }
+
+    /// List the characters of an account (empty if the account is unknown).
+    async fn characters_for(&self, name: &str) -> Result<Vec<CharacterRecord>, StoreError> {
+        self.store.list_characters(name).await
+    }
+
+    /// Find a character's name within an account; `None` if unknown.
+    async fn character_name_for(&self, account: &str, character_id: u32) -> Option<String> {
+        match self.store.list_characters(account).await {
+            Ok(chars) => chars
+                .into_iter()
+                .find(|c| c.id == character_id)
+                .map(|c| c.name),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR list_characters({account}): {err}"));
+                None
+            }
         }
     }
 
@@ -206,7 +207,7 @@ impl Connection {
 
     /// Handle one inbound datagram; returns the outbound datagrams to send
     /// back on the same connection.
-    pub fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+    pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
 
         // Client-sent TIME_SYNC pings: ignore silently.
@@ -223,7 +224,7 @@ impl Connection {
         if let Some((_id, opcode, payload)) = &parsed
             && *opcode == OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT
         {
-            self.handle_char_gen_result(payload, &mut outputs);
+            self.handle_char_gen_result(payload, &mut outputs).await;
             return outputs;
         }
 
@@ -232,7 +233,13 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = protocol::parse_login_request(datagram) {
-                    let _account = get_or_create_account(&req.account);
+                    if let Err(err) = self.ensure_account(&req.account, &req.password).await {
+                        self.log(&format!(
+                            "STORE_ERROR ensure_account({}): {err}",
+                            req.account
+                        ));
+                        return outputs;
+                    }
                     self.flow.account = Some(req.account.clone());
                     let server_time = (self.now_fn)();
                     outputs.push(self.build_connect_request(server_time));
@@ -251,7 +258,15 @@ impl Connection {
             Phase::AwaitDDDResponse => match &parsed {
                 Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE => {
                     if let Some(account) = self.flow.account.clone() {
-                        outputs.push(self.build_login_character_set(&account));
+                        match self.build_login_character_set(&account).await {
+                            Ok(pkt) => outputs.push(pkt),
+                            Err(err) => {
+                                self.log(&format!(
+                                    "STORE_ERROR login_character_set({account}): {err}"
+                                ));
+                                return outputs;
+                            }
+                        }
                     }
                     self.flow.phase = Phase::AwaitEnterWorldRequest;
                 }
@@ -291,10 +306,11 @@ impl Connection {
                     if let Some(parsed_enter) = protocol::parse_send_enter_world(payload) {
                         self.flow.character_id = Some(parsed_enter.character_id);
                         self.flow.account = Some(parsed_enter.account.clone());
-                        self.flow.character_name =
-                            character_name_for(&parsed_enter.account, parsed_enter.character_id);
+                        self.flow.character_name = self
+                            .character_name_for(&parsed_enter.account, parsed_enter.character_id)
+                            .await;
 
-                        outputs.push(self.build_world_info());
+                        outputs.push(self.build_world_info().await);
                         outputs.push(self.build_login_create_player(parsed_enter.character_id));
                         outputs.push(self.build_movement_position_event(parsed_enter.character_id));
 
@@ -388,10 +404,12 @@ impl Connection {
         self.build_s2c_message(OPCODE_DDD_INTERROGATION, &payload)
     }
 
-    fn build_login_character_set(&mut self, account_name: &str) -> Vec<u8> {
-        let account = get_or_create_account(account_name);
+    async fn build_login_character_set(
+        &mut self,
+        account_name: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        let account = self.characters_for(account_name).await?;
         let characters: Vec<CharacterIdentity> = account
-            .characters
             .iter()
             .map(|c| CharacterIdentity {
                 character_id: ObjectId(c.id),
@@ -416,7 +434,7 @@ impl Connection {
             has_throneof_destiny: false,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_LOGIN_LOGIN_CHARACTER_SET, &payload)
+        Ok(self.build_s2c_message(OPCODE_LOGIN_LOGIN_CHARACTER_SET, &payload))
     }
 
     fn build_login_enter_game_server_ready(&mut self) -> Vec<u8> {
@@ -425,11 +443,18 @@ impl Connection {
         self.build_s2c_message(OPCODE_LOGIN_ENTER_GAME_SERVER_READY, &payload)
     }
 
-    fn build_world_info(&mut self) -> Vec<u8> {
+    async fn build_world_info(&mut self) -> Vec<u8> {
+        let info = self.store.world_info().await.unwrap_or_else(|err| {
+            self.log(&format!("STORE_ERROR world_info: {err}"));
+            WorldInfo {
+                name: "gromnie".to_string(),
+                max_connections: 1,
+            }
+        });
         let msg = LoginWorldInfo {
             connections: 1,
-            max_connections: 1,
-            world_name: "gromnie".to_string(),
+            max_connections: info.max_connections,
+            world_name: info.name,
         };
         let payload = protocol::encode_message(&msg);
         self.build_s2c_message(OPCODE_LOGIN_WORLD_INFO, &payload)
@@ -586,20 +611,41 @@ impl Connection {
     }
 
     /// Handle a Character_SendCharGenResult: add the character and re-send the roster.
-    fn handle_char_gen_result(&mut self, payload: &[u8], outputs: &mut Vec<Vec<u8>>) {
+    async fn handle_char_gen_result(&mut self, payload: &[u8], outputs: &mut Vec<Vec<u8>>) {
         if let Some(parsed) = protocol::parse_char_gen_result(payload) {
-            if let Some(id) = add_character(&parsed.account, &parsed.name) {
-                self.log(&format!(
-                    "Created character {} (id {}) for account {}",
-                    parsed.name, id, parsed.account
-                ));
-                let account = parsed.account;
-                outputs.push(self.build_login_character_set(&account));
-            } else {
-                self.log(&format!(
-                    "Failed to add character {} to unknown account {}",
-                    parsed.name, parsed.account
-                ));
+            let now = (self.now_fn)();
+            match self
+                .store
+                .add_character(&parsed.account, &parsed.name, now)
+                .await
+            {
+                Ok(Some(id)) => {
+                    self.log(&format!(
+                        "Created character {} (id {}) for account {}",
+                        parsed.name, id, parsed.account
+                    ));
+                    let account = parsed.account;
+                    match self.build_login_character_set(&account).await {
+                        Ok(pkt) => outputs.push(pkt),
+                        Err(err) => {
+                            self.log(&format!(
+                                "STORE_ERROR login_character_set({account}): {err}"
+                            ));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    self.log(&format!(
+                        "Failed to add character {} to unknown account {}",
+                        parsed.name, parsed.account
+                    ));
+                }
+                Err(err) => {
+                    self.log(&format!(
+                        "STORE_ERROR add_character({}): {err}",
+                        parsed.account
+                    ));
+                }
             }
         } else {
             self.log(&format!(
@@ -719,15 +765,4 @@ impl Connection {
             }
         }
     }
-}
-
-/// Look up a character by id within an account.
-fn character_name_for(account: &str, character_id: u32) -> Option<String> {
-    let guard = accounts().lock().unwrap();
-    let account = guard.get(account)?;
-    account
-        .characters
-        .iter()
-        .find(|c| c.id == character_id)
-        .map(|c| c.name.clone())
 }

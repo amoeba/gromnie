@@ -3,12 +3,13 @@ name = "gromnie-server-local"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Native local driver for gromnie-server (same logic as the Cloudflare Worker)"
+description = "Native local binary for the gromnie-server core"
 
 [[bin]]
 name = "gromnie-server"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
 gromnie-server-core = { path = "../core" }
+gromnie-server-storage = { path = "../storage" }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros"] }

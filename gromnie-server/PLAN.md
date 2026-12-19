@@ -60,15 +60,21 @@ ChatFragmentType) back to the speaker.
 ```
 gromnie-server/
   Cargo.toml            # [workspace]
-  core/                 # gromnie-server-core — pure logic (Connection, protocol, accounts)
+  core/                 # gromnie-server-core — pure logic (Connection, protocol, Store)
     Cargo.toml
-    src/lib.rs          # Connection: handle_datagram -> Vec<Vec<u8>>
+    src/lib.rs          # Connection: handle_datagram -> Vec<Vec<u8>> (async)
     src/protocol.rs     # framing, parsing, message builders, opcodes
+    src/store.rs        # Store trait + canonical schemas (auth/shard/world) + MemoryStore
     tests/flow.rs       # integration tests for the full flow
+  storage/              # gromnie-server-storage — SQLite adapter for the Store trait
+    Cargo.toml
+    src/lib.rs          # SqliteStore (open_file / in_memory)
+    tests/sqlite.rs     # contract parity + file round-trip
   worker/               # Cloudflare Worker crate (worker crate, wasm) — thin glue
     Cargo.toml
-    wrangler.toml
+    wrangler.toml       # optional [[d1_databases]] AUTH/SHARD/WORLD
     src/lib.rs          # connect(udp) handler wiring socket <-> Connection
+    src/d1_store.rs     # D1 adapter for the Store trait
   local/                # gromnie-server — native binary (tokio UDP, per-peer Connection)
     Cargo.toml
     src/main.rs
@@ -78,8 +84,11 @@ gromnie-server/
 
 ## Prototype scope / limitations
 
-- Accounts: auto-created on first login (any credentials accepted), stored in
-  per-process memory. No durable storage yet (prototype).
+- Accounts: auto-created on first login (any credentials accepted), backed by
+  a pluggable `Store` trait (`core/src/store.rs`). The local binary stores
+  them in SQLite (three databases: auth/shard/world, attached via one
+  connection); the Worker stores them in three D1 databases when the
+  `AUTH`/`SHARD`/`WORLD` bindings are configured, otherwise in memory.
 - Characters: a single sentinel character per account (or empty list) —
   enough for a client to reach CharacterSelect and enter the world.
 - ConnectResponse world-port send will fail silently (client ignores it).
@@ -88,8 +97,10 @@ gromnie-server/
 ## Testing
 
 Local (no Cloudflare): `cargo run --release -p gromnie-server-local` →
-UDP port (default 127.0.0.1:9000, override with HOST/PORT); run the test
-client against it. Or `wrangler dev` → UDP port for the Worker. Both drivers
+UDP port (default 127.0.0.1:9000, override with HOST/PORT). Storage is
+SQLite at `DATA_DIR` (default `./gromnie-data`); falls back to in-memory
+if SQLite can't open. Or `wrangler dev` → UDP port for the Worker (in-memory
+storage unless the AUTH/SHARD/WORLD D1 bindings are configured). Both drivers
 share `core/`, so the flow is identical.
 
 Tests: `cargo test -p gromnie-server-core` covers the flow (login → DDD →
