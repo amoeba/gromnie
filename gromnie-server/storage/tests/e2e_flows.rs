@@ -1,0 +1,303 @@
+//! End-to-end: the full login/world flow driven through `Connection` with
+//! the SQLite storage adapter — both `in_memory()` and `open_file(dir)`.
+
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gromnie_server_core::store::Store;
+use gromnie_server_core::{Connection, protocol};
+use gromnie_server_storage::SqliteStore;
+
+// ---------- datagram constructors (mirror core/tests/flow.rs) ----------
+
+fn string_bytes(s: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&(s.len() as i16).to_le_bytes());
+    v.extend_from_slice(s.as_bytes());
+    let padding = (4 - (v.len() % 4)) % 4;
+    v.extend_from_slice(&vec![0u8; padding]);
+    v
+}
+
+fn login_request_datagram(account: &str, password: &str) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&string_bytes("1.0"));
+    payload.extend_from_slice(&100u32.to_le_bytes()); // length
+    payload.extend_from_slice(&1u32.to_le_bytes()); // login_type
+    payload.extend_from_slice(&0u32.to_le_bytes()); // unknown
+    payload.extend_from_slice(&0i32.to_le_bytes()); // timestamp
+    payload.extend_from_slice(&string_bytes(account));
+    payload.extend_from_slice(&0u32.to_le_bytes()); // account_to_login_as
+    let data_len = 1 + password.len();
+    payload.extend_from_slice(&(data_len as u32).to_le_bytes());
+    payload.push(password.len() as u8); // packed password length (<128)
+    payload.extend_from_slice(password.as_bytes());
+    let padding = (4 - (data_len % 4)) % 4;
+    payload.extend_from_slice(&vec![0u8; padding]);
+
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&7u32.to_le_bytes()); // sequence
+    datagram.extend_from_slice(&0x00010000u32.to_le_bytes()); // FLAG_LOGIN_REQUEST
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // id
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&(payload.len() as u16).to_le_bytes()); // size
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram.extend_from_slice(&payload);
+    datagram
+}
+
+fn c2s_fragment(opcode: u32, payload: &[u8]) -> Vec<u8> {
+    let mut frag = Vec::new();
+    frag.extend_from_slice(&1u32.to_le_bytes()); // fragment sequence
+    frag.extend_from_slice(&0u32.to_le_bytes()); // client id
+    frag.extend_from_slice(&1u16.to_le_bytes()); // count = 1
+    frag.extend_from_slice(&((16 + 4 + payload.len()) as u16).to_le_bytes()); // size
+    frag.extend_from_slice(&0u16.to_le_bytes()); // index
+    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = Object
+    frag.extend_from_slice(&opcode.to_le_bytes());
+    frag.extend_from_slice(payload);
+
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&2u32.to_le_bytes()); // sequence
+    datagram.extend_from_slice(&0x00000004u32.to_le_bytes()); // FLAG_BLOB_FRAGMENTS
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // id
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&(frag.len() as u16).to_le_bytes()); // size
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram.extend_from_slice(&frag);
+    datagram
+}
+
+fn ordered_game_action_payload(action_opcode: u32, action_data: Vec<u8>) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&0u32.to_le_bytes()); // sequence
+    v.extend_from_slice(&action_opcode.to_le_bytes());
+    v.extend_from_slice(&action_data);
+    v
+}
+
+fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&character_id.to_le_bytes());
+    v.extend_from_slice(&string_bytes(account));
+    v
+}
+
+fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
+    // ACE-format fallback (standard parse fails first, ACE fallback reads the name).
+    let mut payload = string_bytes(account);
+    for _ in 0..17 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..6 {
+        payload.extend_from_slice(&0u64.to_le_bytes());
+    }
+    for _ in 0..9 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    payload.extend_from_slice(&2u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&string_bytes(name));
+    payload
+}
+
+// ---------- harness ----------
+
+type TestStore = Arc<SqliteStore>;
+
+struct TestConn {
+    conn: Connection,
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+impl TestConn {
+    fn new(store: TestStore) -> Self {
+        let store: Arc<dyn Store> = store;
+        Self::new_typed(store)
+    }
+
+    fn new_typed(store: Arc<dyn Store>) -> Self {
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let logs2 = logs.clone();
+        Self {
+            conn: Connection::new(
+                || {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs_f64()
+                },
+                move |msg| logs2.lock().unwrap().push(msg.to_string()),
+                store,
+            ),
+            logs,
+        }
+    }
+
+    async fn handle(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        self.conn.handle_datagram(datagram).await
+    }
+
+    fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
+        datagrams
+            .iter()
+            .map(|d| {
+                protocol::parse_fragment(d)
+                    .map(|(_id, opcode, _payload)| opcode)
+                    .unwrap_or(0)
+            })
+            .collect()
+    }
+
+    fn payload_of(&self, datagram: &[u8]) -> Vec<u8> {
+        protocol::parse_fragment(datagram)
+            .map(|(_id, _opcode, payload)| payload)
+            .unwrap_or_default()
+    }
+
+    fn log_contains(&self, needle: &str) -> bool {
+        self.logs.lock().unwrap().iter().any(|l| l.contains(needle))
+    }
+}
+
+fn make_store(tag: &str, file: bool) -> (TestStore, std::path::PathBuf) {
+    if file {
+        let dir = std::env::temp_dir().join(format!("gromnie-e2e-{}", tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = SqliteStore::open_file(&dir).unwrap();
+        store.migrate().unwrap();
+        (Arc::new(store), dir)
+    } else {
+        let store = SqliteStore::in_memory().unwrap();
+        store.migrate().unwrap();
+        (Arc::new(store), std::path::PathBuf::new())
+    }
+}
+
+// ---------- tests ----------
+
+#[tokio::test]
+async fn full_flow_in_memory_and_file() {
+    for file in [false, true] {
+        let tag = if file { "file" } else { "mem" };
+        let (store, dir) = make_store(tag, file);
+        let account = format!("e2e-{}", tag);
+        let mut t = TestConn::new(store.clone());
+
+        let replies = t.handle(&login_request_datagram(&account, "pw")).await;
+        assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
+
+        let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> roster
+        assert_eq!(t.codes(&replies), vec![0xF658], "LoginCharacterSet");
+
+        let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await; // EnterWorldRequest
+        assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
+
+        let replies = t
+            .handle(&c2s_fragment(0xF657, &enter_world_payload(1, &account)))
+            .await;
+        assert_eq!(
+            t.codes(&replies),
+            vec![0xF7E1, 0xF746, 0xF748],
+            "WorldInfo + CreatePlayer + PositionEvent"
+        );
+
+        // Chat echo.
+        let action_data = string_bytes("hello from e2e");
+        let replies = t
+            .handle(&c2s_fragment(
+                0xF7B1,
+                &ordered_game_action_payload(0x15, action_data),
+            ))
+            .await;
+        assert_eq!(t.codes(&replies), vec![0x2BB]);
+        let payload = t.payload_of(&replies[0]);
+        assert!(payload.windows(14).any(|w| w == b"hello from e2e"));
+
+        // Wrong password rejected.
+        let mut wrong = TestConn::new(store.clone());
+        let replies = wrong
+            .handle(&login_request_datagram(&account, "wrong-pw"))
+            .await;
+        assert!(replies.is_empty(), "wrong password rejected");
+        assert!(wrong.log_contains("LOGIN_FAILED"));
+
+        if file {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[tokio::test]
+async fn character_creation_roster_and_persistence_across_connections() {
+    for file in [false, true] {
+        let tag = if file { "persist-file" } else { "persist-mem" };
+        let (store, dir) = make_store(tag, file);
+        let account = format!("e2e-{}", tag);
+
+        let mut t = TestConn::new(store.clone());
+        t.handle(&login_request_datagram(&account, "pw")).await;
+        t.handle(&c2s_fragment(0xF7E6, &[])).await; // roster
+
+        // Character creation via the ACE fallback path.
+        let replies = t
+            .handle(&c2s_fragment(0xF656, &chargen_payload(&account, "E2Eling")))
+            .await;
+        assert_eq!(t.codes(&replies), vec![0xF658], "roster re-sent");
+
+        // A fresh connection reads the same roster — the new character persists.
+        let mut fresh = TestConn::new(store.clone());
+        fresh.handle(&login_request_datagram(&account, "pw")).await;
+        let replies = fresh.handle(&c2s_fragment(0xF7E6, &[])).await;
+        assert_eq!(fresh.codes(&replies), vec![0xF658]);
+        let payload = fresh.payload_of(&replies[0]);
+        assert!(
+            payload.windows(7).any(|w| w == b"E2Eling"),
+            "persisted roster should contain the new character"
+        );
+
+        // Wrong password on the fresh connection is rejected.
+        let mut wrong = TestConn::new(store.clone());
+        let replies = wrong
+            .handle(&login_request_datagram(&account, "wrong-pw"))
+            .await;
+        assert!(replies.is_empty());
+        assert!(wrong.log_contains("LOGIN_FAILED"));
+
+        if file {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[tokio::test]
+async fn file_backed_account_survives_restart() {
+    // Simulates a full server restart: close the store, re-open the same files.
+    let dir = std::env::temp_dir().join("gromnie-e2e-restart");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    {
+        let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+        store.migrate().unwrap();
+        let mut t = TestConn::new(Arc::new(store));
+        t.handle(&login_request_datagram("e2e-restart", "pw")).await;
+        t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    }
+
+    // Re-open the same files (a new `Connection`, like a restarted binary).
+    {
+        let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+        store.migrate().unwrap();
+        let mut t = TestConn::new(Arc::new(store));
+        t.handle(&login_request_datagram("e2e-restart", "pw")).await;
+        // The roster comes from the file; login proceeds (not LOGIN_FAILED).
+        let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
+        assert_eq!(t.codes(&replies), vec![0xF658]);
+        assert!(!t.log_contains("LOGIN_FAILED"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
