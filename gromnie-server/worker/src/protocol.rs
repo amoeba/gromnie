@@ -31,6 +31,9 @@ pub const OPCODE_COMMUNICATION_TEXTBOX_STRING: u32 = 0xF7E0;
 /// GameAction opcodes (nested inside OrderedGameAction payloads).
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = 0x15;
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 = 0x5D;
+pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 = 0xA1;
+pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = 0x1DF;
+pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = 0x1E0;
 
 /// Every C2S message opcode known to the protocol, for logging purposes.
 pub fn name_of_c2s_opcode(opcode: u32) -> &'static str {
@@ -50,6 +53,22 @@ pub fn name_of_c2s_opcode(opcode: u32) -> &'static str {
         0xF7E6 => "DDD_InterrogationResponseMessage",
         0xF7EA => "DDD_OnEndDDD",
         0xF7EB => "DDD_EndDDDMessage",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Name lookup for nested OrderedGameAction game-action opcodes.
+pub fn name_of_game_action_opcode(opcode: u32) -> &'static str {
+    match opcode {
+        0x15 => "Communication_Talk",
+        0x32 => "Communication_TalkDirect",
+        0x5D => "Communication_TalkDirectByName",
+        0xA1 => "Character_LoginCompleteNotification",
+        0xF => "Communication_SetAFKMode",
+        0x10 => "Communication_SetAFKMessage",
+        0x58 => "Communication_ModifyCharacterSquelch",
+        0x59 => "Communication_ModifyAccountSquelch",
+        0x1DF => "Communication_Emote",
         _ => "UNKNOWN",
     }
 }

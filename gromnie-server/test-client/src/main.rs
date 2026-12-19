@@ -11,6 +11,8 @@
 //!   CREATE    - if set, create a new character with this name before entering
 //!   CHAT      - if set, send this chat message after entering the world and
 //!               wait for the server echo
+//!   EMOTE     - if set, perform this emote after entering the world and
+//!               wait for the server echo
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -35,6 +37,7 @@ async fn main() -> ExitCode {
     let character = std::env::var("CHARACTER").unwrap_or_else(|_| "Hero".to_string());
     let create_name = std::env::var("CREATE").ok();
     let chat_text = std::env::var("CHAT").ok();
+    let emote_text = std::env::var("EMOTE").ok();
 
     println!("Connecting to {server} ...");
 
@@ -199,6 +202,37 @@ async fn main() -> ExitCode {
                     ..
                 }))) if message == text => {
                     println!("SUCCESS: chat echo received: {message:?}");
+                    break;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => {
+                    eprintln!("event stream closed: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
+    // Optional emote test: perform the emote and wait for the server echo.
+    if let Some(text) = emote_text {
+        let mut events = client.subscribe();
+        if let Err(e) = client.emote(&text).await {
+            eprintln!("failed to send emote: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("Sent emote: {text:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                eprintln!("timed out waiting for emote echo");
+                return ExitCode::FAILURE;
+            }
+            match events.recv().await {
+                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearEmote {
+                    message, ..
+                }))) if message == text => {
+                    println!("SUCCESS: emote echo received: {message:?}");
                     return ExitCode::SUCCESS;
                 }
                 Ok(_) => {}

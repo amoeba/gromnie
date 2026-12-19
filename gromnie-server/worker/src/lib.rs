@@ -25,21 +25,25 @@ use worker::{Context, Date, Env, Result, UdpSocket, event};
 
 use asheron_rs::enums::{ChatFragmentType, PositionFlags};
 use asheron_rs::messages::s2c::{
-    CommunicationTextboxString, DDDInterrogationMessage, LoginCreatePlayer,
-    LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo, MovementPositionEvent,
+    CommunicationHearEmote, CommunicationTextboxString, DDDInterrogationMessage,
+    LoginCreatePlayer, LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
+    MovementPositionEvent,
 };
 use asheron_rs::types::{
     CharacterIdentity, LandcellId, ObjectId, Origin, PackableList, PositionPack, Vector3,
 };
 
 use protocol::{
-    FLAG_CONNECT_REQUEST, GAME_ACTION_COMMUNICATION_TALK,
-    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
-    OPCODE_COMMUNICATION_TEXTBOX_STRING, OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE,
-    OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
-    OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_SEND_ENTER_WORLD,
-    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO, OPCODE_MOVEMENT_POSITION_EVENT,
-    OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode,
+    FLAG_CONNECT_REQUEST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
+    GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_TALK,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
+    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    OPCODE_COMMUNICATION_TEXTBOX_STRING,
+    OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_CREATE_PLAYER,
+    OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
+    OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO,
+    OPCODE_MOVEMENT_POSITION_EVENT, OPCODE_ORDERED_GAME_ACTION, hex_preview,
+    name_of_c2s_opcode, name_of_game_action_opcode,
 };
 
 #[derive(Clone, Copy)]
@@ -130,6 +134,7 @@ struct FlowState {
     phase: Phase,
     account: Option<String>,
     character_id: Option<u32>,
+    character_name: Option<String>,
 }
 
 async fn send_packet_datagram(socket: &mut UdpSocket, bytes: &[u8]) -> Result<()> {
@@ -304,6 +309,42 @@ async fn send_movement_position_event(
     send_s2c_message(socket, state, OPCODE_MOVEMENT_POSITION_EVENT, &payload).await
 }
 
+/// Look up a character by id within an account.
+fn character_name_for(account: &str, character_id: u32) -> Option<String> {
+    let guard = accounts().lock().unwrap();
+    let account = guard.get(account)?;
+    account
+        .characters
+        .iter()
+        .find(|c| c.id == character_id)
+        .map(|c| c.name.clone())
+}
+
+/// Current actor identity for chat/emote echoes: (id, name).
+fn actor_identity(state: &FlowState) -> (u32, String) {
+    let id = state.character_id.unwrap_or(1);
+    let name = state
+        .character_name
+        .clone()
+        .unwrap_or_else(|| "Hero".to_string());
+    (id, name)
+}
+
+async fn send_hear_emote(
+    socket: &mut UdpSocket,
+    state: &mut FlowState,
+    text: &str,
+) -> Result<()> {
+    let (id, name) = actor_identity(state);
+    let msg = CommunicationHearEmote {
+        sender_id: ObjectId(id),
+        sender_name: name,
+        text: text.to_string(),
+    };
+    let payload = protocol::encode_message(&msg);
+    send_s2c_message(socket, state, OPCODE_COMMUNICATION_HEAR_EMOTE, &payload).await
+}
+
 async fn send_chat_textbox_string(
     socket: &mut UdpSocket,
     state: &mut FlowState,
@@ -356,6 +397,13 @@ async fn handle_ordered_game_action(
 ) -> Result<()> {
     if let Some(action) = protocol::parse_ordered_game_action(payload) {
         match action.action_opcode {
+            GAME_ACTION_COMMUNICATION_EMOTE => {
+                if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
+                    let (id, name) = actor_identity(state);
+                    console_log(&format!("Emote from {} ({}): {}", name, id, text));
+                    send_hear_emote(socket, state, &text).await?;
+                }
+            }
             GAME_ACTION_COMMUNICATION_TALK => {
                 if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
                     send_chat_textbox_string(socket, state, &text, ChatFragmentType::Speech)
@@ -378,11 +426,12 @@ async fn handle_ordered_game_action(
             }
             // Character_LoginCompleteNotification (0xa1): normal client action
             // after entering the world. Known and ignored.
-            0xA1 => {}
+            GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION => {}
             _ => {
                 console_log(&format!(
-                    "UNHANDLED_ORDERED_GAME_ACTION opcode=0x{:04x} size={} payload={}",
+                    "UNHANDLED_ORDERED_GAME_ACTION opcode=0x{:04x} ({}) size={} payload={}",
                     action.action_opcode,
+                    name_of_game_action_opcode(action.action_opcode),
                     action.action_data.len(),
                     hex_preview(&action.action_data),
                 ));
@@ -447,6 +496,7 @@ async fn connect(mut socket: UdpSocket, _env: Env, _ctx: Context) -> Result<()> 
         phase: Phase::AwaitLogin,
         account: None,
         character_id: None,
+        character_name: None,
     };
     let mut state = state;
 
@@ -531,6 +581,10 @@ async fn connect(mut socket: UdpSocket, _env: Env, _ctx: Context) -> Result<()> 
                     if let Some(parsed_enter) = protocol::parse_send_enter_world(payload) {
                         state.character_id = Some(parsed_enter.character_id);
                         state.account = Some(parsed_enter.account.clone());
+                        state.character_name = character_name_for(
+                            &parsed_enter.account,
+                            parsed_enter.character_id,
+                        );
 
                         send_world_info(&mut socket, &mut state).await?;
                         send_login_create_player(
