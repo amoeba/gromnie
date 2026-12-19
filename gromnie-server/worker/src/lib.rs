@@ -42,6 +42,8 @@ use protocol::{
     GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
     GAME_ACTION_COMMUNICATION_TALK,
     GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
+    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
+    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_AFK_MESSAGE,
     GAME_ACTION_HOUSE_TELE_TO_MANSION, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_EFFECTS_PLAYER_TELEPORT,
@@ -544,6 +546,20 @@ async fn handle_ordered_game_action(
                     name_of_game_action_opcode(action.action_opcode),
                 )
                 .await?;
+            }
+            // AFK + squelch notifications carry no server action for us: we
+            // accept them and move on (the character itself is not AFK until
+            // the server says otherwise, which it never does in this prototype).
+            GAME_ACTION_SET_AFK_MODE | GAME_ACTION_SET_AFK_MESSAGE
+            | GAME_ACTION_MODIFY_CHARACTER_SQUELCH
+            | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH => {
+                let (id, name) = actor_identity(state);
+                console_log(&format!(
+                    "Acking {} for {} ({})",
+                    name_of_game_action_opcode(action.action_opcode),
+                    name,
+                    id
+                ));
             }
             // Character_LoginCompleteNotification (0xa1): normal client action
             // after entering the world. Known and ignored.

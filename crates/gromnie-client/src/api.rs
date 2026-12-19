@@ -43,7 +43,8 @@ use std::time::Duration;
 
 use asheron_rs::gameactions::{
     CharacterTeleToLifestone, CharacterTeleToMarketplace, CharacterTeleToPKArena,
-    CharacterTeleToPKLArena, CommunicationEmote, CommunicationSoulEmote, CommunicationTalk,
+    CharacterTeleToPKLArena, CommunicationEmote, CommunicationSetAFKMessage,
+    CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
     CommunicationTalkDirectByName, HouseTeleToHouse, HouseTeleToMansion,
 };
 use asheron_rs::message::GameActionMessage;
@@ -496,6 +497,28 @@ impl GromnieClient {
         };
         self.handle
             .send_game_action(action)
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Mark the character AFK (or clear the AFK state). The server accepts
+    /// and acknowledges the message without any state change.
+    pub async fn set_afk_mode(&self, afk: bool) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationSetAFKMode(
+                CommunicationSetAFKMode { afk },
+            ))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Set the AFK message shown while AFK. The server accepts and
+    /// acknowledges the message without any state change.
+    pub async fn set_afk_message(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationSetAFKMessage(
+                CommunicationSetAFKMessage {
+                    message: message.into(),
+                },
+            ))
             .map_err(|_| ApiError::ConnectionLost)
     }
 

@@ -18,6 +18,8 @@
 //!   TELEPORT   - if set (pk_arena, pkl_arena, lifestone, house, mansion,
 //!               marketplace), teleport and wait for the server's
 //!               EffectsPlayerTeleport
+//!   AFK        - if set (on|off), toggle the AFK state (server-side ack only)
+//!   AFK_MESSAGE - if set, send an AFK message after the AFK toggle (ack only)
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -45,6 +47,8 @@ async fn main() -> ExitCode {
     let emote_text = std::env::var("EMOTE").ok();
     let soul_emote_text = std::env::var("SOUL_EMOTE").ok();
     let teleport_name = std::env::var("TELEPORT").ok();
+    let afk_mode = std::env::var("AFK").ok();
+    let afk_message = std::env::var("AFK_MESSAGE").ok();
 
     println!("Connecting to {server} ...");
 
@@ -323,6 +327,28 @@ async fn main() -> ExitCode {
                 }
             }
         }
+    }
+
+    // Optional AFK test: toggle AFK state. No reply is expected; success is
+    // sending the message without error (the server logs the ack).
+    if let Some(mode) = afk_mode {
+        let on = matches!(mode.to_lowercase().as_str(), "on" | "true" | "1" | "yes");
+        if let Err(e) = client.set_afk_mode(on).await {
+            eprintln!("failed to send AFK state: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("Sent AFK mode: {}", if on { "on" } else { "off" });
+        if let Some(msg) = afk_message {
+            if let Err(e) = client.set_afk_message(&msg).await {
+                eprintln!("failed to send AFK message: {e}");
+                return ExitCode::FAILURE;
+            }
+            println!("Sent AFK message: {msg:?}");
+        }
+        // Give the server a moment to process; no reply is awaited.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        println!("SUCCESS: AFK state sent (server ack logged)");
+        return ExitCode::SUCCESS;
     }
 
     println!("SUCCESS: connected to worker, listed characters, and entered the world");
