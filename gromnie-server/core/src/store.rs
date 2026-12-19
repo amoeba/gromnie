@@ -113,7 +113,7 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
         None => "accounts".to_string(),
     };
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (\n  name TEXT PRIMARY KEY,\n  password TEXT NOT NULL,\n  created_at REAL NOT NULL\n);"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL);"
     )
 }
 
@@ -126,7 +126,7 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         None => "characters".to_string(),
     };
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (\n  id INTEGER PRIMARY KEY,\n  account TEXT NOT NULL,\n  name TEXT NOT NULL,\n  created_at REAL NOT NULL\n);"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL);"
     )
 }
 
@@ -138,7 +138,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
         None => "world_info".to_string(),
     };
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (\n  key TEXT PRIMARY KEY,\n  value TEXT NOT NULL\n);\nINSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1');"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1');"
     )
 }
 
