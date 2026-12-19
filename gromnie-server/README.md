@@ -20,7 +20,18 @@ real gromnie client through login.
   the account and the roster is re-sent.
 - Chat: an `Ordered_GameAction` (0xF7B1) carrying `Communication_Talk`
   (0x15) or `Communication_TalkDirectByName` (0x5D) is echoed back as a
-  `Communication_TextboxString` (0xF7E0).
+  `Communication_HearSpeech` (0x2BB).
+- Emotes: `Communication_Emote` (0x1DF) / `Communication_SoulEmote` (0x1E1)
+  are echoed back as `Communication_HearEmote` (0x1E0) /
+  `Communication_HearSoulEmote` (0x1E2) with the sender's id, name and text.
+- Teleport: the six empty-payload teleport actions (PKL arena 0x26, PK arena
+  0x27, Lifestone 0x63, House 0x262, Mansion 0x278, Marketplace 0x28D)
+  relocate the actor and reply with `Movement_PositionAndMovementEvent`
+  (0xF619) + `Effects_PlayerTeleport` (0xF751).
+- AFK / squelch: `Communication_SetAFKMode` (0xF), `Communication_SetAFKMessage`
+  (0x10), `Communication_ModifyCharacterSquelch` (0x58) and
+  `Communication_ModifyAccountSquelch` (0x59) are accepted and logged
+  (fire-and-forget, no state change).
 - `test-client/` — headless driver binary using the native gromnie client.
   Prints SUCCESS when it reaches the world.
 - `worker-patches/worker-0.9.0/` — vendored `worker` crate with a small
@@ -69,13 +80,18 @@ and Node + Wrangler (no `cf dev` support for Rust Workers yet).
    `PASSWORD` (`testpass`), `CHARACTER` (`Hero`), `CREATE` (optional —
    create this character, then check it appears in the roster), `CHAT`
    (optional — send this message after entering the world and wait for the
-   server echo).
+   server echo), `EMOTE` / `SOUL_EMOTE` (optional — perform the emote /
+   soul emote and wait for the echo), `TELEPORT` (optional — one of
+   `pk_arena`, `pkl_arena`, `lifestone`, `house`, `mansion`, `marketplace`;
+   wait for the `EffectsPlayerTeleport` echo), `AFK` + `AFK_MESSAGE`
+   (optional — toggle AFK state and set the AFK message; ack-only, the
+   server logs the ack and the client exits SUCCESS).
 
 Expected output: the client reaches `InWorld` and prints
 `SUCCESS: connected to worker, listed characters, and entered the world`.
 With `CREATE=<name>`: the roster gains the new character and the client
 enters the world as it. With `CHAT=<text>`: the server echoes the text
-back as a textbox line and the client prints `SUCCESS: chat echo received`.
+back as a HearSpeech line and the client prints `SUCCESS: chat echo received`.
 
 ## Design notes / limitations
 
@@ -90,9 +106,10 @@ back as a textbox line and the client prints `SUCCESS: chat echo received`.
   world port fails silently (the client ignores that error). Known and
   acceptable for this prototype.
 - No game logic beyond the login flow: the world is reported as a single
-  cell with the character at origin (`MovementPositionEvent`), and chat is
-  echoed back to the speaker. One pawn in an empty world — no NPCs,
-  no movement, no combat.
+  cell with the character at origin (`MovementPositionEvent`), and chat /
+  emotes are echoed back to the speaker. Teleports relocate the actor to
+  the sentinel origin and are acked with a position update + teleport
+  effect. One pawn in an empty world — no NPCs, no movement, no combat.
 - Prototype scope only — do not deploy to a real zone without fleshing
   out durable accounts, character management, and the world port.
 
