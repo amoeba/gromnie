@@ -127,3 +127,32 @@ payload hex preview; `UNHANDLED_MESSAGE` with opcode name for full
 fragments), so an agent attached to the dev server can see exactly what
 the client sends and verify a fix per the protocol-coverage table in
 `PROTOCOL.md`.
+
+---
+
+## Status — implemented 2026-12-19
+
+- ✅ 1a. Communication_Emote (0x1DF) / Communication_SoulEmote (0x1E1) → echo
+  `Communication_HearEmote` (0x1E0) / `Communication_HearSoulEmote` (0x1E2)
+  with sender id + name + text. Client helper `emote()` / `soul_emote()`;
+  test client `EMOTE=` / `SOUL_EMOTE=` env vars.
+- ✅ 1b. /say and /tell now echo via `Communication_HearSpeech` (0x2BB)
+  (switched from Communication_TextboxString). Same ChatFragmentType
+  mapping (Speech / OutgoingTell). Client emits S2CEvent::HearSpeech.
+- ⚠️ 1c. Turbine chat (0xF7DE) — intentionally not implemented.
+- ✅ 2a. Teleport — six empty-payload game actions (PKL arena 0x26, PK arena
+  0x27, Lifestone 0x63, House 0x262, Mansion 0x278, Marketplace 0x28D) relocate
+  the actor to the sentinel origin and reply with
+  `Movement_PositionAndMovementEvent` (0xF619, MovementDataType0) +
+  `Effects_PlayerTeleport` (0xF751, sequence 1). Client helper
+  `teleport_to(TeleportTarget::...)`; test client `TELEPORT=` env var.
+- ✅ 3. AFK/squelch acks — `Communication_SetAFKMode` (0xF),
+  `Communication_SetAFKMessage` (0x10), `Communication_ModifyCharacterSquelch`
+  (0x58), `Communication_ModifyAccountSquelch` (0x59) accepted and logged.
+  Client helper `set_afk_mode()` / `set_afk_message()`; test client `AFK=` /
+  `AFK_MESSAGE=` env vars. No state change applied (fire-and-forget).
+- ⬜ Advocate_Teleport (0xD6) — has a payload (object_id + position); only
+  supported empty-payload teleports are handled.
+- ⬜ Turn to position / turn to object (MoveTo$270/0x271, TurnTo$270/0x271,
+  TurnTo$272...) and `Movement_SetObjectMovement` (0xF74C) — the "move around"
+  feature; needs a real position model.
