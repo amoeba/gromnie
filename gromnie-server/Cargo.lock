@@ -1192,6 +1192,8 @@ name = "gromnie-server-core"
 version = "0.1.0"
 dependencies = [
  "asheron-rs",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -1216,6 +1218,7 @@ version = "0.1.0"
 dependencies = [
  "gromnie-server-core",
  "rusqlite",
+ "serde_json",
  "tokio",
 ]
 
@@ -1239,6 +1242,7 @@ dependencies = [
  "gromnie-events",
  "gromnie-server-core",
  "serde",
+ "serde_json",
  "tokio",
  "worker",
 ]

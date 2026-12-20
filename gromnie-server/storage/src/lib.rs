@@ -23,6 +23,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
     world_schema,
@@ -196,6 +197,45 @@ impl Store for SqliteStore {
             .map_err(err)?;
 
             Ok(Some(next_id))
+        })
+    }
+
+    fn get_stats<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare("SELECT stats FROM shard.character_stats WHERE character_id = ?1")
+                .map_err(err)?;
+            let mut rows = stmt.query([character_id]).map_err(err)?;
+            let row = rows.next().map_err(err)?;
+            let parsed = match row {
+                Some(row) => {
+                    let json: String = row.get(0).map_err(err)?;
+                    serde_json::from_str(&json).map_err(err)?
+                }
+                None => return Ok(None),
+            };
+            Ok(Some(parsed))
+        })
+    }
+
+    fn save_stats<'a>(
+        &'a self,
+        character_id: u32,
+        stats: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock();
+            let json = serde_json::to_string(stats).map_err(err)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
+                (character_id, json),
+            )
+            .map_err(err)?;
+            Ok(())
         })
     }
 

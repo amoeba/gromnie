@@ -186,7 +186,11 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
             &enter_world_payload(character_id, account),
         ))
         .await;
-    assert_eq!(replies.len(), 3, "expected 3 replies on world entry");
+    assert_eq!(
+        replies.len(),
+        5,
+        "expected WorldInfo + CreatePlayer + PositionEvent + 2 experience int64 updates"
+    );
 }
 
 // ---------- tests ----------
@@ -198,7 +202,11 @@ async fn full_login_flow() {
     assert_eq!(replies.len(), 1, "connect request");
 
     let replies = t.handle(&connect_response_datagram(1)).await;
-    assert_eq!(t.codes(&replies), vec![0xF658, 0xF7E5], "LoginCharacterSet + DDD interrogation");
+    assert_eq!(
+        t.codes(&replies),
+        vec![0xF658, 0xF7E5],
+        "LoginCharacterSet + DDD interrogation"
+    );
 
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
     assert!(replies.is_empty(), "DDD response needs no reply");
@@ -211,8 +219,8 @@ async fn full_login_flow() {
         .await;
     assert_eq!(
         t.codes(&replies),
-        vec![0xF7E1, 0xF746, 0xF748],
-        "WorldInfo + CreatePlayer + PositionEvent"
+        vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF],
+        "WorldInfo + CreatePlayer + PositionEvent + TotalExperience + AvailableExperience"
     );
 }
 
@@ -340,7 +348,10 @@ async fn character_creation_sends_roster() {
             &enter_world_payload(2, "flow-created"),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF7E1, 0xF746, 0xF748]);
+    assert_eq!(
+        t.codes(&replies),
+        vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF]
+    );
 }
 
 #[tokio::test]
@@ -391,4 +402,113 @@ async fn account_persists_across_connections() {
         vec![0xF658, 0xF7E5],
         "roster for existing account"
     );
+}
+
+#[tokio::test]
+async fn world_entry_grants_welcome_experience() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-welcome", 1).await;
+    assert!(t.log_contains("WELCOME_EXPERIENCE"));
+    assert!(t.log_contains("total=1000"));
+    assert!(t.log_contains("level=2"), "1000 welcome XP -> level 2");
+}
+
+#[tokio::test]
+async fn attribute_training_spends_experience_and_replies() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-attr", 1).await;
+
+    let mut action_data = Vec::new();
+    action_data.extend_from_slice(&1u32.to_le_bytes()); // Strength
+    action_data.extend_from_slice(&500u32.to_le_bytes()); // spend up to 500
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x45, action_data),
+        ))
+        .await;
+
+    assert_eq!(
+        t.codes(&replies),
+        vec![0x2E3, 0x2CF],
+        "attribute update + available int64"
+    );
+    assert!(t.log_contains("ATTR_UP Strength"), "strength rank gained");
+
+    // Rank 0 costs 100, rank 1 costs 200: 2 ranks for 300; available 700.
+    // The second int64 reply carries the remaining spendable experience.
+    assert!(t.log_contains("total=1000"));
+}
+
+#[tokio::test]
+async fn vital_training_spends_experience_and_replies() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-vital", 1).await;
+
+    let mut action_data = Vec::new();
+    action_data.extend_from_slice(&1u32.to_le_bytes()); // MaximumHealth
+    action_data.extend_from_slice(&150u32.to_le_bytes()); // spend up to 150 (rank 0 = 100)
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x44, action_data),
+        ))
+        .await;
+
+    assert_eq!(
+        t.codes(&replies),
+        vec![0x2E7, 0x2CF],
+        "vital update + available int64"
+    );
+    assert!(t.log_contains("VITAL_UP Health"));
+}
+
+#[tokio::test]
+async fn training_denied_without_experience() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-denied", 1).await;
+
+    // Drain the welcome experience with one big training action...
+    let mut drain = Vec::new();
+    drain.extend_from_slice(&1u32.to_le_bytes());
+    drain.extend_from_slice(&1000u32.to_le_bytes());
+    t.handle(&c2s_fragment(
+        0xF7B1,
+        &ordered_game_action_payload(0x45, drain.clone()),
+    ))
+    .await;
+
+    // ...then try again; available must be zero and nothing is gained.
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x45, drain),
+        ))
+        .await;
+    assert!(t.log_contains("ATTR_TRAIN_DENIED"));
+    let available = {
+        let payload = t.payload_of(&replies[1]);
+        // PrivateUpdateInt64: sequence u8, key u32, value i64
+        assert!(payload.len() >= 13);
+        i64::from_le_bytes(payload[5..13].try_into().unwrap())
+    };
+    assert_eq!(available, 0, "no experience left to spend");
+}
+
+#[tokio::test]
+async fn training_with_unknown_attribute_id_logs_invalid() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-invalid", 1).await;
+
+    let mut action_data = Vec::new();
+    action_data.extend_from_slice(&0xFFu32.to_le_bytes());
+    action_data.extend_from_slice(&10u32.to_le_bytes());
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x45, action_data),
+        ))
+        .await;
+    assert!(replies.is_empty(), "no reply for invalid attribute id");
+    assert!(t.log_contains("INVALID_TRAIN_ATTRIBUTE"));
 }
