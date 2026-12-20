@@ -1,43 +1,281 @@
-//! Headless prototype client: connects to a gromnie-server worker over UDP,
-//! walks through the login flow (account creation, listing characters,
-//! entering the world), optionally creates a character, and optionally sends
-//! a chat message and waits for the server's echo.
+//! A small, headless UDP client for exercising the prototype server.
 //!
-//! Env vars:
-//!   SERVER    - host:port of the server (default 127.0.0.1:9000)
-//!   ACCOUNT   - account name (default testuser)
-//!   PASSWORD  - password (default testpass)
-//!   CHARACTER - character to auto-login as (default Hero)
-//!   CREATE    - if set, create a new character with this name before entering
-//!   CHAT      - if set, send this chat message after entering the world and
-//!               wait for the server echo
-//!   EMOTE     - if set, perform this emote after entering the world and
-//!               wait for the server echo
-//!   SOUL_EMOTE - if set, perform this soul emote after entering the world and
-//!               wait for the server echo
-//!   TELEPORT   - if set (pk_arena, pkl_arena, lifestone, house, mansion,
-//!               marketplace), teleport and wait for the server's
-//!               EffectsPlayerTeleport
-//!   AFK        - if set (on|off), toggle the AFK state (server-side ack only)
-//!   AFK_MESSAGE - if set, send an AFK message after the AFK toggle (ack only)
+//! This crate deliberately depends only on `asheron-rs` and the shared server
+//! core. The native client has its own scene/event machinery; this binary
+//! instead serializes typed protocol messages, sends the core's packet framing,
+//! and reads replies with asheron-rs readers.
+//!
+//! Environment variables: `SERVER`, `ACCOUNT`, `PASSWORD`, `CHARACTER`,
+//! `CREATE`, `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK`, and `AFK_MESSAGE`.
 
+use std::io::Cursor;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gromnie_client::api::{GromnieClient, TeleportTarget};
-use gromnie_client::client::ace_protocol::{
-    AceCharGenConfig, AceCharGenResult, RawSkillAdvancementClass,
+use asheron_rs::gameactions::{
+    CharacterLoginCompleteNotification, CharacterTeleToLifestone, CharacterTeleToMarketplace,
+    CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationEmote,
+    CommunicationSetAFKMessage, CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
+    HouseTeleToHouse, HouseTeleToMansion,
 };
-use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
+use asheron_rs::message::{C2SMessage, GameActionMessage, S2CMessage};
+use asheron_rs::packets::s2c_packet::S2CPacket;
+use asheron_rs::readers::ACDataType;
+use asheron_rs::types::{CharacterIdentity, ConnectRequestHeader, ObjectId, PackableList};
+use asheron_rs::writers::{write_i32, write_packable_list, write_string, write_u32, write_u64};
+use gromnie_server_core::protocol::{
+    FLAG_CONNECT_RESPONSE, FLAG_LOGIN_REQUEST, build_blob_fragment_packet, build_packet,
+    encode_message,
+};
+use tokio::net::UdpSocket;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .try_init();
+const PHASE_TIMEOUT: Duration = Duration::from_secs(15);
+const ECHO_TIMEOUT: Duration = Duration::from_secs(10);
 
+struct UdpClient {
+    socket: UdpSocket,
+    client_id: u16,
+    table: u16,
+    packet_sequence: u32,
+    fragment_sequence: u32,
+    action_sequence: u32,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum ServerMessage {
+    Connect(ConnectRequestHeader, u16),
+    Message(S2CMessage),
+    Ignored,
+}
+
+impl UdpClient {
+    async fn connect(server: &str) -> Result<Self, String> {
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|err| format!("bind UDP socket: {err}"))?;
+        socket
+            .connect(server)
+            .await
+            .map_err(|err| format!("connect UDP socket to {server}: {err}"))?;
+        Ok(Self {
+            socket,
+            client_id: 0,
+            table: 0,
+            packet_sequence: 1,
+            fragment_sequence: 1,
+            action_sequence: 0,
+        })
+    }
+
+    async fn send_login(&self, account: &str, password: &str) -> Result<(), String> {
+        // The prototype server accepts the ACE login header: regular AC strings
+        // plus a String32L password and the timestamp field used by ACE. Every
+        // field is written through asheron-rs; core supplies packet framing.
+        let mut payload = Vec::new();
+        {
+            let mut cursor = Cursor::new(&mut payload);
+            write_string(&mut cursor, "1802").map_err(write_error)?;
+            write_u32(&mut cursor, 0).map_err(write_error)?;
+            write_u32(&mut cursor, 2).map_err(write_error)?; // AdminAccountOverride
+            write_u32(&mut cursor, 0).map_err(write_error)?;
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|err| err.to_string())?
+                .as_secs() as i32;
+            write_i32(&mut cursor, timestamp).map_err(write_error)?;
+            write_string(&mut cursor, &account.to_lowercase()).map_err(write_error)?;
+            write_string(&mut cursor, "").map_err(write_error)?;
+            asheron_rs::writers::write_string32l(&mut cursor, password, false)
+                .map_err(write_error)?;
+        }
+
+        let packet = build_packet(
+            0,
+            FLAG_LOGIN_REQUEST,
+            0,
+            0,
+            payload.len() as u16,
+            0,
+            &payload,
+        );
+        self.socket
+            .send(&packet)
+            .await
+            .map_err(|err| format!("send LoginRequest: {err}"))?;
+        Ok(())
+    }
+
+    async fn send_connect_response(&self, cookie: u64) -> Result<(), String> {
+        let payload = cookie.to_le_bytes();
+        let packet = build_packet(
+            0,
+            FLAG_CONNECT_RESPONSE,
+            self.client_id,
+            0,
+            payload.len() as u16,
+            self.table,
+            &payload,
+        );
+        self.socket
+            .send(&packet)
+            .await
+            .map_err(|err| format!("send ConnectResponse: {err}"))?;
+        Ok(())
+    }
+
+    async fn send_message(&mut self, message: C2SMessage) -> Result<(), String> {
+        self.send_fragmented(encode_message(&message)).await
+    }
+
+    async fn send_action(&mut self, action: GameActionMessage) -> Result<(), String> {
+        let message = C2SMessage::OrderedGameAction {
+            sequence: self.action_sequence,
+            action,
+        };
+        self.action_sequence = self.action_sequence.wrapping_add(1);
+        self.send_message(message).await
+    }
+
+    async fn send_fragmented(&mut self, message: Vec<u8>) -> Result<(), String> {
+        let packet = build_blob_fragment_packet(
+            self.packet_sequence,
+            self.table,
+            self.client_id,
+            self.fragment_sequence,
+            u32::from_le_bytes(message[0..4].try_into().expect("message opcode")),
+            &message[4..],
+            None,
+        );
+        self.packet_sequence = self.packet_sequence.wrapping_add(1);
+        self.fragment_sequence = self.fragment_sequence.wrapping_add(1);
+        self.socket
+            .send(&packet)
+            .await
+            .map_err(|err| format!("send fragmented message: {err}"))?;
+        Ok(())
+    }
+
+    async fn send_character_creation(&mut self, account: &str, name: &str) -> Result<(), String> {
+        self.send_fragmented(ace_character_creation(account, name)?)
+            .await
+    }
+
+    async fn receive(&self, deadline: Instant) -> Result<ServerMessage, String> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("timed out waiting for server reply".to_string());
+        }
+
+        let mut buffer = [0u8; 65_535];
+        let size = tokio::time::timeout(remaining, self.socket.recv(&mut buffer))
+            .await
+            .map_err(|_| "timed out waiting for server reply".to_string())?
+            .map_err(|err| format!("receive UDP datagram: {err}"))?;
+        let mut cursor = Cursor::new(&buffer[..size]);
+        let packet =
+            S2CPacket::read(&mut cursor).map_err(|err| format!("read AC packet: {err}"))?;
+
+        if let Some(connect) = packet.connect_request {
+            return Ok(ServerMessage::Connect(connect, packet.iteration));
+        }
+        if let Some(fragment) = packet.fragments {
+            let mut message = Cursor::new(fragment.data);
+            return Ok(match S2CMessage::read(&mut message) {
+                Ok(message) => ServerMessage::Message(message),
+                // Some prototype world-state messages contain values not yet
+                // represented by asheron-rs 0.2.0. They are unrelated to the
+                // requested ack, so keep receiving datagrams.
+                Err(_) => ServerMessage::Ignored,
+            });
+        }
+        Err("received an AC packet without a connect request or fragment".to_string())
+    }
+}
+
+fn write_error(error: Box<dyn std::error::Error>) -> String {
+    error.to_string()
+}
+
+fn ace_character_creation(account: &str, name: &str) -> Result<Vec<u8>, String> {
+    // ACE's CharGenResult predates protocol.xml: heritage/gender and style
+    // fields are u32, and the inner account string is omitted. asheron-rs has
+    // the primitive writers but no ACE-specific type, so this is the documented
+    // ACE layout written with those writers rather than fabricated packet bytes.
+    let mut message = Vec::new();
+    let mut cursor = Cursor::new(&mut message);
+    write_u32(&mut cursor, 0xF656).map_err(write_error)?;
+    write_string(&mut cursor, account).map_err(write_error)?;
+    for value in [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
+        write_u32(&mut cursor, value).map_err(write_error)?;
+    }
+    for _ in 0..6 {
+        write_u64(&mut cursor, 0).map_err(write_error)?;
+    }
+    for value in [1, 10, 0, 0, 0, 0, 0, 0, 0] {
+        write_u32(&mut cursor, value).map_err(write_error)?;
+    }
+    write_packable_list(
+        &mut cursor,
+        &PackableList {
+            count: 1,
+            list: vec![2u32],
+        },
+    )
+    .map_err(write_error)?;
+    write_string(&mut cursor, name).map_err(write_error)?;
+    for value in [0, 0, 0, 0] {
+        write_u32(&mut cursor, value).map_err(write_error)?;
+    }
+    Ok(message)
+}
+
+fn character_id(character: &CharacterIdentity) -> u32 {
+    character.character_id.0
+}
+
+fn find_character(characters: &[CharacterIdentity], name: &str) -> Option<CharacterIdentity> {
+    characters
+        .iter()
+        .find(|character| character.name.eq_ignore_ascii_case(name))
+        .cloned()
+}
+
+async fn send_enter_request(client: &mut UdpClient) -> Result<(), String> {
+    client
+        .send_message(C2SMessage::LoginSendEnterWorldRequest(
+            asheron_rs::messages::c2s::LoginSendEnterWorldRequest {},
+        ))
+        .await
+}
+
+async fn wait_for_echo(client: &UdpClient, expected: &str, kind: &str) -> Result<(), String> {
+    let deadline = Instant::now() + ECHO_TIMEOUT;
+    loop {
+        match client.receive(deadline).await? {
+            ServerMessage::Message(S2CMessage::CommunicationHearSpeech(message))
+                if kind == "chat" && message.message == expected =>
+            {
+                println!("SUCCESS: chat echo received: {expected:?}");
+                return Ok(());
+            }
+            ServerMessage::Message(S2CMessage::CommunicationHearEmote(message))
+                if kind == "emote" && message.text == expected =>
+            {
+                println!("SUCCESS: emote echo received: {expected:?}");
+                return Ok(());
+            }
+            ServerMessage::Message(S2CMessage::CommunicationHearSoulEmote(message))
+                if kind == "soul emote" && message.text == expected =>
+            {
+                println!("SUCCESS: soul emote echo received: {expected:?}");
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn run() -> Result<(), String> {
     let server = std::env::var("SERVER").unwrap_or_else(|_| "127.0.0.1:9000".to_string());
     let account = std::env::var("ACCOUNT").unwrap_or_else(|_| "testuser".to_string());
     let password = std::env::var("PASSWORD").unwrap_or_else(|_| "testpass".to_string());
@@ -51,313 +289,264 @@ async fn main() -> ExitCode {
     let afk_message = std::env::var("AFK_MESSAGE").ok();
 
     println!("Connecting to {server} ...");
+    let mut client = UdpClient::connect(&server)
+        .await
+        .map_err(|err| format!("connect: {err}"))?;
+    client
+        .send_login(&account, &password)
+        .await
+        .map_err(|err| format!("login request: {err}"))?;
 
-    let mut builder = GromnieClient::builder()
-        .with_server(&server)
-        .with_account(&account, &password);
-
-    // Auto-login is only enabled for the default (non-CREATE) flow.
-    if create_name.is_none() {
-        builder = builder.with_character(&character);
-    }
-
-    let client = match builder.connect().await {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("connect failed: {e}");
-            return ExitCode::FAILURE;
+    let mut characters = Vec::new();
+    let mut sent_ddd_response = false;
+    let mut sent_creation = false;
+    let mut requested_enter = false;
+    let mut selected_character = None;
+    let login_deadline = Instant::now() + PHASE_TIMEOUT;
+    while !requested_enter {
+        match client
+            .receive(login_deadline)
+            .await
+            .map_err(|err| format!("login handshake: {err}"))?
+        {
+            ServerMessage::Connect(connect, table) => {
+                client.client_id = connect.net_id as u16;
+                client.table = table;
+                client
+                    .send_connect_response(connect.cookie)
+                    .await
+                    .map_err(|err| format!("connect response: {err}"))?;
+            }
+            ServerMessage::Message(S2CMessage::LoginLoginCharacterSet(roster)) => {
+                characters = roster.characters.list;
+                println!("Logged in — characters on account {account:?}:");
+                for character in &characters {
+                    println!("  - {} (ID: {})", character.name, character_id(character));
+                }
+                if let Some(name) = &create_name
+                    && !sent_creation
+                {
+                    client
+                        .send_character_creation(&account, name)
+                        .await
+                        .map_err(|err| format!("character creation: {err}"))?;
+                    println!("Requested creation of character {name:?}");
+                    sent_creation = true;
+                }
+            }
+            ServerMessage::Message(S2CMessage::DDDInterrogationMessage(_)) => {
+                if !sent_ddd_response {
+                    client
+                        .send_message(C2SMessage::DDDInterrogationResponseMessage(
+                            asheron_rs::messages::c2s::DDDInterrogationResponseMessage {
+                                language: 0,
+                                files: PackableList {
+                                    count: 0,
+                                    list: Vec::new(),
+                                },
+                            },
+                        ))
+                        .await
+                        .map_err(|err| format!("DDD response: {err}"))?;
+                    sent_ddd_response = true;
+                }
+            }
+            ServerMessage::Message(S2CMessage::CharacterCharacterError(error)) => {
+                return Err(format!("server character error: {error:?}"));
+            }
+            _ => {}
         }
-    };
 
-    let characters = client.list_characters();
-    println!("Logged in — characters on account {account:?}:");
-    for c in &characters {
-        println!("  - {} (ID: {})", c.name, c.character_id.0);
-    }
-
-    // Optional character-creation test: queue the creation request, then wait
-    // for the server to re-send the roster containing the new character.
-    let world_character = match &create_name {
-        Some(name) => {
-            let config = AceCharGenConfig {
-                heritage: asheron_rs::enums::HeritageGroup::Aluvian,
-                gender: asheron_rs::enums::Gender::Male,
-                eyes_strip: 0,
-                nose_strip: 0,
-                mouth_strip: 0,
-                hair_color: 0,
-                eye_color: 0,
-                hair_style: 0,
-                headgear_style: 0,
-                headgear_color: 0,
-                shirt_style: 0,
-                shirt_color: 0,
-                trousers_style: 0,
-                trousers_color: 0,
-                footwear_style: 0,
-                footwear_color: 0,
-                skin_shade: 0,
-                hair_shade: 0,
-                headgear_shade: 0,
-                shirt_shade: 0,
-                trousers_shade: 0,
-                tootwear_shade: 0,
-                template_num: 1,
-                strength: 10,
-                endurance: 0,
-                coordination: 0,
-                quickness: 0,
-                focus: 0,
-                self_: 0,
-                slot: 0,
-                class_id: 0x14,
-                skills: asheron_rs::types::PackableList {
-                    count: 1,
-                    list: vec![RawSkillAdvancementClass(2)],
-                },
-                name: name.clone(),
-                start_area: 0,
-                is_admin: 0,
-                is_envoy: 0,
-                validation: 0,
+        if !requested_enter && sent_ddd_response && !characters.is_empty() {
+            selected_character = if let Some(name) = &create_name {
+                find_character(&characters, name)
+            } else {
+                find_character(&characters, &character)
             };
-            let char_gen = AceCharGenResult::from_generic(config);
-            let mut events = client.subscribe();
-            if let Err(e) = client.create_character_ace(char_gen) {
-                eprintln!("failed to queue character creation: {e}");
-                return ExitCode::FAILURE;
+            if selected_character.is_some() {
+                send_enter_request(&mut client)
+                    .await
+                    .map_err(|err| format!("enter-world request: {err}"))?;
+                requested_enter = true;
+                println!("Requested world entry");
             }
-            println!("Requested creation of character {name:?}");
-
-            let deadline = std::time::Instant::now() + Duration::from_secs(15);
-            let mut found = false;
-            loop {
-                if std::time::Instant::now() >= deadline {
-                    break;
-                }
-                match events.recv().await {
-                    Ok(ClientEvent::Protocol(ProtocolEvent::S2C(
-                        S2CEvent::LoginCharacterSet { characters, .. },
-                    ))) => {
-                        if characters.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
-                            println!("SUCCESS: character {name:?} appears in the roster");
-                            found = true;
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(e) => {
-                        eprintln!("event stream closed: {e}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-            if !found {
-                eprintln!("timed out waiting for new character {name:?} to appear in the roster");
-                return ExitCode::FAILURE;
-            }
-            name.clone()
         }
-        None => character.clone(),
-    };
+    }
 
-    // Enter the world as the requested character (auto-entered above if
-    // CREATE is not set).
-    if create_name.is_some() {
-        if let Err(e) = client.enter_world(&world_character).await {
-            eprintln!("failed to enter the world: {e}");
-            return ExitCode::FAILURE;
-        }
-        println!(
-            "Entered world as {:?} ({})",
-            client.scene(),
-            world_character
-        );
-    } else {
-        // Wait for the auto-login to land in the world.
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if matches!(client.scene(), gromnie_client::client::Scene::InWorld(_)) {
-                println!("Entered world as {:?}", client.scene());
+    let world_character = selected_character.ok_or_else(|| {
+        format!(
+            "character select: character {:?} was not found",
+            create_name.as_deref().unwrap_or(&character)
+        )
+    })?;
+    let world_deadline = Instant::now() + PHASE_TIMEOUT;
+    loop {
+        match client
+            .receive(world_deadline)
+            .await
+            .map_err(|err| format!("enter world: {err}"))?
+        {
+            ServerMessage::Message(S2CMessage::LoginEnterGameServerReady(_)) => {
+                client
+                    .send_message(C2SMessage::LoginSendEnterWorld(
+                        asheron_rs::messages::c2s::LoginSendEnterWorld {
+                            character_id: ObjectId(character_id(&world_character)),
+                            account: account.clone(),
+                        },
+                    ))
+                    .await
+                    .map_err(|err| format!("send LoginSendEnterWorld: {err}"))?;
+            }
+            ServerMessage::Message(S2CMessage::LoginWorldInfo(_)) => {
+                client
+                    .send_action(GameActionMessage::CharacterLoginCompleteNotification(
+                        CharacterLoginCompleteNotification {},
+                    ))
+                    .await
+                    .map_err(|err| format!("login complete notification: {err}"))?;
+                println!(
+                    "Entered world as {:?} ({})",
+                    world_character.name,
+                    character_id(&world_character)
+                );
                 break;
             }
-            if std::time::Instant::now() >= deadline {
-                eprintln!(
-                    "timed out waiting to enter the world (scene: {:?})",
-                    client.scene()
-                );
-                return ExitCode::FAILURE;
+            ServerMessage::Message(S2CMessage::CharacterCharacterError(error)) => {
+                return Err(format!("server character error entering world: {error:?}"));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            _ => {}
         }
     }
 
-    // Optional chat echo test: send the message and wait for the server's echo.
-    if let Some(text) = chat_text {
-        let mut events = client.subscribe();
-        if let Err(e) = client.say(&text).await {
-            eprintln!("failed to send chat: {e}");
-            return ExitCode::FAILURE;
-        }
+    if let Some(text) = &chat_text {
+        client
+            .send_action(GameActionMessage::CommunicationTalk(CommunicationTalk {
+                message: text.clone(),
+            }))
+            .await
+            .map_err(|err| format!("chat: {err}"))?;
         println!("Sent chat: {text:?}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if std::time::Instant::now() >= deadline {
-                eprintln!("timed out waiting for chat echo");
-                return ExitCode::FAILURE;
-            }
-            match events.recv().await {
-                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
-                    message,
-                    ..
-                }))) if message == text => {
-                    println!("SUCCESS: chat echo received: {message:?}");
-                    break;
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(e) => {
-                    eprintln!("event stream closed: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
+        wait_for_echo(&client, text, "chat")
+            .await
+            .map_err(|err| format!("chat echo: {err}"))?;
     }
-
-    // Optional emote test: perform the emote and wait for the server echo.
-    if let Some(text) = emote_text {
-        let mut events = client.subscribe();
-        if let Err(e) = client.emote(&text).await {
-            eprintln!("failed to send emote: {e}");
-            return ExitCode::FAILURE;
-        }
+    if let Some(text) = &emote_text {
+        client
+            .send_action(GameActionMessage::CommunicationEmote(CommunicationEmote {
+                message: text.clone(),
+            }))
+            .await
+            .map_err(|err| format!("emote: {err}"))?;
         println!("Sent emote: {text:?}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if std::time::Instant::now() >= deadline {
-                eprintln!("timed out waiting for emote echo");
-                return ExitCode::FAILURE;
-            }
-            match events.recv().await {
-                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearEmote {
-                    message,
-                    ..
-                }))) if message == text => {
-                    println!("SUCCESS: emote echo received: {message:?}");
-                    return ExitCode::SUCCESS;
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(e) => {
-                    eprintln!("event stream closed: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
+        wait_for_echo(&client, text, "emote")
+            .await
+            .map_err(|err| format!("emote echo: {err}"))?;
     }
-
-    // Optional soul emote test: perform the soul emote and wait for echo.
-    if let Some(text) = soul_emote_text {
-        let mut events = client.subscribe();
-        if let Err(e) = client.soul_emote(&text).await {
-            eprintln!("failed to send soul emote: {e}");
-            return ExitCode::FAILURE;
-        }
+    if let Some(text) = &soul_emote_text {
+        client
+            .send_action(GameActionMessage::CommunicationSoulEmote(
+                CommunicationSoulEmote {
+                    message: text.clone(),
+                },
+            ))
+            .await
+            .map_err(|err| format!("soul emote: {err}"))?;
         println!("Sent soul emote: {text:?}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if std::time::Instant::now() >= deadline {
-                eprintln!("timed out waiting for soul emote echo");
-                return ExitCode::FAILURE;
-            }
-            match events.recv().await {
-                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSoulEmote {
-                    message,
-                    ..
-                }))) if message == text => {
-                    println!("SUCCESS: soul emote echo received: {message:?}");
-                    return ExitCode::SUCCESS;
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(e) => {
-                    eprintln!("event stream closed: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
+        wait_for_echo(&client, text, "soul emote")
+            .await
+            .map_err(|err| format!("soul emote echo: {err}"))?;
     }
 
-    // Optional teleport test: teleport and wait for the EffectsPlayerTeleport echo.
-    if let Some(name) = teleport_name {
-        let target = match name.to_lowercase().as_str() {
-            "pk_arena" | "pkarena" => TeleportTarget::PKArena,
-            "pkl_arena" | "pklarena" => TeleportTarget::PKLArena,
-            "lifestone" => TeleportTarget::Lifestone,
-            "house" => TeleportTarget::House,
-            "mansion" => TeleportTarget::Mansion,
-            "marketplace" => TeleportTarget::Marketplace,
-            other => {
-                eprintln!("unknown TELEPORT target: {other:?}");
-                return ExitCode::FAILURE;
+    if let Some(name) = &teleport_name {
+        let action = match name.to_ascii_lowercase().as_str() {
+            "pk_arena" | "pkarena" => {
+                GameActionMessage::CharacterTeleToPKArena(CharacterTeleToPKArena {})
             }
+            "pkl_arena" | "pklarena" => {
+                GameActionMessage::CharacterTeleToPKLArena(CharacterTeleToPKLArena {})
+            }
+            "lifestone" => GameActionMessage::CharacterTeleToLifestone(CharacterTeleToLifestone {}),
+            "house" => GameActionMessage::HouseTeleToHouse(HouseTeleToHouse {}),
+            "mansion" => GameActionMessage::HouseTeleToMansion(HouseTeleToMansion {}),
+            "marketplace" => {
+                GameActionMessage::CharacterTeleToMarketplace(CharacterTeleToMarketplace {})
+            }
+            other => return Err(format!("teleport: unknown target {other:?}")),
         };
-        let mut events = client.subscribe();
-        if let Err(e) = client.teleport_to(target).await {
-            eprintln!("failed to send teleport: {e}");
-            return ExitCode::FAILURE;
-        }
-        println!("Sent teleport: {}", name);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        client
+            .send_action(action)
+            .await
+            .map_err(|err| format!("teleport: {err}"))?;
+        println!("Sent teleport: {name}");
+        let deadline = Instant::now() + ECHO_TIMEOUT;
         loop {
-            if std::time::Instant::now() >= deadline {
-                eprintln!("timed out waiting for EffectsPlayerTeleport");
-                return ExitCode::FAILURE;
-            }
-            match events.recv().await {
-                Ok(ClientEvent::Protocol(ProtocolEvent::S2C(
-                    S2CEvent::EffectsPlayerTeleport {
-                        object_teleport_sequence,
-                    },
-                ))) => {
-                    println!(
-                        "SUCCESS: teleport acknowledged (sequence {object_teleport_sequence})"
-                    );
-                    return ExitCode::SUCCESS;
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(e) => {
-                    eprintln!("event stream closed: {e}");
-                    return ExitCode::FAILURE;
-                }
+            if let ServerMessage::Message(S2CMessage::EffectsPlayerTeleport(message)) = client
+                .receive(deadline)
+                .await
+                .map_err(|err| format!("teleport echo: {err}"))?
+            {
+                println!(
+                    "SUCCESS: teleport acknowledged (sequence {})",
+                    message.object_teleport_sequence
+                );
+                break;
             }
         }
     }
 
-    // Optional AFK test: toggle AFK state. No reply is expected; success is
-    // sending the message without error (the server logs the ack).
-    if let Some(mode) = afk_mode {
-        let on = matches!(mode.to_lowercase().as_str(), "on" | "true" | "1" | "yes");
-        if let Err(e) = client.set_afk_mode(on).await {
-            eprintln!("failed to send AFK state: {e}");
-            return ExitCode::FAILURE;
-        }
+    if let Some(mode) = &afk_mode {
+        let on = matches!(
+            mode.to_ascii_lowercase().as_str(),
+            "on" | "true" | "1" | "yes"
+        );
+        client
+            .send_action(GameActionMessage::CommunicationSetAFKMode(
+                CommunicationSetAFKMode { afk: on },
+            ))
+            .await
+            .map_err(|err| format!("AFK mode: {err}"))?;
         println!("Sent AFK mode: {}", if on { "on" } else { "off" });
-        if let Some(msg) = afk_message {
-            if let Err(e) = client.set_afk_message(&msg).await {
-                eprintln!("failed to send AFK message: {e}");
-                return ExitCode::FAILURE;
-            }
-            println!("Sent AFK message: {msg:?}");
+        if let Some(message) = &afk_message {
+            client
+                .send_action(GameActionMessage::CommunicationSetAFKMessage(
+                    CommunicationSetAFKMessage {
+                        message: message.clone(),
+                    },
+                ))
+                .await
+                .map_err(|err| format!("AFK message: {err}"))?;
+            println!("Sent AFK message: {message:?}");
         }
-        // Give the server a moment to process; no reply is awaited.
         tokio::time::sleep(Duration::from_millis(500)).await;
         println!("SUCCESS: AFK state sent (server ack logged)");
-        return ExitCode::SUCCESS;
     }
 
-    println!("SUCCESS: connected to worker, listed characters, and entered the world");
-    ExitCode::SUCCESS
+    if create_name.is_some() {
+        println!("SUCCESS: character creation and world entry completed");
+    } else if chat_text.is_none()
+        && emote_text.is_none()
+        && soul_emote_text.is_none()
+        && teleport_name.is_none()
+        && afk_mode.is_none()
+    {
+        println!("SUCCESS: connected to worker, listed characters, and entered the world");
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .try_init();
+
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("FAILED: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
