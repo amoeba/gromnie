@@ -1200,11 +1200,14 @@ name = "gromnie-server-local"
 version = "0.1.0"
 dependencies = [
  "asheron-rs",
+ "clap",
  "gromnie-client",
  "gromnie-events",
  "gromnie-server-core",
  "gromnie-server-storage",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

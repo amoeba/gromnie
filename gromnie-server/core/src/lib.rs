@@ -45,11 +45,12 @@ use std::sync::Arc;
 use store::{CharacterRecord, Store, StoreError, WorldInfo};
 
 use asheron_rs::enums::{ChatFragmentType, MovementOption, PositionFlags, StanceMode};
+use asheron_rs::enums::CharacterErrorType;
 use asheron_rs::messages::s2c::{
-    CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
-    DDDInterrogationMessage, EffectsPlayerTeleport, LoginCreatePlayer, LoginEnterGameServerReady,
-    LoginLoginCharacterSet, LoginWorldInfo, MovementPositionAndMovementEvent,
-    MovementPositionEvent,
+    CharacterCharacterError, CommunicationHearEmote, CommunicationHearSoulEmote,
+    CommunicationHearSpeech, DDDInterrogationMessage, EffectsPlayerTeleport, LoginCreatePlayer,
+    LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
+    MovementPositionAndMovementEvent, MovementPositionEvent,
 };
 use asheron_rs::types::{
     CharacterIdentity, InterpretedMotionState, LandcellId, MovementData, MovementDataType0,
@@ -64,8 +65,8 @@ use protocol::{
     GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
     GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
-    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
-    OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, OPCODE_CHARACTER_CHARACTER_ERROR,
+    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE,
     OPCODE_EFFECTS_PLAYER_TELEPORT, OPCODE_LOGIN_CREATE_PLAYER,
     OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
@@ -77,6 +78,7 @@ use protocol::{
 #[derive(Clone, Copy)]
 enum PhaseName {
     AwaitLogin,
+    AwaitConnectResponse,
     AwaitDDDResponse,
     AwaitEnterWorldRequest,
     AwaitEnterWorld,
@@ -87,6 +89,7 @@ impl PhaseName {
     fn as_str(self) -> &'static str {
         match self {
             PhaseName::AwaitLogin => "AwaitLogin",
+            PhaseName::AwaitConnectResponse => "AwaitConnectResponse",
             PhaseName::AwaitDDDResponse => "AwaitDDDResponse",
             PhaseName::AwaitEnterWorldRequest => "AwaitEnterWorldRequest",
             PhaseName::AwaitEnterWorld => "AwaitEnterWorld",
@@ -98,6 +101,7 @@ impl PhaseName {
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     AwaitLogin,
+    AwaitConnectResponse,
     AwaitDDDResponse,
     AwaitEnterWorldRequest,
     AwaitEnterWorld,
@@ -108,6 +112,7 @@ impl Phase {
     fn as_name(self) -> PhaseName {
         match self {
             Phase::AwaitLogin => PhaseName::AwaitLogin,
+            Phase::AwaitConnectResponse => PhaseName::AwaitConnectResponse,
             Phase::AwaitDDDResponse => PhaseName::AwaitDDDResponse,
             Phase::AwaitEnterWorldRequest => PhaseName::AwaitEnterWorldRequest,
             Phase::AwaitEnterWorld => PhaseName::AwaitEnterWorld,
@@ -120,7 +125,7 @@ struct FlowState {
     server_sequence: u32,
     fragment_sequence: u32,
     cookie: u64,
-    net_id: i32,
+    net_id: u32,
     table: u16,
     phase: Phase,
     account: Option<String>,
@@ -131,10 +136,10 @@ struct FlowState {
 impl FlowState {
     fn new() -> Self {
         Self {
-            server_sequence: 1,
+            server_sequence: 0, // the connect request itself goes out at sequence 0
             fragment_sequence: 1,
             cookie: 1,
-            net_id: 1,
+            net_id: 0,
             table: 1,
             phase: Phase::AwaitLogin,
             account: None,
@@ -212,6 +217,12 @@ impl Connection {
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
 
+        self.log(&format!(
+            "INBOUND phase={} len={}",
+            self.flow.phase.as_name().as_str(),
+            datagram.len()
+        ));
+
         // Client-sent TIME_SYNC pings: ignore silently.
         if datagram.len() >= 8 {
             let flags = u32::from_le_bytes(datagram[4..8].try_into().unwrap_or([0, 0, 0, 0]));
@@ -235,6 +246,17 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = protocol::parse_login_request(datagram) {
+                    // Thwarg-Launcher ping: send the ConnectRequest, then a
+                    // CharacterError Pong and reset, matching the real ACE server.
+                    // Do not create/store the account.
+                    if req.account == "acservertracker:jj9h26hcsggc" {
+                        let server_time = (self.now_fn)();
+                        outputs.push(self.build_connect_request(server_time));
+                        outputs.push(self.build_character_error(CharacterErrorType::ServerCrash));
+                        self.log("sent ConnectRequest + CharacterError (Pong) — launcher ping");
+                        return outputs;
+                    }
+
                     let authenticated = match self.ensure_account(&req.account, &req.password).await
                     {
                         Ok(ok) => ok,
@@ -250,10 +272,51 @@ impl Connection {
                         self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
                         return outputs;
                     }
+                    self.log(&format!(
+                        "LOGIN_REQUEST account={} client_version={} len={}",
+                        req.account, req.client_version, req.length
+                    ));
                     self.flow.account = Some(req.account.clone());
                     let server_time = (self.now_fn)();
                     outputs.push(self.build_connect_request(server_time));
+                    self.log("sent ConnectRequest");
+                    self.flow.phase = Phase::AwaitConnectResponse;
+                } else {
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        parsed
+                            .as_ref()
+                            .map(|(id, opcode, payload)| (*id, *opcode, payload.as_slice())),
+                    );
+                }
+            }
+            Phase::AwaitConnectResponse => {
+                if let Some(cookie) = protocol::parse_connect_response(datagram) {
+                    if cookie != self.flow.cookie {
+                        self.log(&format!(
+                            "CONNECT_RESPONSE cookie mismatch (expected {}, got {cookie})",
+                            self.flow.cookie
+                        ));
+                        return outputs;
+                    }
+                    self.log("CONNECT_RESPONSE received");
+                    if let Some(account) = self.flow.account.clone() {
+                        match self.build_login_character_set(&account).await {
+                            Ok(pkt) => {
+                                outputs.push(pkt);
+                                self.log("sent LoginLoginCharacterSet");
+                            }
+                            Err(err) => {
+                                self.log(&format!(
+                                    "STORE_ERROR login_character_set({account}): {err}"
+                                ));
+                                return outputs;
+                            }
+                        }
+                    }
                     outputs.push(self.build_ddd_interrogation());
+                    self.log("sent DDDInterrogation");
                     self.flow.phase = Phase::AwaitDDDResponse;
                 } else {
                     self.log_unhandled(
@@ -267,18 +330,16 @@ impl Connection {
             }
             Phase::AwaitDDDResponse => match &parsed {
                 Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE => {
-                    if let Some(account) = self.flow.account.clone() {
-                        match self.build_login_character_set(&account).await {
-                            Ok(pkt) => outputs.push(pkt),
-                            Err(err) => {
-                                self.log(&format!(
-                                    "STORE_ERROR login_character_set({account}): {err}"
-                                ));
-                                return outputs;
-                            }
-                        }
-                    }
+                    self.log("DDD_RESPONSE_UP_TO_DATE received");
                     self.flow.phase = Phase::AwaitEnterWorldRequest;
+                }
+                // Some clients send the enter-world request before the DDD
+                // response; tolerate either order (the world login does not
+                // depend on the DDD handshake completing).
+                Some((_id, opcode, _payload))
+                    if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
+                {
+                    self.handle_enter_world_request(&mut outputs);
                 }
                 Some((_id, opcode, payload)) => {
                     self.log(&format!(
@@ -299,8 +360,7 @@ impl Connection {
                 Some((_id, opcode, _payload))
                     if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
                 {
-                    outputs.push(self.build_login_enter_game_server_ready());
-                    self.flow.phase = Phase::AwaitEnterWorld;
+                    self.handle_enter_world_request(&mut outputs);
                 }
                 Some((_id, opcode, payload)) => {
                     self.log_unhandled(
@@ -314,6 +374,10 @@ impl Connection {
             Phase::AwaitEnterWorld => match &parsed {
                 Some((_id, opcode, payload)) if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD => {
                     if let Some(parsed_enter) = protocol::parse_send_enter_world(payload) {
+                        self.log(&format!(
+                            "LOGIN_SEND_ENTER_WORLD received account={} character_id={}",
+                            parsed_enter.account, parsed_enter.character_id
+                        ));
                         self.flow.character_id = Some(parsed_enter.character_id);
                         self.flow.account = Some(parsed_enter.account.clone());
                         self.flow.character_name = self
@@ -323,6 +387,7 @@ impl Connection {
                         outputs.push(self.build_world_info().await);
                         outputs.push(self.build_login_create_player(parsed_enter.character_id));
                         outputs.push(self.build_movement_position_event(parsed_enter.character_id));
+                        self.log("sent WorldInfo + CreatePlayer + PositionEvent");
 
                         self.flow.phase = Phase::Ready;
                     } else {
@@ -360,6 +425,15 @@ impl Connection {
         outputs
     }
 
+    /// Handle a LoginSendEnterWorldRequest datagram (0xF7C8).
+    /// Returns the outbound packets (LoginEnterGameServerReady) and logs.
+    fn handle_enter_world_request(&mut self, outputs: &mut Vec<Vec<u8>>) {
+        self.log("LOGIN_SEND_ENTER_WORLD_REQUEST received");
+        outputs.push(self.build_login_enter_game_server_ready());
+        self.log("sent LoginEnterGameServerReady");
+        self.flow.phase = Phase::AwaitEnterWorld;
+    }
+
     // ---- packet builders ------------------------------------------------
 
     /// Build a single-fragment S2C packet; bumps the sequence numbers.
@@ -367,8 +441,8 @@ impl Connection {
         let pkt = protocol::build_blob_fragment_packet(
             self.flow.server_sequence,
             self.flow.table,
-            0,
-            self.flow.net_id as u32,
+            0xB,
+            self.flow.net_id,
             self.flow.fragment_sequence,
             opcode,
             payload,
@@ -387,17 +461,26 @@ impl Connection {
             0x1e4d_9a2c, // incoming seed
             0,
         );
+        // The retail client requires the connect request to carry sequence 0
+        // (retail: ClientNet::HandleConnectionRequest); the low 16 bits of the
+        // server's seconds are the header time, as ACE does.
         let pkt = protocol::build_packet(
-            self.flow.server_sequence,
+            0,
             FLAG_CONNECT_REQUEST,
-            0,
-            0,
+            0xB,
+            server_time as u64 as u16,
             payload.len() as u16,
-            self.flow.table,
+            0x01,
             &payload,
         );
         self.flow.server_sequence += 1;
         pkt
+    }
+
+    fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<u8> {
+        let msg = CharacterCharacterError { reason };
+        let payload = protocol::encode_message(&msg);
+        self.build_s2c_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
     }
 
     fn build_ddd_interrogation(&mut self) -> Vec<u8> {
@@ -765,12 +848,15 @@ impl Connection {
                 ));
             }
             None => {
+                // Do not log the datagram's payload in full here: an
+                // unparseable login-request datagram may carry credentials.
+                let preview = hex_preview(datagram);
                 self.log(&format!(
                     "UNHANDLED_MESSAGE phase={} flags=0x{:08x} size={} (unparseable datagram) payload={}",
                     phase.as_str(),
                     flags,
                     datagram.len(),
-                    hex_preview(datagram),
+                    preview,
                 ));
             }
         }

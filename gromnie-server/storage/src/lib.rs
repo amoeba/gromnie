@@ -183,8 +183,8 @@ impl Store for SqliteStore {
 
             let next_id: u32 = conn
                 .query_row(
-                    "SELECT COALESCE(MAX(id), 0) + 1 FROM shard.characters WHERE account = ?1",
-                    [account],
+                    "SELECT COALESCE(MAX(id), 0) + 1 FROM shard.characters",
+                    [],
                     |row| row.get(0),
                 )
                 .map_err(err)?;

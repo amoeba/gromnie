@@ -64,6 +64,9 @@ Path: `/tmp/ace-src` (or clone of
 
 The reference Asheron's Call server — useful for behavior parity, not for
 protocol exactness. Key files:
+- `Source/ACE.Server/Network/Packets/PacketOutboundConnectRequest.cs` — the exact
+  ConnectRequest payload (double serverTime, ulong cookie, uint clientId, uint
+  outgoing seed, uint incoming seed, uint padding).
 - `Source/ACE.Server/Network/Packets/PacketInboundLoginRequest.cs` —
   parses the inbound login request (see "known discrepancies" below).
 - `Source/ACE.Server/Network/Extensions/BinaryReaderExtensions.cs` —
@@ -83,6 +86,27 @@ protocol exactness. Key files:
      `GameMessageCharacterList` + `GameMessageServerName` +
      `GameMessageDDDInterrogation` (character list first).
 
+## 4. Mag-ACClient (Mag-nus/Mag-ACClient) — reference client implementation
+
+Path: `$HOME/src/amoeba/Mag-ACClient` (clone of
+[Mag-nus/Mag-ACClient](https://github.com/Mag-nus/Mag-ACClient))
+
+A C# client for ACE servers, built on ACE's libraries (`Source/ACE.*`), with
+docs describing what the retail client actually does on the wire. Key files:
+- `Source/ACE.Networking/Client/Protocol/ClientProtocol.cs` — the client's
+  handshake: `HandleConnectRequest` (the retail client requires
+  `packet.Sequence == 0`, a plain (unencrypted) checksum and no Retransmission
+  flag — anything else is dropped), `SendConnectResponse` (cookie-only 8-byte
+  payload sent to the **second** port, resent every 0.333 s until the first
+  real packet arrives), `ConnectRequestHeader.Read` (cookie, netId, seeds,
+  server time).
+- `Source/ACE.Networking/Common/Packets/ConnectRequestHeader.cs` — exact
+  ConnectRequest byte layout (double ServerTime, ulong Cookie, uint NetId,
+  uint ServerSeed, uint ClientSeed, uint Unknown).
+- `docs/ACE.Networking.md` — the retail client's login flow in detail.
+- `Source/Mag-ACClient.Core/Networking/ClientSession.cs` — walking from
+  connecting through the character list into the world.
+
 ## Known discrepancies to be aware of
 
 These differences between the current gromnie-server and the ground truth
@@ -91,17 +115,15 @@ have caused real "retail client never connects" failures:
 1. **Password parsing**: ACE's `ReadString32L` reads UTF-16 chars;
    asheron-rs's `read_string32l` reads `u32 data length - 1` WINDOWS-1252 bytes
    after discarding the first packed-length byte. The gromnie parser in
-   `core/src/protocol.rs` currently does neither exactly — it reads the u32
-   as `_total`, treats the first byte as the length (no prefix discard,
-   no >255 two-byte case), and accounts the account_to_login_as as a raw u32
-   (should be a string). The net effect for a plain short password (e.g.
-   `root`) is the correct answer, but longer passwords and non-empty
-   `AccountToLoginAs` will mis-parse.
-2. **Message order**: gromnie-server sends `ConnectRequest` +
-   `DDDInterrogation` back-to-back and expects `DDD_RESPONSE_UP_TO_DATE`.
-   ACE sends ConnectRequest → Client ConnectResponse → CharacterList +
-   DDDInterrogation. The retail client's `ConnectResponse` is not handled by
-   the current gromnie-server phases.
+   `core/src/protocol.rs` uses asheron-rs's `read_string32l` (with a
+   regression test for a captured retail datagram in
+   `core/tests/parse_login_request.rs`), matching the wire format the retail
+   client actually sends — though note the ACE server reads UTF-16, so
+   accented or wide-character passwords may still differ between the two.
+2. **Message order**: gromnie-server (as of the ACE-matching handshake work)
+   sends `ConnectRequest` only on login, then on the client's `ConnectResponse`
+   sends `CharacterList` + `DDDInterrogation` — matching ACE. The earlier
+   single-shot `ConnectRequest + DDDInterrogation` flow is gone.
 3. **Retail client behavior**: the real graphical client sends a sentinel
    "Thwarg-Launcher" ping (`acservertracker:jj9h26hcsggc`, NetAuthType=Account,
    no password) — the gromnie-server currently has special-case Pong handling

@@ -13,6 +13,9 @@ path = "src/main.rs"
 gromnie-server-core = { path = "../core" }
 gromnie-server-storage = { path = "../storage" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros"] }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 gromnie-client = { path = "../../crates/gromnie-client" }

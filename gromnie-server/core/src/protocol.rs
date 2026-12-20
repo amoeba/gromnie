@@ -16,10 +16,12 @@ pub const FLAG_CONNECT_REQUEST: u32 = 0x00040000;
 pub const FLAG_LOGIN_REQUEST: u32 = 0x00010000;
 /// Client-sent time-sync ping. Ignore silently.
 pub const FLAG_TIME_SYNC: u32 = 0x01000000;
+pub const FLAG_CONNECT_RESPONSE: u32 = 0x00080000;
 
 pub const OPCODE_DDD_INTERROGATION: u32 = 0xF7E5;
 pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = 0xF658;
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = 0xF746;
+pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = 0xF659;
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 = 0xF7C8;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = 0xF7E6;
 pub const OPCODE_LOGIN_ENTER_GAME_SERVER_READY: u32 = 0xF7DF;
@@ -150,7 +152,7 @@ pub fn build_packet(
     let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + payload.len());
     buf.extend_from_slice(&sequence.to_le_bytes());
     buf.extend_from_slice(&flags.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes()); // checksum placeholder
     buf.extend_from_slice(&id.to_le_bytes());
     buf.extend_from_slice(&time.to_le_bytes());
     buf.extend_from_slice(&size.to_le_bytes());
@@ -232,7 +234,7 @@ pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
 pub fn encode_connect_request(
     server_time: f64,
     cookie: u64,
-    net_id: i32,
+    net_id: u32,
     outgoing_seed: u32,
     incoming_seed: u32,
     unknown: u32,
@@ -258,7 +260,13 @@ pub struct ParsedLoginRequest {
 }
 
 /// Parse a CustomLoginRequest (everything after the 20-byte packet header).
+///
+/// Implements the LoginRequestHeader layout from protocol.xml:
+///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
+///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
+///   AccountToLoginAs (string) | Password (string32l, WString)
 pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    use asheron_rs::readers::read_string32l;
     if datagram.len() < PACKET_HEADER_SIZE {
         return None;
     }
@@ -272,26 +280,11 @@ pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
     let client_version = read_string(&mut cursor).ok()?;
     let length = read_u32(&mut cursor).ok()?;
     let login_type = read_u32(&mut cursor).ok()?;
-    let _unknown = read_u32(&mut cursor).ok()?;
+    let _auth_flags = read_u32(&mut cursor).ok()?;
     let timestamp = read_i32(&mut cursor).ok()?;
     let account = read_string(&mut cursor).ok()?;
-    let _account_to_login_as = read_u32(&mut cursor).ok()?;
-    let _total = read_u32(&mut cursor).ok()?;
-
-    // Packed password length
-    let pos = cursor.position() as usize;
-    let first_byte = *cursor.get_ref().get(pos)?;
-    let (pw_len, packed_len) = if first_byte & 0x80 != 0 {
-        let b2 = *cursor.get_ref().get(pos + 1)?;
-        let n = ((first_byte as u16 & 0x7F) << 8) | b2 as u16;
-        (n as usize, 2)
-    } else {
-        (first_byte as usize, 1)
-    };
-    cursor.set_position((pos + packed_len) as u64);
-    let mut pw_bytes = vec![0u8; pw_len];
-    std::io::Read::read_exact(&mut cursor, &mut pw_bytes).ok()?;
-    let password = String::from_utf8_lossy(&pw_bytes).to_string();
+    let _account_to_login_as = read_string(&mut cursor).ok()?;
+    let password = read_string32l(&mut cursor, false).ok()?;
 
     Some(ParsedLoginRequest {
         client_version,
@@ -301,6 +294,19 @@ pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
         account,
         password,
     })
+}
+
+/// Parse a ConnectResponse packet. Payload is a single u64 cookie.
+/// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse.
+pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
+    use asheron_rs::readers::ACDataType;
+    let flags = u32::from_le_bytes(datagram[4..8].try_into().ok()?);
+    if flags & FLAG_CONNECT_RESPONSE == 0 {
+        return None;
+    }
+    let mut cursor = Cursor::new(datagram);
+    let packet = asheron_rs::packets::c2s_packet::C2SPacket::read(&mut cursor).ok()?;
+    packet.connect_response
 }
 
 /// Parse a received BlobFragments packet. Returns (fragment_id, opcode, payload).

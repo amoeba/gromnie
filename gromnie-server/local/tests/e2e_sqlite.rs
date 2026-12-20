@@ -56,8 +56,7 @@ impl TestServer {
             let log = std::fs::File::create(dir.join("server.log")).unwrap();
             let log2 = log.try_clone().unwrap();
             let mut child = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
-                .env("HOST", "127.0.0.1")
-                .env("PORT", port.to_string())
+                .args(["--host", "127.0.0.1", "--port", &port.to_string()])
                 .env("DATA_DIR", &dir)
                 .stdout(std::process::Stdio::from(log))
                 .stderr(std::process::Stdio::from(log2))

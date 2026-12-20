@@ -48,6 +48,19 @@ fn login_request_datagram(account: &str, password: &str) -> Vec<u8> {
     datagram
 }
 
+fn connect_response_datagram(cookie: u64) -> Vec<u8> {
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // sequence
+    datagram.extend_from_slice(&0x00080000u32.to_le_bytes()); // FLAG_CONNECT_RESPONSE
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // id
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&8u16.to_le_bytes()); // size = 8
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram.extend_from_slice(&cookie.to_le_bytes());
+    datagram
+}
+
 fn c2s_fragment(opcode: u32, payload: &[u8]) -> Vec<u8> {
     let mut frag = Vec::new();
     frag.extend_from_slice(&1u32.to_le_bytes()); // fragment sequence
@@ -156,9 +169,16 @@ impl TestConn {
     }
 }
 
-async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32) {
+/// Perform the full handshake: login request -> connect request ->
+/// connect response -> (roster + DDD interrogation) -> DDD response.
+async fn complete_handshake(conn: &mut TestConn, account: &str) {
     conn.handle(&login_request_datagram(account, "pw")).await;
+    conn.handle(&connect_response_datagram(1)).await; // cookie 1
     conn.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD_InterrogationResponse (up to date)
+}
+
+async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32) {
+    complete_handshake(conn, account).await;
     conn.handle(&c2s_fragment(0xF7C8, &[])).await; // Login_SendEnterWorldRequest
     let replies = conn
         .handle(&c2s_fragment(
@@ -175,13 +195,13 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
 async fn full_login_flow() {
     let mut t = TestConn::new();
     let replies = t.handle(&login_request_datagram("flow-alice", "pw")).await;
-    assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
-    // first reply is the ConnectRequest (non-fragment packet); second is DDD_Interrogation
-    let codes = t.codes(&replies);
-    assert_eq!(codes[1], 0xF7E5, "DDD interrogation opcode");
+    assert_eq!(replies.len(), 1, "connect request");
+
+    let replies = t.handle(&connect_response_datagram(1)).await;
+    assert_eq!(t.codes(&replies), vec![0xF658, 0xF7E5], "LoginCharacterSet + DDD interrogation");
 
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
-    assert_eq!(t.codes(&replies), vec![0xF658], "LoginCharacterSet");
+    assert!(replies.is_empty(), "DDD response needs no reply");
 
     let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;
     assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
@@ -300,7 +320,8 @@ async fn character_creation_sends_roster() {
     let mut t = TestConn::new();
     t.handle(&login_request_datagram("flow-created", "pw"))
         .await; // creates account + sentinel Hero
-    t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> roster
+    t.handle(&connect_response_datagram(1)).await; // -> roster + DDD interrogation
+    t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response
 
     let replies = t
         .handle(&c2s_fragment(
@@ -350,7 +371,7 @@ async fn login_with_wrong_password_is_rejected() {
     // A fresh connection with the right password succeeds.
     let mut c = TestConn::with_store(store);
     let replies = c.handle(&login_request_datagram("flow-pw", "pw")).await;
-    assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
+    assert_eq!(replies.len(), 1, "connect request");
 }
 
 #[tokio::test]
@@ -364,10 +385,10 @@ async fn account_persists_across_connections() {
     let mut b = TestConn::with_store(store.clone());
     b.handle(&login_request_datagram("flow-persist", "pw"))
         .await;
-    let replies = b.handle(&c2s_fragment(0xF7E6, &[])).await;
+    let replies = b.handle(&connect_response_datagram(1)).await;
     assert_eq!(
         b.codes(&replies),
-        vec![0xF658],
+        vec![0xF658, 0xF7E5],
         "roster for existing account"
     );
 }
