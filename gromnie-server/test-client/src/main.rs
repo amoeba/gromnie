@@ -12,6 +12,7 @@ use std::io::Cursor;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::gameactions::{
     CharacterLoginCompleteNotification, CharacterTeleToLifestone, CharacterTeleToMarketplace,
     CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationEmote,
@@ -23,10 +24,7 @@ use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{CharacterIdentity, ConnectRequestHeader, ObjectId, PackableList};
 use asheron_rs::writers::{write_i32, write_packable_list, write_string, write_u32, write_u64};
-use gromnie_server_core::protocol::{
-    FLAG_CONNECT_RESPONSE, FLAG_LOGIN_REQUEST, build_blob_fragment_packet, build_packet,
-    encode_message,
-};
+use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, encode_message};
 use tokio::net::UdpSocket;
 
 const PHASE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -89,9 +87,9 @@ impl UdpClient {
                 .map_err(write_error)?;
         }
 
-        let packet = build_packet(
+        let packet = build_c2s_packet(
             0,
-            FLAG_LOGIN_REQUEST,
+            PacketHeaderFlags::LOGIN_REQUEST,
             0,
             0,
             payload.len() as u16,
@@ -107,9 +105,9 @@ impl UdpClient {
 
     async fn send_connect_response(&self, cookie: u64) -> Result<(), String> {
         let payload = cookie.to_le_bytes();
-        let packet = build_packet(
+        let packet = build_c2s_packet(
             0,
-            FLAG_CONNECT_RESPONSE,
+            PacketHeaderFlags::CONNECT_RESPONSE,
             self.client_id,
             0,
             payload.len() as u16,
@@ -137,14 +135,13 @@ impl UdpClient {
     }
 
     async fn send_fragmented(&mut self, message: Vec<u8>) -> Result<(), String> {
-        let packet = build_blob_fragment_packet(
+        let packet = build_c2s_fragment_packet(
             self.packet_sequence,
             self.table,
             self.client_id,
             self.fragment_sequence,
             u32::from_le_bytes(message[0..4].try_into().expect("message opcode")),
             &message[4..],
-            None,
         );
         self.packet_sequence = self.packet_sequence.wrapping_add(1);
         self.fragment_sequence = self.fragment_sequence.wrapping_add(1);

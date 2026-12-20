@@ -231,6 +231,93 @@ pub fn build_s2c_fragment_packet(
     buf
 }
 
+/// Build a plain (unencrypted) C2S packet: 20-byte header + payload.
+/// Used by the headless test client; framing stays in core.
+pub fn build_c2s_packet(
+    sequence: u32,
+    flags: PacketHeaderFlags,
+    recipient_id: u16,
+    time: u16,
+    size: u16,
+    iteration: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + payload.len());
+    buf.extend_from_slice(&sequence.to_le_bytes());
+    buf.extend_from_slice(&flags.bits().to_le_bytes());
+    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes()); // checksum placeholder
+    buf.extend_from_slice(&recipient_id.to_le_bytes());
+    buf.extend_from_slice(&time.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+    buf.extend_from_slice(&iteration.to_le_bytes());
+
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let payload_checksum = ac_checksum(payload, payload.len());
+    let checksum = header_checksum.wrapping_add(payload_checksum);
+    buf[8..12].copy_from_slice(&checksum.to_le_bytes());
+    buf.extend_from_slice(payload);
+    buf
+}
+
+/// Build a single-fragment C2S BlobFragments packet (plain checksum).
+/// The wire layout matches the S2C fragment packet; flags are C2S-side.
+pub fn build_c2s_fragment_packet(
+    sequence: u32,
+    table: u16,
+    client_id: u16,
+    fragment_sequence: u32,
+    message_opcode: u32,
+    message_payload: &[u8],
+) -> Vec<u8> {
+    let mut msg_data = Vec::with_capacity(4 + message_payload.len());
+    msg_data.extend_from_slice(&message_opcode.to_le_bytes());
+    msg_data.extend_from_slice(message_payload);
+
+    let fragment_size = 16 + msg_data.len();
+    let packet = C2SPacket {
+        sequence,
+        flags: PacketHeaderFlags::BLOB_FRAGMENTS,
+        checksum: 0xbadd70dd,
+        recipient_id: client_id,
+        time_since_last_packet: 0,
+        size: fragment_size as u16,
+        iteration: table,
+        server_switch: None,
+        retransmit_sequences: None,
+        reject_sequences: None,
+        ack_sequence: None,
+        login_request: None,
+        world_login_request: None,
+        connect_response: None,
+        cicmd_command: None,
+        time: None,
+        echo_time: None,
+        flow: None,
+        fragments: Some(BlobFragments {
+            sequence: fragment_sequence,
+            id: 0x8000_0000,
+            count: 1,
+            size: fragment_size as u16,
+            index: 0,
+            group: FragmentGroup::Object,
+            data: msg_data,
+        }),
+    };
+    let mut buf = encode_message(&packet);
+
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let fragment_header_checksum =
+        ac_checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16], 16);
+    let fragment_data_checksum = ac_checksum(
+        &buf[PACKET_HEADER_SIZE + 16..],
+        buf.len() - PACKET_HEADER_SIZE - 16,
+    );
+    let total = header_checksum.wrapping_add(fragment_header_checksum);
+    let total = total.wrapping_add(fragment_data_checksum);
+    buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
 /// Build a connect request with the generated S2CPacket and
 /// ConnectRequestHeader types from asheron-rs.
 pub struct ConnectRequestParams {
