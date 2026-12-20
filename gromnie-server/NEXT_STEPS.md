@@ -92,9 +92,9 @@ remains the wire-format reference for byte layouts; see `AGENTS.md`.)
 ## Quick reference
 
 - Ground truth and known discrepancies: `AGENTS.md`
-- Local run: `cargo run -p gromnie-server-local -- --host 0.0.0.0 --port 9000`
+- Local run (from repo root): `cargo run -p gromnie-server-local -- --host 0.0.0.0 --port 9000`
   (storage in `gromnie-data/`, logging via `GROMNIE_LOG_LEVEL=debug`,
   default `info`)
-- Smoke test: `SERVER=127.0.0.1:9000 ACCOUNT=root PASSWORD=root cargo run -p gromnie-server-test-client`
-- Tests: `cargo test --workspace` (worker e2e tests are opt-in via
+- Smoke test (from repo root): `SERVER=127.0.0.1:9000 ACCOUNT=root PASSWORD=root cargo run -p gromnie-server-test-client`
+- Tests (from repo root): `cargo test -p gromnie-server-core -p gromnie-server-local -p gromnie-server-storage -p gromnie-server-worker` (worker e2e tests are opt-in via
   `GROMNIE_E2E_WORKER=1` + wrangler)

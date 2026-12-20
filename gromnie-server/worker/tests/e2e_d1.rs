@@ -97,8 +97,8 @@ database_id = "00000000-0000-0000-0000-000000000003"
 
         let log = std::fs::File::create(temp_dir.join("wrangler.log")).unwrap();
         let log2 = log.try_clone().unwrap();
-        let child = Command::new("npx")
-            .arg("wrangler@latest")
+        let mut cmd = Command::new("npx");
+        cmd.arg("wrangler@latest")
             .arg("dev")
             .arg("--config")
             .arg(&config)
@@ -111,10 +111,10 @@ database_id = "00000000-0000-0000-0000-000000000003"
             .current_dir(&worker_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log2))
-            .process_group(0)
-            .spawn()
-            .expect("spawn wrangler dev");
+            .stderr(Stdio::from(log2));
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd.spawn().expect("spawn wrangler dev");
 
         WorkerGuard {
             child,
