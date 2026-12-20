@@ -512,3 +512,69 @@ async fn training_with_unknown_attribute_id_logs_invalid() {
     assert!(replies.is_empty(), "no reply for invalid attribute id");
     assert!(t.log_contains("INVALID_TRAIN_ATTRIBUTE"));
 }
+
+#[tokio::test]
+async fn thwarg_launcher_ping_gets_pong_and_leaves_no_state() {
+    let mut t = TestConn::new();
+    let replies = t
+        .handle(&login_request_datagram(
+            "acservertracker:jj9h26hcsggc",
+            "pw",
+        ))
+        .await;
+
+    assert_eq!(
+        replies.len(),
+        2,
+        "sentinel login should answer with ConnectRequest + CharacterError Pong"
+    );
+    assert!(t.log_contains("launcher ping"), "logged the Pong");
+
+    // No account was created/authenticated and the phase never advanced,
+    // so a connect response is ignored.
+    let replies = t.handle(&connect_response_datagram(1)).await;
+    assert!(
+        replies.is_empty(),
+        "no account was created; nothing should happen"
+    );
+}
+
+#[tokio::test]
+async fn time_sync_ping_is_ignored_silently() {
+    let mut t = TestConn::new();
+    let mut ping = Vec::new();
+    ping.extend_from_slice(&0u32.to_le_bytes()); // sequence
+    ping.extend_from_slice(&0x01000000u32.to_le_bytes()); // TIME_SYNC
+    ping.extend_from_slice(&0u32.to_le_bytes()); // checksum
+    ping.extend_from_slice(&0u16.to_le_bytes()); // id
+    ping.extend_from_slice(&0u16.to_le_bytes()); // time
+    ping.extend_from_slice(&0u16.to_le_bytes()); // size
+    ping.extend_from_slice(&0u16.to_le_bytes()); // iteration
+
+    let replies = t.handle(&ping).await;
+
+    assert!(replies.is_empty(), "TimeSync pings get no reply");
+    assert!(
+        !t.log_contains("UNHANDLED_MESSAGE") && !t.log_contains("LOGIN_REQUEST"),
+        "TimeSync pings are ignored silently"
+    );
+}
+
+#[tokio::test]
+async fn unknown_vital_id_in_training_is_logged_and_rejected() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-invalid-vital", 1).await;
+
+    let mut action_data = Vec::new();
+    action_data.extend_from_slice(&0xFFu32.to_le_bytes()); // unknown vital id
+    action_data.extend_from_slice(&10u32.to_le_bytes()); // experience
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF7B1,
+            &ordered_game_action_payload(0x44, action_data),
+        ))
+        .await;
+
+    assert!(replies.is_empty(), "no reply for invalid vital id");
+    assert!(t.log_contains("INVALID_TRAIN_VITAL"));
+}

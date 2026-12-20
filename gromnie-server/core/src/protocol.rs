@@ -18,6 +18,14 @@ pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
+/// Parse untrusted input without panicking. asheron-rs's generated readers
+/// trust length prefixes on the wire; a malformed or hostile payload could
+/// otherwise ask the allocation layer for gigabytes. Any failure — including
+/// a panic inside a generated reader — is reported as `None`.
+fn safe_parse<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()?
+}
+
 macro_rules! message_opcode {
     ($name:ident) => {
         S2CMessage::$name as u32
@@ -95,6 +103,10 @@ pub fn name_of_game_action_opcode(opcode: u32) -> String {
 /// Parse a `Train_TrainAttribute` (0x45) game action: `AttributeId` (u32) +
 /// `experience` (u32) spend amount.
 pub fn parse_train_attribute(action_data: &[u8]) -> Option<(u32, u32)> {
+    safe_parse(|| parse_train_attribute_inner(action_data))
+}
+
+fn parse_train_attribute_inner(action_data: &[u8]) -> Option<(u32, u32)> {
     use asheron_rs::gameactions::TrainTrainAttribute;
     let mut cursor = Cursor::new(action_data);
     if let Ok(action) = TrainTrainAttribute::read(&mut cursor) {
@@ -108,6 +120,10 @@ pub fn parse_train_attribute(action_data: &[u8]) -> Option<(u32, u32)> {
 /// Parse a `Train_TrainAttribute2nd` (0x44) game action: `VitalId` (u32) +
 /// `experience` (u32) spend amount.
 pub fn parse_train_attribute2nd(action_data: &[u8]) -> Option<(u32, u32)> {
+    safe_parse(|| parse_train_attribute2nd_inner(action_data))
+}
+
+fn parse_train_attribute2nd_inner(action_data: &[u8]) -> Option<(u32, u32)> {
     use asheron_rs::gameactions::TrainTrainAttribute2nd;
     let mut cursor = Cursor::new(action_data);
     if let Ok(action) = TrainTrainAttribute2nd::read(&mut cursor) {
@@ -389,6 +405,10 @@ pub struct ParsedLoginRequest {
 ///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
 ///   AccountToLoginAs (string) | Password (string32l, WString)
 pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    safe_parse(|| parse_login_request_inner(datagram))
+}
+
+fn parse_login_request_inner(datagram: &[u8]) -> Option<ParsedLoginRequest> {
     let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
     if !header.flags.contains(PacketHeaderFlags::LOGIN_REQUEST) {
         return None;
@@ -432,6 +452,10 @@ pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
 }
 
 fn parse_legacy_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    safe_parse(|| parse_legacy_login_request_inner(datagram))
+}
+
+fn parse_legacy_login_request_inner(datagram: &[u8]) -> Option<ParsedLoginRequest> {
     let payload = datagram.get(PacketHeader::BASE_SIZE..)?;
     let mut cursor = Cursor::new(payload);
     let client_version = read_string(&mut cursor).ok()?;
@@ -462,6 +486,10 @@ pub fn is_login_request(datagram: &[u8]) -> bool {
 /// Parse a ConnectResponse packet. Payload is a single u64 cookie.
 /// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse.
 pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
+    safe_parse(|| parse_connect_response_inner(datagram))
+}
+
+fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
     let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
     if !header.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE) {
         return None;
@@ -472,6 +500,10 @@ pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
 
 /// Parse a received BlobFragments packet. Returns (fragment_id, opcode, payload).
 pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    safe_parse(|| parse_fragment_inner(datagram))
+}
+
+fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
     if !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS) {
         return None;
@@ -509,6 +541,10 @@ pub struct ParsedSendEnterWorld {
 }
 
 pub fn parse_send_enter_world(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
+    safe_parse(|| parse_send_enter_world_inner(payload))
+}
+
+fn parse_send_enter_world_inner(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
     use asheron_rs::messages::c2s::LoginSendEnterWorld;
     let mut cursor = Cursor::new(payload);
     let message = LoginSendEnterWorld::read(&mut cursor).ok()?;
@@ -541,6 +577,10 @@ pub fn parse_ordered_game_action(payload: &[u8]) -> Option<ParsedOrderedGameActi
 
 /// Extract the character name from a Communication_Talk payload.
 pub fn parse_communication_talk(action_data: &[u8]) -> Option<String> {
+    safe_parse(|| parse_communication_talk_inner(action_data))
+}
+
+fn parse_communication_talk_inner(action_data: &[u8]) -> Option<String> {
     use asheron_rs::gameactions::CommunicationTalk;
     let mut cursor = Cursor::new(action_data);
     Some(CommunicationTalk::read(&mut cursor).ok()?.message)
@@ -548,6 +588,10 @@ pub fn parse_communication_talk(action_data: &[u8]) -> Option<String> {
 
 /// Extract (message, target) from a Communication_TalkDirectByName payload.
 pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(String, String)> {
+    safe_parse(|| parse_communication_talk_direct_by_name_inner(action_data))
+}
+
+fn parse_communication_talk_direct_by_name_inner(action_data: &[u8]) -> Option<(String, String)> {
     use asheron_rs::gameactions::CommunicationTalkDirectByName;
     let mut cursor = Cursor::new(action_data);
     let action = CommunicationTalkDirectByName::read(&mut cursor).ok()?;
@@ -575,8 +619,12 @@ fn parse_char_gen_result_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
     for _ in 0..9 {
         let _ = read_u32(&mut cursor).ok()?;
     }
-    // skills: u32 count + u32 per skill
+    // skills: u32 count + u32 per skill. A sane character has a few skills;
+    // reject anything larger before the loop rather than trusting the wire.
     let count = read_u32(&mut cursor).ok()? as usize;
+    if count > 1024 {
+        return None;
+    }
     for _ in 0..count {
         let _ = read_u32(&mut cursor).ok()?;
     }
@@ -601,5 +649,7 @@ impl ParsedCharGenResult {
 
 /// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
 pub fn parse_char_gen_result_any(payload: &[u8]) -> Option<ParsedCharGenResult> {
-    ParsedCharGenResult::from_standard(payload).or_else(|| parse_char_gen_result_ace(payload))
+    safe_parse(|| {
+        ParsedCharGenResult::from_standard(payload).or_else(|| parse_char_gen_result_ace(payload))
+    })
 }
