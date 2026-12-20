@@ -14,6 +14,15 @@
 //! experience to spend. The server spends as much as it can from the
 //! available pool, one rank at a time, where rank `r` costs `100 * (r + 1)`
 //! experience. Ranks gained and experience spent are reported to the client.
+//!
+//! This module is the game-domain brain of leveling and training: all level
+//! derivation, rank costs, and spend logic lives here. It is deliberately
+//! kept **protocol-free** — no wire/packet types, only plain data structures
+//! — so the core's flow state machine and the hosts can use it without
+//! dragging in protocol concerns. Its serialization format (the `Serialize`/
+//! `Deserialize` representation of `CharacterStats`) is the one contract the
+//! persistence layer (`crate::store` and its adapters) relies on: the store
+//! persists that serialized form verbatim and never interprets it.
 
 use serde::{Deserialize, Serialize};
 
