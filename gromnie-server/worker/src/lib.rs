@@ -1,8 +1,9 @@
 //! gromnie-server: a minimal AC game server on Cloudflare Workers inbound UDP.
 //!
-//! Thin glue: all logic lives in `gromnie-server-core` (shared with the
-//! native local binary). This file only adapts the worker runtime's
-//! `UdpSocket` + `Env`/`Context` event to the core `Connection`.
+//! Boundary: `gromnie-server-core` owns all wire-protocol and game logic
+//! (shared with the native local binary). This file is thin host glue only —
+//! it adapts the worker runtime's `UdpSocket` + `Env`/`Context` events to the
+//! core `Connection`; no protocol logic belongs here.
 //!
 //! Storage: when the `AUTH`, `SHARD` and `WORLD` D1 bindings are configured
 //! in `wrangler.toml`, accounts/characters/world info persist in D1 (same

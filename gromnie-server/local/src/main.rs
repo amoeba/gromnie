@@ -27,9 +27,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use gromnie_server_core::Connection;
-use gromnie_server_core::protocol::{
-    hex_preview, name_of_c2s_opcode, parse_fragment, parse_login_request,
-};
 use gromnie_server_core::store::{MemoryStore, Store};
 use tokio::net::UdpSocket;
 use tracing::{debug, info};
@@ -121,36 +118,8 @@ async fn run_local(args: Args) -> std::io::Result<()> {
         };
         let peer_ip = peer.ip();
 
-        // Inbound datagram debug line.
-        let flags = if datagram.len() >= 8 {
-            u32::from_le_bytes(datagram[4..8].try_into().unwrap_or([0, 0, 0, 0]))
-        } else {
-            0
-        };
-        let parsed_frag = parse_fragment(&datagram);
-        let opcode_desc = match &parsed_frag {
-            Some((id, opcode, payload)) => format!(
-                " frag_id={} opcode=0x{:04x} ({}) payload_len={} hex=[{}]",
-                id,
-                opcode,
-                name_of_c2s_opcode(*opcode),
-                payload.len(),
-                hex_preview(payload)
-            ),
-            None => " (unparseable)".to_string(),
-        };
-        let is_connect_response = flags & gromnie_server_core::protocol::FLAG_CONNECT_RESPONSE != 0;
-        debug!(
-            "recv ({}) from {peer} len={len} flags=0x{flags:08x}{}",
-            if from_world { "world" } else { "login" },
-            if is_connect_response {
-                " connect_response"
-            } else {
-                opcode_desc.as_str()
-            }
-        );
-
-        let is_login = parse_login_request(&datagram).is_some();
+        // Host-local debug line + stale-login detection; no protocol internals.
+        let is_login = debug_inbound_datagram(&datagram, from_world, peer, len);
         if is_login {
             info!("connect attempt from {peer}");
             if peers.remove(&peer_ip).is_some() {
@@ -193,4 +162,44 @@ async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     run_local(args).await
+}
+
+/// Host-local debug view of an inbound datagram.
+///
+/// Reads the packet flags and first fragment opcode straight from the raw
+/// bytes (no `gromnie_server_core::protocol` helpers), logs them, and reports
+/// whether the login-request flag is set so the host can reset a stale
+/// per-peer connection.
+fn debug_inbound_datagram(
+    datagram: &[u8],
+    from_world: bool,
+    peer: std::net::SocketAddr,
+    len: usize,
+) -> bool {
+    const FLAGS_OFFSET: usize = 4;
+    const FRAGMENT_OPCODE_OFFSET: usize = 20 + 16; // packet header + fragment header
+    const LOGIN_REQUEST_FLAG: u32 = 0x0001_0000;
+    const CONNECT_RESPONSE_FLAG: u32 = 0x0008_0000;
+
+    let read_u32 = |offset: usize| -> u32 {
+        datagram
+            .get(offset..offset + 4)
+            .and_then(|slice| slice.try_into().ok())
+            .map(u32::from_le_bytes)
+            .unwrap_or(0)
+    };
+
+    let flags = read_u32(FLAGS_OFFSET);
+    let opcode = read_u32(FRAGMENT_OPCODE_OFFSET);
+    debug!(
+        "recv ({}) from {peer} len={len} flags=0x{flags:08x} opcode=0x{opcode:04x}{}",
+        if from_world { "world" } else { "login" },
+        if flags & CONNECT_RESPONSE_FLAG != 0 {
+            " connect_response"
+        } else {
+            ""
+        }
+    );
+
+    flags & LOGIN_REQUEST_FLAG != 0
 }
