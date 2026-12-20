@@ -133,8 +133,12 @@ have caused real "retail client never connects" failures:
 
 Who owns what across the stack:
 
-- **asheron-rs** owns the wire protocol: packet/message definitions, parsing,
-  and serialization. Nothing else should re-implement protocol parsing.
+- **asheron-rs** owns the wire protocol: packet/message *definitions* and
+  parsing/serialization primitives. The core protocol module (`core/src/protocol.rs`)
+  adapts those to the server's needs — checksum computation, legacy/compatibility
+  parsing paths, and game-flow helpers — and is the only code allowed to bridge
+  protocol knowledge and flow control. Do not re-implement protocol logic in
+  hosts, test-client, or storage.
 - **gromnie-server core** owns the login/game flow state machine and
   per-connection state: it decides which messages to send when, and tracks
   each connection's progress through the handshake and the game.

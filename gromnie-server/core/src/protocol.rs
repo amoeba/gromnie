@@ -452,6 +452,13 @@ fn parse_legacy_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
     })
 }
 
+/// Whether a datagram is a structurally valid login request (flag plus
+/// parseable payload). Hosts use this to reset a stale per-peer connection
+/// only when the packet actually looks like a login attempt.
+pub fn is_login_request(datagram: &[u8]) -> bool {
+    parse_login_request(datagram).is_some()
+}
+
 /// Parse a ConnectResponse packet. Payload is a single u64 cookie.
 /// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse.
 pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
