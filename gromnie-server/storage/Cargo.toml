@@ -8,6 +8,7 @@ description = "SQLite storage adapter for gromnie-server (auth/shard/world datab
 [dependencies]
 gromnie-server-core = { path = "../core" }
 rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

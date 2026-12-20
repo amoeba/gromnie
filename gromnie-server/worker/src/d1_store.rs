@@ -10,6 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
     world_schema,
@@ -40,6 +41,11 @@ struct CharacterRow {
 struct WorldRow {
     key: String,
     value: String,
+}
+
+#[derive(serde::Deserialize)]
+struct StatsRow {
+    stats: String,
 }
 
 /// Three D1 databases (auth, shard, world) on the same account.
@@ -164,6 +170,54 @@ impl Store for D1Store {
                 ));
             }
             Ok(Some(next_id))
+        })
+    }
+
+    fn get_stats<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>> {
+        Box::pin(async move {
+            let stmt = self
+                .shard
+                .prepare("SELECT stats FROM character_stats WHERE character_id = ?")
+                .bind(&[JsValue::from_f64(character_id as f64)])
+                .map_err(err)?;
+            let row: Option<StatsRow> = stmt.first(None).await.map_err(err)?;
+            let parsed = match row {
+                Some(r) => Some(serde_json::from_str(&r.stats).map_err(err)?),
+                None => None,
+            };
+            Ok(parsed)
+        })
+    }
+
+    fn save_stats<'a>(
+        &'a self,
+        character_id: u32,
+        stats: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+        Box::pin(async move {
+            let json = serde_json::to_string(stats).map_err(err)?;
+            let stmt = self
+                .shard
+                .prepare(
+                    "INSERT OR REPLACE INTO character_stats (character_id, stats) VALUES (?, ?)",
+                )
+                .bind(&[
+                    JsValue::from_f64(character_id as f64),
+                    JsValue::from_str(&json),
+                ])
+                .map_err(err)?;
+            let result = stmt.run().await.map_err(err)?;
+            if !result.success() {
+                return Err(StoreError::new(
+                    result
+                        .error()
+                        .unwrap_or_else(|| "save_stats failed".to_string()),
+                ));
+            }
+            Ok(())
         })
     }
 

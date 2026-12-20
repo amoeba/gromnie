@@ -24,6 +24,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use crate::experience::CharacterStats;
+
 /// Any error surfaced by a storage adapter.
 #[derive(Debug, Clone)]
 pub struct StoreError {
@@ -74,6 +76,20 @@ pub struct WorldInfo {
 /// calls these; implementations return `Err(StoreError)` on failure so the
 /// core can log it and keep the flow moving.
 pub trait Store: Send + Sync + 'static {
+    /// Load a character's experience/attribute/vital state; `None` when the
+    /// character has no stored stats yet (e.g. just created).
+    fn get_stats<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>>;
+
+    /// Persist a character's experience/attribute/vital state (upsert).
+    fn save_stats<'a>(
+        &'a self,
+        character_id: u32,
+        stats: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>>;
+
     fn get_account<'a>(
         &'a self,
         name: &'a str,
@@ -125,8 +141,12 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.characters"),
         None => "characters".to_string(),
     };
+    let stats_table = match prefix {
+        Some(p) => format!("{p}.character_stats"),
+        None => "character_stats".to_string(),
+    };
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);"
     )
 }
 
@@ -148,6 +168,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
+    stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +184,10 @@ impl MemoryStore {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, StoredAccount>> {
         self.inner.lock().unwrap()
+    }
+
+    fn lock_stats(&self) -> std::sync::MutexGuard<'_, HashMap<u32, CharacterStats>> {
+        self.stats.lock().unwrap()
     }
 }
 
@@ -235,6 +260,28 @@ impl Store for MemoryStore {
                 .get(account)
                 .map(|s| s.characters.clone())
                 .unwrap_or_default())
+        })
+    }
+
+    fn get_stats<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>> {
+        Box::pin(async move {
+            let guard = self.lock_stats();
+            Ok(guard.get(&character_id).cloned())
+        })
+    }
+
+    fn save_stats<'a>(
+        &'a self,
+        character_id: u32,
+        stats: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+        Box::pin(async move {
+            let mut guard = self.lock_stats();
+            guard.insert(character_id, stats.clone());
+            Ok(())
         })
     }
 
