@@ -58,7 +58,7 @@ gromnie client through login.
   shim: the local dev runtime delivers each datagram as a plain
   `Uint8Array` chunk (per the inbound-UDP docs) and `worker` 0.9.0's
   `UdpSocket` expected a `Datagram` instance. The vendored copy accepts
-  both. Pinned via `[patch.crates-io]` in `gromnie-server/Cargo.toml`.
+  both. Pinned via `[patch.crates-io]` in the root `Cargo.toml`.
 - `PLAN.md` — protocol notes and deployment plan.
 
 ## Quick start
@@ -66,12 +66,12 @@ gromnie client through login.
 Prereqs: Rust. For the local binary, that's all — build and run:
 
 ```bash
-cd gromnie-server
 cargo run --release -p gromnie-server-local
 ```
 
-The server listens on `127.0.0.1:9000` by default (override with `HOST` and
-`PORT`) and prints the same log lines as the worker: emotes, chat echoes,
+The server listens on `127.0.0.1:9000` by default (override with `--host` and
+`--port`; the world port is the login port + 1) and prints the same log lines
+as the worker: emotes, chat echoes,
 teleports, AFK acks, and any unhandled message. Then run the test client in
 another terminal:
 
@@ -120,7 +120,6 @@ and Node + Wrangler (no `cf dev` support for Rust Workers yet).
 3. Run the test client (in another terminal):
 
    ```bash
-   cd gromnie-server
    cargo run -p gromnie-server-test-client
    ```
 
@@ -149,8 +148,7 @@ unhandled-message logging), and `storage/` carries the SQLite-adapter
 tests (contract-parity with the in-memory adapter + a file round-trip):
 
 ```bash
-cd gromnie-server
-cargo test
+cargo test -p gromnie-server-core -p gromnie-server-storage -p gromnie-server-local
 ```
 
 Two end-to-end test suites drive real drivers with the real gromnie
@@ -168,8 +166,8 @@ client:
   a built `build/index.js`, and take ~30-60s):
 
   ```bash
-  cd worker && worker-build --release --panic-unwind
-  cd gromnie-server && GROMNIE_E2E_WORKER=1 cargo test -p gromnie-server-worker --test e2e_d1
+  cd gromnie-server/worker && worker-build --release --panic-unwind
+  GROMNIE_E2E_WORKER=1 cargo test -p gromnie-server-worker --test e2e_d1
   ```
 
 ## Design notes / limitations

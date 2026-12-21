@@ -131,7 +131,7 @@ The prototype is built and verified end-to-end locally:
   `worker` crate with a two-line shim: the local dev runtime delivers each
   datagram as a plain `Uint8Array` chunk (per the inbound-UDP docs), and
   `worker` 0.9.0's `UdpSocket` expects a `Datagram` instance. The local copy
-  accepts both. Pinned via `[patch.crates-io]` in `gromnie-server/Cargo.toml`.
+  accepts both. Pinned via `[patch.crates-io]` in the root `Cargo.toml`.
 - Inbound dev server: bundled workerd 1.20261216.1 does **not** handle inbound
   UDP; use the newer standalone binary via `MINIFLARE_WORKERD_PATH`.
 
@@ -139,7 +139,7 @@ Verified (full flow) — locally against **both** drivers (native binary and
 `wrangler dev` Worker):
 
     cargo run --release -p gromnie-server-local
-    gromnie-server/target/debug/test-client
+    target/debug/test-client
     -> LoginRequest -> ConnectRequest -> DDDInterrogationMessage
        -> DDDInterrogationResponse (client) -> LoginLoginCharacterSet
        -> LoginSendEnterWorldRequest (client) -> LoginEnterGameServerReady
