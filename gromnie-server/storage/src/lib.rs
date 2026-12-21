@@ -127,7 +127,7 @@ impl Store for SqliteStore {
     fn get_account<'a>(
         &'a self,
         name: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
             let mut stmt = conn
@@ -148,7 +148,7 @@ impl Store for SqliteStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
             conn.execute(
@@ -165,7 +165,7 @@ impl Store for SqliteStore {
         account: &'a str,
         name: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
 
@@ -203,7 +203,7 @@ impl Store for SqliteStore {
     fn get_stats<'a>(
         &'a self,
         character_id: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
             let mut stmt = conn
@@ -226,7 +226,7 @@ impl Store for SqliteStore {
         &'a self,
         character_id: u32,
         stats: &'a CharacterStats,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
             let json = serde_json::to_string(stats).map_err(err)?;
@@ -242,7 +242,7 @@ impl Store for SqliteStore {
     fn list_characters<'a>(
         &'a self,
         account: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
             let mut stmt = conn
@@ -268,7 +268,9 @@ impl Store for SqliteStore {
         })
     }
 
-    fn world_info(&self) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + '_>> {
+    fn world_info(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let conn = self.lock();
             let mut stmt = conn

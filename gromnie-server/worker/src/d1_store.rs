@@ -15,7 +15,7 @@ use gromnie_server_core::store::{
     AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
     world_schema,
 };
-use worker::{Env, d1::D1Database, wasm_bindgen::JsValue};
+use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
 /// Expected binding names in `wrangler.toml` (`[[d1_databases]]`).
 pub const BINDING_AUTH: &str = "AUTH";
@@ -71,9 +71,15 @@ impl D1Store {
 
     /// Apply the canonical schemas to all three databases (idempotent).
     pub async fn migrate(&self) -> Result<(), StoreError> {
-        self.auth.exec(&auth_schema(None)).await.map_err(err)?;
-        self.shard.exec(&shard_schema(None)).await.map_err(err)?;
-        self.world.exec(&world_schema(None)).await.map_err(err)?;
+        SendFuture::new(self.auth.exec(&auth_schema(None)))
+            .await
+            .map_err(err)?;
+        SendFuture::new(self.shard.exec(&shard_schema(None)))
+            .await
+            .map_err(err)?;
+        SendFuture::new(self.world.exec(&world_schema(None)))
+            .await
+            .map_err(err)?;
         Ok(())
     }
 }
@@ -82,14 +88,14 @@ impl Store for D1Store {
     fn get_account<'a>(
         &'a self,
         name: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .auth
                 .prepare("SELECT name, password, created_at FROM accounts WHERE name = ?")
                 .bind(&[JsValue::from_str(name)])
                 .map_err(err)?;
-            let row: Option<Row> = stmt.first(None).await.map_err(err)?;
+            let row: Option<Row> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             Ok(row.map(|r| AccountRecord {
                 name: r.name,
                 password: r.password,
@@ -103,7 +109,7 @@ impl Store for D1Store {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .auth
@@ -116,7 +122,7 @@ impl Store for D1Store {
                     JsValue::from_f64(created_at),
                 ])
                 .map_err(err)?;
-            let result = stmt.run().await.map_err(err)?;
+            let result = SendFuture::new(stmt.run()).await.map_err(err)?;
             if !result.success() {
                 return Err(StoreError::new(
                     result
@@ -133,10 +139,10 @@ impl Store for D1Store {
         account: &'a str,
         name: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             // Account must exist (the core creates it before adding characters).
-            let exists = self.get_account(account).await?.is_some();
+            let exists = SendFuture::new(self.get_account(account)).await?.is_some();
             if !exists {
                 return Ok(None);
             }
@@ -146,7 +152,7 @@ impl Store for D1Store {
                 .prepare("SELECT id FROM characters WHERE account = ? ORDER BY id DESC LIMIT 1")
                 .bind(&[JsValue::from_str(account)])
                 .map_err(err)?;
-            let row: Option<CharacterRow> = stmt.first(None).await.map_err(err)?;
+            let row: Option<CharacterRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             let next_id = row.map(|r| r.id + 1).unwrap_or(1) as u32;
 
             let stmt = self
@@ -161,7 +167,7 @@ impl Store for D1Store {
                     JsValue::from_f64(created_at),
                 ])
                 .map_err(err)?;
-            let result = stmt.run().await.map_err(err)?;
+            let result = SendFuture::new(stmt.run()).await.map_err(err)?;
             if !result.success() {
                 return Err(StoreError::new(
                     result
@@ -176,14 +182,14 @@ impl Store for D1Store {
     fn get_stats<'a>(
         &'a self,
         character_id: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .shard
                 .prepare("SELECT stats FROM character_stats WHERE character_id = ?")
                 .bind(&[JsValue::from_f64(character_id as f64)])
                 .map_err(err)?;
-            let row: Option<StatsRow> = stmt.first(None).await.map_err(err)?;
+            let row: Option<StatsRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             let parsed = match row {
                 Some(r) => Some(serde_json::from_str(&r.stats).map_err(err)?),
                 None => None,
@@ -196,7 +202,7 @@ impl Store for D1Store {
         &'a self,
         character_id: u32,
         stats: &'a CharacterStats,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let json = serde_json::to_string(stats).map_err(err)?;
             let stmt = self
@@ -209,7 +215,7 @@ impl Store for D1Store {
                     JsValue::from_str(&json),
                 ])
                 .map_err(err)?;
-            let result = stmt.run().await.map_err(err)?;
+            let result = SendFuture::new(stmt.run()).await.map_err(err)?;
             if !result.success() {
                 return Err(StoreError::new(
                     result
@@ -224,7 +230,7 @@ impl Store for D1Store {
     fn list_characters<'a>(
         &'a self,
         account: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .shard
@@ -233,7 +239,7 @@ impl Store for D1Store {
                 )
                 .bind(&[JsValue::from_str(account)])
                 .map_err(err)?;
-            let result = stmt.all().await.map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<CharacterRow> = result.results().map_err(err)?;
             Ok(rows
                 .into_iter()
@@ -247,10 +253,12 @@ impl Store for D1Store {
         })
     }
 
-    fn world_info(&self) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + '_>> {
+    fn world_info(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let stmt = self.world.prepare("SELECT key, value FROM world_info");
-            let result = stmt.all().await.map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<WorldRow> = result.results().map_err(err)?;
             let mut info = WorldInfo {
                 name: "gromnie".to_string(),

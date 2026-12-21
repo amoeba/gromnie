@@ -94,26 +94,26 @@ pub trait Store: Send + Sync + 'static {
     fn get_stats<'a>(
         &'a self,
         character_id: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + Send + 'a>>;
 
     /// Persist a character's experience/attribute/vital state (upsert).
     fn save_stats<'a>(
         &'a self,
         character_id: u32,
         stats: &'a CharacterStats,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
     fn get_account<'a>(
         &'a self,
         name: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>>;
 
     fn create_account<'a>(
         &'a self,
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
     /// Insert a character for `account`; returns the new id. Returns `None`
     /// if the account does not exist.
@@ -122,14 +122,16 @@ pub trait Store: Send + Sync + 'static {
         account: &'a str,
         name: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>>;
 
     fn list_characters<'a>(
         &'a self,
         account: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>>;
 
-    fn world_info(&self) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + '_>>;
+    fn world_info(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
 }
 
 /// Canonical schema for the auth database (accounts).
@@ -208,7 +210,7 @@ impl Store for MemoryStore {
     fn get_account<'a>(
         &'a self,
         name: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let guard = self.lock();
             Ok(guard.get(name).map(|s| s.account.clone()))
@@ -220,7 +222,7 @@ impl Store for MemoryStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = self.lock();
             if guard.contains_key(name) {
@@ -246,7 +248,7 @@ impl Store for MemoryStore {
         account: &'a str,
         name: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = self.lock();
             let Some(stored) = guard.get_mut(account) else {
@@ -266,7 +268,7 @@ impl Store for MemoryStore {
     fn list_characters<'a>(
         &'a self,
         account: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let guard = self.lock();
             Ok(guard
@@ -279,7 +281,7 @@ impl Store for MemoryStore {
     fn get_stats<'a>(
         &'a self,
         character_id: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let guard = self.lock_stats();
             Ok(guard.get(&character_id).cloned())
@@ -290,7 +292,7 @@ impl Store for MemoryStore {
         &'a self,
         character_id: u32,
         stats: &'a CharacterStats,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = self.lock_stats();
             guard.insert(character_id, stats.clone());
@@ -298,7 +300,9 @@ impl Store for MemoryStore {
         })
     }
 
-    fn world_info(&self) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + '_>> {
+    fn world_info(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
         Box::pin(async {
             Ok(WorldInfo {
                 name: "gromnie".to_string(),

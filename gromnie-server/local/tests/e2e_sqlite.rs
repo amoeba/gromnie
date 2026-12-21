@@ -46,6 +46,10 @@ struct TestServer {
 
 impl TestServer {
     fn spawn(tag: &str, data_dir: Option<PathBuf>) -> Self {
+        Self::spawn_with_args(tag, data_dir, Vec::new())
+    }
+
+    fn spawn_with_args(tag: &str, data_dir: Option<PathBuf>, extra_args: Vec<String>) -> Self {
         // Retry on bind races: the free-port probe in `free_port()` can be
         // grabbed by another process before the server binds. A bind failure
         // makes the binary exit immediately, so poll briefly for that and
@@ -57,6 +61,7 @@ impl TestServer {
             let log2 = log.try_clone().unwrap();
             let mut child = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
                 .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+                .args(&extra_args)
                 .env("DATA_DIR", &dir)
                 .stdout(std::process::Stdio::from(log))
                 .stderr(std::process::Stdio::from(log2))
@@ -336,4 +341,45 @@ async fn account_persists_across_restart() {
     // The second guard cleans up the dir on drop.
     server.kill();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn idle_connection_is_reaped_by_the_timer_child_task() {
+    // Server with a 1s idle timeout. The connection task re-arms its idle
+    // timer child on every inbound datagram; once the client goes quiet for
+    // 1s, the child task fires and the connection task shuts down — the log
+    // records it.
+    let server = TestServer::spawn_with_args(
+        "idle-timeout",
+        None,
+        vec!["--idle-timeout-secs".to_string(), "1".to_string()],
+    );
+    let port = server.port;
+
+    let client = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{}", port))
+        .with_account("e2e-idle", "pw")
+        .with_character("Hero")
+        .with_connect_timeout(Duration::from_secs(15))
+        .connect()
+        .await
+        .expect("login should succeed");
+
+    // Wait for the client to go quiet (past the 1s idle timeout), then
+    // poll the server log for the shutdown line.
+    let log_path = server.dir.join("server.log");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(log) = std::fs::read_to_string(&log_path)
+            && log.contains("shutting down")
+        {
+            let _ = client; // keep the client alive on the happy path
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for idle-shutdown log line"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
