@@ -12,7 +12,7 @@ mod game_actions;
 mod state;
 mod training;
 
-use state::{FlowState, Phase, PhaseName};
+use state::{FlowState, Phase};
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -30,6 +30,7 @@ use crate::protocol::{
     OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST,
     OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode,
 };
+use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
 
 /// A single inbound connection. Owns all per-connection state; drive it with
@@ -102,7 +103,7 @@ impl Connection {
 
         self.log(&format!(
             "INBOUND phase={} len={}",
-            self.flow.phase.as_name().as_str(),
+            self.flow.phase.as_str(),
             datagram.len()
         ));
 
@@ -123,11 +124,11 @@ impl Connection {
             return outputs;
         }
 
-        let phase_name = self.flow.phase.as_name();
+        let phase_name = self.flow.phase;
 
         match self.flow.phase {
             Phase::AwaitLogin => {
-                if let Some(req) = protocol::parse_login_request(datagram) {
+                if let Some(req) = ParsedLoginRequest::parse(datagram) {
                     // Thwarg-Launcher ping: send the ConnectRequest, then a
                     // CharacterError Pong and reset, matching the real ACE server.
                     // Do not create/store the account.
@@ -255,7 +256,7 @@ impl Connection {
             },
             Phase::AwaitEnterWorld => match &parsed {
                 Some((_id, opcode, payload)) if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD => {
-                    if let Some(parsed_enter) = protocol::parse_send_enter_world(payload) {
+                    if let Some(parsed_enter) = ParsedSendEnterWorld::parse(payload) {
                         self.log(&format!(
                             "LOGIN_SEND_ENTER_WORLD received account={} character_id={}",
                             parsed_enter.account, parsed_enter.character_id
@@ -351,7 +352,7 @@ impl Connection {
         self.flow.phase = Phase::AwaitEnterWorld;
     }
 
-    fn log_unhandled(&self, phase: PhaseName, datagram: &[u8], parsed: Option<(u32, u32, &[u8])>) {
+    fn log_unhandled(&self, phase: Phase, datagram: &[u8], parsed: Option<(u32, u32, &[u8])>) {
         let flags = if datagram.len() >= 8 {
             u32::from_le_bytes(datagram[4..8].try_into().unwrap_or([0, 0, 0, 0]))
         } else {

@@ -15,6 +15,7 @@ use crate::protocol::{
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH, hex_preview,
     name_of_game_action_opcode,
 };
+use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use asheron_rs::enums::ChatFragmentType;
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
@@ -79,7 +80,7 @@ impl Connection {
         payload: &[u8],
         outputs: &mut Vec<Vec<u8>>,
     ) {
-        if let Some(parsed) = protocol::parse_char_gen_result(payload) {
+        if let Some(parsed) = ParsedCharGenResult::parse(payload) {
             let now = (self.now_fn)();
             match self
                 .store
@@ -130,7 +131,7 @@ impl Connection {
         payload: &[u8],
         outputs: &mut Vec<Vec<u8>>,
     ) {
-        if let Some(action) = protocol::parse_ordered_game_action(payload) {
+        if let Some(action) = ParsedOrderedGameAction::parse(payload) {
             match action.action_opcode {
                 GAME_ACTION_COMMUNICATION_EMOTE => {
                     if let Some(text) = protocol::parse_communication_talk(&action.action_data) {

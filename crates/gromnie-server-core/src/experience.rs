@@ -83,6 +83,14 @@ pub struct VitalStat {
     pub experience_spent: u32,
 }
 
+/// The result of a training action: how many ranks were bought and how much
+/// experience was spent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrainOutcome {
+    pub ranks_gained: u32,
+    pub experience_spent: u32,
+}
+
 /// Full per-character experience/attribute/vital state. Persisted by each
 /// store adapter and loaded by the core at world entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,14 +105,6 @@ pub struct CharacterStats {
     pub attributes: [AttributeStat; ATTRIBUTES_COUNT],
     /// Index 0..3: health, stamina, mana.
     pub vitals: [VitalStat; VITALS_COUNT],
-}
-
-/// The result of a training action: how many ranks were bought and how much
-/// experience was spent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TrainOutcome {
-    pub ranks_gained: u32,
-    pub experience_spent: u32,
 }
 
 impl CharacterStats {

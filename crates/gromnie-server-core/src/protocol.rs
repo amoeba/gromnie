@@ -7,9 +7,7 @@ use std::io::Cursor;
 use asheron_rs::enums::{C2SMessage, FragmentGroup, GameAction, PacketHeaderFlags, S2CMessage};
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
-use asheron_rs::readers::{
-    ACDataType, ACReader, read_i32, read_string, read_string32l, read_u32, read_u64,
-};
+use asheron_rs::readers::{ACDataType, read_i32, read_string, read_string32l, read_u32, read_u64};
 use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
 use asheron_rs::writers::ACWritable;
 
@@ -144,15 +142,16 @@ fn raw_training_fields(action_data: &[u8]) -> Option<(u32, u32)> {
 
 /// Hex preview of the first 32 bytes of a payload, for unhandled-message logs.
 pub fn hex_preview(payload: &[u8]) -> String {
+    use std::fmt::Write as _;
     let mut out = String::new();
     for (i, b) in payload.iter().take(32).enumerate() {
         if i > 0 {
             out.push(' ');
         }
-        out.push_str(&format!("{:02x}", b));
+        let _ = write!(out, "{b:02x}");
     }
     if payload.len() > 32 {
-        out.push_str(&format!(" ... (+{} more bytes)", payload.len() - 32));
+        let _ = write!(out, " ... (+{} more bytes)", payload.len() - 32);
     }
     out
 }
@@ -388,7 +387,6 @@ pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
     cursor.into_inner()
 }
 
-#[allow(dead_code)]
 pub struct ParsedLoginRequest {
     pub client_version: String,
     pub length: u32,
@@ -398,89 +396,87 @@ pub struct ParsedLoginRequest {
     pub password: String,
 }
 
-/// Parse a CustomLoginRequest (everything after the 20-byte packet header).
-///
-/// Implements the LoginRequestHeader layout from protocol.xml:
-///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
-///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
-///   AccountToLoginAs (string) | Password (string32l, WString)
-pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-    safe_parse(|| parse_login_request_inner(datagram))
-}
-
-fn parse_login_request_inner(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-    let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
-    if !header.flags.contains(PacketHeaderFlags::LOGIN_REQUEST) {
-        return None;
+impl ParsedLoginRequest {
+    /// Parse a CustomLoginRequest (everything after the 20-byte packet header).
+    ///
+    /// Implements the LoginRequestHeader layout from protocol.xml:
+    ///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
+    ///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
+    ///   AccountToLoginAs (string) | Password (string32l, WString)
+    pub fn parse(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        safe_parse(|| Self::from_packet(datagram))
     }
-    // asheron-rs models AccountPassword and GLS tickets, but older ACE clients
-    // sent the account-only auth variant (type 1) that the generated enum
-    // rejects. Preserve that established server behavior with the smallest
-    // possible local fallback for this otherwise covered packet envelope.
-    let packet = match C2SPacket::read(&mut Cursor::new(datagram)) {
-        Ok(packet) => packet,
-        Err(_) => return parse_legacy_login_request(datagram),
-    };
-    let login = packet.login_request?;
-    let (client_version, length, login_type, timestamp, account, password) = match login {
-        asheron_rs::types::LoginRequestHeader::Type2(login) => (
-            login.client_version,
-            login.length,
-            asheron_rs::enums::NetAuthType::AccountPassword as u32,
-            login.sequence as i32,
-            login.account,
-            login.password.0,
-        ),
-        asheron_rs::types::LoginRequestHeader::Type40000002(login) => (
-            login.client_version,
-            login.length,
-            asheron_rs::enums::NetAuthType::GlsTicket as u32,
-            login.sequence as i32,
-            login.account,
-            login.gls_ticket,
-        ),
-    };
 
-    Some(ParsedLoginRequest {
-        client_version,
-        length,
-        login_type,
-        timestamp,
-        account,
-        password,
-    })
-}
+    fn from_packet(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+        if !header.flags.contains(PacketHeaderFlags::LOGIN_REQUEST) {
+            return None;
+        }
+        // asheron-rs models AccountPassword and GLS tickets, but older ACE clients
+        // sent the account-only auth variant (type 1) that the generated enum
+        // rejects. Preserve that established server behavior with the smallest
+        // possible local fallback for this otherwise covered packet envelope.
+        let packet = match C2SPacket::read(&mut Cursor::new(datagram)) {
+            Ok(packet) => packet,
+            Err(_) => return Self::from_legacy(datagram),
+        };
+        let login = packet.login_request?;
+        let (client_version, length, login_type, timestamp, account, password) = match login {
+            asheron_rs::types::LoginRequestHeader::Type2(login) => (
+                login.client_version,
+                login.length,
+                asheron_rs::enums::NetAuthType::AccountPassword as u32,
+                login.sequence as i32,
+                login.account,
+                login.password.0,
+            ),
+            asheron_rs::types::LoginRequestHeader::Type40000002(login) => (
+                login.client_version,
+                login.length,
+                asheron_rs::enums::NetAuthType::GlsTicket as u32,
+                login.sequence as i32,
+                login.account,
+                login.gls_ticket,
+            ),
+        };
 
-fn parse_legacy_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-    safe_parse(|| parse_legacy_login_request_inner(datagram))
-}
+        Some(ParsedLoginRequest {
+            client_version,
+            length,
+            login_type,
+            timestamp,
+            account,
+            password,
+        })
+    }
 
-fn parse_legacy_login_request_inner(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-    let payload = datagram.get(PacketHeader::BASE_SIZE..)?;
-    let mut cursor = Cursor::new(payload);
-    let client_version = read_string(&mut cursor).ok()?;
-    let length = read_u32(&mut cursor).ok()?;
-    let login_type = read_u32(&mut cursor).ok()?;
-    let _auth_flags = read_u32(&mut cursor).ok()?;
-    let timestamp = read_i32(&mut cursor).ok()?;
-    let account = read_string(&mut cursor).ok()?;
-    let _account_to_login_as = read_string(&mut cursor).ok()?;
-    let password = read_string32l(&mut cursor, false).ok()?;
-    Some(ParsedLoginRequest {
-        client_version,
-        length,
-        login_type,
-        timestamp,
-        account,
-        password,
-    })
+    fn from_legacy(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        let payload = datagram.get(PacketHeader::BASE_SIZE..)?;
+        let mut cursor = Cursor::new(payload);
+        let client_version = read_string(&mut cursor).ok()?;
+        let length = read_u32(&mut cursor).ok()?;
+        let login_type = read_u32(&mut cursor).ok()?;
+        let _auth_flags = read_u32(&mut cursor).ok()?;
+        let timestamp = read_i32(&mut cursor).ok()?;
+        let account = read_string(&mut cursor).ok()?;
+        let _account_to_login_as = read_string(&mut cursor).ok()?;
+        let password = read_string32l(&mut cursor, false).ok()?;
+        Some(ParsedLoginRequest {
+            client_version,
+            length,
+            login_type,
+            timestamp,
+            account,
+            password,
+        })
+    }
 }
 
 /// Whether a datagram is a structurally valid login request (flag plus
 /// parseable payload). Hosts use this to reset a stale per-peer connection
 /// only when the packet actually looks like a login attempt.
 pub fn is_login_request(datagram: &[u8]) -> bool {
-    parse_login_request(datagram).is_some()
+    ParsedLoginRequest::parse(datagram).is_some()
 }
 
 /// Parse a ConnectResponse packet. Payload is a single u64 cookie.
@@ -517,41 +513,26 @@ fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((fragment.id, opcode, fragment.data[4..].to_vec()))
 }
 
-/// Assert the ACReader trait is in scope for generic reads through `Cursor<&[u8]>`.
-#[allow(dead_code)]
-fn _assert_acreader<T: ACReader>() {}
-
-/// Parsed `Character_SendCharGenResult` (0xF656) — account + character name.
-pub struct ParsedCharGenResult {
-    pub account: String,
-    pub name: String,
-}
-
-/// Parse a Character_SendCharGenResult payload (outer account string +
-/// standard-protocol CharGenResult with the redundant inner account string).
-/// Returns None if the payload is unparseable.
-pub fn parse_char_gen_result(payload: &[u8]) -> Option<ParsedCharGenResult> {
-    parse_char_gen_result_any(payload)
-}
-
 /// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.
 pub struct ParsedSendEnterWorld {
     pub character_id: u32,
     pub account: String,
 }
 
-pub fn parse_send_enter_world(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
-    safe_parse(|| parse_send_enter_world_inner(payload))
-}
+impl ParsedSendEnterWorld {
+    pub fn parse(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
+        safe_parse(|| Self::from_payload(payload))
+    }
 
-fn parse_send_enter_world_inner(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
-    use asheron_rs::messages::c2s::LoginSendEnterWorld;
-    let mut cursor = Cursor::new(payload);
-    let message = LoginSendEnterWorld::read(&mut cursor).ok()?;
-    Some(ParsedSendEnterWorld {
-        character_id: message.character_id.0,
-        account: message.account,
-    })
+    fn from_payload(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
+        use asheron_rs::messages::c2s::LoginSendEnterWorld;
+        let mut cursor = Cursor::new(payload);
+        let message = LoginSendEnterWorld::read(&mut cursor).ok()?;
+        Some(ParsedSendEnterWorld {
+            character_id: message.character_id.0,
+            account: message.account,
+        })
+    }
 }
 
 /// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
@@ -560,19 +541,21 @@ pub struct ParsedOrderedGameAction {
     pub action_data: Vec<u8>,
 }
 
-pub fn parse_ordered_game_action(payload: &[u8]) -> Option<ParsedOrderedGameAction> {
-    // asheron-rs exposes typed GameAction variants, but not a raw ordered
-    // wrapper preserving unknown action bytes. Keep this eight-byte envelope
-    // parser so the server can continue logging/ignoring future actions.
-    if payload.len() < 8 {
-        return None;
+impl ParsedOrderedGameAction {
+    pub fn parse(payload: &[u8]) -> Option<ParsedOrderedGameAction> {
+        // asheron-rs exposes typed GameAction variants, but not a raw ordered
+        // wrapper preserving unknown action bytes. Keep this eight-byte envelope
+        // parser so the server can continue logging/ignoring future actions.
+        if payload.len() < 8 {
+            return None;
+        }
+        let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+        let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
+        Some(ParsedOrderedGameAction {
+            action_opcode,
+            action_data: payload[8..].to_vec(),
+        })
     }
-    let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
-    let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
-    Some(ParsedOrderedGameAction {
-        action_opcode,
-        action_data: payload[8..].to_vec(),
-    })
 }
 
 /// Extract the character name from a Communication_Talk payload.
@@ -598,44 +581,18 @@ fn parse_communication_talk_direct_by_name_inner(action_data: &[u8]) -> Option<(
     Some((action.message, action.target_name))
 }
 
-/// Best-effort parse of an ACE-format `Character_SendCharGenResult` payload.
-///
-/// ACE does not include the redundant inner account string and encodes
-/// heritage/gender as u32. We only need the character name, so we skip the
-/// known field layout and read the name string.
-fn parse_char_gen_result_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
-    let mut cursor = Cursor::new(payload);
-    let outer_account = read_string(&mut cursor).ok()?;
-
-    // one, heritage, gender, then 14 more u32 style/color fields
-    for _ in 0..17 {
-        let _ = read_u32(&mut cursor).ok()?;
-    }
-    // six u64 shades
-    for _ in 0..6 {
-        let _ = read_u64(&mut cursor).ok()?;
-    }
-    // nine attribute/class u32s
-    for _ in 0..9 {
-        let _ = read_u32(&mut cursor).ok()?;
-    }
-    // skills: u32 count + u32 per skill. A sane character has a few skills;
-    // reject anything larger before the loop rather than trusting the wire.
-    let count = read_u32(&mut cursor).ok()? as usize;
-    if count > 1024 {
-        return None;
-    }
-    for _ in 0..count {
-        let _ = read_u32(&mut cursor).ok()?;
-    }
-    let name = read_string(&mut cursor).ok()?;
-    Some(ParsedCharGenResult {
-        account: outer_account,
-        name,
-    })
+/// Parsed `Character_SendCharGenResult` (0xF656) — account + character name.
+pub struct ParsedCharGenResult {
+    pub account: String,
+    pub name: String,
 }
 
 impl ParsedCharGenResult {
+    /// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
+    pub fn parse(payload: &[u8]) -> Option<ParsedCharGenResult> {
+        safe_parse(|| Self::from_standard(payload).or_else(|| Self::from_ace(payload)))
+    }
+
     fn from_standard(payload: &[u8]) -> Option<ParsedCharGenResult> {
         let mut cursor = Cursor::new(payload);
         let outer_account = read_string(&mut cursor).ok()?;
@@ -645,11 +602,39 @@ impl ParsedCharGenResult {
             name: result.name,
         })
     }
-}
 
-/// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
-pub fn parse_char_gen_result_any(payload: &[u8]) -> Option<ParsedCharGenResult> {
-    safe_parse(|| {
-        ParsedCharGenResult::from_standard(payload).or_else(|| parse_char_gen_result_ace(payload))
-    })
+    /// ACE does not include the redundant inner account string and encodes
+    /// heritage/gender as u32. We only need the character name, so we skip the
+    /// known field layout and read the name string.
+    fn from_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
+        let mut cursor = Cursor::new(payload);
+        let outer_account = read_string(&mut cursor).ok()?;
+
+        // one, heritage, gender, then 14 more u32 style/color fields
+        for _ in 0..17 {
+            let _ = read_u32(&mut cursor).ok()?;
+        }
+        // six u64 shades
+        for _ in 0..6 {
+            let _ = read_u64(&mut cursor).ok()?;
+        }
+        // nine attribute/class u32s
+        for _ in 0..9 {
+            let _ = read_u32(&mut cursor).ok()?;
+        }
+        // skills: u32 count + u32 per skill. A sane character has a few skills;
+        // reject anything larger before the loop rather than trusting the wire.
+        let count = read_u32(&mut cursor).ok()? as usize;
+        if count > 1024 {
+            return None;
+        }
+        for _ in 0..count {
+            let _ = read_u32(&mut cursor).ok()?;
+        }
+        let name = read_string(&mut cursor).ok()?;
+        Some(ParsedCharGenResult {
+            account: outer_account,
+            name,
+        })
+    }
 }

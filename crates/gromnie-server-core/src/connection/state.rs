@@ -3,29 +3,6 @@
 
 use crate::crypto::ISAAC;
 
-#[derive(Clone, Copy)]
-pub(crate) enum PhaseName {
-    AwaitLogin,
-    AwaitConnectResponse,
-    AwaitDDDResponse,
-    AwaitEnterWorldRequest,
-    AwaitEnterWorld,
-    Ready,
-}
-
-impl PhaseName {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            PhaseName::AwaitLogin => "AwaitLogin",
-            PhaseName::AwaitConnectResponse => "AwaitConnectResponse",
-            PhaseName::AwaitDDDResponse => "AwaitDDDResponse",
-            PhaseName::AwaitEnterWorldRequest => "AwaitEnterWorldRequest",
-            PhaseName::AwaitEnterWorld => "AwaitEnterWorld",
-            PhaseName::Ready => "Ready",
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
     AwaitLogin,
@@ -37,14 +14,14 @@ pub(crate) enum Phase {
 }
 
 impl Phase {
-    pub(crate) fn as_name(self) -> PhaseName {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Phase::AwaitLogin => PhaseName::AwaitLogin,
-            Phase::AwaitConnectResponse => PhaseName::AwaitConnectResponse,
-            Phase::AwaitDDDResponse => PhaseName::AwaitDDDResponse,
-            Phase::AwaitEnterWorldRequest => PhaseName::AwaitEnterWorldRequest,
-            Phase::AwaitEnterWorld => PhaseName::AwaitEnterWorld,
-            Phase::Ready => PhaseName::Ready,
+            Phase::AwaitLogin => "AwaitLogin",
+            Phase::AwaitConnectResponse => "AwaitConnectResponse",
+            Phase::AwaitDDDResponse => "AwaitDDDResponse",
+            Phase::AwaitEnterWorldRequest => "AwaitEnterWorldRequest",
+            Phase::AwaitEnterWorld => "AwaitEnterWorld",
+            Phase::Ready => "Ready",
         }
     }
 }

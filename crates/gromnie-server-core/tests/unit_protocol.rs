@@ -6,8 +6,8 @@ use gromnie_server_core::protocol;
 
 #[test]
 fn parse_login_request_rejects_garbage_and_empty() {
-    assert!(protocol::parse_login_request(&[]).is_none());
-    assert!(protocol::parse_login_request(&[0xFF; 32]).is_none());
+    assert!(protocol::ParsedLoginRequest::parse(&[]).is_none());
+    assert!(protocol::ParsedLoginRequest::parse(&[0xFF; 32]).is_none());
 }
 
 #[test]
@@ -30,21 +30,21 @@ fn parse_fragment_rejects_garbage_and_empty() {
 
 #[test]
 fn parse_send_enter_world_rejects_garbage_and_empty() {
-    assert!(protocol::parse_send_enter_world(&[]).is_none());
-    assert!(protocol::parse_send_enter_world(&[0xFF; 32]).is_none());
+    assert!(protocol::ParsedSendEnterWorld::parse(&[]).is_none());
+    assert!(protocol::ParsedSendEnterWorld::parse(&[0xFF; 32]).is_none());
 }
 
 #[test]
 fn parse_char_gen_result_rejects_garbage_and_empty() {
-    assert!(protocol::parse_char_gen_result(&[]).is_none());
-    assert!(protocol::parse_char_gen_result(&[0xFF; 32]).is_none());
+    assert!(protocol::ParsedCharGenResult::parse(&[]).is_none());
+    assert!(protocol::ParsedCharGenResult::parse(&[0xFF; 32]).is_none());
 }
 
 #[test]
 fn parse_ordered_game_action_rejects_short_and_empty() {
     // Needs at least the 8-byte envelope (sequence + action opcode).
-    assert!(protocol::parse_ordered_game_action(&[]).is_none());
-    assert!(protocol::parse_ordered_game_action(&[0u8; 7]).is_none());
+    assert!(protocol::ParsedOrderedGameAction::parse(&[]).is_none());
+    assert!(protocol::ParsedOrderedGameAction::parse(&[0u8; 7]).is_none());
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn parse_ordered_game_action_reads_opcode_and_data() {
     payload.extend_from_slice(&0u32.to_le_bytes()); // sequence
     payload.extend_from_slice(&0x45u32.to_le_bytes()); // action opcode
     payload.extend_from_slice(&[1, 2, 3, 4, 5]);
-    let action = protocol::parse_ordered_game_action(&payload).unwrap();
+    let action = protocol::ParsedOrderedGameAction::parse(&payload).unwrap();
     assert_eq!(action.action_opcode, 0x45);
     assert_eq!(action.action_data, vec![1, 2, 3, 4, 5]);
 }

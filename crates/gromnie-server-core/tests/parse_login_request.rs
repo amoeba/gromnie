@@ -2,7 +2,7 @@
 //! (captured from a real client). The captured datagram's checksum is read
 //! but not verified: parsing is what we care about here.
 
-use gromnie_server_core::protocol::parse_login_request;
+use gromnie_server_core::protocol::ParsedLoginRequest;
 
 /// Byte-for-byte capture of a 65-byte retail LoginRequest from the Thwarg
 /// launcher / retail client (account "root", password "root").
@@ -16,7 +16,7 @@ const CAPTURED: [u8; 65] = [
 
 #[test]
 fn parses_retail_login_request() {
-    let req = parse_login_request(&CAPTURED).expect("should parse");
+    let req = ParsedLoginRequest::parse(&CAPTURED).expect("should parse");
     assert_eq!(req.client_version, "1802");
     assert_eq!(req.length, 0x21);
     assert_eq!(req.login_type, 2, "NetAuthType.AccountPassword");
