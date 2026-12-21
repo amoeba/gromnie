@@ -2,8 +2,8 @@
 //!
 //! Boundary: `gromnie-server-core` owns all wire-protocol and game logic
 //! (shared with the native local binary). This file is thin host glue only —
-//! it adapts the worker runtime's `UdpSocket` + `Env`/`Context` events to the
-//! core `Connection`; no protocol logic belongs here.
+//! it adapts the worker runtime's UDP socket events (via `udp.rs`) + `Env`/`Context`
+//! to the core `Connection`; no protocol logic belongs here.
 //!
 //! Storage: when the `AUTH`, `SHARD` and `WORLD` D1 bindings are configured
 //! in `wrangler.toml`, accounts/characters/world info persist in D1 (same
@@ -12,12 +12,15 @@
 //! local dev, not durable.
 
 mod d1_store;
+mod udp;
 
 use std::sync::Arc;
 
 use gromnie_server_core::Connection;
 use gromnie_server_core::store::{MemoryStore, Store};
-use worker::{Context, Date, Env, Result, UdpSocket, event};
+use worker::{Context, Date, Env, Result, event};
+
+use self::udp::UdpSocket;
 
 #[event(connect(udp))]
 async fn connect(mut socket: UdpSocket, env: Env, _ctx: Context) -> Result<()> {
