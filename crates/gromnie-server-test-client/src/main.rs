@@ -140,7 +140,7 @@ impl UdpClient {
             self.table,
             self.client_id,
             self.fragment_sequence,
-            u32::from_le_bytes(message[0..4].try_into().expect("message opcode")),
+            u32::from_le_bytes(message[0..4].try_into().expect("datagram has an opcode")),
             &message[4..],
         );
         self.packet_sequence = self.packet_sequence.wrapping_add(1);

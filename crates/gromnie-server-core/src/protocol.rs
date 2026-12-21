@@ -20,7 +20,10 @@ pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits(
 /// trust length prefixes on the wire; a malformed or hostile payload could
 /// otherwise ask the allocation layer for gigabytes. Any failure — including
 /// a panic inside a generated reader — is reported as `None`.
-fn safe_parse<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+fn safe_parse<T, F>(f: F) -> Option<T>
+where
+    F: FnOnce() -> Option<T>,
+{
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()?
 }
 
@@ -383,7 +386,8 @@ pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
 /// Encode a message payload using asheron-rs writers.
 pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
-    msg.write(&mut cursor).expect("message encode failed");
+    msg.write(&mut cursor)
+        .expect("writing to a Vec cannot fail");
     cursor.into_inner()
 }
 

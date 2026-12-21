@@ -46,7 +46,7 @@ pub struct StoreError {
 }
 
 impl StoreError {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub fn new<M: Into<String>>(message: M) -> Self {
         Self {
             message: message.into(),
         }

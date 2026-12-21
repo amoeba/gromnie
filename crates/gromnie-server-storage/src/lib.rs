@@ -69,7 +69,7 @@ impl SqliteStore {
 
     /// Persistent store: three files under `dir` (`auth.db`, `shard.db`,
     /// `world.db`), creating the directory if needed.
-    pub fn open_file(dir: impl AsRef<Path>) -> Result<Self, StoreError> {
+    pub fn open_file<P: AsRef<Path>>(dir: P) -> Result<Self, StoreError> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir).map_err(err)?;
         let auth_path = dir.join("auth.db");
@@ -108,7 +108,7 @@ impl SqliteStore {
 
     /// Apply the canonical schema to all three databases. Idempotent.
     pub fn migrate(&self) -> Result<(), StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().expect("sqlite store connection poisoned");
         conn.execute_batch(&auth_schema(Some("auth")))
             .map_err(err)?;
         conn.execute_batch(&shard_schema(Some("shard")))
@@ -119,7 +119,7 @@ impl SqliteStore {
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap()
+        self.conn.lock().expect("sqlite store connection poisoned")
     }
 }
 
