@@ -1300,7 +1300,6 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "asheron-rs",
- "bitflags",
  "byteorder",
  "chrono",
  "clap",
@@ -1314,7 +1313,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serenity",
- "strum_macros 0.26.4",
  "tokio",
  "toml",
  "tracing",
@@ -1418,7 +1416,6 @@ version = "0.1.0"
 dependencies = [
  "asheron-rs",
  "serde",
- "serde_json",
  "tokio",
 ]
 
@@ -1476,7 +1473,6 @@ name = "gromnie-test-script"
 version = "0.1.0"
 dependencies = [
  "gromnie-scripting-api",
- "wit-bindgen 0.36.0",
 ]
 
 [[package]]
@@ -5106,15 +5102,6 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen"
-version = "0.36.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a2b3e15cd6068f233926e7d8c7c588b2ec4fb7cc7bf3824115e7c7e2a8485a3"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "wit-bindgen"
 version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7249219f66ced02969388cf2bb044a09756a083d0fab1e566056b04d9fbcaa5"
@@ -5152,15 +5139,6 @@ dependencies = [
  "anyhow",
  "heck",
  "wit-parser 0.247.0",
-]
-
-[[package]]
-name = "wit-bindgen-rt"
-version = "0.36.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7947d0131c7c9da3f01dfde0ab8bd4c4cf3c5bd49b6dba0ae640f1fa752572ea"
-dependencies = [
- "bitflags",
 ]
 
 [[package]]

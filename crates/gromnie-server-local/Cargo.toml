@@ -12,12 +12,12 @@ path = "src/main.rs"
 [dependencies]
 gromnie-server-core = { path = "../gromnie-server-core" }
 gromnie-server-storage = { path = "../gromnie-server-storage" }
-tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "sync", "time", "rt"] }
-clap = { version = "4", features = ["derive"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "sync", "time", "rt"] }
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 gromnie-client = { path = "../gromnie-client" }
 gromnie-events = { path = "../gromnie-events" }
-asheron-rs = { version = "0.2.0" }
+asheron-rs.workspace = true

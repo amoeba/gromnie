@@ -10,6 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 gromnie-server-core = { path = "../gromnie-server-core" }
-asheron-rs = { version = "0.2.0" }
-tokio = { version = "1", features = ["full"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+asheron-rs.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing-subscriber.workspace = true
