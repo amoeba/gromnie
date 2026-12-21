@@ -14,10 +14,10 @@
 //!     fallback when no D1 bindings are configured, and in tests.
 //!
 //! The trait is `async` because Cloudflare D1 is async; SQLite adapters just
-//! wrap their synchronous calls in a trivially-polled future. The boxes are
-//! deliberately NOT `Send`-bounded: the worker runtime (wasm) does not
-//! require `Send`, and SQLite callers can use the same trait without waking
-//! up a Send model. Adapters themselves stay `Send + Sync`.
+//! wrap their synchronous calls in a trivially-polled future. The boxed
+//! futures are `Send`-bounded so drivers can run each connection on a
+//! spawned task (`tokio::spawn`); the worker bridges its `!Send` D1 futures
+//! via `worker::send::SendFuture`. Adapters themselves stay `Send + Sync`.
 //!
 //! What the store deliberately does **NOT** own:
 //!

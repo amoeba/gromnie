@@ -1,20 +1,9 @@
-//! Host-side connection architecture: actor-per-connection with a supervisor.
-//!
-//! One supervisor task owns the login + world sockets and a map of per-peer
-//! connection tasks (actor-per-connection). The supervisor reads datagrams,
-//! detects stale logins, routes to the right task and reaps dead handles.
-//! Replies are sent by the connection tasks directly on the shared sockets —
-//! tokio's `UdpSocket` is clonable and `Send + Sync` — so the supervisor stays
-//! hot-path-only.
-//!
-//! Each connection task owns a small registry of child tasks, spawned through
-//! an [`IdleTimer`]. The one spawned today is the idle-timeout timer: any
-//! inbound datagram re-arms it, and the task self-terminates when the client
-//! goes silent (UDP is connectionless — inactivity is the only observable
-//! disconnect). The same pattern is the intended seam for future per-connection
-//! work (stats write-behind, cache refresh, …). The supervisor tracks every
-//! connection task and owns the whole tree: it spawns, resets (login) and
-//! reaps (idle).
+//! Host-side architecture: actor-per-connection with a supervisor. A
+//! supervisor owns both UDP sockets and per-peer connection tasks (spawned
+//! per peer); connection tasks reply directly on the shared sockets. Each
+//! connection task spawns an idle-timeout child ([`IdleTimer`]) that is
+//! re-armed on every inbound datagram — the seam for future per-connection
+//! children (write-behind, cache refresh, …).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -29,24 +18,18 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-/// Bound on concurrent connection tasks; excess datagrams are logged and dropped.
 const MAX_CONNECTIONS: usize = 10_000;
-
-/// How often the supervisor reaps handles whose task exited on its own.
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Arguments for [`run`].
 pub struct ServerArgs {
     pub host: String,
     pub port: u16,
     pub store: Arc<dyn Store>,
     pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
-    /// Idle timeout for per-connection tasks (overridable for tests).
     pub idle_timeout: Duration,
 }
 
-/// One inbound datagram, sent to a connection task.
 enum ConnectionMsg {
     Datagram {
         datagram: Vec<u8>,
@@ -59,7 +42,6 @@ struct ConnectionHandle {
     tx: mpsc::Sender<ConnectionMsg>,
 }
 
-/// Everything a per-peer connection task needs, cloned per task.
 #[derive(Clone)]
 struct ConnectionCtx {
     login_socket: Arc<UdpSocket>,
@@ -70,9 +52,7 @@ struct ConnectionCtx {
     idle_timeout: Duration,
 }
 
-/// A self-owned child task that completes when the client has been idle for
-/// the configured timeout. Re-armed (cancelled + respawned) on every inbound
-/// datagram.
+/// Idle-timeout child task; cancelled + respawned on activity.
 struct IdleTimer {
     child: JoinHandle<()>,
     timeout: Duration,
@@ -86,19 +66,16 @@ impl IdleTimer {
         Self { child, timeout }
     }
 
-    /// Cancel this timer and respawn it (activity was seen).
     fn rearm(self) -> Self {
         self.child.abort();
         Self::spawn(self.timeout)
     }
 
-    /// Cancel the child.
     fn cancel(self) {
         self.child.abort();
     }
 }
 
-/// The core loop: bind sockets, run the supervisor, spawn per-peer tasks.
 pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let ServerArgs {
         host,
@@ -144,7 +121,6 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                 (peer, true, world_buf[..len].to_vec())
             }
             _ = reaper.tick() => {
-                // Reap handles whose task exited on its own (idle timeout).
                 let mut dead = Vec::new();
                 for (ip, handle) in connections.iter() {
                     if handle.tx.is_closed() {
@@ -170,7 +146,6 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             }
         }
 
-        // Get (or spawn) the peer's connection task.
         if !connections.contains_key(&peer_ip) {
             if connections.len() >= MAX_CONNECTIONS {
                 warn!(
@@ -183,10 +158,8 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             connections.insert(peer_ip, handle);
         }
 
-        // Forward the datagram to the peer's task. Non-blocking: if the
-        // peer's queue is full or the task died in the meantime, the
-        // datagram is logged and dropped for that peer only (UDP is
-        // lossy; other peers are unaffected).
+        // Non-blocking forward: a full queue or dead task drops the datagram
+        // for that peer only (UDP is lossy; other peers are unaffected).
         let msg = ConnectionMsg::Datagram {
             datagram: datagram.clone(),
             peer,
@@ -227,8 +200,6 @@ impl ConnectionHandle {
     }
 }
 
-/// A per-peer actor: owns the `Connection` state machine, its child tasks
-/// (the idle-timeout timer) and replies to the socket directly.
 async fn connection_task(
     peer: SocketAddr,
     ctx: ConnectionCtx,
@@ -253,8 +224,6 @@ async fn connection_task(
                 let Some(msg) = msg else { break };
                 let ConnectionMsg::Datagram { datagram, peer, from_world } = msg;
 
-                // Any activity re-arms the idle timer (cancel + respawn the
-                // child — the pattern for all future per-connection children).
                 idle = idle.rearm();
 
                 let replies = conn.handle_datagram(&datagram).await;
@@ -275,11 +244,6 @@ async fn connection_task(
     idle.cancel();
 }
 
-/// Host-local debug view of an inbound datagram.
-///
-/// Reads the packet flags and first fragment opcode straight from the raw
-/// bytes (no `gromnie_server_core::protocol` helpers) and logs them.
-/// Stale-login detection is left to the core's `is_login_request`.
 fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, len: usize) {
     const FLAGS_OFFSET: usize = 4;
     const FRAGMENT_OPCODE_OFFSET: usize = 20 + 16; // packet header + fragment header

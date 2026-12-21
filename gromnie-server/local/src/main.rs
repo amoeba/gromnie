@@ -1,25 +1,9 @@
-//! gromnie-server-local: run the AC server core as a native binary.
+//! Host the AC server core as a native binary (login port + world port).
 //!
-//! Hosts the same `Connection` logic as the Cloudflare Worker: listens on a
-//! login UDP port (default 127.0.0.1:9000) and a world UDP port (default
-//! login+1), spawns one connection task per peer IP, resets it on each new
-//! login, and replies on the socket the peer sent the datagram to.
-//!
-//! Args:
-//!   --host <ip>          — address to bind (default: 127.0.0.1)
-//!   --port <n>           — port to bind (default: 9000)
-//!   --idle-timeout-secs <n> — idle timeout for per-connection tasks (default: 120)
-//!
-//! Storage: `gromnie_server_storage::SqliteStore` in three SQLite databases
-//! (auth/shard/world). The location is configured by the `DATA_DIR` env var
-//! (default: `./gromnie-data`).
-//!
-//! Logging is controlled by the `GROMNIE_LOG_LEVEL` env var (RUST_LOG-style
-//! directive(s), e.g. `info`, `debug`, `gromnie_server_local=debug`),
-//! defaulting to `info`.
-//!
-//! If opening SQLite fails, the binary falls back to in-memory storage
-//! (accounts vanish on exit).
+//! Storage: SQLite in three databases (auth/shard/world) at the `DATA_DIR`
+//! env var (default `./gromnie-data`); falls back to in-memory if SQLite
+//! can't open. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive,
+//! default `info`).
 
 mod server;
 
