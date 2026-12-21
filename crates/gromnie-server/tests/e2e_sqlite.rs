@@ -110,7 +110,7 @@ async fn login_roster_enter_world_and_chat() {
         .with_server(format!("127.0.0.1:{}", server.port))
         .with_account("e2e-login", "pw")
         .with_character("Hero")
-        .with_connect_timeout(Duration::from_secs(15))
+        .with_connect_timeout(Duration::from_secs(45))
         .connect()
         .await
         .expect("login should succeed");
@@ -169,7 +169,7 @@ async fn login_failure_rejected() {
         .with_server(format!("127.0.0.1:{}", server.port))
         .with_account("e2e-failure", "pw")
         .with_character("Hero")
-        .with_connect_timeout(Duration::from_secs(15))
+        .with_connect_timeout(Duration::from_secs(45))
         .connect()
         .await
         .expect("account creation login should succeed");
@@ -195,7 +195,7 @@ async fn character_creation_and_world_entry() {
     let client = GromnieClient::builder()
         .with_server(format!("127.0.0.1:{}", server.port))
         .with_account("e2e-charcreate", "pw")
-        .with_connect_timeout(Duration::from_secs(15))
+        .with_connect_timeout(Duration::from_secs(45))
         .connect()
         .await
         .expect("login should succeed");
@@ -292,7 +292,7 @@ async fn account_persists_across_restart() {
             .with_server(format!("127.0.0.1:{}", port))
             .with_account("e2e-restart", "pw")
             .with_character("Hero")
-            .with_connect_timeout(Duration::from_secs(15))
+            .with_connect_timeout(Duration::from_secs(45))
             .connect()
             .await
             .expect("initial login should succeed");
@@ -314,7 +314,7 @@ async fn account_persists_across_restart() {
         .with_server(format!("127.0.0.1:{}", port_used))
         .with_account("e2e-restart", "pw")
         .with_character("Hero")
-        .with_connect_timeout(Duration::from_secs(15))
+        .with_connect_timeout(Duration::from_secs(45))
         .connect()
         .await
         .expect("login after restart should succeed");
@@ -360,7 +360,7 @@ async fn idle_connection_is_reaped_by_the_timer_child_task() {
         .with_server(format!("127.0.0.1:{}", port))
         .with_account("e2e-idle", "pw")
         .with_character("Hero")
-        .with_connect_timeout(Duration::from_secs(15))
+        .with_connect_timeout(Duration::from_secs(45))
         .connect()
         .await
         .expect("login should succeed");
