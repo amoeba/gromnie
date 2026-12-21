@@ -165,11 +165,7 @@ database_id = "00000000-0000-0000-0000-000000000003"
     fn kill(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // Also kill the workerd process group.
-        let _ = Command::new("kill")
-            .arg("-TERM")
-            .arg(format!("-{}", self.child.id()))
-            .status();
+        kill_tree(self.child.id());
         // Prevent Drop from removing the dirs — the restart test re-uses them.
         std::mem::forget(self);
     }
@@ -179,12 +175,28 @@ impl Drop for WorkerGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = Command::new("kill")
-            .arg("-TERM")
-            .arg(format!("-{}", self.child.id()))
-            .status();
+        kill_tree(self.child.id());
         let _ = std::fs::remove_dir_all(&self.temp_dir);
     }
+}
+
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    // Kill the workerd process group.
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(format!("-{pid}"))
+        .status();
+}
+
+#[cfg(not(unix))]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .arg("/PID")
+        .arg(pid.to_string())
+        .arg("/T")
+        .arg("/F")
+        .status();
 }
 
 #[cfg(unix)]
