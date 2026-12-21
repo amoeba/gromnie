@@ -1411,16 +1411,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gromnie-server-core"
-version = "0.1.0"
-dependencies = [
- "asheron-rs",
- "serde",
- "tokio",
-]
-
-[[package]]
-name = "gromnie-server-local"
+name = "gromnie-server"
 version = "0.1.0"
 dependencies = [
  "asheron-rs",
@@ -1432,6 +1423,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "gromnie-server-core"
+version = "0.1.0"
+dependencies = [
+ "asheron-rs",
+ "serde",
+ "tokio",
 ]
 
 [[package]]
