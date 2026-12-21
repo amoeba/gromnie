@@ -183,39 +183,38 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             connections.insert(peer_ip, handle);
         }
 
-        // Forward the datagram to the peer's task. If the task died in the
-        // meantime (idle timeout), respawn once and retry.
-        let first_ok = if let Some(handle) = connections.get_mut(&peer_ip) {
-            handle
-                .tx
-                .send(ConnectionMsg::Datagram {
-                    datagram: datagram.clone(),
-                    peer,
-                    from_world,
-                })
-                .await
-                .is_ok()
-        } else {
-            false
+        // Forward the datagram to the peer's task. Non-blocking: if the
+        // peer's queue is full or the task died in the meantime, the
+        // datagram is logged and dropped for that peer only (UDP is
+        // lossy; other peers are unaffected).
+        let msg = ConnectionMsg::Datagram {
+            datagram: datagram.clone(),
+            peer,
+            from_world,
         };
-        if !first_ok {
-            debug!("stale connection handle for {peer_ip}; respawning");
-            connections.remove(&peer_ip);
+        let mut delivered = false;
+        if let Some(handle) = connections.get_mut(&peer_ip) {
+            match handle.tx.try_send(msg) {
+                Ok(()) => delivered = true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    warn!("connection task for {peer_ip} is overloaded; dropping datagram");
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    debug!("stale connection handle for {peer_ip}; respawning");
+                    connections.remove(&peer_ip);
+                }
+            }
+        }
+        if !delivered && !connections.contains_key(&peer_ip) {
             let handle = ConnectionHandle::spawn(peer, ctx());
-            connections.insert(
-                peer_ip,
-                ConnectionHandle {
-                    tx: handle.tx.clone(),
-                },
-            );
-            let _ = handle
-                .tx
-                .send(ConnectionMsg::Datagram {
-                    datagram,
-                    peer,
-                    from_world,
-                })
-                .await;
+            debug!("respawned connection task for {peer_ip}");
+            let tx = handle.tx.clone();
+            connections.insert(peer_ip, handle);
+            let _ = tx.try_send(ConnectionMsg::Datagram {
+                datagram,
+                peer,
+                from_world,
+            });
         }
     }
 }
