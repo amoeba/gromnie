@@ -6,7 +6,7 @@ license = "MIT"
 description = "SQLite storage adapter for gromnie-server (auth/shard/world databases)"
 
 [dependencies]
-gromnie-server-core = { path = "../core" }
+gromnie-server-core = { path = "../gromnie-server-core" }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
 

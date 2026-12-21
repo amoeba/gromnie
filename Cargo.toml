@@ -2,11 +2,11 @@
 resolver = "2"
 
 members = [
-  "gromnie-server/core",
-  "gromnie-server/worker",
-  "gromnie-server/test-client",
-  "gromnie-server/local",
-  "gromnie-server/storage",
+  "crates/gromnie-server-core",
+  "crates/gromnie-server-worker",
+  "crates/gromnie-server-test-client",
+  "crates/gromnie-server-local",
+  "crates/gromnie-server-storage",
   "crates/gromnie-cli",
   "crates/gromnie-client",
   "crates/gromnie-events",
@@ -64,10 +64,10 @@ wisp-mux = { git = "https://github.com/MercuryWorkshop/epoxy-tls", package = "wi
 # Shim for Cloudflare inbound UDP: the local runtime delivers plain
 # `Uint8Array` datagram chunks that the published `worker` 0.9.0 crate does not
 # accept (it expects `Datagram` instances). The shim lives at
-# `gromnie-server/worker-patches/worker-0.9.0` and is only used by the
+# `crates/worker-patches/worker-0.9.0` and is only used by the
 # gromnie-server workspace crates.
 [patch.crates-io]
-worker = { path = "gromnie-server/worker-patches/worker-0.9.0" }
+worker = { path = "crates/worker-patches/worker-0.9.0" }
 
 [profile.dist]
 inherits = "release"
