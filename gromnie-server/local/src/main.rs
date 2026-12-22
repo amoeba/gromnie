@@ -26,17 +26,23 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
-use gromnie_server_core::protocol::{hex_preview, name_of_c2s_opcode, parse_fragment, parse_login_request};
-use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::Connection;
+use gromnie_server_core::protocol::{
+    hex_preview, name_of_c2s_opcode, parse_fragment, parse_login_request,
+};
+use gromnie_server_core::store::{MemoryStore, Store};
+use tokio::net::UdpSocket;
 use tracing::{debug, info};
 use tracing_subscriber::EnvFilter;
-use tokio::net::UdpSocket;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
-#[command(name = "gromnie-server", version, about = "Asheron's Call prototype server (local binary)")]
+#[command(
+    name = "gromnie-server",
+    version,
+    about = "Asheron's Call prototype server (local binary)"
+)]
 struct Args {
     /// Address to bind
     #[arg(long, default_value = "127.0.0.1")]
@@ -84,10 +90,7 @@ async fn run_local(args: Args) -> std::io::Result<()> {
     let login_socket = UdpSocket::bind(&bind).await?;
     let world_socket = UdpSocket::bind(&world_bind).await?;
 
-    info!(
-        "starting v{VERSION} ({})",
-        std::env::consts::ARCH
-    );
+    info!("starting v{VERSION} ({})", std::env::consts::ARCH);
     info!("listening on {bind} (UDP login)");
     info!("listening on {world_bind} (UDP world)");
     info!(
@@ -140,7 +143,11 @@ async fn run_local(args: Args) -> std::io::Result<()> {
         debug!(
             "recv ({}) from {peer} len={len} flags=0x{flags:08x}{}",
             if from_world { "world" } else { "login" },
-            if is_connect_response { " connect_response" } else { opcode_desc.as_str() }
+            if is_connect_response {
+                " connect_response"
+            } else {
+                opcode_desc.as_str()
+            }
         );
 
         let is_login = parse_login_request(&datagram).is_some();
@@ -166,7 +173,11 @@ async fn run_local(args: Args) -> std::io::Result<()> {
         } else {
             debug!("sending {} reply packet(s) to {peer}", replies.len());
         }
-        let socket = if from_world { &world_socket } else { &login_socket };
+        let socket = if from_world {
+            &world_socket
+        } else {
+            &login_socket
+        };
         for out in replies {
             socket.send_to(&out, peer).await?;
         }
@@ -177,8 +188,8 @@ async fn run_local(args: Args) -> std::io::Result<()> {
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
 
-    let filter = EnvFilter::try_from_env("GROMNIE_LOG_LEVEL")
-        .unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter =
+        EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     run_local(args).await

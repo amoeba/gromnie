@@ -12,6 +12,9 @@ pub const PACKET_HEADER_SIZE: usize = 20;
 pub const FRAGMENT_HEADER_SIZE: usize = 16;
 
 pub const FLAG_BLOB_FRAGMENTS: u32 = 0x00000004;
+/// The checksum is encrypted: plain payload checksum is xored with the key
+/// taken from the server's ISAAC generator (ACE: PacketHeaderFlags.EncryptedChecksum).
+pub const FLAG_ENCRYPTED_CHECKSUM: u32 = 0x00000002;
 pub const FLAG_CONNECT_REQUEST: u32 = 0x00040000;
 pub const FLAG_LOGIN_REQUEST: u32 = 0x00010000;
 /// Client-sent time-sync ping. Ignore silently.
@@ -48,10 +51,15 @@ pub const GAME_ACTION_MODIFY_CHARACTER_SQUELCH: u32 = 0x58;
 pub const GAME_ACTION_MODIFY_ACCOUNT_SQUELCH: u32 = 0x59;
 pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = 0x278;
 pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 = 0x28D;
+pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = 0x44;
+pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = 0x45;
 pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = 0x1E0;
 pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = 0x1E2;
 pub const OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT: u32 = 0xF619;
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = 0xF751;
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 = 0x2E3;
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 = 0x2E7;
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = 0x2CF;
 
 /// Every C2S message opcode known to the protocol, for logging purposes.
 pub fn name_of_c2s_opcode(opcode: u32) -> &'static str {
@@ -94,8 +102,32 @@ pub fn name_of_game_action_opcode(opcode: u32) -> &'static str {
         0x262 => "House_TeleToHouse",
         0x278 => "House_TeleToMansion",
         0x28D => "Character_TeleToMarketplace",
+        0x44 => "Train_TrainAttribute2nd",
+        0x45 => "Train_TrainAttribute",
         _ => "UNKNOWN",
     }
+}
+
+/// Parse a `Train_TrainAttribute` (0x45) game action: `AttributeId` (u32) +
+/// `experience` (u32) spend amount.
+pub fn parse_train_attribute(action_data: &[u8]) -> Option<(u32, u32)> {
+    if action_data.len() != 8 {
+        return None;
+    }
+    let id = u32::from_le_bytes(action_data[0..4].try_into().unwrap());
+    let experience = u32::from_le_bytes(action_data[4..8].try_into().unwrap());
+    Some((id, experience))
+}
+
+/// Parse a `Train_TrainAttribute2nd` (0x44) game action: `VitalId` (u32) +
+/// `experience` (u32) spend amount.
+pub fn parse_train_attribute2nd(action_data: &[u8]) -> Option<(u32, u32)> {
+    if action_data.len() != 8 {
+        return None;
+    }
+    let id = u32::from_le_bytes(action_data[0..4].try_into().unwrap());
+    let experience = u32::from_le_bytes(action_data[4..8].try_into().unwrap());
+    Some((id, experience))
 }
 
 /// Hex preview of the first 32 bytes of a payload, for unhandled-message logs.
@@ -170,14 +202,17 @@ pub fn build_packet(
 /// Build a single-fragment BlobFragments S2C packet.
 ///
 /// Wire format: 20-byte packet header + 16-byte fragment header + opcode+payload.
+/// `encrypted_key` is the key from the server's ISAAC generator; when `Some`
+/// (the usual case after the connect request) the checksum is encrypted and
+/// the header carries FLAG_ENCRYPTED_CHECKSUM.
 pub fn build_blob_fragment_packet(
     sequence: u32,
     table: u16,
     server_id: u16,
-    client_id: u32,
     fragment_sequence: u32,
     message_opcode: u32,
     message_payload: &[u8],
+    encrypted_key: Option<u32>,
 ) -> Vec<u8> {
     let mut msg_data = Vec::with_capacity(4 + message_payload.len());
     msg_data.extend_from_slice(&message_opcode.to_le_bytes());
@@ -188,7 +223,9 @@ pub fn build_blob_fragment_packet(
     // Fragment header (16 bytes): sequence, id, count, size, index, group
     let mut frag = Vec::with_capacity(frag_size);
     frag.extend_from_slice(&fragment_sequence.to_le_bytes()); // sequence
-    frag.extend_from_slice(&client_id.to_le_bytes()); // id
+    // Fragment id: ephemeral blob marker, as ACE writes it (0x80000000). The
+    // retail client keys multi-fragment messages off this, count == 1 ignores it.
+    frag.extend_from_slice(&0x80000000u32.to_le_bytes()); // id
     frag.extend_from_slice(&1u16.to_le_bytes()); // count = 1 fragment
     frag.extend_from_slice(&(frag_size as u16).to_le_bytes()); // size = 16 + data
     frag.extend_from_slice(&0u16.to_le_bytes()); // index = 0
@@ -196,9 +233,13 @@ pub fn build_blob_fragment_packet(
     frag.extend_from_slice(&msg_data);
 
     // Packet header
+    let mut flags = FLAG_BLOB_FRAGMENTS;
+    if encrypted_key.is_some() {
+        flags |= FLAG_ENCRYPTED_CHECKSUM;
+    }
     let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + frag_size);
     buf.extend_from_slice(&sequence.to_le_bytes());
-    buf.extend_from_slice(&FLAG_BLOB_FRAGMENTS.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
     buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes()); // checksum placeholder
     buf.extend_from_slice(&server_id.to_le_bytes());
     buf.extend_from_slice(&0u16.to_le_bytes()); // time
@@ -206,7 +247,7 @@ pub fn build_blob_fragment_packet(
     buf.extend_from_slice(&table.to_le_bytes()); // iteration
     buf.extend_from_slice(&frag);
 
-    // Checksum: header(placeholder) + fragment_header + fragment_data (client-compatible)
+    // Checksum: header(placeholder) + fragment_header + fragment_data
     let header_checksum = magic_number(&buf[0..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE, true);
     let fragment_header_checksum =
         magic_number(&frag[0..FRAGMENT_HEADER_SIZE], FRAGMENT_HEADER_SIZE, true);
@@ -215,9 +256,11 @@ pub fn build_blob_fragment_packet(
         frag.len() - FRAGMENT_HEADER_SIZE,
         true,
     );
-    let total = header_checksum
-        .wrapping_add(fragment_header_checksum)
-        .wrapping_add(fragment_data_checksum);
+    let payload_checksum = fragment_header_checksum.wrapping_add(fragment_data_checksum);
+    let total = match encrypted_key {
+        Some(key) => header_checksum.wrapping_add(payload_checksum ^ key),
+        None => header_checksum.wrapping_add(payload_checksum),
+    };
     buf[8..12].copy_from_slice(&total.to_le_bytes());
 
     buf

@@ -37,26 +37,35 @@
 //! locally, D1 on the Worker). The first character is a sentinel so the
 //! flow works out of the box.
 
+pub mod crypto;
+pub mod experience;
 pub mod protocol;
 pub mod store;
 
 use std::sync::Arc;
 
+use experience::{CharacterStats, WELCOME_EXPERIENCE};
 use store::{CharacterRecord, Store, StoreError, WorldInfo};
 
-use asheron_rs::enums::{ChatFragmentType, MovementOption, PositionFlags, StanceMode};
+use asheron_rs::enums::AttributeId;
 use asheron_rs::enums::CharacterErrorType;
+use asheron_rs::enums::PropertyInt64;
+use asheron_rs::enums::VitalId;
+use asheron_rs::enums::{ChatFragmentType, MovementOption, PositionFlags, StanceMode};
 use asheron_rs::messages::s2c::{
     CharacterCharacterError, CommunicationHearEmote, CommunicationHearSoulEmote,
     CommunicationHearSpeech, DDDInterrogationMessage, EffectsPlayerTeleport, LoginCreatePlayer,
     LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
-    MovementPositionAndMovementEvent, MovementPositionEvent,
+    MovementPositionAndMovementEvent, MovementPositionEvent, QualitiesPrivateUpdateAttribute,
+    QualitiesPrivateUpdateAttribute2nd, QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{
-    CharacterIdentity, InterpretedMotionState, LandcellId, MovementData, MovementDataType0,
-    ObjectId, Origin, PackableList, PositionPack, Vector3,
+    AttributeInfo, CharacterIdentity, InterpretedMotionState, LandcellId, MovementData,
+    MovementDataType0, ObjectId, Origin, PackableList, PositionPack, SecondaryAttributeInfo,
+    Vector3,
 };
 
+use crypto::ISAAC;
 use protocol::{
     FLAG_CONNECT_REQUEST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
@@ -65,14 +74,18 @@ use protocol::{
     GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
     GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
-    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, OPCODE_CHARACTER_CHARACTER_ERROR,
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE,
-    OPCODE_EFFECTS_PLAYER_TELEPORT, OPCODE_LOGIN_CREATE_PLAYER,
-    OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-    OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO,
+    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_TRAIN_ATTRIBUTE,
+    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_CHARACTER_CHARACTER_ERROR,
+    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
+    OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_EFFECTS_PLAYER_TELEPORT,
+    OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
+    OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_LOGIN_WORLD_INFO,
     OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT, OPCODE_MOVEMENT_POSITION_EVENT,
-    OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode, name_of_game_action_opcode,
+    OPCODE_ORDERED_GAME_ACTION, OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE,
+    OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, OPCODE_QUALITIES_PRIVATE_UPDATE_INT64,
+    hex_preview, name_of_c2s_opcode, name_of_game_action_opcode,
 };
 
 #[derive(Clone, Copy)]
@@ -131,12 +144,25 @@ struct FlowState {
     account: Option<String>,
     character_id: Option<u32>,
     character_name: Option<String>,
+    /// Seed of the outgoing ISAAC generator; set when the connect request is
+    /// built. The retail client verifies every packet after the handshake with
+    /// this seed (ACDiscovery: ServerSeed).
+    outgoing_seed: u32,
+    issac: Option<ISAAC>,
+    seed_counter: u32,
+    /// Per-attribute update sequence numbers (1-based, per attribute).
+    attribute_sequence: [u8; 6],
+    /// Per-vital update sequence numbers (1-based, per vital).
+    vital_sequence: [u8; 3],
+    /// Per-property-int64 update sequence numbers: [TotalExperience, AvailableExperience].
+    int64_sequence: [u8; 2],
 }
 
 impl FlowState {
     fn new() -> Self {
         Self {
-            server_sequence: 0, // the connect request itself goes out at sequence 0
+            server_sequence: 2, // the connect request itself goes out at sequence 0;
+            // encrypted packets start at sequence 2 (ACE: UIntSequence(1))
             fragment_sequence: 1,
             cookie: 1,
             net_id: 0,
@@ -145,6 +171,12 @@ impl FlowState {
             account: None,
             character_id: None,
             character_name: None,
+            outgoing_seed: 0,
+            issac: None,
+            seed_counter: 0,
+            attribute_sequence: [0; 6],
+            vital_sequence: [0; 3],
+            int64_sequence: [0; 2],
         }
     }
 }
@@ -389,6 +421,41 @@ impl Connection {
                         outputs.push(self.build_movement_position_event(parsed_enter.character_id));
                         self.log("sent WorldInfo + CreatePlayer + PositionEvent");
 
+                        // Experience gaining: welcome grant on world entry.
+                        let mut stats = self.load_stats(parsed_enter.character_id).await;
+                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
+                        if leveled {
+                            self.log(&format!(
+                                "LEVEL_UP {} level={} total={}",
+                                parsed_enter.character_id, stats.level, stats.total_experience
+                            ));
+                        }
+                        self.log(&format!(
+                            "WELCOME_EXPERIENCE id={} total={} available={} level={}",
+                            parsed_enter.character_id,
+                            stats.total_experience,
+                            stats.available_experience,
+                            stats.level
+                        ));
+                        if let Err(err) = self
+                            .store
+                            .save_stats(parsed_enter.character_id, &stats)
+                            .await
+                        {
+                            self.log(&format!(
+                                "STORE_ERROR save_stats({}): {err}",
+                                parsed_enter.character_id
+                            ));
+                        }
+                        outputs.push(self.build_private_update_int64(
+                            PropertyInt64::TotalExperience,
+                            stats.total_experience as i64,
+                        ));
+                        outputs.push(self.build_private_update_int64(
+                            PropertyInt64::AvailableExperience,
+                            stats.available_experience as i64,
+                        ));
+
                         self.flow.phase = Phase::Ready;
                     } else {
                         self.log_unhandled(
@@ -409,7 +476,7 @@ impl Connection {
             },
             Phase::Ready => match &parsed {
                 Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
-                    self.handle_ordered_game_action(payload, &mut outputs);
+                    self.handle_ordered_game_action(payload, &mut outputs).await;
                 }
                 Some((_id, opcode, payload)) => {
                     self.log_unhandled(
@@ -438,14 +505,18 @@ impl Connection {
 
     /// Build a single-fragment S2C packet; bumps the sequence numbers.
     fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<u8> {
+        // Every packet after the handshake is encrypted (ACE: NetworkBundle
+        // sets both flags for game messages). The key for this packet is its
+        // sequence: the generator hands out one key per new packet.
+        let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
         let pkt = protocol::build_blob_fragment_packet(
             self.flow.server_sequence,
             self.flow.table,
             0xB,
-            self.flow.net_id,
             self.flow.fragment_sequence,
             opcode,
             payload,
+            key,
         );
         self.flow.server_sequence += 1;
         self.flow.fragment_sequence += 1;
@@ -453,18 +524,30 @@ impl Connection {
     }
 
     fn build_connect_request(&mut self, server_time: f64) -> Vec<u8> {
+        // A fresh outgoing seed per connection, as ACE generates one per
+        // session. The pack is the server's answer to the client's login
+        // request; the retail client verifies every later packet's checksum
+        // against it.
+        self.flow.seed_counter += 1;
+        let mix = (server_time.to_bits())
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(self.flow.seed_counter as u64 ^ 0x1B4D_31A5_542A_EFD3u64);
+        let outgoing_seed = mix as u32 ^ (mix >> 32) as u32;
+        self.flow.outgoing_seed = outgoing_seed;
+        self.flow.issac = Some(ISAAC::new(outgoing_seed));
+
         let payload = protocol::encode_connect_request(
             server_time,
             self.flow.cookie,
             self.flow.net_id,
-            0x2a5f_35e1, // outgoing seed (stable, arbitrary)
-            0x1e4d_9a2c, // incoming seed
+            outgoing_seed,
+            0x1e4d_9a2c, // incoming seed (arbitrary; the client does not use it to verify us)
             0,
         );
         // The retail client requires the connect request to carry sequence 0
         // (retail: ClientNet::HandleConnectionRequest); the low 16 bits of the
         // server's seconds are the header time, as ACE does.
-        let pkt = protocol::build_packet(
+        protocol::build_packet(
             0,
             FLAG_CONNECT_REQUEST,
             0xB,
@@ -472,9 +555,7 @@ impl Connection {
             payload.len() as u16,
             0x01,
             &payload,
-        );
-        self.flow.server_sequence += 1;
-        pkt
+        )
     }
 
     fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<u8> {
@@ -659,6 +740,211 @@ impl Connection {
         outputs.push(self.build_effects_player_teleport());
     }
 
+    // ---- experience/attribute/vital state helpers ----
+
+    /// Load a character's stats; default innate stats on miss or error.
+    async fn load_stats(&self, character_id: u32) -> CharacterStats {
+        match self.store.get_stats(character_id).await {
+            Ok(Some(stats)) => stats,
+            Ok(None) => CharacterStats::new(),
+            Err(err) => {
+                self.log(&format!(
+                    "STORE_ERROR get_stats({character_id}): {err} — using defaults"
+                ));
+                CharacterStats::new()
+            }
+        }
+    }
+
+    /// Pure mapping: wire `AttributeId` value (1..6) -> attribute index.
+    fn attribute_index_of(id: u32) -> Option<usize> {
+        match id {
+            0x1 => Some(0), // Strength
+            0x2 => Some(1), // Endurance
+            0x3 => Some(2), // Quickness
+            0x4 => Some(3), // Coordination
+            0x5 => Some(4), // Focus
+            0x6 => Some(5), // Self
+            _ => None,
+        }
+    }
+
+    /// Pure mapping: wire `VitalId` value (1, 3, 5) -> vital index.
+    fn vital_index_of(id: u32) -> Option<usize> {
+        match id {
+            0x1 => Some(0), // MaximumHealth
+            0x3 => Some(1), // MaximumStamina
+            0x5 => Some(2), // MaximumMana
+            _ => None,
+        }
+    }
+
+    fn attribute_key(index: usize) -> AttributeId {
+        match index {
+            0 => AttributeId::Strength,
+            1 => AttributeId::Endurance,
+            2 => AttributeId::Quickness,
+            3 => AttributeId::Coordination,
+            4 => AttributeId::Focus,
+            _ => AttributeId::Self_,
+        }
+    }
+
+    fn vital_key(index: usize) -> VitalId {
+        match index {
+            0 => VitalId::MaximumHealth,
+            1 => VitalId::MaximumStamina,
+            _ => VitalId::MaximumMana,
+        }
+    }
+
+    fn attribute_name(index: usize) -> &'static str {
+        match index {
+            0 => "Strength",
+            1 => "Endurance",
+            2 => "Quickness",
+            3 => "Coordination",
+            4 => "Focus",
+            _ => "Self",
+        }
+    }
+
+    fn vital_name(index: usize) -> &'static str {
+        match index {
+            0 => "Health",
+            1 => "Stamina",
+            _ => "Mana",
+        }
+    }
+
+    fn next_int64_sequence(&mut self, property: &PropertyInt64) -> u8 {
+        let idx = match property {
+            PropertyInt64::TotalExperience => 0,
+            PropertyInt64::AvailableExperience => 1,
+            _ => 0,
+        };
+        self.flow.int64_sequence[idx] = self.flow.int64_sequence[idx].wrapping_add(1);
+        self.flow.int64_sequence[idx]
+    }
+
+    fn build_private_update_int64(&mut self, key: PropertyInt64, value: i64) -> Vec<u8> {
+        let sequence = self.next_int64_sequence(&key);
+        let msg = QualitiesPrivateUpdateInt64 {
+            sequence,
+            key,
+            value,
+        };
+        let payload = protocol::encode_message(&msg);
+        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT64, &payload)
+    }
+
+    fn build_private_update_attribute(
+        &mut self,
+        index: usize,
+        stat: &crate::experience::AttributeStat,
+    ) -> Vec<u8> {
+        self.flow.attribute_sequence[index] = self.flow.attribute_sequence[index].wrapping_add(1);
+        let sequence = self.flow.attribute_sequence[index];
+        let msg = QualitiesPrivateUpdateAttribute {
+            sequence,
+            key: Self::attribute_key(index),
+            value: AttributeInfo {
+                points_raised: stat.ranks,
+                innate_points: stat.innate,
+                experience_spent: stat.experience_spent,
+            },
+        };
+        let payload = protocol::encode_message(&msg);
+        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, &payload)
+    }
+
+    fn build_private_update_attribute2nd(
+        &mut self,
+        index: usize,
+        stat: &crate::experience::VitalStat,
+    ) -> Vec<u8> {
+        self.flow.vital_sequence[index] = self.flow.vital_sequence[index].wrapping_add(1);
+        let sequence = self.flow.vital_sequence[index];
+        let msg = QualitiesPrivateUpdateAttribute2nd {
+            sequence,
+            key: Self::vital_key(index),
+            value: SecondaryAttributeInfo {
+                attribute: AttributeInfo {
+                    points_raised: stat.ranks,
+                    innate_points: stat.innate,
+                    experience_spent: stat.experience_spent,
+                },
+                current: stat.current,
+            },
+        };
+        let payload = protocol::encode_message(&msg);
+        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
+    }
+
+    async fn handle_train_attribute(
+        &mut self,
+        index: usize,
+        amount: u32,
+        outputs: &mut Vec<Vec<u8>>,
+    ) {
+        let character_id = self.flow.character_id.unwrap_or(1);
+        let mut stats = self.load_stats(character_id).await;
+        let outcome = stats.train_attribute(index, amount);
+        if outcome.ranks_gained > 0 {
+            self.log(&format!(
+                "ATTR_UP {} ranks={} spent={}",
+                Self::attribute_name(index),
+                stats.attributes[index].ranks,
+                outcome.experience_spent
+            ));
+        } else {
+            self.log(&format!(
+                "ATTR_TRAIN_DENIED {} amount={} available={}",
+                Self::attribute_name(index),
+                amount,
+                stats.available_experience
+            ));
+        }
+        if let Err(err) = self.store.save_stats(character_id, &stats).await {
+            self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
+        }
+        outputs.push(self.build_private_update_attribute(index, &stats.attributes[index]));
+        outputs.push(self.build_private_update_int64(
+            PropertyInt64::AvailableExperience,
+            stats.available_experience as i64,
+        ));
+    }
+
+    async fn handle_train_vital(&mut self, index: usize, amount: u32, outputs: &mut Vec<Vec<u8>>) {
+        let character_id = self.flow.character_id.unwrap_or(1);
+        let mut stats = self.load_stats(character_id).await;
+        let outcome = stats.train_vital(index, amount);
+        if outcome.ranks_gained > 0 {
+            self.log(&format!(
+                "VITAL_UP {} ranks={} spent={} current={}",
+                Self::vital_name(index),
+                stats.vitals[index].ranks,
+                outcome.experience_spent,
+                stats.vitals[index].current
+            ));
+        } else {
+            self.log(&format!(
+                "VITAL_TRAIN_DENIED {} amount={} available={}",
+                Self::vital_name(index),
+                amount,
+                stats.available_experience
+            ));
+        }
+        if let Err(err) = self.store.save_stats(character_id, &stats).await {
+            self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
+        }
+        outputs.push(self.build_private_update_attribute2nd(index, &stats.vitals[index]));
+        outputs.push(self.build_private_update_int64(
+            PropertyInt64::AvailableExperience,
+            stats.available_experience as i64,
+        ));
+    }
+
     fn actor_identity(&self) -> (u32, String) {
         let id = self.flow.character_id.unwrap_or(1);
         let name = self
@@ -749,8 +1035,9 @@ impl Connection {
         }
     }
 
-    /// Handle an Ordered_GameAction: echo chat/emotes, ack teleports/AFK.
-    fn handle_ordered_game_action(&mut self, payload: &[u8], outputs: &mut Vec<Vec<u8>>) {
+    /// Handle an Ordered_GameAction: echo chat/emotes, handle training, ack
+    /// teleports/AFK.
+    async fn handle_ordered_game_action(&mut self, payload: &[u8], outputs: &mut Vec<Vec<u8>>) {
         if let Some(action) = protocol::parse_ordered_game_action(payload) {
             match action.action_opcode {
                 GAME_ACTION_COMMUNICATION_EMOTE => {
@@ -805,6 +1092,39 @@ impl Connection {
                         name,
                         id
                     ));
+                }
+                GAME_ACTION_TRAIN_ATTRIBUTE => {
+                    match protocol::parse_train_attribute(&action.action_data) {
+                        Some((id, experience)) => match Self::attribute_index_of(id) {
+                            Some(index) => {
+                                self.handle_train_attribute(index, experience, outputs)
+                                    .await
+                            }
+                            None => self.log(&format!(
+                                "INVALID_TRAIN_ATTRIBUTE id=0x{id:04x} (not a known attribute)"
+                            )),
+                        },
+                        None => self.log(&format!(
+                            "UNPARSEABLE_TRAIN_ATTRIBUTE size={}",
+                            action.action_data.len()
+                        )),
+                    }
+                }
+                GAME_ACTION_TRAIN_ATTRIBUTE_2ND => {
+                    match protocol::parse_train_attribute2nd(&action.action_data) {
+                        Some((id, experience)) => match Self::vital_index_of(id) {
+                            Some(index) => {
+                                self.handle_train_vital(index, experience, outputs).await
+                            }
+                            None => self.log(&format!(
+                                "INVALID_TRAIN_VITAL id=0x{id:04x} (not a known vital)"
+                            )),
+                        },
+                        None => self.log(&format!(
+                            "UNPARSEABLE_TRAIN_VITAL size={}",
+                            action.action_data.len()
+                        )),
+                    }
                 }
                 // Character_LoginCompleteNotification (0xa1): normal client action
                 // after entering the world. Known and ignored.

@@ -104,6 +104,19 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
     payload
 }
 
+fn connect_response_datagram(cookie: u64) -> Vec<u8> {
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // sequence
+    datagram.extend_from_slice(&0x00080000u32.to_le_bytes()); // FLAG_CONNECT_RESPONSE
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // id
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&8u16.to_le_bytes()); // size = 8
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram.extend_from_slice(&cookie.to_le_bytes());
+    datagram
+}
+
 // ---------- harness ----------
 
 type TestStore = Arc<SqliteStore>;
@@ -188,10 +201,16 @@ async fn full_flow_in_memory_and_file() {
         let mut t = TestConn::new(store.clone());
 
         let replies = t.handle(&login_request_datagram(&account, "pw")).await;
-        assert_eq!(replies.len(), 2, "connect request + DDD interrogation");
+        assert_eq!(replies.len(), 1, "connect request");
 
-        let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> roster
-        assert_eq!(t.codes(&replies), vec![0xF658], "LoginCharacterSet");
+        let replies = t.handle(&connect_response_datagram(1)).await;
+        assert_eq!(
+            t.codes(&replies),
+            vec![0xF658, 0xF7E5],
+            "LoginCharacterSet + DDD interrogation"
+        );
+
+        t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> nothing
 
         let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await; // EnterWorldRequest
         assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
@@ -201,8 +220,8 @@ async fn full_flow_in_memory_and_file() {
             .await;
         assert_eq!(
             t.codes(&replies),
-            vec![0xF7E1, 0xF746, 0xF748],
-            "WorldInfo + CreatePlayer + PositionEvent"
+            vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF],
+            "WorldInfo + CreatePlayer + PositionEvent + 2 experience int64 updates"
         );
 
         // Chat echo.
@@ -240,7 +259,8 @@ async fn character_creation_roster_and_persistence_across_connections() {
 
         let mut t = TestConn::new(store.clone());
         t.handle(&login_request_datagram(&account, "pw")).await;
-        t.handle(&c2s_fragment(0xF7E6, &[])).await; // roster
+        t.handle(&connect_response_datagram(1)).await; // roster + DDD
+        t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response
 
         // Character creation via the ACE fallback path.
         let replies = t
@@ -251,8 +271,8 @@ async fn character_creation_roster_and_persistence_across_connections() {
         // A fresh connection reads the same roster — the new character persists.
         let mut fresh = TestConn::new(store.clone());
         fresh.handle(&login_request_datagram(&account, "pw")).await;
-        let replies = fresh.handle(&c2s_fragment(0xF7E6, &[])).await;
-        assert_eq!(fresh.codes(&replies), vec![0xF658]);
+        let replies = fresh.handle(&connect_response_datagram(1)).await;
+        assert_eq!(fresh.codes(&replies), vec![0xF658, 0xF7E5]);
         let payload = fresh.payload_of(&replies[0]);
         assert!(
             payload.windows(7).any(|w| w == b"E2Eling"),
@@ -284,6 +304,7 @@ async fn file_backed_account_survives_restart() {
         store.migrate().unwrap();
         let mut t = TestConn::new(Arc::new(store));
         t.handle(&login_request_datagram("e2e-restart", "pw")).await;
+        t.handle(&connect_response_datagram(1)).await;
         t.handle(&c2s_fragment(0xF7E6, &[])).await;
     }
 
@@ -294,10 +315,39 @@ async fn file_backed_account_survives_restart() {
         let mut t = TestConn::new(Arc::new(store));
         t.handle(&login_request_datagram("e2e-restart", "pw")).await;
         // The roster comes from the file; login proceeds (not LOGIN_FAILED).
-        let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
-        assert_eq!(t.codes(&replies), vec![0xF658]);
+        let replies = t.handle(&connect_response_datagram(1)).await;
+        assert_eq!(t.codes(&replies), vec![0xF658, 0xF7E5]);
         assert!(!t.log_contains("LOGIN_FAILED"));
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stats_persist_across_connections_and_restart() {
+    for file in [false, true] {
+        let tag = if file { "stats-file" } else { "stats-mem" };
+        let (store, dir) = make_store(tag, file);
+        let account = format!("e2e-{}", tag);
+
+        // In-memory flow through a fresh Connection: welcome experience is
+        // granted and persisted to the store.
+        let mut t = TestConn::new(store.clone());
+        t.handle(&login_request_datagram(&account, "pw")).await;
+        t.handle(&connect_response_datagram(1)).await;
+        t.handle(&c2s_fragment(0xF7E6, &[])).await;
+        t.handle(&c2s_fragment(0xF7C8, &[])).await;
+        t.handle(&c2s_fragment(0xF657, &enter_world_payload(1, &account)))
+            .await;
+
+        // A new connection reads the stats back from the store.
+        let loaded = store.get_stats(1).await.unwrap().expect("stats stored");
+        assert_eq!(loaded.total_experience, 1000);
+        assert_eq!(loaded.available_experience, 1000);
+        assert_eq!(loaded.level, 2);
+
+        if file {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }

@@ -10,6 +10,8 @@ crate-type = ["rlib"]
 
 [dependencies]
 asheron-rs = "=0.2.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
