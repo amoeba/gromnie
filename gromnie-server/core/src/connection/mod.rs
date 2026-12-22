@@ -1,0 +1,387 @@
+//! The per-connection state machine: one `Connection` per inbound session.
+//!
+//! The struct, orchestration (`handle_datagram`), account helpers and
+//! unhandled-message logging live here. Packet building lives in `builders`,
+//! the experience/attribute/vital state machine in `training`, and the
+//! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
+//!
+//! Public surface: [`Connection::new`] and [`Connection::handle_datagram`].
+
+mod builders;
+mod game_actions;
+mod state;
+mod training;
+
+use state::{FlowState, Phase, PhaseName};
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use asheron_rs::enums::CharacterErrorType;
+use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::PropertyInt64;
+use asheron_rs::network::packet::PacketHeader;
+use asheron_rs::readers::ACDataType;
+
+use crate::experience::WELCOME_EXPERIENCE;
+use crate::protocol;
+use crate::protocol::{
+    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
+    OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST,
+    OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode,
+};
+use crate::store::{CharacterRecord, Store, StoreError};
+
+/// A single inbound connection. Owns all per-connection state; drive it with
+/// `handle_datagram`.
+pub struct Connection {
+    flow: FlowState,
+    store: Arc<dyn Store>,
+    log_fn: Arc<dyn Fn(&str) + Send + Sync>,
+    now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
+}
+
+impl Connection {
+    /// `now` supplies the server time in seconds; `log` receives every
+    /// server-side log line; `store` backs accounts/characters/world info.
+    /// All are called per use, never cached across datagrams.
+    pub fn new(
+        now: impl Fn() -> f64 + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+        store: Arc<dyn Store>,
+    ) -> Self {
+        Self {
+            flow: FlowState::new(),
+            store,
+            log_fn: Arc::new(log),
+            now_fn: Arc::new(now),
+        }
+    }
+
+    /// Auto-create an account on first login (any credentials accepted).
+    /// One sentinel character is created so the flow works out of the box.
+    /// An existing account with a non-matching password is rejected — the
+    /// login proceeds without a reply, which leaves the client hanging.
+    async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
+        if let Some(existing) = self.store.get_account(name).await? {
+            return Ok(existing.password == password);
+        }
+        let now = (self.now_fn)();
+        self.store.create_account(name, password, now).await?;
+        self.store.add_character(name, "Hero", now).await?;
+        Ok(true)
+    }
+
+    /// List the characters of an account (empty if the account is unknown).
+    async fn characters_for(&self, name: &str) -> Result<Vec<CharacterRecord>, StoreError> {
+        self.store.list_characters(name).await
+    }
+
+    /// Find a character's name within an account; `None` if unknown.
+    async fn character_name_for(&self, account: &str, character_id: u32) -> Option<String> {
+        match self.store.list_characters(account).await {
+            Ok(chars) => chars
+                .into_iter()
+                .find(|c| c.id == character_id)
+                .map(|c| c.name),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR list_characters({account}): {err}"));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn log(&self, message: &str) {
+        (self.log_fn)(message);
+    }
+
+    /// Handle one inbound datagram; returns the outbound datagrams to send
+    /// back on the same connection.
+    pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+
+        self.log(&format!(
+            "INBOUND phase={} len={}",
+            self.flow.phase.as_name().as_str(),
+            datagram.len()
+        ));
+
+        // Client-sent TIME_SYNC pings: ignore silently.
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
+        {
+            return outputs;
+        }
+
+        // Character creation can arrive in any phase (user may create a
+        // character on the character-select screen before entering the world).
+        let parsed = protocol::parse_fragment(datagram);
+        if let Some((_id, opcode, payload)) = &parsed
+            && *opcode == OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT
+        {
+            self.handle_char_gen_result(payload, &mut outputs).await;
+            return outputs;
+        }
+
+        let phase_name = self.flow.phase.as_name();
+
+        match self.flow.phase {
+            Phase::AwaitLogin => {
+                if let Some(req) = protocol::parse_login_request(datagram) {
+                    // Thwarg-Launcher ping: send the ConnectRequest, then a
+                    // CharacterError Pong and reset, matching the real ACE server.
+                    // Do not create/store the account.
+                    if req.account == "acservertracker:jj9h26hcsggc" {
+                        let server_time = (self.now_fn)();
+                        outputs.push(self.build_connect_request(server_time));
+                        outputs.push(self.build_character_error(CharacterErrorType::ServerCrash));
+                        self.log("sent ConnectRequest + CharacterError (Pong) — launcher ping");
+                        return outputs;
+                    }
+
+                    let authenticated = match self.ensure_account(&req.account, &req.password).await
+                    {
+                        Ok(ok) => ok,
+                        Err(err) => {
+                            self.log(&format!(
+                                "STORE_ERROR ensure_account({}): {err}",
+                                req.account
+                            ));
+                            return outputs;
+                        }
+                    };
+                    if !authenticated {
+                        self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
+                        return outputs;
+                    }
+                    self.log(&format!(
+                        "LOGIN_REQUEST account={} client_version={} len={}",
+                        req.account, req.client_version, req.length
+                    ));
+                    self.flow.account = Some(req.account.clone());
+                    let server_time = (self.now_fn)();
+                    outputs.push(self.build_connect_request(server_time));
+                    self.log("sent ConnectRequest");
+                    self.flow.phase = Phase::AwaitConnectResponse;
+                } else {
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        parsed
+                            .as_ref()
+                            .map(|(id, opcode, payload)| (*id, *opcode, payload.as_slice())),
+                    );
+                }
+            }
+            Phase::AwaitConnectResponse => {
+                if let Some(cookie) = protocol::parse_connect_response(datagram) {
+                    if cookie != self.flow.cookie {
+                        self.log(&format!(
+                            "CONNECT_RESPONSE cookie mismatch (expected {}, got {cookie})",
+                            self.flow.cookie
+                        ));
+                        return outputs;
+                    }
+                    self.log("CONNECT_RESPONSE received");
+                    if let Some(account) = self.flow.account.clone() {
+                        match self.build_login_character_set(&account).await {
+                            Ok(pkt) => {
+                                outputs.push(pkt);
+                                self.log("sent LoginLoginCharacterSet");
+                            }
+                            Err(err) => {
+                                self.log(&format!(
+                                    "STORE_ERROR login_character_set({account}): {err}"
+                                ));
+                                return outputs;
+                            }
+                        }
+                    }
+                    outputs.push(self.build_ddd_interrogation());
+                    self.log("sent DDDInterrogation");
+                    self.flow.phase = Phase::AwaitDDDResponse;
+                } else {
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        parsed
+                            .as_ref()
+                            .map(|(id, opcode, payload)| (*id, *opcode, payload.as_slice())),
+                    );
+                }
+            }
+            Phase::AwaitDDDResponse => match &parsed {
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE => {
+                    self.log("DDD_RESPONSE_UP_TO_DATE received");
+                    self.flow.phase = Phase::AwaitEnterWorldRequest;
+                }
+                // Some clients send the enter-world request before the DDD
+                // response; tolerate either order (the world login does not
+                // depend on the DDD handshake completing).
+                Some((_id, opcode, _payload))
+                    if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
+                {
+                    self.handle_enter_world_request(&mut outputs);
+                }
+                Some((_id, opcode, payload)) => {
+                    self.log(&format!(
+                        "UNEXPECTED_IN_PHASE phase={} opcode=0x{:04x} ({})",
+                        phase_name.as_str(),
+                        opcode,
+                        name_of_c2s_opcode(*opcode),
+                    ));
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => self.log_unhandled(phase_name, datagram, None),
+            },
+            Phase::AwaitEnterWorldRequest => match &parsed {
+                Some((_id, opcode, _payload))
+                    if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
+                {
+                    self.handle_enter_world_request(&mut outputs);
+                }
+                Some((_id, opcode, payload)) => {
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => self.log_unhandled(phase_name, datagram, None),
+            },
+            Phase::AwaitEnterWorld => match &parsed {
+                Some((_id, opcode, payload)) if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD => {
+                    if let Some(parsed_enter) = protocol::parse_send_enter_world(payload) {
+                        self.log(&format!(
+                            "LOGIN_SEND_ENTER_WORLD received account={} character_id={}",
+                            parsed_enter.account, parsed_enter.character_id
+                        ));
+                        self.flow.character_id = Some(parsed_enter.character_id);
+                        self.flow.account = Some(parsed_enter.account.clone());
+                        self.flow.character_name = self
+                            .character_name_for(&parsed_enter.account, parsed_enter.character_id)
+                            .await;
+
+                        outputs.push(self.build_world_info().await);
+                        outputs.push(self.build_login_create_player(parsed_enter.character_id));
+                        outputs.push(self.build_movement_position_event(parsed_enter.character_id));
+                        self.log("sent WorldInfo + CreatePlayer + PositionEvent");
+
+                        // Experience gaining: welcome grant on world entry.
+                        let mut stats = self.load_stats(parsed_enter.character_id).await;
+                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
+                        if leveled {
+                            self.log(&format!(
+                                "LEVEL_UP {} level={} total={}",
+                                parsed_enter.character_id, stats.level, stats.total_experience
+                            ));
+                        }
+                        self.log(&format!(
+                            "WELCOME_EXPERIENCE id={} total={} available={} level={}",
+                            parsed_enter.character_id,
+                            stats.total_experience,
+                            stats.available_experience,
+                            stats.level
+                        ));
+                        if let Err(err) = self
+                            .store
+                            .save_stats(parsed_enter.character_id, &stats)
+                            .await
+                        {
+                            self.log(&format!(
+                                "STORE_ERROR save_stats({}): {err}",
+                                parsed_enter.character_id
+                            ));
+                        }
+                        outputs.push(self.build_private_update_int64(
+                            PropertyInt64::TotalExperience,
+                            stats.total_experience as i64,
+                        ));
+                        outputs.push(self.build_private_update_int64(
+                            PropertyInt64::AvailableExperience,
+                            stats.available_experience as i64,
+                        ));
+
+                        self.flow.phase = Phase::Ready;
+                    } else {
+                        self.log_unhandled(
+                            phase_name,
+                            datagram,
+                            Some((*_id, *opcode, payload.as_slice())),
+                        );
+                    }
+                }
+                Some((_id, opcode, payload)) => {
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => self.log_unhandled(phase_name, datagram, None),
+            },
+            Phase::Ready => match &parsed {
+                Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
+                    self.handle_ordered_game_action(payload, &mut outputs).await;
+                }
+                Some((_id, opcode, payload)) => {
+                    self.log_unhandled(
+                        phase_name,
+                        datagram,
+                        Some((*_id, *opcode, payload.as_slice())),
+                    );
+                }
+                None => self.log_unhandled(phase_name, datagram, None),
+            },
+        }
+
+        outputs
+    }
+
+    /// Handle a LoginSendEnterWorldRequest datagram (0xF7C8).
+    /// Returns the outbound packets (LoginEnterGameServerReady) and logs.
+    fn handle_enter_world_request(&mut self, outputs: &mut Vec<Vec<u8>>) {
+        self.log("LOGIN_SEND_ENTER_WORLD_REQUEST received");
+        outputs.push(self.build_login_enter_game_server_ready());
+        self.log("sent LoginEnterGameServerReady");
+        self.flow.phase = Phase::AwaitEnterWorld;
+    }
+
+    fn log_unhandled(&self, phase: PhaseName, datagram: &[u8], parsed: Option<(u32, u32, &[u8])>) {
+        let flags = if datagram.len() >= 8 {
+            u32::from_le_bytes(datagram[4..8].try_into().unwrap_or([0, 0, 0, 0]))
+        } else {
+            0
+        };
+        match parsed {
+            Some((id, opcode, payload)) => {
+                self.log(&format!(
+                    "UNHANDLED_MESSAGE phase={} frag_id={} flags=0x{:08x} opcode=0x{:04x} ({}) size={} payload={}",
+                    phase.as_str(),
+                    id,
+                    flags,
+                    opcode,
+                    name_of_c2s_opcode(opcode),
+                    payload.len(),
+                    hex_preview(payload),
+                ));
+            }
+            None => {
+                // Do not log the datagram's payload in full here: an
+                // unparseable login-request datagram may carry credentials.
+                let preview = hex_preview(datagram);
+                self.log(&format!(
+                    "UNHANDLED_MESSAGE phase={} flags=0x{:08x} size={} (unparseable datagram) payload={}",
+                    phase.as_str(),
+                    flags,
+                    datagram.len(),
+                    preview,
+                ));
+            }
+        }
+    }
+}
