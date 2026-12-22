@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AuthFlags, FragmentGroup, GameEvent as GameEventType, PacketHeaderFlags, S2CMessage,
+    AuthFlags, FragmentGroup, GameEvent as GameEventType, MessageQueue, PacketHeaderFlags,
+    S2CMessage,
 };
 
 use asheron_rs::gameactions::CharacterLoginCompleteNotification;
@@ -118,6 +119,18 @@ pub struct PendingTradeState {
     pub initiator_id: u32,
     pub partner_id: u32,
     pub stamp: i64,
+}
+
+fn fragment_group_for_c2s_message(message: &C2SMessage) -> FragmentGroup {
+    match message.queue() {
+        Some(MessageQueue::Logon) => FragmentGroup::Logon,
+        Some(MessageQueue::Weenie) => FragmentGroup::Weenie,
+        Some(MessageQueue::UIQueue) => FragmentGroup::Private,
+        Some(MessageQueue::SmartBox) => FragmentGroup::Object,
+        Some(MessageQueue::CLCache) => FragmentGroup::Event,
+        // No captured fragment-group value for Control; keep the prior default.
+        Some(MessageQueue::Control) | None => FragmentGroup::Object,
+    }
 }
 
 /// Stable tracing target for unhandled-message diagnostics.
@@ -558,7 +571,10 @@ impl Client {
 
         // Queue for sending
         self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+            OutgoingMessageContent::RawFragment {
+                data: message_data,
+                group: FragmentGroup::Weenie,
+            },
         ));
 
         let character_id = entering.character_id;
@@ -607,7 +623,10 @@ impl Client {
 
         // Queue for sending
         self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+            OutgoingMessageContent::RawFragment {
+                data: message_data,
+                group: FragmentGroup::Weenie,
+            },
         ));
         info!(target: "net", "Chat say message queued for sending");
     }
@@ -635,7 +654,10 @@ impl Client {
 
         // Queue for sending
         self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+            OutgoingMessageContent::RawFragment {
+                data: message_data,
+                group: FragmentGroup::Weenie,
+            },
         ));
         info!(target: "net", "Chat tell message queued for sending");
     }
@@ -674,7 +696,10 @@ impl Client {
         }
 
         self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+            OutgoingMessageContent::RawFragment {
+                data: message_data,
+                group: FragmentGroup::Weenie,
+            },
         ));
     }
 
@@ -1152,10 +1177,9 @@ impl Client {
                 info!(target: "outgoing_msg", "→ C2S {:?}", message);
                 self.send_c2s_message_internal(&message).await
             }
-            OutgoingMessageContent::GameAction(message_data) => {
-                info!(target: "outgoing_msg", "→ GameAction ({}bytes)", message_data.len());
-                self.send_fragmented_message(message_data, FragmentGroup::Object)
-                    .await
+            OutgoingMessageContent::RawFragment { data, group } => {
+                info!(target: "outgoing_msg", "→ RawFragment ({}bytes, group={:?})", data.len(), group);
+                self.send_fragmented_message(data, group).await
             }
         }
     }
@@ -1306,8 +1330,8 @@ impl Client {
                 .write(&mut cursor)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
         }
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
-            .await
+        let group = fragment_group_for_c2s_message(message);
+        self.send_fragmented_message(message_data, group).await
     }
 
     /// Send character creation request with ACE-compatible serialization
@@ -1335,7 +1359,7 @@ impl Client {
         }
 
         // Send as a proper fragmented packet
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
+        self.send_fragmented_message(message_data, FragmentGroup::Logon)
             .await
     }
 
@@ -2838,6 +2862,32 @@ mod tests {
             }
             other => panic!("expected generic C2S message, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn maps_c2s_messages_to_captured_fragment_groups() {
+        use asheron_rs::gameactions::CommunicationTalk;
+        use asheron_rs::messages::c2s::{DDDOnEndDDD, LoginSendEnterWorldRequest};
+
+        assert_eq!(
+            fragment_group_for_c2s_message(&C2SMessage::LoginSendEnterWorldRequest(
+                LoginSendEnterWorldRequest {}
+            )),
+            FragmentGroup::Logon
+        );
+        assert_eq!(
+            fragment_group_for_c2s_message(&C2SMessage::DDDOnEndDDD(DDDOnEndDDD {})),
+            FragmentGroup::Event
+        );
+        assert_eq!(
+            fragment_group_for_c2s_message(&C2SMessage::OrderedGameAction {
+                sequence: 0,
+                action: GameActionMessage::CommunicationTalk(CommunicationTalk {
+                    message: "hello".to_string(),
+                }),
+            }),
+            FragmentGroup::Weenie
+        );
     }
 
     #[test]

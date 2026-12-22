@@ -12,6 +12,7 @@ use crate::client::message_handler::MessageHandler;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::protocol_conversions::ToProtocolEvent;
 use crate::client::scene::ClientError;
+use asheron_rs::enums::FragmentGroup;
 use asheron_rs::network::RawMessage;
 use gromnie_events::{ClientSystemEvent, ProtocolEvent};
 
@@ -272,9 +273,10 @@ impl MessageHandler<asheron_rs::messages::s2c::DDDInterrogationMessage> for Clie
         // Send static DDD response indicating client is up-to-date
         info!(target: "net", "Sending DDD Interrogation Response (up-to-date, no patches needed)");
 
-        let response_content = OutgoingMessageContent::GameAction(
-            crate::client::constants::DDD_RESPONSE_UP_TO_DATE.to_vec(),
-        );
+        let response_content = OutgoingMessageContent::RawFragment {
+            data: crate::client::constants::DDD_RESPONSE_UP_TO_DATE.to_vec(),
+            group: FragmentGroup::Event,
+        };
         self.ddd_response = Some(response_content.clone());
 
         // Queue the response with delay (to make UI progress visible)

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::instant::Instant;
 
+use asheron_rs::enums::FragmentGroup;
 use asheron_rs::message::C2SMessage;
 
 /// Enum for outgoing messages to be sent in the network loop
@@ -12,9 +13,8 @@ pub enum OutgoingMessageContent {
     CharacterCreationAce(String, Box<crate::client::ace_protocol::AceCharGenResult>),
     // Any top-level C2S message, serialized uniformly by `C2SMessage::write`.
     C2S(Arc<C2SMessage>),
-    // GameAction message (raw bytes including opcode)
-    // Used for DDD response and other messages that need custom serialization
-    GameAction(Vec<u8>),
+    // Raw fragment payload (including opcode) with an explicit fragment group.
+    RawFragment { data: Vec<u8>, group: FragmentGroup },
 }
 
 /// Struct for outgoing messages that may have attributes like delay, queue, etc.
