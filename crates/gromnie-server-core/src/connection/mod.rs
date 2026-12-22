@@ -11,6 +11,7 @@ mod builders;
 mod game_actions;
 mod state;
 mod training;
+mod world_entry;
 
 use state::{FlowState, Phase};
 
@@ -326,11 +327,9 @@ impl Connection {
                             self.flow.world_info_sent = true;
                             self.log("sent deferred LoginWorldInfo (roster bundle was skipped)");
                         }
-                        outputs.push(self.build_login_create_player(parsed_enter.character_id));
-                        outputs.push(self.build_movement_position_event(parsed_enter.character_id));
-                        self.log("sent CreatePlayer + PositionEvent");
 
-                        // Experience gaining: welcome grant on world entry.
+                        // Experience gaining: welcome grant on world entry
+                        // (before building PlayerDescription so it reflects it).
                         let mut stats = self.load_stats(parsed_enter.character_id).await;
                         let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
                         if leveled {
@@ -356,6 +355,35 @@ impl Connection {
                                 parsed_enter.character_id
                             ));
                         }
+
+                        let name = self
+                            .flow
+                            .character_name
+                            .clone()
+                            .unwrap_or_else(|| "Hero".to_string());
+                        outputs.push(self.build_character_description(
+                            parsed_enter.character_id,
+                            &name,
+                            &stats,
+                        ));
+                        outputs.push(self.build_character_title_table(parsed_enter.character_id));
+                        outputs.push(self.build_friends_update(parsed_enter.character_id));
+                        outputs.push(self.build_turbine_chat_enabled(parsed_enter.character_id));
+                        for channel in ["General", "Trade", "LFG", "Roleplay"] {
+                            outputs.push(
+                                self.build_joined_chat_channel(parsed_enter.character_id, channel),
+                            );
+                            outputs.push(self.build_chat_room_tracker(parsed_enter.character_id));
+                        }
+                        outputs.push(self.build_textbox_string("Welcome to gromnie."));
+                        outputs.push(self.build_age_update(parsed_enter.character_id));
+                        outputs.push(self.build_login_create_player(parsed_enter.character_id));
+                        outputs.push(
+                            self.build_player_create_object(parsed_enter.character_id, &name),
+                        );
+                        outputs.push(self.build_player_position_event(parsed_enter.character_id));
+                        self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
+
                         outputs.push(self.build_private_update_int64(
                             PropertyInt64::TotalExperience,
                             stats.total_experience as i64,

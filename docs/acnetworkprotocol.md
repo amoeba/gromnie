@@ -198,3 +198,41 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
   ACE, not verified against retail captures.
 - C2S multi-fragment message reassembly is limited; server parsing currently
   handles single-fragment client messages.
+
+## Inspecting captures
+
+`cargo run -p xtask -- pcap etc/data/pcaps/entergameworld.pcap` prints one
+concise line per assembled message (direction, opcode, type, payload length,
+fragment sequence/count, queue). Add `--raw` for payload hex or `--limit N`.
+The tool uses asheron-rs's PCAP reader and generated opcode enums, but keeps
+its own direction-scoped fragment assembly so multiple fragments (e.g. the
+player description) and repeated fragment sequence numbers in both directions
+are handled correctly.
+
+## World-entry messages implemented
+
+After `LoginSendEnterWorld` (0xF657), gromnie sends the messages the retail
+client uses to populate character info, register chat channels, and create the
+player object in the 3D world:
+
+- `OrderedGameEvent` (0xF7B0, UIQueue 0x9): `Login_PlayerDescription` (0x0013)
+  with name, level, experience, attributes/vitals, player options, and empty
+  inventory/equipped lists.
+- `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1) and
+  `Social_FriendsUpdate` (0x0021, empty full list).
+- `OrderedGameEvent`: `Communication_WeenieError` (0x028A) with
+  `TurbineChatIsEnabled` (0x051D), then per channel
+  `Communication_WeenieErrorWithString` (0x028B) with
+  `YouHaveEnteredThe_Channel` (0x051B) and `Communication_ChatRoomTracker`
+  (0x0295) carrying the General/Trade/LFG/Roleplay channel ids.
+- `Communication_TextboxString` (0xF7E0) welcome message and
+  `Qualities_PrivateUpdateInt` (0x02CD) Age update.
+- `Login_CreatePlayer` (0xF746, SmartBoxQueue 0xA) followed by
+  `Item_CreateObject` (0xF745, SmartBoxQueue 0xA) for the player creature with
+  name, physics state/flags, human setup id, and the spawn landcell/frame from
+  `entergameworld.pcap` (0x01250107, Holtburg-area coordinates).
+- `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
+  (including orientation quaternion and IsGrounded flag).
+
+Inventory items and world objects are not sent yet because the prototype has
+no items; `PlayerDescription` advertises zero inventory/equipped items.

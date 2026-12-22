@@ -5378,6 +5378,7 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "asheron-rs",
  "clap",
  "dirs",
 ]

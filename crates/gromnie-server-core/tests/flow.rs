@@ -208,8 +208,8 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
         .await;
     assert_eq!(
         replies.len(),
-        4,
-        "expected CreatePlayer + PositionEvent + 2 experience int64 updates"
+        19,
+        "expected world-entry events + player object + position + experience updates"
     );
 }
 
@@ -276,8 +276,11 @@ async fn full_login_flow() {
         .await;
     assert_eq!(
         t.codes(&replies),
-        vec![0xF746, 0xF748, 0x2CF, 0x2CF],
-        "CreatePlayer + PositionEvent + TotalExperience + AvailableExperience"
+        vec![
+            0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+        ],
+        "character info + chat + CreatePlayer/Object + Position + experience"
     );
 }
 
@@ -405,7 +408,13 @@ async fn character_creation_sends_roster() {
             &enter_world_payload(2, "flow-created"),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF746, 0xF748, 0x2CF, 0x2CF]);
+    assert_eq!(
+        t.codes(&replies),
+        vec![
+            0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+        ]
+    );
 }
 
 fn plain_header(sequence: u32, flags: u32, size: u16) -> Vec<u8> {
@@ -457,8 +466,11 @@ async fn early_enter_world_request_still_sends_world_info() {
         .await;
     assert_eq!(
         t.codes(&replies),
-        vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF],
-        "deferred WorldInfo + CreatePlayer + PositionEvent + experience updates"
+        vec![
+            0xF7E1, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
+            0xF7B0, 0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+        ],
+        "deferred WorldInfo + world-entry events + CreatePlayer/Object + Position + experience"
     );
     assert!(t.log_contains("sent deferred LoginWorldInfo"));
 }
@@ -709,4 +721,132 @@ async fn unknown_vital_id_in_training_is_logged_and_rejected() {
 
     assert!(replies.is_empty(), "no reply for invalid vital id");
     assert!(t.log_contains("INVALID_TRAIN_VITAL"));
+}
+
+#[tokio::test]
+async fn world_entry_sends_character_info_chat_channels_and_player_object() {
+    let mut t = TestConn::new();
+    t.handle(&login_request_datagram("flow-world", "pw")).await;
+    t.handle(&connect_response_datagram(1)).await;
+    t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    let replies = t
+        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-world")))
+        .await;
+
+    let fragments: Vec<(u32, Vec<u8>)> = replies
+        .iter()
+        .filter_map(|d| protocol::parse_fragment(d))
+        .map(|(_, opcode, payload)| (opcode, payload))
+        .collect();
+
+    // OrderedGameEvent payloads: object_id, sequence, event opcode, body.
+    let mut events: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    for (opcode, payload) in &fragments {
+        if *opcode != 0xF7B0 {
+            continue;
+        }
+        let object_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+        let sequence = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+        let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+        assert_eq!(object_id, 1);
+        events.push((event, sequence, payload[12..].to_vec()));
+    }
+    let event_opcodes: Vec<u32> = events.iter().map(|(op, _, _)| *op).collect();
+    assert_eq!(
+        event_opcodes,
+        vec![
+            0x13, 0x29, 0x21, 0x28A, 0x28B, 0x295, 0x28B, 0x295, 0x28B, 0x295, 0x28B, 0x295
+        ],
+        "PlayerDescription, title table, friends, chat enabled + channel joins"
+    );
+    assert_eq!(
+        events.iter().map(|(_, seq, _)| *seq).collect::<Vec<_>>(),
+        (1..=12).collect::<Vec<_>>()
+    );
+
+    // WeenieError(TurbineChatIsEnabled) and channel tracker payloads.
+    assert_eq!(events[3].2, 0x051Du32.to_le_bytes());
+    for (i, channel) in ["General", "Trade", "LFG", "Roleplay"].iter().enumerate() {
+        let (_, _, joined) = &events[4 + i * 2];
+        assert_eq!(&joined[..4], &0x051Bu32.to_le_bytes());
+        assert!(
+            joined[4..]
+                .windows(channel.len())
+                .any(|w| w == channel.as_bytes()),
+            "channel join mentions {channel}"
+        );
+        let (_, _, tracker) = &events[5 + i * 2];
+        let ids: Vec<u32> = tracker
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(ids, vec![0, 2, 3, 4, 5, 10, 0, 7, 8, 9]);
+    }
+
+    // PlayerDescription parses through asheron-rs and carries the character.
+    use asheron_rs::message::{GameEventMessage, S2CMessage};
+    use asheron_rs::readers::ACDataType;
+    let desc_payload = &events[0].2;
+    let mut wire = 0xF7B0u32.to_le_bytes().to_vec();
+    wire.extend_from_slice(&1u32.to_le_bytes()); // object_id
+    wire.extend_from_slice(&1u32.to_le_bytes()); // sequence
+    wire.extend_from_slice(&0x0013u32.to_le_bytes());
+    wire.extend_from_slice(desc_payload);
+    let mut cursor = std::io::Cursor::new(wire);
+    match S2CMessage::read(&mut cursor).unwrap() {
+        S2CMessage::OrderedGameEvent { event, .. } => match *event {
+            GameEventMessage::LoginPlayerDescription(desc) => {
+                use asheron_rs::enums::{PropertyInt, PropertyString, WeenieType};
+                assert_eq!(desc.base_qualities.weenie_type, WeenieType::Creature);
+                let strings = desc.base_qualities.string_properties.unwrap();
+                assert_eq!(
+                    strings.table.get(&PropertyString::Name).map(String::as_str),
+                    Some("Hero")
+                );
+                let ints = desc.base_qualities.int_properties.unwrap();
+                assert_eq!(ints.table.get(&PropertyInt::Level), Some(&2));
+                let attributes = desc.qualities.attributes.unwrap();
+                assert_eq!(attributes.flags, 0x1ff);
+                assert_eq!(attributes.strength.unwrap().innate_points, 10);
+                assert_eq!(attributes.health.unwrap().current, 50);
+            }
+            other => panic!("expected PlayerDescription, got {other:?}"),
+        },
+        other => panic!("expected OrderedGameEvent, got {other:?}"),
+    }
+
+    // Player create object parses through asheron-rs.
+    let create_obj = fragments
+        .iter()
+        .find(|(op, _)| *op == 0xF745)
+        .expect("ItemCreateObject reply");
+    let mut cursor = std::io::Cursor::new(create_obj.1.as_slice());
+    let obj: asheron_rs::messages::s2c::ItemCreateObject =
+        asheron_rs::messages::s2c::ItemCreateObject::read(&mut cursor).unwrap();
+    assert_eq!(cursor.position() as usize, create_obj.1.len());
+    assert_eq!(obj.object_id.0, 1);
+    assert_eq!(obj.weenie_description.name, "Hero");
+    assert!(
+        obj.weenie_description
+            .behavior
+            .contains(asheron_rs::enums::ObjectDescriptionFlag::PLAYER)
+    );
+    assert_eq!(
+        obj.physics_description.position.unwrap().landcell.0,
+        0x0125_0107
+    );
+
+    // Movement position packet carries the same valid landcell in PositionPack.
+    let position_packet = replies
+        .iter()
+        .find(|d| {
+            protocol::parse_fragment(d)
+                .map(|(_, op, _)| op == 0xF748)
+                .unwrap_or(false)
+        })
+        .expect("MovementPositionEvent reply");
+    let payload = protocol::parse_fragment(position_packet).unwrap().2;
+    assert_eq!(&payload[4..8], &0x4u32.to_le_bytes(), "grounded flag");
+    assert_eq!(&payload[8..12], &0x0125_0107u32.to_le_bytes());
 }

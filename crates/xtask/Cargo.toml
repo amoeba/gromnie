@@ -10,4 +10,5 @@ publish = false
 [dependencies]
 clap.workspace = true
 anyhow.workspace = true
+asheron-rs.workspace = true
 dirs.workspace = true

@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod pcap;
+
 /// Directory holding the iOS XcodeGen project, relative to the repo root.
 const IOS_APP_DIR: &str = "ios/Gromnie";
 
@@ -30,6 +32,17 @@ enum Commands {
     Ios {
         #[command(subcommand)]
         command: IosCommands,
+    },
+    /// Inspect an AC network capture (.pcap)
+    Pcap {
+        /// PCAP file to parse
+        file: String,
+        /// Include full message payloads as hex
+        #[arg(long)]
+        raw: bool,
+        /// Stop after N messages
+        #[arg(long)]
+        limit: Option<usize>,
     },
 }
 
@@ -73,6 +86,7 @@ fn main() -> Result<()> {
             IosCommands::BuildApp => build_ios_app()?,
             IosCommands::Test => test_ios_app()?,
         },
+        Commands::Pcap { file, raw, limit } => pcap::inspect(&file, raw, limit)?,
     }
 
     Ok(())
