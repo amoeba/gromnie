@@ -30,11 +30,15 @@ const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
 const WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED: u32 = 0x051D;
 const WEENIE_ERROR_STRING_ENTERED_CHANNEL: u32 = 0x051B;
 
-// A valid retail landcell + frame, taken from entergameworld.pcap so the
-// client can load a real landblock and render terrain.
-const SPAWN_LANDCELL: u32 = 0x0125_0107;
-const SPAWN_X: f32 = 24.0963;
-const SPAWN_Y: f32 = -26.0751;
+// An outdoor landcell in a flat, object-free retail landblock (`client_cell_1.dat`
+// 0xEDEEFFFF: all 81 terrain cells are SandYellow with height byte 0 and
+// HasObjects=0). Its 3x3 neighbours are also flat sand, so the client can
+// stream and render a flat plane from its local cell/portal DATs without DDD
+// patches. 0x25 is cell (4,4), so the matching landblock-local origin is
+// (108, 108); height 0 maps to z=0.0 in the region height table.
+const SPAWN_LANDCELL: u32 = 0xEDEE_0025;
+const SPAWN_X: f32 = 108.0;
+const SPAWN_Y: f32 = 108.0;
 const SPAWN_Z: f32 = 0.005;
 const SPAWN_QW: f32 = 0.945327;
 const SPAWN_QX: f32 = 0.0;

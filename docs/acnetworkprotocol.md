@@ -229,8 +229,10 @@ player object in the 3D world:
   `Qualities_PrivateUpdateInt` (0x02CD) Age update.
 - `Login_CreatePlayer` (0xF746, SmartBoxQueue 0xA) followed by
   `Item_CreateObject` (0xF745, SmartBoxQueue 0xA) for the player creature with
-  name, physics state/flags, human setup id, and the spawn landcell/frame from
-  `entergameworld.pcap` (0x01250107, Holtburg-area coordinates).
+  name, physics state/flags, human setup id, and an outdoor spawn landcell/frame
+  in a flat, object-free retail landblock (`0xEDEE0025`, flat SandYellow height
+  0; all 3x3 neighbours are flat too), so the client renders a flat plane from
+  its local cell/portal DATs without any server-supplied DAT or DDD data.
 - `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
   (including orientation quaternion and IsGrounded flag).
 
