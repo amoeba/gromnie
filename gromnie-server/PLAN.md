@@ -55,11 +55,10 @@ and Communication_TalkDirectByName (0x5D) the server echoes a
 **Communication_HearSpeech** (opcode 0x2BB, sender id/name + text +
 ChatFragmentType) back to the speaker.
 
-## Workspace layout (new, excluded from root gromnie workspace)
+## Workspace layout (member of the root gromnie workspace)
 
 ```
 gromnie-server/
-  Cargo.toml            # [workspace]
   core/                 # gromnie-server-core — pure logic (Connection, protocol, Store)
     Cargo.toml
     src/lib.rs          # Connection: handle_datagram -> Vec<Vec<u8>> (async)
