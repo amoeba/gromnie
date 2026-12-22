@@ -453,6 +453,19 @@ async fn run(
                     }
                 }
 
+                // Flush queued game actions (e.g. chat) and pending outgoing
+                // messages even when the server is quiet. This matches the
+                // recv branch, which flushes right after processing packets.
+                {
+                    let mut client_guard = client.write().await;
+                    client_guard.process_game_actions();
+                    if client_guard.has_pending_outgoing_messages()
+                        && let Err(e) = client_guard.send_pending_messages().await
+                    {
+                        error!(target: "net", "Failed to send pending messages: {}", e);
+                    }
+                }
+
                 // Send keepalive if needed
                 if last_keepalive.elapsed() >= keepalive_interval {
                     if let Err(e) = client.write().await.send_keepalive().await {

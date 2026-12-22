@@ -1,0 +1,261 @@
+//! SQLite storage adapter for gromnie-server.
+//!
+//! Mirrors ACE's three-database layout over a single connection with attached
+//! databases:
+//!
+//!   - **auth**  — `auth.db` (or in-memory): accounts
+//!   - **shard** — `shard.db` (or in-memory): characters
+//!   - **world** — `world.db` (or in-memory): world info
+//!
+//! `open_file(dir)` attaches three files under `dir` and creates them
+//! (recursively creating the directory). `in_memory()` attaches three
+//! `:memory:` databases — same queries, no files, wiped on drop.
+//!
+//! Both run the same schema migrations (canonical schemas live in
+//! `gromnie_server_core::store`). `rusqlite::Connection` is not `Sync`; it is
+//! wrapped in a `Mutex` and the trait methods wrap the calls in trivially
+//! polled futures, so callers see the same async trait the worker's D1
+//! adapter implements.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+
+use gromnie_server_core::store::{
+    AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
+    world_schema,
+};
+use rusqlite::Connection;
+
+/// Three attached databases backed by a single SQLite connection.
+#[derive(Debug)]
+pub struct SqliteStore {
+    conn: Mutex<Connection>,
+    /// Where the file mode was opened; kept for log lines and tests.
+    /// `None` for in-memory mode.
+    data_dir: Option<PathBuf>,
+}
+
+fn err<E: std::fmt::Display>(e: E) -> StoreError {
+    StoreError::new(e.to_string())
+}
+
+/// Escape a string for safe interpolation into an SQL literal.
+fn sql_literal(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+impl SqliteStore {
+    /// Ephemeral store: three `:memory:` databases, no files.
+    pub fn in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory().map_err(err)?;
+        // A separate attach per database, each a private `:memory:` db.
+        conn.execute_batch("ATTACH ':memory:' AS auth;")
+            .map_err(err)?;
+        conn.execute_batch("ATTACH ':memory:' AS shard;")
+            .map_err(err)?;
+        conn.execute_batch("ATTACH ':memory:' AS world;")
+            .map_err(err)?;
+        let store = Self {
+            conn: Mutex::new(conn),
+            data_dir: None,
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// Persistent store: three files under `dir` (`auth.db`, `shard.db`,
+    /// `world.db`), creating the directory if needed.
+    pub fn open_file(dir: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let dir = dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let auth_path = dir.join("auth.db");
+        let shard_path = dir.join("shard.db");
+        let world_path = dir.join("world.db");
+
+        let conn = Connection::open_in_memory().map_err(err)?;
+        conn.execute_batch(&format!(
+            "ATTACH '{}' AS auth;",
+            sql_literal(&auth_path.to_string_lossy())
+        ))
+        .map_err(err)?;
+        conn.execute_batch(&format!(
+            "ATTACH '{}' AS shard;",
+            sql_literal(&shard_path.to_string_lossy())
+        ))
+        .map_err(err)?;
+        conn.execute_batch(&format!(
+            "ATTACH '{}' AS world;",
+            sql_literal(&world_path.to_string_lossy())
+        ))
+        .map_err(err)?;
+
+        let store = Self {
+            conn: Mutex::new(conn),
+            data_dir: Some(dir),
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// Directory the persistent files live in (`None` for in-memory mode).
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    /// Apply the canonical schema to all three databases. Idempotent.
+    pub fn migrate(&self) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(&auth_schema(Some("auth")))
+            .map_err(err)?;
+        conn.execute_batch(&shard_schema(Some("shard")))
+            .map_err(err)?;
+        conn.execute_batch(&world_schema(Some("world")))
+            .map_err(err)?;
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap()
+    }
+}
+
+impl Store for SqliteStore {
+    fn get_account<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare("SELECT name, password, created_at FROM auth.accounts WHERE name = ?1")
+                .map_err(err)?;
+            let mut rows = stmt.query([name]).map_err(err)?;
+            let row = rows.next().map_err(err)?;
+            Ok(row.map(|r| AccountRecord {
+                name: r.get(0).unwrap_or_default(),
+                password: r.get(1).unwrap_or_default(),
+                created_at: r.get(2).unwrap_or(0.0),
+            }))
+        })
+    }
+
+    fn create_account<'a>(
+        &'a self,
+        name: &'a str,
+        password: &'a str,
+        created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock();
+            conn.execute(
+                "INSERT OR IGNORE INTO auth.accounts (name, password, created_at) VALUES (?1, ?2, ?3)",
+                (name, password, created_at),
+            )
+            .map_err(err)?;
+            Ok(())
+        })
+    }
+
+    fn add_character<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock();
+
+            // Sentinel accounts are created alongside their Hero character by
+            // the core; here we only add to an existing account.
+            let account_exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM auth.accounts WHERE name = ?1)",
+                    [account],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if !account_exists {
+                return Ok(None);
+            }
+
+            let next_id: u32 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(id), 0) + 1 FROM shard.characters",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+
+            conn.execute(
+                "INSERT INTO shard.characters (id, account, name, created_at) VALUES (?1, ?2, ?3, ?4)",
+                (next_id, account, name, created_at),
+            )
+            .map_err(err)?;
+
+            Ok(Some(next_id))
+        })
+    }
+
+    fn list_characters<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, account, name, created_at FROM shard.characters WHERE account = ?1 ORDER BY id",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([account], |row| {
+                    Ok(CharacterRecord {
+                        id: row.get(0)?,
+                        account: row.get(1)?,
+                        name: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })
+                .map_err(err)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(err)?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn world_info(&self) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + '_>> {
+        Box::pin(async move {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare("SELECT key, value FROM world.world_info")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(err)?;
+            let mut info = WorldInfo {
+                name: "gromnie".to_string(),
+                max_connections: 1,
+            };
+            for row in rows {
+                let (key, value) = row.map_err(err)?;
+                match key.as_str() {
+                    "name" => info.name = value,
+                    "max_connections" => {
+                        if let Ok(n) = value.parse() {
+                            info.max_connections = n;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(info)
+        })
+    }
+}
