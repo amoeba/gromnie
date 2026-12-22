@@ -82,16 +82,27 @@ impl Connection {
     ) {
         if let Some(parsed) = ParsedCharGenResult::parse(payload) {
             let now = (self.now_fn)();
+            let setup = crate::appearance::CharacterSetup {
+                setup_id: parsed.setup_id,
+                heritage_group: parsed.heritage_group,
+                gender: parsed.gender,
+            };
             match self
                 .store
-                .add_character(&parsed.account, &parsed.name, now)
+                .add_character_with_setup(&parsed.account, &parsed.name, setup, now)
                 .await
             {
                 Ok(Some(id)) => {
                     self.log(&format!(
-                        "Created character {} (id {}) for account {}",
-                        parsed.name, id, parsed.account
+                        "Created character {} (id {}) for account {} heritage={} gender={} setup=0x{:08X}",
+                        parsed.name,
+                        id,
+                        parsed.account,
+                        parsed.heritage_group,
+                        parsed.gender,
+                        parsed.setup_id
                     ));
+                    outputs.push(self.build_char_gen_verification_response(id, &parsed.name));
                     let account = parsed.account;
                     match self.build_login_character_set(&account).await {
                         Ok(pkt) => outputs.push(pkt),

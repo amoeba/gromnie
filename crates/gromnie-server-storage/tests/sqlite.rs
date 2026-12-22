@@ -99,3 +99,31 @@ async fn sqlite_file_mode_round_trips() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn character_setup_round_trips_and_defaults_for_sentinel_characters() {
+    use gromnie_server_core::appearance::{CharacterSetup, DEFAULT_SETUP_ID};
+
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        store.create_account("setup", "pw", 1.0).await.unwrap();
+        store.add_character("setup", "Hero", 1.0).await.unwrap();
+        let custom = CharacterSetup::from_raw(3, 2);
+        let id = store
+            .add_character_with_setup("setup", "Shade", custom, 2.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, 2);
+
+        let chars = store.list_characters("setup").await.unwrap();
+        assert_eq!(chars[0].setup_id, DEFAULT_SETUP_ID);
+        assert_eq!(chars[0].heritage_group, 1);
+        assert_eq!(chars[0].gender, 1);
+        assert_eq!(chars[1].setup_id, 0x0200_004e);
+        assert_eq!(chars[1].heritage_group, 3);
+        assert_eq!(chars[1].gender, 2);
+    }
+}

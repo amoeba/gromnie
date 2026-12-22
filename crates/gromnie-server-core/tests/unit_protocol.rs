@@ -214,3 +214,39 @@ fn pack_s2c_messages_never_coalesces_different_queues() {
     assert_eq!(packets[0][0].group, FragmentGroup::Event);
     assert_eq!(packets[1][0].group, FragmentGroup::Private);
 }
+
+fn string_bytes(s: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&(s.len() as i16).to_le_bytes());
+    v.extend_from_slice(s.as_bytes());
+    let padding = (4 - (v.len() % 4)) % 4;
+    v.extend_from_slice(&vec![0u8; padding]);
+    v
+}
+
+#[test]
+fn parse_char_gen_result_extracts_heritage_gender_and_setup() {
+    // ACE layout: outer account, one, heritage, gender, 14 style/color fields.
+    let mut payload = string_bytes("setup-account");
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&5u32.to_le_bytes()); // Shadowbound
+    payload.extend_from_slice(&2u32.to_le_bytes()); // Female
+    for _ in 0..14 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..6 {
+        payload.extend_from_slice(&0u64.to_le_bytes());
+    }
+    for _ in 0..9 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    payload.extend_from_slice(&0u32.to_le_bytes()); // empty skills
+    payload.extend_from_slice(&string_bytes("Shade"));
+
+    let parsed = protocol::ParsedCharGenResult::parse(&payload).unwrap();
+    assert_eq!(parsed.account, "setup-account");
+    assert_eq!(parsed.name, "Shade");
+    assert_eq!(parsed.heritage_group, 5);
+    assert_eq!(parsed.gender, 2);
+    assert_eq!(parsed.setup_id, 0x0200_1970);
+}

@@ -37,6 +37,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
 
 /// Any error surfaced by a storage adapter.
@@ -76,6 +77,20 @@ pub struct CharacterRecord {
     pub account: String,
     pub name: String,
     pub created_at: f64,
+    /// Appearance setup established by character creation.
+    pub setup_id: u32,
+    pub heritage_group: u32,
+    pub gender: u32,
+}
+
+impl CharacterRecord {
+    pub fn setup(&self) -> CharacterSetup {
+        CharacterSetup {
+            setup_id: self.setup_id,
+            heritage_group: self.heritage_group,
+            gender: self.gender,
+        }
+    }
 }
 
 /// World metadata (world database).
@@ -116,13 +131,27 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
     /// Insert a character for `account`; returns the new id. Returns `None`
-    /// if the account does not exist.
+    /// if the account does not exist. Uses the default player setup.
     fn add_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>>;
+
+    /// Insert a character with the appearance setup established at character
+    /// creation. Adapters that do not override this fall back to
+    /// `add_character` (default setup).
+    fn add_character_with_setup<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        setup: CharacterSetup,
+        created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        let _ = setup;
+        self.add_character(account, name, created_at)
+    }
 
     fn list_characters<'a>(
         &'a self,
@@ -161,7 +190,7 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         None => "character_stats".to_string(),
     };
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);"
     )
 }
 
@@ -247,6 +276,25 @@ impl Store for MemoryStore {
         name: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        self.add_character_with_setup(
+            account,
+            name,
+            CharacterSetup {
+                setup_id: crate::appearance::DEFAULT_SETUP_ID,
+                heritage_group: crate::appearance::DEFAULT_HERITAGE_GROUP,
+                gender: crate::appearance::DEFAULT_GENDER,
+            },
+            created_at,
+        )
+    }
+
+    fn add_character_with_setup<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        setup: CharacterSetup,
+        created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = self
                 .inner
@@ -261,6 +309,9 @@ impl Store for MemoryStore {
                 account: account.to_string(),
                 name: name.to_string(),
                 created_at,
+                setup_id: setup.setup_id,
+                heritage_group: setup.heritage_group,
+                gender: setup.gender,
             });
             Ok(Some(id))
         })

@@ -281,7 +281,11 @@ async fn character_creation_roster_and_persistence_across_connections() {
         let replies = t
             .handle(&c2s_fragment(0xF656, &chargen_payload(&account, "E2Eling")))
             .await;
-        assert_eq!(t.codes(&replies), vec![0xF658], "roster re-sent");
+        assert_eq!(
+            t.codes(&replies),
+            vec![0xF643, 0xF658],
+            "verification response + roster re-sent"
+        );
 
         // A fresh connection reads the same roster — the new character persists.
         let mut fresh = TestConn::new(store.clone());

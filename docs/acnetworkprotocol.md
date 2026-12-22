@@ -232,15 +232,36 @@ player object in the 3D world:
   `Qualities_PrivateUpdateInt` (0x02CD) Age update.
 - `Login_CreatePlayer` (0xF746, SmartBoxQueue 0xA) followed by
   `Item_CreateObject` (0xF745, SmartBoxQueue 0xA) for the player creature with
-  name, physics state/flags, human setup id, and an outdoor spawn landcell/frame
-  in a flat, object-free retail landblock (`0xEDEE0025`, flat SandYellow height
-  0; all 3x3 neighbours are flat too), so the client renders a flat plane from
-  its local cell/portal DATs without any server-supplied DAT or DDD data.
+  name, physics state/flags, the body setup id selected by the character's
+  heritage/gender at creation, and an outdoor spawn landcell/frame in a flat,
+  object-free retail landblock (`0xEDEE0025`, flat SandYellow height 0; all
+  3x3 neighbours are flat too), so the client renders a flat plane from its
+  local cell/portal DATs without any server-supplied DAT or DDD data.
 - `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
   (including orientation quaternion and IsGrounded flag). Remember that
   PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
   the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
   provides shared retro-compatible decoders for gromnie-client and the test client.
+
+## Basic player appearance / setup
+
+Character creation establishes the player's appearance setup:
+
+- `Character_SendCharGenResult` (0xF656) is parsed (both protocol.xml and ACE
+  layouts) for the character name plus `HeritageGroup` and `Gender`. The
+  server persists those fields and derives `PhysicsDesc.SetupId` from the
+  retail CharacterGenerator table (human heritages share setup `0x02000001`
+  for male and `0x0200004E` for female; non-human heritages have their own
+  setups).
+- On successful creation the server sends
+  `Character_CharGenVerificationResponse` (0xF643, OK) with the new character
+  id/name and then re-sends `LoginLoginCharacterSet` (0xF658).
+- On world entry the persisted setup is sent in the player
+  `Item_CreateObject`'s `PhysicsDesc.SetupId`; `Login_PlayerDescription`
+  also carries `HeritageGroup` and `Gender` int properties. This is enough
+  for the client to render the basic body model from its local portal DAT;
+  the server currently sends an empty `ObjDesc` (no palette/texture/model
+  overrides for hair or clothing yet).
 
 Inventory items and world objects are not sent yet because the prototype has
 no items; `PlayerDescription` advertises zero inventory/equipped items.
