@@ -28,10 +28,12 @@ depend on unreleased `wisp-mux` 6.0.0 source (details below).
 
 | Dependency | Pinned by gromnie | Latest on crates.io | Status |
 | --- | --- | --- | --- |
-| `asheron-rs` | `=0.2.0` (registry) | `0.2.0` | Resolved |
+| `asheron-rs` | git rev `c813eef` (post-0.2.0) | `0.2.0` | Pinned to unreleased commit |
 | `wisp-mux` | git rev `0c11678` (6.0.0) | `5.1.0` (2024) | Used only by private crates |
 
-`asheron-rs` is published and gromnie now depends on the registry release.
+`asheron-rs` 0.2.0 is published, but gromnie pins git rev `c813eef` for the
+retail Weenie/Logon fragment-group fixes until a newer `asheron-rs` release is
+published.
 
 `wisp-mux` 6.0.0 is **not** on crates.io, and the upstream repo does not have a
 crates.io publish step in CI (its release workflow publishes the npm package
