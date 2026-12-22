@@ -2787,7 +2787,7 @@ mod tests {
 
         match event_rx.try_recv().expect("expected parsed title event") {
             ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)) => {
-                let fields = &parsed.fields["Social_CharacterTitleTable"];
+                let fields = &parsed.fields["SocialCharacterTitleTable"];
                 assert_eq!(fields["Version"].as_u64(), Some(1));
                 assert_eq!(fields["DisplayTitle"].as_u64(), Some(14));
                 assert_eq!(fields["Titles"]["Count"].as_u64(), Some(1));

@@ -150,7 +150,7 @@ fn parse_game_event_message(
         match wire_compat::parse_social_character_title_table(&message.data[16..]) {
             Ok((version, display_title, titles)) => {
                 let fields = serde_json::json!({
-                    "Social_CharacterTitleTable": {
+                    "SocialCharacterTitleTable": {
                         "Version": version,
                         "DisplayTitle": display_title,
                         "Titles": titles,

@@ -44,12 +44,30 @@ struct PcapMessage {
 }
 
 pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
-    let mut pending: HashMap<(&'static str, u32), Pending> = HashMap::new();
-    let mut next_id = 0usize;
-
+    if limit == Some(0) {
+        return Ok(());
+    }
+    let mut packets = Vec::new();
     for packet in pcap::open(path).with_context(|| format!("open pcap {path}"))? {
-        let packet = packet?;
-        for (direction, payload) in udp_payloads(&packet.data)? {
+        packets.push(packet?.data);
+    }
+    for (id, msg) in collect_messages(&packets, limit)?.iter().enumerate() {
+        print_message(id, msg, raw);
+    }
+    Ok(())
+}
+
+/// Extract and assemble AC messages from raw pcap packet bytes. Direction is
+/// part of the fragment key so concurrent C2S/S2C streams can reuse sequences.
+fn collect_messages(packets: &[Vec<u8>], limit: Option<usize>) -> Result<Vec<PcapMessage>> {
+    let mut pending: HashMap<(&'static str, u32), Pending> = HashMap::new();
+    let mut messages = Vec::new();
+    if limit == Some(0) {
+        return Ok(messages);
+    }
+
+    for packet in packets {
+        for (direction, payload) in udp_payloads(packet)? {
             let mut pos = 0usize;
             while pos + 20 <= payload.len() {
                 let flags = le_u32(payload, pos + 4)?;
@@ -102,7 +120,7 @@ pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
                                 .flat_map(|p| p.unwrap_or_default())
                                 .collect();
                             let opcode = le_u32(&data, 0).unwrap_or(0);
-                            let msg = PcapMessage {
+                            messages.push(PcapMessage {
                                 direction,
                                 opcode,
                                 name: message_name(direction, &data),
@@ -110,12 +128,10 @@ pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
                                 fragment_sequence: frag_seq,
                                 fragment_count: done.count,
                                 data,
-                            };
-                            if limit.is_some_and(|l| next_id >= l) {
-                                return Ok(());
+                            });
+                            if limit.is_some_and(|l| messages.len() >= l) {
+                                return Ok(messages);
                             }
-                            print_message(next_id, &msg, raw);
-                            next_id += 1;
                         }
                     }
                 }
@@ -125,7 +141,7 @@ pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(messages)
 }
 
 fn print_message(id: usize, msg: &PcapMessage, raw: bool) {
@@ -186,12 +202,22 @@ fn message_name(direction: &str, data: &[u8]) -> String {
 }
 
 fn udp_payloads(packet: &[u8]) -> Result<Vec<(&'static str, &[u8])>> {
-    // Standard libpcap Ethernet, or the 4-byte-prefixed variant used by aclog.
-    let has_prefix = packet.len() > 4 && packet[4] == 0x45;
-    let ip_offset = if has_prefix { 4 } else { 14 };
-    if packet.len() < ip_offset + 20 {
+    // Standard Ethernet IPv4 has ethertype 0x0800 at bytes 12..14. The
+    // 4-byte-prefixed variant used by aclog starts its IPv4 header at byte 4
+    // (0x45). Check Ethernet first so a destination MAC byte equal to 0x45
+    // cannot misclassify a normal capture.
+    let ip_offset = if packet.len() >= 14
+        && packet[12] == 0x08
+        && packet[13] == 0x00
+        && packet.len() >= 14 + 20
+        && packet[14] & 0xF0 == 0x40
+    {
+        14
+    } else if packet.len() >= 4 + 20 && packet[4] == 0x45 {
+        4
+    } else {
         return Ok(Vec::new());
-    }
+    };
     let ip = &packet[ip_offset..];
     let ihl = ((ip[0] & 0x0F) as usize) * 4;
     if ip.len() < ihl + 8 || ip[9] != 17 {
@@ -305,5 +331,167 @@ mod tests {
 
         let flags = 0x1000 | 0x2000 | FLAG_REFERRAL;
         assert_eq!(skip_optional_headers(&buf, 0, flags, buf.len()), 4 + 4 + 32);
+    }
+
+    fn ethernet_udp_packet(c2s: bool, payload: &[u8]) -> Vec<u8> {
+        let mut ethernet = vec![0u8; 14];
+        // Destination MAC whose fifth byte is 0x45 (regression for detection).
+        ethernet[4] = 0x45;
+        ethernet[12] = 0x08;
+        ethernet[13] = 0x00;
+
+        let udp_len = 8 + payload.len();
+        let ip_len = 20 + udp_len;
+        let mut ip = vec![0u8; 20];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&(ip_len as u16).to_be_bytes());
+        ip[9] = 17;
+        let (src_port, dst_port): (u16, u16) = if c2s { (12345, 9000) } else { (9000, 12345) };
+        ip[12..14].copy_from_slice(&[0x40, 17]);
+
+        let mut udp = vec![0u8; 8];
+        udp[0..2].copy_from_slice(&src_port.to_be_bytes());
+        udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        udp[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+
+        let mut packet = ethernet;
+        packet.extend_from_slice(&ip);
+        packet.extend_from_slice(&udp);
+        packet.extend_from_slice(payload);
+        packet
+    }
+
+    fn fragment(seq: u32, count: u16, index: u16, group: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&((16 + data.len()) as u16).to_le_bytes());
+        out.extend_from_slice(&index.to_le_bytes());
+        out.extend_from_slice(&group.to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn ac_payload(flags: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn message_bytes(opcode: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = opcode.to_le_bytes().to_vec();
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn udp_extraction_prefers_ethernet_over_prefix_false_positive() {
+        let payload = ac_payload(
+            FLAG_BLOB_FRAGMENTS,
+            &fragment(1, 1, 0, 9, &message_bytes(0xF7DF, &[0])),
+        );
+        let packet = ethernet_udp_packet(false, &payload);
+        let found = udp_payloads(&packet).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "S2C");
+        assert_eq!(found[0].1, payload.as_slice());
+
+        // 4-byte-prefixed layout also works.
+        let mut prefixed = vec![0, 0, 0, 0];
+        prefixed.extend_from_slice(&packet[14..]);
+        let found = udp_payloads(&prefixed).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "S2C");
+        assert_eq!(found[0].1, payload.as_slice());
+    }
+
+    #[test]
+    fn assembles_fragmented_message_across_packets() {
+        let blob = message_bytes(0xF7B0, &[1, 2, 3, 4, 5, 6]);
+        let first = fragment(7, 2, 0, 9, &blob[..5]);
+        let second = fragment(7, 2, 1, 9, &blob[5..]);
+        let packet1 = ethernet_udp_packet(false, &ac_payload(FLAG_BLOB_FRAGMENTS, &first));
+        let packet2 = ethernet_udp_packet(false, &ac_payload(FLAG_BLOB_FRAGMENTS, &second));
+
+        let messages = collect_messages(&[packet1, packet2], None).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].data, blob);
+        assert_eq!(messages[0].opcode, 0xF7B0);
+        assert_eq!(messages[0].fragment_count, 2);
+    }
+
+    #[test]
+    fn reassembles_multi_fragment_packet_in_index_order() {
+        let blob = message_bytes(0xF745, &[10, 11, 12, 13, 14, 15]);
+        let body = [
+            fragment(3, 2, 1, 10, &blob[4..]),
+            fragment(3, 2, 0, 10, &blob[..4]),
+        ]
+        .concat();
+        let packet = ethernet_udp_packet(false, &ac_payload(FLAG_BLOB_FRAGMENTS, &body));
+
+        let messages = collect_messages(&[packet], None).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].data, blob);
+        assert_eq!(messages[0].opcode, 0xF745);
+    }
+
+    #[test]
+    fn keeps_same_sequence_directions_separate() {
+        let c2s_blob = message_bytes(0xF657, &[1, 2]);
+        let s2c_blob = message_bytes(0xF7DF, &[3, 4]);
+        let c2s_packet = ethernet_udp_packet(
+            true,
+            &ac_payload(FLAG_BLOB_FRAGMENTS, &fragment(9, 1, 0, 4, &c2s_blob)),
+        );
+        let s2c_packet = ethernet_udp_packet(
+            false,
+            &ac_payload(FLAG_BLOB_FRAGMENTS, &fragment(9, 1, 0, 9, &s2c_blob)),
+        );
+
+        let messages = collect_messages(&[c2s_packet, s2c_packet], None).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            (messages[0].direction, messages[0].data.as_slice()),
+            ("C2S", c2s_blob.as_slice())
+        );
+        assert_eq!(
+            (messages[1].direction, messages[1].data.as_slice()),
+            ("S2C", s2c_blob.as_slice())
+        );
+    }
+
+    #[test]
+    fn limit_stops_before_extra_messages() {
+        let packet = ethernet_udp_packet(
+            false,
+            &ac_payload(
+                FLAG_BLOB_FRAGMENTS,
+                &[
+                    fragment(1, 1, 0, 9, &message_bytes(0xF7DF, &[0])),
+                    fragment(2, 1, 0, 9, &message_bytes(0xF7DF, &[1])),
+                ]
+                .concat(),
+            ),
+        );
+
+        assert!(
+            collect_messages(std::slice::from_ref(&packet), Some(0))
+                .unwrap()
+                .is_empty()
+        );
+        let one = collect_messages(std::slice::from_ref(&packet), Some(1)).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].fragment_sequence, 1);
+        let all = collect_messages(&[packet], None).unwrap();
+        assert_eq!(all.len(), 2);
     }
 }
