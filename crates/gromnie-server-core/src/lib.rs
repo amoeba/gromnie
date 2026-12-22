@@ -25,7 +25,8 @@
 //!   -> LoginLoginCharacterSet + LoginWorldInfo (one packet) + DDDOnEndDDD
 //!   -> DDDOnEndDDD echo (client) -> ACK
 //!   -> LoginSendEnterWorldRequest (client) -> LoginEnterGameServerReady
-//!   -> LoginSendEnterWorld (client) -> LoginCreatePlayer + MovementPositionEvent
+//!   -> LoginSendEnterWorld (client) -> character info/chat channels +
+//!      LoginCreatePlayer + ItemCreateObject + MovementPositionEvent + XP updates
 //!
 //! Also supports character creation (Character_SendCharGenResult), chat
 //! (Communication_Talk / Communication_TalkDirectByName echoed as

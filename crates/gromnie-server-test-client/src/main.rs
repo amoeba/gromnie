@@ -20,7 +20,7 @@ use asheron_rs::gameactions::{
     CommunicationSetAFKMessage, CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
     HouseTeleToHouse, HouseTeleToMansion,
 };
-use asheron_rs::message::{C2SMessage, GameActionMessage, S2CMessage};
+use asheron_rs::message::{C2SMessage, GameActionMessage, GameEventMessage, S2CMessage};
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
@@ -163,8 +163,20 @@ impl UdpClient {
     }
 
     fn parse_fragment_message(data: Vec<u8>) -> Option<S2CMessage> {
-        let mut message = Cursor::new(data);
-        S2CMessage::read(&mut message).ok()
+        let opcode = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+        match opcode {
+            0xF748 => gromnie_events::wire::parse_movement_position_event(&data)
+                .ok()
+                .map(S2CMessage::MovementPositionEvent),
+            0xF619 => gromnie_events::wire::parse_movement_position_and_movement_event(&data)
+                .ok()
+                .map(S2CMessage::MovementPositionAndMovementEvent),
+            0xF7B0 => parse_ordered_game_event(&data),
+            _ => {
+                let mut message = Cursor::new(data);
+                S2CMessage::read(&mut message).ok()
+            }
+        }
     }
 
     async fn receive(&mut self, deadline: Instant) -> Result<ServerMessage, String> {
@@ -229,6 +241,26 @@ impl UdpClient {
         }
         Err("received an AC packet without a connect request or fragment".to_string())
     }
+}
+
+fn parse_ordered_game_event(data: &[u8]) -> Option<S2CMessage> {
+    if data.len() >= 16 && u32::from_le_bytes(data[12..16].try_into().ok()?) == 0x0029 {
+        let object_id = u32::from_le_bytes(data[4..8].try_into().ok()?);
+        let sequence = u32::from_le_bytes(data[8..12].try_into().ok()?);
+        let table = gromnie_events::wire::parse_social_character_title_table(&data[16..]).ok()?;
+        return Some(S2CMessage::OrderedGameEvent {
+            object_id,
+            sequence,
+            event: Box::new(GameEventMessage::SocialCharacterTitleTable(
+                asheron_rs::gameevents::SocialCharacterTitleTable {
+                    display_title: table.display_title,
+                    titles: table.titles,
+                },
+            )),
+        });
+    }
+    let mut message = Cursor::new(data);
+    S2CMessage::read(&mut message).ok()
 }
 
 fn write_error(error: Box<dyn std::error::Error>) -> String {
@@ -586,6 +618,74 @@ async fn main() -> ExitCode {
         Err(error) => {
             eprintln!("FAILED: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawn_position_pack() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x04u32.to_le_bytes());
+        out.extend_from_slice(&0xEDEE_0025u32.to_le_bytes());
+        for value in [108.0f32, 108.0, 0.005, 0.945327, 0.0, 0.0, 0.326123] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0u16, 0, 1, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn parses_position_and_movement_event() {
+        let mut data = 0xF619u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&spawn_position_pack());
+        for value in [1u16, 1, 0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.push(0);
+        data.push(0);
+        data.extend_from_slice(&0x3Du16.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&[0, 0]);
+
+        match UdpClient::parse_fragment_message(data).expect("event parses") {
+            S2CMessage::MovementPositionAndMovementEvent(message) => {
+                assert_eq!(message.position.origin.landcell.0, 0xEDEE_0025);
+                assert_eq!(message.position.w_quat, Some(0.945327));
+                assert_eq!(message.position.object_teleport_sequence, 1);
+                match message.movement_data {
+                    asheron_rs::types::MovementData::Type0(movement) => {
+                        assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
+                        assert_eq!(movement.state.flags, 0);
+                    }
+                    other => panic!("expected Type0, got {other:?}"),
+                }
+            }
+            other => panic!("expected position+movement event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_versioned_character_title_table() {
+        let mut data = Vec::new();
+        for value in [0xF7B0u32, 0x5000_0001, 7, 0x29, 1, 14, 1, 14] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        match UdpClient::parse_fragment_message(data).expect("title event parses") {
+            S2CMessage::OrderedGameEvent { event, .. } => match *event {
+                GameEventMessage::SocialCharacterTitleTable(title) => {
+                    assert_eq!(title.display_title, 14);
+                    assert_eq!(title.titles.count, 1);
+                    assert_eq!(title.titles.list, vec![14]);
+                }
+                other => panic!("expected title table, got {other:?}"),
+            },
+            other => panic!("expected ordered game event, got {other:?}"),
         }
     }
 }

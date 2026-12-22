@@ -11,6 +11,7 @@ pub mod protocol_events;
 pub mod script_events;
 pub mod simple_client_actions;
 pub mod system_events;
+pub mod wire;
 
 use instant::Instant;
 

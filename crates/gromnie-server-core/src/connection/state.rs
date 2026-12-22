@@ -39,6 +39,7 @@ pub(crate) struct FlowState {
     /// Whether the post-DDD roster bundle (including LoginWorldInfo) has
     /// been sent on this connection.
     pub(crate) world_info_sent: bool,
+    pub(crate) game_event_sequence: u32,
     /// Seed of the outgoing ISAAC generator; set when the connect request is
     /// built. The retail client verifies every packet after the handshake with
     /// this seed (ACDiscovery: ServerSeed).
@@ -67,6 +68,7 @@ impl FlowState {
             character_id: None,
             character_name: None,
             world_info_sent: false,
+            game_event_sequence: 0,
             outgoing_seed: 0,
             issac: None,
             seed_counter: 0,

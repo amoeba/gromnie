@@ -232,8 +232,11 @@ async fn full_flow_in_memory_and_file() {
             .await;
         assert_eq!(
             t.codes(&replies),
-            vec![0xF746, 0xF748, 0x2CF, 0x2CF],
-            "CreatePlayer + PositionEvent + 2 experience int64 updates"
+            vec![
+                0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
+                0xF7B0, 0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+            ],
+            "world-entry events + CreatePlayer/Object + Position + experience updates"
         );
 
         // Chat echo.
