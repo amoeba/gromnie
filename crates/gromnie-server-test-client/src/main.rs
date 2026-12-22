@@ -172,6 +172,10 @@ impl UdpClient {
         let packet =
             S2CPacket::read(&mut cursor).map_err(|err| format!("read AC packet: {err}"))?;
 
+        if packet.flags.contains(PacketHeaderFlags::ACK_SEQUENCE) {
+            return Ok(ServerMessage::Ignored);
+        }
+
         if let Some(connect) = packet.connect_request {
             return Ok(ServerMessage::Connect(connect, packet.iteration));
         }
