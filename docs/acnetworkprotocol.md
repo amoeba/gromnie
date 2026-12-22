@@ -1,16 +1,200 @@
-# acnetworkprotocol
+# AC network protocol notes
 
-Things to document
+This document records the parts of the Asheron's Call UDP login/world-entry
+protocol that gromnie implements and has verified so far. It distinguishes
+what is directly observed from retail captures or a live retail client from
+what is inferred from the ACE server implementation.
 
-High-level:
+## How this has been confirmed
 
-- Encapsulation (fragments)
-- Reliability over UDP
-- Cryptography/checksums/ISAAC cipher stuff
-- Flow, wtf is it
+Sources of truth, in order:
 
-Packet structure
+1. **Live retail client test** against gromnie's server (`#132`): login,
+   DDD/roster, world entry, and subsequent traffic complete successfully.
+2. **Retail packet captures** in `etc/data/pcaps/`:
+   - `login.pcap` — LoginRequest through DDDOnEndDDD and plain ACKs.
+   - `entergameworld.pcap` — EnterWorldRequest, EnterGameServerReady,
+     CreatePlayer/Position events.
+3. **ACE server source** (`ACE.Server/Network/`):
+   - `NetworkSession.cs` (`SendBundle`, `FlushPackets`, optional headers,
+     ACK sequencing)
+   - `GameMessageGroup.cs` (queue/group values)
+   - `ServerPacket.cs`, `PacketFragment.cs`, `PacketFragmentHeader.cs`
+     (packet/fragment limits and layout)
+   - `DerethDateTime.cs`, `Entity/Timers.cs` (portal time)
+4. **Automated tests**:
+   - `crates/gromnie-server-core/tests/crypto.rs` verifies the retail
+     checksum/ISAAC path and multi-fragment checksums.
+   - `tests/flow.rs`, `tests/unit_protocol.rs`, `tests/boundary.rs`, and
+     `crates/gromnie-server-storage/tests/e2e_flows.rs` cover the login flow,
+     ACK behavior, queue packing, and early EnterWorldRequest ordering.
+5. **Repository test client** (`crates/gromnie-server-test-client`) logs in,
+   enters the world, and exchanges chat against a local server.
 
-- Packets have a TransitHeader
-- The TransitHeader has a Size field which is the size after the TransitHeader
-  - To calculate this, you need to write the data first and then record its size
+## Packet and fragment layout
+
+Every AC UDP datagram begins with the 20-byte **TransitHeader** (little-endian):
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | Sequence (`u32`) |
+| 4 | 4 | Flags (`u32`) |
+| 8 | 4 | Checksum (`u32`, placeholder `0xbadd70dd` before calculation) |
+| 12 | 2 | RecipientId (`u16`) |
+| 14 | 2 | TimeSinceLastPacket (`u16`, low 16 bits of portal time) |
+| 16 | 2 | Size (`u16`, bytes after this 20-byte header) |
+| 18 | 2 | Iteration/table (`u16`) |
+
+Flag bits set optional headers/body fields immediately before the payload,
+in the order ACE/asheron-rs read them (e.g. `ACK_SEQUENCE` adds a `u32`
+acknowledged sequence; `TIME_SYNC` adds a `f64` server time; `CONNECT_REQUEST`
+adds the connect-request block). `BLOB_FRAGMENTS` (0x4) means the body is one
+or more fragments; `ENCRYPTED_CHECKSUM` (0x2) selects the ISAAC-keyed checksum.
+
+The body of a `BLOB_FRAGMENTS` message is one or more back-to-back fragments.
+Each fragment starts with a 16-byte header:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | Fragment Sequence (`u32`; one per application message) |
+| 4 | 4 | Fragment Id (`u32`; `0x80000000` for server messages) |
+| 8 | 2 | Count (`u16`; number of fragments for this message) |
+| 10 | 2 | Size (`u16`; 16-byte fragment header + data) |
+| 12 | 2 | Index (`u16`; 0-based fragment index) |
+| 14 | 2 | Queue/Group (`u16`) |
+| 16 | n | Data: message opcode (`u32` LE) + message payload |
+
+Confirmed in `login.pcap`:
+
+- A single packet can carry multiple fragments. pkt08 contains
+  `LoginLoginCharacterSet` (0xF658) followed by `LoginWorldInfo` (0xF7E1) in
+  one packet.
+- `Size` is the payload size after the 20-byte TransitHeader; each
+  fragment's `Size` includes its own 16-byte header.
+- Large messages use `Count`/`Index`; ACE caps a packet body at **464 bytes**
+  and uses at most **448 bytes** of message data per fragment
+  (`ServerPacket.MaxPacketSize` / `PacketFragment.MaxFragmentDataSize`).
+
+## Checksums and ISAAC
+
+ACE's checksum is documented in `crates/gromnie-server-core/src/protocol.rs`
+and verified against both a known-good retail packet and gromnie-built packets
+in `tests/crypto.rs`:
+
+- `ac_checksum(buffer, size)` starts with `size << 16`, adds little-endian
+  `u32` words, then adds any trailing bytes shifted into higher positions.
+- A packet header checksum is computed over the 20-byte header with the
+  checksum field replaced by `0xbadd70dd`.
+- Payload checksum is the wrapping sum over every fragment of:
+  `ac_checksum(fragment_header_16, 16) + ac_checksum(fragment_data, len)`.
+  Summing per fragment matters for multi-fragment packets.
+- Plain packet checksum = header checksum + payload checksum.
+- Encrypted packet checksum = header checksum + (payload checksum XOR ISAAC
+  key). The server obtains one ISAAC key per encrypted packet starting at
+  server sequence 2. The ConnectRequest supplies the seeds; gromnie creates
+  a fresh outgoing seed per connection.
+
+`tests/crypto.rs` asserts that:
+- the retail capture's checksum verifies with the expected ISAAC key;
+- gromnie's single- and multi-fragment encrypted packets verify the same way;
+- unencrypted packets use the plain checksum.
+
+## Portal time
+
+`PortalYearTicks` is seconds since the retail world's final in-game day:
+
+- epoch: `2017-01-31 12:00:00 EST` = `2017-01-31 17:00:00 UTC`
+  (`1_485_882_000` Unix seconds);
+- ACE computes it as
+  `(DateTime.UtcNow.AddHours(-5) - retailDayLast_RealWorld).TotalSeconds`;
+- TimeSync sends it as an `f64`, while packet header `Time` is
+  `(u16)PortalYearTicks` and wraps every 65,536 seconds (~18.2 hours);
+- gromnie uses the same conversion for ConnectRequest time, packet header
+  time, ACKs, and the initial TimeSync.
+
+## Queues / fragment groups
+
+Despite asheron-rs naming the field `FragmentGroup`, ACE calls it a **Queue**
+(`GameMessageGroup`). Values observed or implemented:
+
+| Value | ACE queue | asheron-rs name | Uses |
+| --- | --- | --- | --- |
+| `0x04` | LoginQueue | — | C2S EnterWorldRequest (`entergameworld.pcap` pkt004) |
+| `0x05` | DatabaseQueue | `Event` | DDDInterrogation (0xF7E5), DDDOnEndDDD (0xF7EA) |
+| `0x09` | UIQueue | `Private` | CharacterList (0xF658), ServerName/LoginWorldInfo (0xF7E1), EnterGameServerReady (0xF7DF) |
+| `0x0A` | SmartboxQueue | `Object` | generic game/object messages |
+
+ACE also defines `Invalid=0x00`, `EventQueue=0x01`, `ControlQueue=0x02`,
+`WeenieQueue=0x03`, `SecureControl=0x06`, `SecureWeenie=0x07`,
+`SecureLogin=0x08`, `Observer=0x0B`. Those values are known from ACE, but
+their client-side ordering/dispatch behavior for gromnie messages has not
+been capture-verified beyond the values above.
+
+## Bundling, ordering, and ACKs
+
+ACE's `NetworkSession` uses one current `NetworkBundle` per queue:
+
+- Messages in the **same queue** enqueued in the same batch may share a
+  packet. Different queues are never coalesced into one packet.
+- Queues flush in ascending numeric order.
+- Within a bundle, messages are packed in enqueue order while they fit within
+  the 464-byte body limit, splitting individual messages at 448 data bytes.
+  UIQueue (`Private`) stops at the first message that does not fit to preserve
+  order; other queues may skip a non-fitting message and try later ones.
+- ACK, TimeSync, and EchoResponse are optional packet headers written once on
+  the first packet of a bundle. ACE normally sends ACKs on its header-only
+  `InvalidQueue` bundle rather than inside arbitrary game-message packets.
+- ACK-only server packets **reuse the current server sequence** and do not
+  consume a new sequence (`FlushPackets` sets `Header.Sequence =
+  PacketSequence.CurrentValue`). Confirmed in `login.pcap` pkt11, which ACKs
+  the client's DDDOnEndDDD echo at the same server sequence as the preceding
+  DDDOnEndDDD packet.
+- Clients may set `ACK_SEQUENCE` alongside `BLOB_FRAGMENTS`; the parser must
+  handle the optional ACK field before fragments (`asheron-rs` PR #21).
+
+gromnie's `protocol::pack_s2c_messages` implements this queue-bundle packing
+algorithm and `build_s2c_fragment_packet_from_fragments` emits the matching
+fragment headers and per-fragment checksum. Currently the server uses it to
+send `LoginCharacterSet` + `LoginWorldInfo` in one packet.
+
+## Confirmed login / world-entry sequence
+
+Observed in `login.pcap` + `entergameworld.pcap` and working with the retail
+client:
+
+1. C2S `LoginRequest` (flag `0x00010000`).
+2. S2C `ConnectRequest` at packet sequence 0 with cookie, server/client seeds,
+   and portal time.
+3. C2S `ConnectResponse` carrying the cookie.
+4. S2C initial `TimeSync` at server sequence 2.
+5. S2C `DDDInterrogation` (0xF7E5), DatabaseQueue 0x5, server sequence 3:
+   `servers_region=1`, `name_rule_language=1`, `product_id=1`,
+   `supported_languages=[0,1]`.
+6. C2S `DDDInterrogationResponse` (0xF7E6), DatabaseQueue 0x5 (client may
+   send plain keep-alive ACKs around this exchange).
+7. S2C ACK for the DDD response.
+8. S2C packet containing `LoginLoginCharacterSet` (0xF658) and
+   `LoginWorldInfo` (0xF7E1) as two UIQueue 0x9 fragments.
+9. S2C `DDDOnEndDDD` (0xF7EA), DatabaseQueue 0x5.
+10. C2S `DDDOnEndDDD` echo (0xF7EA) -> S2C ACK.
+11. C2S `LoginSendEnterWorldRequest` (0xF7C8), LogonQueue 0x4
+    -> S2C `LoginEnterGameServerReady` (0xF7DF), UIQueue 0x9.
+12. C2S `LoginSendEnterWorld` (0xF657) -> S2C `LoginCreatePlayer` (0xF746),
+    movement/position events, and welcome experience updates.
+
+gromnie also accepts `LoginSendEnterWorldRequest` before the DDD response;
+in that early-ordering path the post-DDD roster bundle is skipped, so the
+server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
+`LoginCreatePlayer` (covered by a flow test).
+
+## Known gaps / not yet confirmed
+
+- Full reliability/retransmission behavior (NAKs/retransmit cache) is not
+  implemented; gromnie logs and ignores plain ACK pings and DISCONNECT.
+- ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
+  cadence, 20-second TimeSync cadence) is simplified to request-driven
+  immediate sends.
+- Client behavior for queues other than 0x04/0x05/0x09/0x0A is inferred from
+  ACE, not verified against retail captures.
+- C2S multi-fragment message reassembly is limited; server parsing currently
+  handles single-fragment client messages.
