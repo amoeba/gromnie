@@ -34,6 +34,7 @@ macro_rules! message_opcode {
 }
 
 pub const OPCODE_DDD_INTERROGATION: u32 = message_opcode!(DDDInterrogationMessage);
+pub const OPCODE_DDD_END_DDD: u32 = message_opcode!(DDDOnEndDDD);
 pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = message_opcode!(LoginLoginCharacterSet);
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = message_opcode!(LoginCreatePlayer);
 pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = message_opcode!(CharacterCharacterError);
@@ -58,6 +59,7 @@ pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = C2SMessage::LoginSendEnterWorld a
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
     C2SMessage::LoginSendEnterWorldRequest as u32;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
+pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
 
 macro_rules! action_opcode {
@@ -191,6 +193,8 @@ pub fn build_s2c_fragment_packet(
     sequence: u32,
     table: u16,
     server_id: u16,
+    time: u16,
+    group: FragmentGroup,
     fragment_sequence: u32,
     message_opcode: u32,
     message_payload: &[u8],
@@ -211,7 +215,7 @@ pub fn build_s2c_fragment_packet(
         flags,
         checksum: 0xbadd70dd,
         recipient_id: server_id,
-        time_since_last_packet: 0,
+        time_since_last_packet: time,
         size: fragment_size as u16,
         iteration: table,
         ack_sequence: None,
@@ -227,7 +231,7 @@ pub fn build_s2c_fragment_packet(
             count: 1,
             size: fragment_size as u16,
             index: 0,
-            group: FragmentGroup::Object,
+            group,
             data: msg_data,
         }),
     };
@@ -391,6 +395,7 @@ pub fn build_s2c_ack_packet(
     sequence: u32,
     table: u16,
     server_id: u16,
+    time: u16,
     ack_sequence: u32,
     encrypted_key: Option<u32>,
 ) -> Vec<u8> {
@@ -399,7 +404,7 @@ pub fn build_s2c_ack_packet(
         flags: PacketHeaderFlags::ACK_SEQUENCE,
         checksum: 0xbadd70dd,
         recipient_id: server_id,
-        time_since_last_packet: 0,
+        time_since_last_packet: time,
         size: 4,
         iteration: table,
         ack_sequence: Some(ack_sequence),
@@ -419,6 +424,44 @@ pub fn build_s2c_ack_packet(
         None => header_checksum.wrapping_add(body_checksum),
     };
     buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
+/// Build ACE's initial post-connect TimeSync packet. ACE sends this at
+/// sequence 2 before its first game message (the DDD interrogation at seq 3).
+pub fn build_s2c_time_sync_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    server_time: f64,
+    encrypted_key: u32,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: server_time as u64 as u16,
+        size: 8,
+        iteration: table,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: None,
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    buf.extend_from_slice(&server_time.to_le_bytes());
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], 8);
+    buf[8..12].copy_from_slice(
+        &header_checksum
+            .wrapping_add(body_checksum ^ encrypted_key)
+            .to_le_bytes(),
+    );
     buf
 }
 
@@ -543,17 +586,20 @@ pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
-    if !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS) {
+    let mut cursor = Cursor::new(datagram);
+    let packet = C2SPacket::read(&mut cursor).ok()?;
+    if !packet.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
+        || packet.size as usize != datagram.len().checked_sub(PACKET_HEADER_SIZE)?
+        || cursor.position() as usize != datagram.len()
+    {
         return None;
     }
-    let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
-    let fragment = packet.fragments?;
-    if fragment.count != 1 || fragment.group != FragmentGroup::Object || fragment.data.len() < 4 {
+    let fragments = packet.fragments?;
+    if fragments.count != 1 || fragments.index != 0 || fragments.data.len() < 4 {
         return None;
     }
-    let opcode = u32::from_le_bytes(fragment.data[0..4].try_into().ok()?);
-    Some((fragment.id, opcode, fragment.data[4..].to_vec()))
+    let opcode = u32::from_le_bytes(fragments.data[..4].try_into().ok()?);
+    Some((fragments.id, opcode, fragments.data[4..].to_vec()))
 }
 
 /// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.

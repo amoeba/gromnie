@@ -29,6 +29,31 @@ fn parse_fragment_rejects_garbage_and_empty() {
 }
 
 #[test]
+fn parse_fragment_accepts_retail_logon_group_after_ack_field() {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&1u32.to_le_bytes()); // packet sequence
+    packet.extend_from_slice(&0x0000_4004u32.to_le_bytes()); // ACK + BlobFragments
+    packet.extend_from_slice(&0u32.to_le_bytes()); // checksum
+    packet.extend_from_slice(&0u16.to_le_bytes()); // recipient
+    packet.extend_from_slice(&0u16.to_le_bytes()); // time
+    packet.extend_from_slice(&24u16.to_le_bytes()); // packet payload size
+    packet.extend_from_slice(&0u16.to_le_bytes()); // iteration
+    packet.extend_from_slice(&5u32.to_le_bytes()); // optional ACK sequence
+    packet.extend_from_slice(&2u32.to_le_bytes()); // fragment sequence
+    packet.extend_from_slice(&0x1234_5678u32.to_le_bytes()); // fragment id
+    packet.extend_from_slice(&1u16.to_le_bytes()); // count
+    packet.extend_from_slice(&20u16.to_le_bytes()); // size including header
+    packet.extend_from_slice(&0u16.to_le_bytes()); // index
+    packet.extend_from_slice(&4u16.to_le_bytes()); // Logon group
+    packet.extend_from_slice(&0xF7C8u32.to_le_bytes()); // Login_SendEnterWorldRequest
+
+    assert_eq!(
+        protocol::parse_fragment(&packet),
+        Some((0x1234_5678, 0xF7C8, Vec::new()))
+    );
+}
+
+#[test]
 fn parse_send_enter_world_rejects_garbage_and_empty() {
     assert!(protocol::ParsedSendEnterWorld::parse(&[]).is_none());
     assert!(protocol::ParsedSendEnterWorld::parse(&[0xFF; 32]).is_none());

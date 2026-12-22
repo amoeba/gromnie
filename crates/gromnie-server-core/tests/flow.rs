@@ -170,7 +170,7 @@ impl TestConn {
 }
 
 /// Perform the full handshake: login request -> connect request ->
-/// connect response -> (roster + DDD interrogation) -> DDD response.
+/// connect response -> initial TimeSync + DDD interrogation -> DDD response.
 async fn complete_handshake(conn: &mut TestConn, account: &str) {
     conn.handle(&login_request_datagram(account, "pw")).await;
     conn.handle(&connect_response_datagram(1)).await; // cookie 1
@@ -202,14 +202,11 @@ async fn full_login_flow() {
     assert_eq!(replies.len(), 1, "connect request");
 
     let replies = t.handle(&connect_response_datagram(1)).await;
-    assert_eq!(
-        t.codes(&replies),
-        vec![0xF7E5],
-        "DDD interrogation first (roster comes after the DDD response)"
-    );
+    assert_eq!(replies.len(), 2, "initial TimeSync + DDD interrogation");
+    assert_eq!(t.codes(&replies), vec![0, 0xF7E5]);
 
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
-    assert_eq!(replies.len(), 2, "ACK + roster after the DDD response");
+    assert_eq!(replies.len(), 3, "ACK + roster + DDD_EndDDD after DDD");
     use asheron_rs::readers::ACDataType;
     let ack =
         asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(&replies[0]))
@@ -226,8 +223,8 @@ async fn full_login_flow() {
     );
     assert_eq!(
         t.codes(&replies[1..]),
-        vec![0xF658],
-        "roster sent after the DDD response"
+        vec![0xF658, 0xF7EA],
+        "roster and DDD_EndDDD sent after the DDD response"
     );
 
     let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;
@@ -416,11 +413,8 @@ async fn account_persists_across_connections() {
     b.handle(&login_request_datagram("flow-persist", "pw"))
         .await;
     let replies = b.handle(&connect_response_datagram(1)).await;
-    assert_eq!(
-        b.codes(&replies),
-        vec![0xF7E5],
-        "DDD interrogation for existing account"
-    );
+    assert_eq!(replies.len(), 2, "initial TimeSync + DDD interrogation");
+    assert_eq!(b.codes(&replies), vec![0, 0xF7E5]);
 }
 
 #[tokio::test]

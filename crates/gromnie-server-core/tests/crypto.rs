@@ -99,6 +99,8 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
         2, // sequence: first encrypted packet
         1, // iteration / table
         0xB,
+        0, // header time
+        asheron_rs::enums::FragmentGroup::Object,
         1,      // fragment sequence
         0xF7E5, // opcode
         &[0x01, 0x02, 0x03, 0x04],
@@ -129,6 +131,8 @@ fn plain_packet_still_uses_plain_checksum() {
         0,
         1,
         0xB,
+        0,
+        asheron_rs::enums::FragmentGroup::Object,
         1,
         0xF7E5,
         &[0x01, 0x02],

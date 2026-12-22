@@ -184,6 +184,12 @@ impl Connection {
                         return outputs;
                     }
                     self.log("CONNECT_RESPONSE received");
+                    // ACE begins the authenticated session with a TimeSync
+                    // packet at server sequence 2. Retail ACKs this packet;
+                    // the first game message (DDD) follows at sequence 3.
+                    let server_time = (self.now_fn)();
+                    outputs.push(self.build_time_sync(server_time));
+                    self.log("sent initial TimeSync");
                     // The real flow sends the DDD interrogation first; the
                     // client answers with a DDD response, and only then does the
                     // server send the roster (login.pcap, pkt05-07).
@@ -228,6 +234,10 @@ impl Connection {
                             }
                         }
                     }
+                    // Retail login captures put DDD_EndDDD immediately after
+                    // the roster; this marker completes the patching screen.
+                    outputs.push(self.build_ddd_end_ddd());
+                    self.log("sent DDDOnEndDDD");
                     self.flow.phase = Phase::AwaitEnterWorldRequest;
                 }
                 // Some clients send the enter-world request before the DDD
@@ -254,6 +264,13 @@ impl Connection {
                 None => self.log_unhandled(phase_name, datagram, None),
             },
             Phase::AwaitEnterWorldRequest => match &parsed {
+                Some((_id, opcode, _payload)) if *opcode == protocol::OPCODE_DDD_ON_END_DDD => {
+                    let client_sequence = PacketHeader::read(&mut Cursor::new(datagram))
+                        .map(|h| h.sequence)
+                        .unwrap_or(0);
+                    outputs.push(self.build_ack(client_sequence));
+                    self.log("DDD_OnEndDDD received; sent ACK");
+                }
                 Some((_id, opcode, _payload))
                     if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
                 {
