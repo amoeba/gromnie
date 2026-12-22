@@ -119,16 +119,17 @@ calls it a **Queue**. Values observed or implemented:
 
 | Value | ACE queue | asheron-rs name | Uses |
 | --- | --- | --- | --- |
-| `0x04` | LoginQueue | — | C2S EnterWorldRequest (`entergameworld.pcap` pkt004) |
+| `0x03` | WeenieQueue | `Weenie` | C2S OrderedGameAction (`entergameworld.pcap`) |
+| `0x04` | LoginQueue | `Logon` | C2S EnterWorldRequest (0xF7C8), EnterWorld (0xF657) (`entergameworld.pcap` pkt004) |
 | `0x05` | DatabaseQueue | `Database` | DDDInterrogation (0xF7E5), DDDOnEndDDD (0xF7EA) |
 | `0x09` | UIQueue | `UIQueue` | CharacterList (0xF658), ServerName/LoginWorldInfo (0xF7E1), EnterGameServerReady (0xF7DF) |
 | `0x0A` | SmartboxQueue | `SmartBox` | generic game/object messages |
 
 ACE also defines `Invalid=0x00`, `EventQueue=0x01`, `ControlQueue=0x02`,
-`WeenieQueue=0x03`, `SecureControl=0x06`, `SecureWeenie=0x07`,
-`SecureLogin=0x08`, `Observer=0x0B`. Those values are known from ACE, but
-their client-side ordering/dispatch behavior for gromnie messages has not
-been capture-verified beyond the values above.
+`SecureControl=0x06`, `SecureWeenie=0x07`, `SecureLogin=0x08`,
+`Observer=0x0B`. Those values are known from ACE, but their client-side
+ordering/dispatch behavior for gromnie messages has not been capture-verified
+beyond the values above.
 
 ## Bundling, ordering, and ACKs
 
@@ -150,7 +151,7 @@ ACE's `NetworkSession` uses one current `NetworkBundle` per queue:
   the client's DDDOnEndDDD echo at the same server sequence as the preceding
   DDDOnEndDDD packet.
 - Clients may set `ACK_SEQUENCE` alongside `BLOB_FRAGMENTS`; the parser must
-  handle the optional ACK field before fragments (`asheron-rs` PR #21).
+  handle the optional ACK field before fragments (`asheron-rs` handles this).
 
 gromnie's `protocol::pack_s2c_messages` implements this queue-bundle packing
 algorithm and `build_s2c_fragment_packet_from_fragments` emits the matching
