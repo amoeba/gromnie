@@ -141,7 +141,13 @@ Who owns what across the stack:
   hosts, test-client, or storage.
 - **gromnie-server core** owns the login/game flow state machine and
   per-connection state: it decides which messages to send when, and tracks
-  each connection's progress through the handshake and the game.
+  each connection's progress through the handshake and the game. It is a
+  small module tree (`core/src/connection/`): `mod.rs` is the orchestration
+  and `Connection` itself, `state.rs` the internal phase machine and scratch
+  state, `builders.rs` the S2C packet builders, `training.rs` the
+  experience/attribute/vital flow (thin wiring over `core/src/experience.rs`),
+  and `game_actions.rs` the ordered-game-action handlers (chat/emote/teleport/
+  chargen/training dispatch).
 - **`core/src/experience.rs`** owns character game-domain state: levels,
   attribute/vital training, and the leveling/training math.
 - **store is persistence, not game rules**: it persists accounts, characters,

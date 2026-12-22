@@ -61,9 +61,13 @@ ChatFragmentType) back to the speaker.
 gromnie-server/
   core/                 # gromnie-server-core — pure logic (Connection, protocol, Store)
     Cargo.toml
-    src/lib.rs          # Connection: handle_datagram -> Vec<Vec<u8>> (async)
+    src/lib.rs          # crate root: Connection re-export + module wiring
+    src/connection/     # the per-connection state machine (mod.rs + builders.rs,
+                        # training.rs, game_actions.rs, state.rs)
     src/protocol.rs     # framing, parsing, message builders, opcodes
     src/store.rs        # Store trait + canonical schemas (auth/shard/world) + MemoryStore
+    src/crypto.rs       # outgoing ISAAC seed derivation + packet encryption
+    src/experience.rs   # levels, training, rank costs (pure game math)
     tests/flow.rs       # integration tests for the full flow
   storage/              # gromnie-server-storage — SQLite adapter for the Store trait
     Cargo.toml

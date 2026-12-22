@@ -138,51 +138,59 @@ impl CharacterStats {
     /// Spend experience on the attribute at `index` (0..6). The client sends
     /// the amount it wants to spend; the server spends as much as it can.
     pub fn train_attribute(&mut self, index: usize, amount: u32) -> TrainOutcome {
-        let mut remaining = amount as u64;
-        let mut spent = 0u64;
-        let mut ranks_gained = 0u32;
-        loop {
-            let stat = &mut self.attributes[index];
-            let cost = rank_cost(stat.ranks);
-            if cost > remaining || cost > self.available_experience {
-                break;
-            }
-            stat.ranks += 1;
-            stat.experience_spent += cost as u32;
-            self.available_experience -= cost;
-            remaining -= cost;
-            spent += cost;
-            ranks_gained += 1;
-        }
-        TrainOutcome {
-            ranks_gained,
-            experience_spent: spent as u32,
-        }
+        let stat = &mut self.attributes[index];
+        let available = &mut self.available_experience;
+        spend_ranks(
+            &mut stat.ranks,
+            &mut stat.experience_spent,
+            available,
+            amount,
+        )
     }
 
     /// Spend experience on the vital at `index` (0..3). Each rank adds
     /// `VITAL_POINTS_PER_RANK` to the current value.
     pub fn train_vital(&mut self, index: usize, amount: u32) -> TrainOutcome {
-        let mut remaining = amount as u64;
-        let mut spent = 0u64;
-        let mut ranks_gained = 0u32;
-        loop {
-            let stat = &mut self.vitals[index];
-            let cost = rank_cost(stat.ranks);
-            if cost > remaining || cost > self.available_experience {
-                break;
-            }
-            stat.ranks += 1;
-            stat.experience_spent += cost as u32;
+        let stat = &mut self.vitals[index];
+        let available = &mut self.available_experience;
+        let outcome = spend_ranks(
+            &mut stat.ranks,
+            &mut stat.experience_spent,
+            available,
+            amount,
+        );
+        if outcome.ranks_gained > 0 {
             stat.current = stat.innate + stat.ranks * VITAL_POINTS_PER_RANK;
-            self.available_experience -= cost;
-            remaining -= cost;
-            spent += cost;
-            ranks_gained += 1;
         }
-        TrainOutcome {
-            ranks_gained,
-            experience_spent: spent as u32,
+        outcome
+    }
+}
+
+/// Buy ranks one at a time out of the shared experience pool, until the
+/// client's requested amount runs out or the pool can't afford the next rank.
+fn spend_ranks(
+    ranks: &mut u32,
+    experience_spent: &mut u32,
+    available: &mut u64,
+    amount: u32,
+) -> TrainOutcome {
+    let mut remaining = amount as u64;
+    let mut spent = 0u64;
+    let mut ranks_gained = 0u32;
+    loop {
+        let cost = rank_cost(*ranks);
+        if cost > remaining || cost > *available {
+            break;
         }
+        *ranks += 1;
+        *experience_spent += cost as u32;
+        *available -= cost;
+        remaining -= cost;
+        spent += cost;
+        ranks_gained += 1;
+    }
+    TrainOutcome {
+        ranks_gained,
+        experience_spent: spent as u32,
     }
 }
