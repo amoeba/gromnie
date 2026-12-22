@@ -246,6 +246,7 @@ impl Connection {
                         {
                             Ok(pkts) => {
                                 outputs.extend(pkts);
+                                self.flow.world_info_sent = true;
                                 self.log("sent LoginLoginCharacterSet + LoginWorldInfo");
                             }
                             Err(err) => {
@@ -320,6 +321,11 @@ impl Connection {
                             .character_name_for(&parsed_enter.account, parsed_enter.character_id)
                             .await;
 
+                        if !self.flow.world_info_sent {
+                            outputs.push(self.build_world_info().await);
+                            self.flow.world_info_sent = true;
+                            self.log("sent deferred LoginWorldInfo (roster bundle was skipped)");
+                        }
                         outputs.push(self.build_login_create_player(parsed_enter.character_id));
                         outputs.push(self.build_movement_position_event(parsed_enter.character_id));
                         self.log("sent CreatePlayer + PositionEvent");

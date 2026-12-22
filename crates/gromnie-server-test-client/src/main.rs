@@ -8,6 +8,7 @@
 //! Environment variables: `SERVER`, `ACCOUNT`, `PASSWORD`, `CHARACTER`,
 //! `CREATE`, `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK`, and `AFK_MESSAGE`.
 
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -22,7 +23,9 @@ use asheron_rs::gameactions::{
 use asheron_rs::message::{C2SMessage, GameActionMessage, S2CMessage};
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{CharacterIdentity, ConnectRequestHeader, ObjectId, PackableList};
+use asheron_rs::types::{
+    BlobFragments, CharacterIdentity, ConnectRequestHeader, ObjectId, PackableList,
+};
 use asheron_rs::writers::{write_i32, write_packable_list, write_string, write_u32, write_u64};
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, encode_message};
 use tokio::net::UdpSocket;
@@ -37,6 +40,7 @@ struct UdpClient {
     packet_sequence: u32,
     fragment_sequence: u32,
     action_sequence: u32,
+    pending_messages: VecDeque<S2CMessage>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -62,6 +66,7 @@ impl UdpClient {
             packet_sequence: 1,
             fragment_sequence: 1,
             action_sequence: 0,
+            pending_messages: VecDeque::new(),
         })
     }
 
@@ -157,7 +162,18 @@ impl UdpClient {
             .await
     }
 
-    async fn receive(&self, deadline: Instant) -> Result<ServerMessage, String> {
+    fn parse_fragment_message(data: Vec<u8>) -> Option<S2CMessage> {
+        let mut message = Cursor::new(data);
+        S2CMessage::read(&mut message).ok()
+    }
+
+    async fn receive(&mut self, deadline: Instant) -> Result<ServerMessage, String> {
+        const FRAGMENT_HEADER_SIZE: usize = 16;
+
+        if let Some(message) = self.pending_messages.pop_front() {
+            return Ok(ServerMessage::Message(message));
+        }
+
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err("timed out waiting for server reply".to_string());
@@ -172,22 +188,44 @@ impl UdpClient {
         let packet =
             S2CPacket::read(&mut cursor).map_err(|err| format!("read AC packet: {err}"))?;
 
-        if packet.flags.contains(PacketHeaderFlags::ACK_SEQUENCE) {
-            return Ok(ServerMessage::Ignored);
-        }
-
         if let Some(connect) = packet.connect_request {
             return Ok(ServerMessage::Connect(connect, packet.iteration));
         }
+
         if let Some(fragment) = packet.fragments {
-            let mut message = Cursor::new(fragment.data);
-            return Ok(match S2CMessage::read(&mut message) {
-                Ok(message) => ServerMessage::Message(message),
-                // Some prototype world-state messages contain values not yet
-                // represented by asheron-rs 0.2.0. They are unrelated to the
-                // requested ack, so keep receiving datagrams.
-                Err(_) => ServerMessage::Ignored,
-            });
+            if let Some(message) = Self::parse_fragment_message(fragment.data) {
+                self.pending_messages.push_back(message);
+            }
+            // The generated S2CPacket reader only reads the first
+            // BlobFragment; read any trailing fragments in the same packet.
+            while (cursor.position() as usize) + FRAGMENT_HEADER_SIZE <= size {
+                let start = cursor.position() as usize;
+                let fragment_size =
+                    u16::from_le_bytes([buffer[start + 10], buffer[start + 11]]) as usize;
+                if fragment_size < FRAGMENT_HEADER_SIZE || fragment_size > size - start {
+                    break;
+                }
+                match BlobFragments::read(&mut cursor) {
+                    Ok(fragment) => {
+                        if let Some(message) = Self::parse_fragment_message(fragment.data) {
+                            self.pending_messages.push_back(message);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Some(message) = self.pending_messages.pop_front() {
+                return Ok(ServerMessage::Message(message));
+            }
+            // Some prototype world-state messages contain values not yet
+            // represented by asheron-rs; keep receiving datagrams.
+            return Ok(ServerMessage::Ignored);
+        }
+
+        if packet.flags.contains(PacketHeaderFlags::ACK_SEQUENCE)
+            || packet.flags.contains(PacketHeaderFlags::TIME_SYNC)
+        {
+            return Ok(ServerMessage::Ignored);
         }
         Err("received an AC packet without a connect request or fragment".to_string())
     }
@@ -249,7 +287,7 @@ async fn send_enter_request(client: &mut UdpClient) -> Result<(), String> {
         .await
 }
 
-async fn wait_for_echo(client: &UdpClient, expected: &str, kind: &str) -> Result<(), String> {
+async fn wait_for_echo(client: &mut UdpClient, expected: &str, kind: &str) -> Result<(), String> {
     let deadline = Instant::now() + ECHO_TIMEOUT;
     loop {
         match client.receive(deadline).await? {
@@ -398,7 +436,7 @@ async fn run() -> Result<(), String> {
                     .await
                     .map_err(|err| format!("send LoginSendEnterWorld: {err}"))?;
             }
-            ServerMessage::Message(S2CMessage::LoginWorldInfo(_)) => {
+            ServerMessage::Message(S2CMessage::LoginCreatePlayer(_)) => {
                 client
                     .send_action(GameActionMessage::CharacterLoginCompleteNotification(
                         CharacterLoginCompleteNotification {},
@@ -427,7 +465,7 @@ async fn run() -> Result<(), String> {
             .await
             .map_err(|err| format!("chat: {err}"))?;
         println!("Sent chat: {text:?}");
-        wait_for_echo(&client, text, "chat")
+        wait_for_echo(&mut client, text, "chat")
             .await
             .map_err(|err| format!("chat echo: {err}"))?;
     }
@@ -439,7 +477,7 @@ async fn run() -> Result<(), String> {
             .await
             .map_err(|err| format!("emote: {err}"))?;
         println!("Sent emote: {text:?}");
-        wait_for_echo(&client, text, "emote")
+        wait_for_echo(&mut client, text, "emote")
             .await
             .map_err(|err| format!("emote echo: {err}"))?;
     }
@@ -453,7 +491,7 @@ async fn run() -> Result<(), String> {
             .await
             .map_err(|err| format!("soul emote: {err}"))?;
         println!("Sent soul emote: {text:?}");
-        wait_for_echo(&client, text, "soul emote")
+        wait_for_echo(&mut client, text, "soul emote")
             .await
             .map_err(|err| format!("soul emote echo: {err}"))?;
     }

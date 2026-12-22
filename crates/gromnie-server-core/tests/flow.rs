@@ -421,6 +421,49 @@ fn plain_header(sequence: u32, flags: u32, size: u16) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn ddd_on_end_echo_is_acked() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "flow-ddd-echo").await;
+
+    let replies = t.handle(&c2s_fragment(0xF7EA, &[])).await;
+    assert_eq!(replies.len(), 1, "ACK for the DDD_OnEndDDD echo");
+    use asheron_rs::readers::ACDataType;
+    let ack =
+        asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(&replies[0]))
+            .expect("ack parses as s2c packet");
+    assert!(
+        ack.flags
+            .contains(asheron_rs::enums::PacketHeaderFlags::ACK_SEQUENCE),
+        "ack must carry the ACK_SEQUENCE flag"
+    );
+    assert_eq!(ack.ack_sequence, Some(2), "ack carries the client sequence");
+    assert!(t.log_contains("DDD_OnEndDDD received; sent ACK"));
+    assert!(!t.log_contains("UNHANDLED_MESSAGE"));
+}
+
+#[tokio::test]
+async fn early_enter_world_request_still_sends_world_info() {
+    let mut t = TestConn::new();
+    t.handle(&login_request_datagram("flow-early", "pw")).await;
+    let replies = t.handle(&connect_response_datagram(1)).await;
+    assert_eq!(t.codes(&replies), vec![0, 0xF7E5]);
+
+    // EnterWorldRequest before the DDD response skips the roster bundle.
+    let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    assert_eq!(t.codes(&replies), vec![0xF7DF]);
+
+    let replies = t
+        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-early")))
+        .await;
+    assert_eq!(
+        t.codes(&replies),
+        vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF],
+        "deferred WorldInfo + CreatePlayer + PositionEvent + experience updates"
+    );
+    assert!(t.log_contains("sent deferred LoginWorldInfo"));
+}
+
+#[tokio::test]
 async fn plain_ack_ping_is_logged_and_ignored() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-ack-ping", 1).await;
