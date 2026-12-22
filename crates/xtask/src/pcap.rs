@@ -47,98 +47,133 @@ pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
     if limit == Some(0) {
         return Ok(());
     }
-    let mut packets = Vec::new();
+    let mut assembler = MessageAssembler::default();
+    let mut next_id = 0usize;
+    let mut batch = Vec::new();
     for packet in pcap::open(path).with_context(|| format!("open pcap {path}"))? {
-        packets.push(packet?.data);
-    }
-    for (id, msg) in collect_messages(&packets, limit)?.iter().enumerate() {
-        print_message(id, msg, raw);
+        batch.clear();
+        assembler.ingest_packet(&packet?.data, &mut batch)?;
+        for msg in &batch {
+            print_message(next_id, msg, raw);
+            next_id += 1;
+            if limit.is_some_and(|l| next_id >= l) {
+                return Ok(());
+            }
+        }
     }
     Ok(())
 }
 
-/// Extract and assemble AC messages from raw pcap packet bytes. Direction is
-/// part of the fragment key so concurrent C2S/S2C streams can reuse sequences.
+#[derive(Default)]
+struct MessageAssembler {
+    pending: HashMap<(&'static str, u32), Pending>,
+}
+
+impl MessageAssembler {
+    /// Extract and assemble AC messages from one raw pcap packet. Direction is
+    /// part of the fragment key so concurrent C2S/S2C streams can reuse
+    /// sequence numbers.
+    fn ingest_packet(&mut self, packet: &[u8], messages: &mut Vec<PcapMessage>) -> Result<()> {
+        for (direction, payload) in udp_payloads(packet)? {
+            self.ingest_payload(direction, payload, messages)?;
+        }
+        Ok(())
+    }
+
+    fn ingest_payload(
+        &mut self,
+        direction: &'static str,
+        payload: &[u8],
+        messages: &mut Vec<PcapMessage>,
+    ) -> Result<()> {
+        let mut pos = 0usize;
+        while pos + 20 <= payload.len() {
+            let flags = le_u32(payload, pos + 4)?;
+            let size = le_u16(payload, pos + 16)? as usize;
+            let start = pos;
+            let end = start + 20 + size;
+            if end > payload.len() {
+                break;
+            }
+            pos += 20;
+
+            pos = skip_optional_headers(payload, pos, flags, end);
+            if flags & FLAG_LOGIN_REQUEST != 0 {
+                pos = end;
+                continue;
+            }
+            if flags & FLAG_BLOB_FRAGMENTS != 0 {
+                while pos + 16 <= end {
+                    let frag_seq = le_u32(payload, pos)?;
+                    let _frag_id = le_u32(payload, pos + 4)?;
+                    let count = le_u16(payload, pos + 8)?;
+                    let frag_size = le_u16(payload, pos + 10)? as usize;
+                    let index = le_u16(payload, pos + 12)? as usize;
+                    let group = le_u16(payload, pos + 14)?;
+                    pos += 16;
+                    if frag_size < 16 || pos + (frag_size - 16) > end {
+                        break;
+                    }
+                    let data = payload[pos..pos + frag_size - 16].to_vec();
+                    pos += frag_size - 16;
+
+                    let key = (direction, frag_seq);
+                    let entry = self.pending.entry(key).or_insert_with(|| Pending {
+                        count,
+                        parts: vec![None; count as usize],
+                        group,
+                    });
+                    if entry.parts.len() != count as usize {
+                        entry.count = count;
+                        entry.parts = vec![None; count as usize];
+                    }
+                    if index < entry.parts.len() {
+                        entry.parts[index] = Some(data);
+                    }
+                    if entry.parts.iter().all(Option::is_some) {
+                        let done = self.pending.remove(&key).expect("pending entry");
+                        let data: Vec<u8> = done
+                            .parts
+                            .into_iter()
+                            .flat_map(|p| p.unwrap_or_default())
+                            .collect();
+                        let opcode = le_u32(&data, 0).unwrap_or(0);
+                        messages.push(PcapMessage {
+                            direction,
+                            opcode,
+                            name: message_name(direction, &data),
+                            group: done.group,
+                            fragment_sequence: frag_seq,
+                            fragment_count: done.count,
+                            data,
+                        });
+                    }
+                }
+            }
+            if pos < end {
+                pos = end;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Extract and assemble AC messages from raw pcap packet bytes (test helper).
+#[cfg(test)]
 fn collect_messages(packets: &[Vec<u8>], limit: Option<usize>) -> Result<Vec<PcapMessage>> {
-    let mut pending: HashMap<(&'static str, u32), Pending> = HashMap::new();
+    let mut assembler = MessageAssembler::default();
     let mut messages = Vec::new();
     if limit == Some(0) {
         return Ok(messages);
     }
 
     for packet in packets {
-        for (direction, payload) in udp_payloads(packet)? {
-            let mut pos = 0usize;
-            while pos + 20 <= payload.len() {
-                let flags = le_u32(payload, pos + 4)?;
-                let size = le_u16(payload, pos + 16)? as usize;
-                let start = pos;
-                let end = start + 20 + size;
-                if end > payload.len() {
-                    break;
-                }
-                pos += 20;
-
-                pos = skip_optional_headers(payload, pos, flags, end);
-                if flags & FLAG_LOGIN_REQUEST != 0 {
-                    pos = end;
-                    continue;
-                }
-                if flags & FLAG_BLOB_FRAGMENTS != 0 {
-                    while pos + 16 <= end {
-                        let frag_seq = le_u32(payload, pos)?;
-                        let _frag_id = le_u32(payload, pos + 4)?;
-                        let count = le_u16(payload, pos + 8)?;
-                        let frag_size = le_u16(payload, pos + 10)? as usize;
-                        let index = le_u16(payload, pos + 12)? as usize;
-                        let group = le_u16(payload, pos + 14)?;
-                        pos += 16;
-                        if frag_size < 16 || pos + (frag_size - 16) > end {
-                            break;
-                        }
-                        let data = payload[pos..pos + frag_size - 16].to_vec();
-                        pos += frag_size - 16;
-
-                        let key = (direction, frag_seq);
-                        let entry = pending.entry(key).or_insert_with(|| Pending {
-                            count,
-                            parts: vec![None; count as usize],
-                            group,
-                        });
-                        if entry.parts.len() != count as usize {
-                            entry.count = count;
-                            entry.parts = vec![None; count as usize];
-                        }
-                        if index < entry.parts.len() {
-                            entry.parts[index] = Some(data);
-                        }
-                        if entry.parts.iter().all(Option::is_some) {
-                            let done = pending.remove(&key).expect("pending entry");
-                            let data: Vec<u8> = done
-                                .parts
-                                .into_iter()
-                                .flat_map(|p| p.unwrap_or_default())
-                                .collect();
-                            let opcode = le_u32(&data, 0).unwrap_or(0);
-                            messages.push(PcapMessage {
-                                direction,
-                                opcode,
-                                name: message_name(direction, &data),
-                                group: done.group,
-                                fragment_sequence: frag_seq,
-                                fragment_count: done.count,
-                                data,
-                            });
-                            if limit.is_some_and(|l| messages.len() >= l) {
-                                return Ok(messages);
-                            }
-                        }
-                    }
-                }
-                if pos < end {
-                    pos = end;
-                }
-            }
+        assembler.ingest_packet(packet, &mut messages)?;
+        if let Some(limit) = limit
+            && messages.len() >= limit
+        {
+            messages.truncate(limit);
+            return Ok(messages);
         }
     }
     Ok(messages)

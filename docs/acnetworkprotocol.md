@@ -179,8 +179,10 @@ client:
 10. C2S `DDDOnEndDDD` echo (0xF7EA) -> S2C ACK.
 11. C2S `LoginSendEnterWorldRequest` (0xF7C8), LogonQueue 0x4
     -> S2C `LoginEnterGameServerReady` (0xF7DF), UIQueue 0x9.
-12. C2S `LoginSendEnterWorld` (0xF657) -> S2C `LoginCreatePlayer` (0xF746),
-    movement/position events, and welcome experience updates.
+12. C2S `LoginSendEnterWorld` (0xF657) -> S2C character info/chat-channel
+    events, welcome text, `LoginCreatePlayer` (0xF746) + player
+    `ItemCreateObject` (0xF745), movement/position events, and welcome
+    experience updates (see “World-entry messages implemented” below).
 
 gromnie also accepts `LoginSendEnterWorldRequest` before the DDD response;
 in that early-ordering path the post-DDD roster bundle is skipped, so the
