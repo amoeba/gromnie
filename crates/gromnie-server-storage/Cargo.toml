@@ -1,0 +1,14 @@
+[package]
+name = "gromnie-server-storage"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "SQLite storage adapter for gromnie-server (auth/shard/world databases)"
+
+[dependencies]
+gromnie-server-core = { path = "../gromnie-server-core" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }

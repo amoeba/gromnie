@@ -1,0 +1,644 @@
+//! AC wire-protocol helpers for the prototype server.
+//!
+//! AC packet helpers built around asheron-rs's generated network types.
+
+use std::io::Cursor;
+
+use asheron_rs::enums::{C2SMessage, FragmentGroup, GameAction, PacketHeaderFlags, S2CMessage};
+use asheron_rs::network::packet::PacketHeader;
+use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
+use asheron_rs::readers::{ACDataType, read_i32, read_string, read_string32l, read_u32, read_u64};
+use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
+use asheron_rs::writers::ACWritable;
+
+pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
+// Kept for the unchanged local binary API; all core parsing uses the typed
+// PacketHeaderFlags value directly.
+pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
+
+/// Parse untrusted input without panicking. asheron-rs's generated readers
+/// trust length prefixes on the wire; a malformed or hostile payload could
+/// otherwise ask the allocation layer for gigabytes. Any failure — including
+/// a panic inside a generated reader — is reported as `None`.
+fn safe_parse<T, F>(f: F) -> Option<T>
+where
+    F: FnOnce() -> Option<T>,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()?
+}
+
+macro_rules! message_opcode {
+    ($name:ident) => {
+        S2CMessage::$name as u32
+    };
+}
+
+pub const OPCODE_DDD_INTERROGATION: u32 = message_opcode!(DDDInterrogationMessage);
+pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = message_opcode!(LoginLoginCharacterSet);
+pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = message_opcode!(LoginCreatePlayer);
+pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = message_opcode!(CharacterCharacterError);
+pub const OPCODE_LOGIN_ENTER_GAME_SERVER_READY: u32 = message_opcode!(LoginEnterGameServerReady);
+pub const OPCODE_LOGIN_WORLD_INFO: u32 = message_opcode!(LoginWorldInfo);
+pub const OPCODE_MOVEMENT_POSITION_EVENT: u32 = message_opcode!(MovementPositionEvent);
+pub const OPCODE_COMMUNICATION_HEAR_SPEECH: u32 = message_opcode!(CommunicationHearSpeech);
+pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = message_opcode!(CommunicationHearEmote);
+pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = message_opcode!(CommunicationHearSoulEmote);
+pub const OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT: u32 =
+    message_opcode!(MovementPositionAndMovementEvent);
+pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
+    message_opcode!(QualitiesPrivateUpdateAttribute);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
+    message_opcode!(QualitiesPrivateUpdateAttribute2nd);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = message_opcode!(QualitiesPrivateUpdateInt64);
+
+pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
+    C2SMessage::CharacterSendCharGenResult as u32;
+pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = C2SMessage::LoginSendEnterWorld as u32;
+pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
+    C2SMessage::LoginSendEnterWorldRequest as u32;
+pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
+pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
+
+macro_rules! action_opcode {
+    ($name:ident) => {
+        GameAction::$name as u32
+    };
+}
+
+pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
+pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
+    action_opcode!(CommunicationTalkDirectByName);
+pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
+    action_opcode!(CharacterLoginCompleteNotification);
+pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = action_opcode!(CommunicationEmote);
+pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = action_opcode!(CommunicationSoulEmote);
+pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(CharacterTeleToPKLArena);
+pub const GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA: u32 = action_opcode!(CharacterTeleToPKArena);
+pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(CharacterTeleToLifestone);
+pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
+pub const GAME_ACTION_SET_AFK_MODE: u32 = action_opcode!(CommunicationSetAFKMode);
+pub const GAME_ACTION_SET_AFK_MESSAGE: u32 = action_opcode!(CommunicationSetAFKMessage);
+pub const GAME_ACTION_MODIFY_CHARACTER_SQUELCH: u32 =
+    action_opcode!(CommunicationModifyCharacterSquelch);
+pub const GAME_ACTION_MODIFY_ACCOUNT_SQUELCH: u32 =
+    action_opcode!(CommunicationModifyAccountSquelch);
+pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = action_opcode!(HouseTeleToMansion);
+pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
+    action_opcode!(CharacterTeleToMarketplace);
+pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
+pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
+
+pub fn name_of_c2s_opcode(opcode: u32) -> String {
+    C2SMessage::try_from(opcode)
+        .map(|message| message.to_string())
+        .unwrap_or_else(|_| "UNKNOWN".to_string())
+}
+
+pub fn name_of_game_action_opcode(opcode: u32) -> String {
+    GameAction::try_from(opcode)
+        .map(|action| action.to_string())
+        .unwrap_or_else(|_| "UNKNOWN".to_string())
+}
+
+/// Parse a `Train_TrainAttribute` (0x45) game action: `AttributeId` (u32) +
+/// `experience` (u32) spend amount.
+pub fn parse_train_attribute(action_data: &[u8]) -> Option<(u32, u32)> {
+    safe_parse(|| parse_train_attribute_inner(action_data))
+}
+
+fn parse_train_attribute_inner(action_data: &[u8]) -> Option<(u32, u32)> {
+    use asheron_rs::gameactions::TrainTrainAttribute;
+    let mut cursor = Cursor::new(action_data);
+    if let Ok(action) = TrainTrainAttribute::read(&mut cursor) {
+        return Some((action.type_ as u32, action.experience));
+    }
+    // Preserve the server's invalid-id diagnostic: generated enum parsing
+    // quite correctly rejects an unknown AttributeId before exposing it.
+    raw_training_fields(action_data)
+}
+
+/// Parse a `Train_TrainAttribute2nd` (0x44) game action: `VitalId` (u32) +
+/// `experience` (u32) spend amount.
+pub fn parse_train_attribute2nd(action_data: &[u8]) -> Option<(u32, u32)> {
+    safe_parse(|| parse_train_attribute2nd_inner(action_data))
+}
+
+fn parse_train_attribute2nd_inner(action_data: &[u8]) -> Option<(u32, u32)> {
+    use asheron_rs::gameactions::TrainTrainAttribute2nd;
+    let mut cursor = Cursor::new(action_data);
+    if let Ok(action) = TrainTrainAttribute2nd::read(&mut cursor) {
+        return Some((action.type_ as u32, action.experience));
+    }
+    raw_training_fields(action_data)
+}
+
+fn raw_training_fields(action_data: &[u8]) -> Option<(u32, u32)> {
+    if action_data.len() != 8 {
+        return None;
+    }
+    Some((
+        u32::from_le_bytes(action_data[0..4].try_into().ok()?),
+        u32::from_le_bytes(action_data[4..8].try_into().ok()?),
+    ))
+}
+
+/// Hex preview of the first 32 bytes of a payload, for unhandled-message logs.
+pub fn hex_preview(payload: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for (i, b) in payload.iter().take(32).enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{b:02x}");
+    }
+    if payload.len() > 32 {
+        let _ = write!(out, " ... (+{} more bytes)", payload.len() - 32);
+    }
+    out
+}
+
+/// AC's checksum is not exposed by asheron-rs 0.2.0. Keep only this small
+/// compatibility calculation here; packet layout and serialization are owned
+/// by asheron-rs types below.
+fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
+    let mut magic: u32 = 0;
+    magic += (size as u32) << 16;
+    let mut i: i32 = 0;
+    for _ in 0..(size / 4) {
+        let start = (i * 4) as usize;
+        magic = magic.wrapping_add(u32::from_le_bytes([
+            buffer[start],
+            buffer[start + 1],
+            buffer[start + 2],
+            buffer[start + 3],
+        ]));
+        i += 1;
+    }
+    let mut shift = 3;
+    i *= 4;
+    for j in i..(size as i32) {
+        magic = magic.wrapping_add((buffer[j as usize] as u32) << (shift * 8));
+        shift -= 1;
+    }
+    magic
+}
+
+/// Serialize an S2C packet using asheron-rs's generated packet and fragment
+/// types, then apply the checksum that asheron-rs 0.2.0 does not yet expose.
+pub fn build_s2c_fragment_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    fragment_sequence: u32,
+    message_opcode: u32,
+    message_payload: &[u8],
+    encrypted_key: Option<u32>,
+) -> Vec<u8> {
+    let mut msg_data = Vec::with_capacity(4 + message_payload.len());
+    msg_data.extend_from_slice(&message_opcode.to_le_bytes());
+    msg_data.extend_from_slice(message_payload);
+
+    let fragment_size = 16 + msg_data.len();
+    let flags = if encrypted_key.is_some() {
+        PacketHeaderFlags::BLOB_FRAGMENTS | PacketHeaderFlags::ENCRYPTED_CHECKSUM
+    } else {
+        PacketHeaderFlags::BLOB_FRAGMENTS
+    };
+    let packet = S2CPacket {
+        sequence,
+        flags,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: 0,
+        size: fragment_size as u16,
+        iteration: table,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: None,
+        fragments: Some(BlobFragments {
+            sequence: fragment_sequence,
+            id: 0x8000_0000,
+            count: 1,
+            size: fragment_size as u16,
+            index: 0,
+            group: FragmentGroup::Object,
+            data: msg_data,
+        }),
+    };
+    let mut buf = encode_message(&packet);
+
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let fragment_header_checksum =
+        ac_checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16], 16);
+    let fragment_data_checksum = ac_checksum(
+        &buf[PACKET_HEADER_SIZE + 16..],
+        buf.len() - PACKET_HEADER_SIZE - 16,
+    );
+    let payload_checksum = fragment_header_checksum.wrapping_add(fragment_data_checksum);
+    let total = match encrypted_key {
+        Some(key) => header_checksum.wrapping_add(payload_checksum ^ key),
+        None => header_checksum.wrapping_add(payload_checksum),
+    };
+    buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
+/// Build a plain (unencrypted) C2S packet: 20-byte header + payload.
+/// Used by the headless test client; framing stays in core.
+pub fn build_c2s_packet(
+    sequence: u32,
+    flags: PacketHeaderFlags,
+    recipient_id: u16,
+    time: u16,
+    size: u16,
+    iteration: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + payload.len());
+    buf.extend_from_slice(&sequence.to_le_bytes());
+    buf.extend_from_slice(&flags.bits().to_le_bytes());
+    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes()); // checksum placeholder
+    buf.extend_from_slice(&recipient_id.to_le_bytes());
+    buf.extend_from_slice(&time.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+    buf.extend_from_slice(&iteration.to_le_bytes());
+
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let payload_checksum = ac_checksum(payload, payload.len());
+    let checksum = header_checksum.wrapping_add(payload_checksum);
+    buf[8..12].copy_from_slice(&checksum.to_le_bytes());
+    buf.extend_from_slice(payload);
+    buf
+}
+
+/// Build a single-fragment C2S BlobFragments packet (plain checksum).
+/// The wire layout matches the S2C fragment packet; flags are C2S-side.
+pub fn build_c2s_fragment_packet(
+    sequence: u32,
+    table: u16,
+    client_id: u16,
+    fragment_sequence: u32,
+    message_opcode: u32,
+    message_payload: &[u8],
+) -> Vec<u8> {
+    let mut msg_data = Vec::with_capacity(4 + message_payload.len());
+    msg_data.extend_from_slice(&message_opcode.to_le_bytes());
+    msg_data.extend_from_slice(message_payload);
+
+    let fragment_size = 16 + msg_data.len();
+    let packet = C2SPacket {
+        sequence,
+        flags: PacketHeaderFlags::BLOB_FRAGMENTS,
+        checksum: 0xbadd70dd,
+        recipient_id: client_id,
+        time_since_last_packet: 0,
+        size: fragment_size as u16,
+        iteration: table,
+        server_switch: None,
+        retransmit_sequences: None,
+        reject_sequences: None,
+        ack_sequence: None,
+        login_request: None,
+        world_login_request: None,
+        connect_response: None,
+        cicmd_command: None,
+        time: None,
+        echo_time: None,
+        flow: None,
+        fragments: Some(BlobFragments {
+            sequence: fragment_sequence,
+            id: 0x8000_0000,
+            count: 1,
+            size: fragment_size as u16,
+            index: 0,
+            group: FragmentGroup::Object,
+            data: msg_data,
+        }),
+    };
+    let mut buf = encode_message(&packet);
+
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let fragment_header_checksum =
+        ac_checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16], 16);
+    let fragment_data_checksum = ac_checksum(
+        &buf[PACKET_HEADER_SIZE + 16..],
+        buf.len() - PACKET_HEADER_SIZE - 16,
+    );
+    let total = header_checksum.wrapping_add(fragment_header_checksum);
+    let total = total.wrapping_add(fragment_data_checksum);
+    buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
+/// Build a connect request with the generated S2CPacket and
+/// ConnectRequestHeader types from asheron-rs.
+pub struct ConnectRequestParams {
+    pub sequence: u32,
+    pub server_time: f64,
+    pub cookie: u64,
+    pub net_id: u32,
+    pub outgoing_seed: u32,
+    pub incoming_seed: u32,
+    pub unknown: u32,
+    pub server_id: u16,
+    pub time: u16,
+    pub iteration: u16,
+}
+
+pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence: params.sequence,
+        flags: PacketHeaderFlags::CONNECT_REQUEST,
+        checksum: 0xbadd70dd,
+        recipient_id: params.server_id,
+        time_since_last_packet: params.time,
+        size: 32,
+        iteration: params.iteration,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: Some(ConnectRequestHeader {
+            server_time: params.server_time,
+            cookie: params.cookie,
+            net_id: params.net_id as i32,
+            outgoing_seed: params.outgoing_seed,
+            incoming_seed: params.incoming_seed,
+            unknown: params.unknown,
+        }),
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: None,
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], buf.len() - PACKET_HEADER_SIZE);
+    buf[8..12].copy_from_slice(&header_checksum.wrapping_add(body_checksum).to_le_bytes());
+    buf
+}
+
+/// Encode a message payload using asheron-rs writers.
+pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    msg.write(&mut cursor)
+        .expect("writing to a Vec cannot fail");
+    cursor.into_inner()
+}
+
+pub struct ParsedLoginRequest {
+    pub client_version: String,
+    pub length: u32,
+    pub login_type: u32,
+    pub timestamp: i32,
+    pub account: String,
+    pub password: String,
+}
+
+impl ParsedLoginRequest {
+    /// Parse a CustomLoginRequest (everything after the 20-byte packet header).
+    ///
+    /// Implements the LoginRequestHeader layout from protocol.xml:
+    ///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
+    ///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
+    ///   AccountToLoginAs (string) | Password (string32l, WString)
+    pub fn parse(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        safe_parse(|| Self::from_packet(datagram))
+    }
+
+    fn from_packet(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+        if !header.flags.contains(PacketHeaderFlags::LOGIN_REQUEST) {
+            return None;
+        }
+        // asheron-rs models AccountPassword and GLS tickets, but older ACE clients
+        // sent the account-only auth variant (type 1) that the generated enum
+        // rejects. Preserve that established server behavior with the smallest
+        // possible local fallback for this otherwise covered packet envelope.
+        let packet = match C2SPacket::read(&mut Cursor::new(datagram)) {
+            Ok(packet) => packet,
+            Err(_) => return Self::from_legacy(datagram),
+        };
+        let login = packet.login_request?;
+        let (client_version, length, login_type, timestamp, account, password) = match login {
+            asheron_rs::types::LoginRequestHeader::Type2(login) => (
+                login.client_version,
+                login.length,
+                asheron_rs::enums::NetAuthType::AccountPassword as u32,
+                login.sequence as i32,
+                login.account,
+                login.password.0,
+            ),
+            asheron_rs::types::LoginRequestHeader::Type40000002(login) => (
+                login.client_version,
+                login.length,
+                asheron_rs::enums::NetAuthType::GlsTicket as u32,
+                login.sequence as i32,
+                login.account,
+                login.gls_ticket,
+            ),
+        };
+
+        Some(ParsedLoginRequest {
+            client_version,
+            length,
+            login_type,
+            timestamp,
+            account,
+            password,
+        })
+    }
+
+    fn from_legacy(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        let payload = datagram.get(PacketHeader::BASE_SIZE..)?;
+        let mut cursor = Cursor::new(payload);
+        let client_version = read_string(&mut cursor).ok()?;
+        let length = read_u32(&mut cursor).ok()?;
+        let login_type = read_u32(&mut cursor).ok()?;
+        let _auth_flags = read_u32(&mut cursor).ok()?;
+        let timestamp = read_i32(&mut cursor).ok()?;
+        let account = read_string(&mut cursor).ok()?;
+        let _account_to_login_as = read_string(&mut cursor).ok()?;
+        let password = read_string32l(&mut cursor, false).ok()?;
+        Some(ParsedLoginRequest {
+            client_version,
+            length,
+            login_type,
+            timestamp,
+            account,
+            password,
+        })
+    }
+}
+
+/// Whether a datagram is a structurally valid login request (flag plus
+/// parseable payload). Hosts use this to reset a stale per-peer connection
+/// only when the packet actually looks like a login attempt.
+pub fn is_login_request(datagram: &[u8]) -> bool {
+    ParsedLoginRequest::parse(datagram).is_some()
+}
+
+/// Parse a ConnectResponse packet. Payload is a single u64 cookie.
+/// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse.
+pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
+    safe_parse(|| parse_connect_response_inner(datagram))
+}
+
+fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
+    let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+    if !header.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE) {
+        return None;
+    }
+    let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
+    packet.connect_response
+}
+
+/// Parse a received BlobFragments packet. Returns (fragment_id, opcode, payload).
+pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    safe_parse(|| parse_fragment_inner(datagram))
+}
+
+fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+    if !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS) {
+        return None;
+    }
+    let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
+    let fragment = packet.fragments?;
+    if fragment.count != 1 || fragment.group != FragmentGroup::Object || fragment.data.len() < 4 {
+        return None;
+    }
+    let opcode = u32::from_le_bytes(fragment.data[0..4].try_into().ok()?);
+    Some((fragment.id, opcode, fragment.data[4..].to_vec()))
+}
+
+/// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.
+pub struct ParsedSendEnterWorld {
+    pub character_id: u32,
+    pub account: String,
+}
+
+impl ParsedSendEnterWorld {
+    pub fn parse(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
+        safe_parse(|| Self::from_payload(payload))
+    }
+
+    fn from_payload(payload: &[u8]) -> Option<ParsedSendEnterWorld> {
+        use asheron_rs::messages::c2s::LoginSendEnterWorld;
+        let mut cursor = Cursor::new(payload);
+        let message = LoginSendEnterWorld::read(&mut cursor).ok()?;
+        Some(ParsedSendEnterWorld {
+            character_id: message.character_id.0,
+            account: message.account,
+        })
+    }
+}
+
+/// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
+pub struct ParsedOrderedGameAction {
+    pub action_opcode: u32,
+    pub action_data: Vec<u8>,
+}
+
+impl ParsedOrderedGameAction {
+    pub fn parse(payload: &[u8]) -> Option<ParsedOrderedGameAction> {
+        // asheron-rs exposes typed GameAction variants, but not a raw ordered
+        // wrapper preserving unknown action bytes. Keep this eight-byte envelope
+        // parser so the server can continue logging/ignoring future actions.
+        if payload.len() < 8 {
+            return None;
+        }
+        let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+        let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
+        Some(ParsedOrderedGameAction {
+            action_opcode,
+            action_data: payload[8..].to_vec(),
+        })
+    }
+}
+
+/// Extract the character name from a Communication_Talk payload.
+pub fn parse_communication_talk(action_data: &[u8]) -> Option<String> {
+    safe_parse(|| parse_communication_talk_inner(action_data))
+}
+
+fn parse_communication_talk_inner(action_data: &[u8]) -> Option<String> {
+    use asheron_rs::gameactions::CommunicationTalk;
+    let mut cursor = Cursor::new(action_data);
+    Some(CommunicationTalk::read(&mut cursor).ok()?.message)
+}
+
+/// Extract (message, target) from a Communication_TalkDirectByName payload.
+pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(String, String)> {
+    safe_parse(|| parse_communication_talk_direct_by_name_inner(action_data))
+}
+
+fn parse_communication_talk_direct_by_name_inner(action_data: &[u8]) -> Option<(String, String)> {
+    use asheron_rs::gameactions::CommunicationTalkDirectByName;
+    let mut cursor = Cursor::new(action_data);
+    let action = CommunicationTalkDirectByName::read(&mut cursor).ok()?;
+    Some((action.message, action.target_name))
+}
+
+/// Parsed `Character_SendCharGenResult` (0xF656) — account + character name.
+pub struct ParsedCharGenResult {
+    pub account: String,
+    pub name: String,
+}
+
+impl ParsedCharGenResult {
+    /// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
+    pub fn parse(payload: &[u8]) -> Option<ParsedCharGenResult> {
+        safe_parse(|| Self::from_standard(payload).or_else(|| Self::from_ace(payload)))
+    }
+
+    fn from_standard(payload: &[u8]) -> Option<ParsedCharGenResult> {
+        let mut cursor = Cursor::new(payload);
+        let outer_account = read_string(&mut cursor).ok()?;
+        let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
+        Some(ParsedCharGenResult {
+            account: outer_account,
+            name: result.name,
+        })
+    }
+
+    /// ACE does not include the redundant inner account string and encodes
+    /// heritage/gender as u32. We only need the character name, so we skip the
+    /// known field layout and read the name string.
+    fn from_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
+        let mut cursor = Cursor::new(payload);
+        let outer_account = read_string(&mut cursor).ok()?;
+
+        // one, heritage, gender, then 14 more u32 style/color fields
+        for _ in 0..17 {
+            let _ = read_u32(&mut cursor).ok()?;
+        }
+        // six u64 shades
+        for _ in 0..6 {
+            let _ = read_u64(&mut cursor).ok()?;
+        }
+        // nine attribute/class u32s
+        for _ in 0..9 {
+            let _ = read_u32(&mut cursor).ok()?;
+        }
+        // skills: u32 count + u32 per skill. A sane character has a few skills;
+        // reject anything larger before the loop rather than trusting the wire.
+        let count = read_u32(&mut cursor).ok()? as usize;
+        if count > 1024 {
+            return None;
+        }
+        for _ in 0..count {
+            let _ = read_u32(&mut cursor).ok()?;
+        }
+        let name = read_string(&mut cursor).ok()?;
+        Some(ParsedCharGenResult {
+            account: outer_account,
+            name,
+        })
+    }
+}

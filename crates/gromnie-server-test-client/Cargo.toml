@@ -1,0 +1,15 @@
+[package]
+name = "gromnie-server-test-client"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "test-client"
+path = "src/main.rs"
+
+[dependencies]
+gromnie-server-core = { path = "../gromnie-server-core" }
+asheron-rs.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing-subscriber.workspace = true
