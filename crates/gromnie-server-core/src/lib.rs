@@ -20,11 +20,12 @@
 //! ```
 //!
 //! Handles the Asheron's Call login flow plus the basics needed to play:
-//!   LoginRequest -> ConnectRequest -> (DDD) -> DDDInterrogationMessage
-//!   -> DDD_RESPONSE_UP_TO_DATE (client) -> LoginLoginCharacterSet
+//!   LoginRequest -> ConnectRequest -> TimeSync + DDDInterrogationMessage
+//!   -> DDD_RESPONSE_UP_TO_DATE (client)
+//!   -> LoginLoginCharacterSet + LoginWorldInfo (one packet) + DDDOnEndDDD
+//!   -> DDDOnEndDDD echo (client) -> ACK
 //!   -> LoginSendEnterWorldRequest (client) -> LoginEnterGameServerReady
-//!   -> LoginSendEnterWorld (client) -> LoginWorldInfo + LoginCreatePlayer
-//!   + MovementPositionEvent
+//!   -> LoginSendEnterWorld (client) -> LoginCreatePlayer + MovementPositionEvent
 //!
 //! Also supports character creation (Character_SendCharGenResult), chat
 //! (Communication_Talk / Communication_TalkDirectByName echoed as

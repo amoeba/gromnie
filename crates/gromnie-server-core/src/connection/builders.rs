@@ -250,6 +250,13 @@ impl Connection {
         ))
     }
 
+    /// Build a standalone LoginWorldInfo packet (fallback for the early
+    /// EnterWorldRequest ordering path where the roster bundle was skipped).
+    pub(crate) async fn build_world_info(&mut self) -> Vec<u8> {
+        let payload = self.encode_world_info().await;
+        self.build_s2c_message_in_group(OPCODE_LOGIN_WORLD_INFO, &payload, FragmentGroup::Private)
+    }
+
     /// Build the post-DDD roster bundle: CharacterList and ServerName
     /// (LoginWorldInfo) are both UIQueue messages, so ACE enqueues them into
     /// the same bundle and SendBundle packs them into one packet (login.pcap
