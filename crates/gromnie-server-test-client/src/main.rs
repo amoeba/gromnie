@@ -170,66 +170,64 @@ impl UdpClient {
     async fn receive(&mut self, deadline: Instant) -> Result<ServerMessage, String> {
         const FRAGMENT_HEADER_SIZE: usize = 16;
 
-        loop {
+        if let Some(message) = self.pending_messages.pop_front() {
+            return Ok(ServerMessage::Message(message));
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("timed out waiting for server reply".to_string());
+        }
+
+        let mut buffer = [0u8; 65_535];
+        let size = tokio::time::timeout(remaining, self.socket.recv(&mut buffer))
+            .await
+            .map_err(|_| "timed out waiting for server reply".to_string())?
+            .map_err(|err| format!("receive UDP datagram: {err}"))?;
+        let mut cursor = Cursor::new(&buffer[..size]);
+        let packet =
+            S2CPacket::read(&mut cursor).map_err(|err| format!("read AC packet: {err}"))?;
+
+        if let Some(connect) = packet.connect_request {
+            return Ok(ServerMessage::Connect(connect, packet.iteration));
+        }
+
+        if let Some(fragment) = packet.fragments {
+            if let Some(message) = Self::parse_fragment_message(fragment.data) {
+                self.pending_messages.push_back(message);
+            }
+            // The generated S2CPacket reader only reads the first
+            // BlobFragment; read any trailing fragments in the same packet.
+            while (cursor.position() as usize) + FRAGMENT_HEADER_SIZE <= size {
+                let start = cursor.position() as usize;
+                let fragment_size =
+                    u16::from_le_bytes([buffer[start + 10], buffer[start + 11]]) as usize;
+                if fragment_size < FRAGMENT_HEADER_SIZE || fragment_size > size - start {
+                    break;
+                }
+                match BlobFragments::read(&mut cursor) {
+                    Ok(fragment) => {
+                        if let Some(message) = Self::parse_fragment_message(fragment.data) {
+                            self.pending_messages.push_back(message);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
             if let Some(message) = self.pending_messages.pop_front() {
                 return Ok(ServerMessage::Message(message));
             }
-
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err("timed out waiting for server reply".to_string());
-            }
-
-            let mut buffer = [0u8; 65_535];
-            let size = tokio::time::timeout(remaining, self.socket.recv(&mut buffer))
-                .await
-                .map_err(|_| "timed out waiting for server reply".to_string())?
-                .map_err(|err| format!("receive UDP datagram: {err}"))?;
-            let mut cursor = Cursor::new(&buffer[..size]);
-            let packet =
-                S2CPacket::read(&mut cursor).map_err(|err| format!("read AC packet: {err}"))?;
-
-            if let Some(connect) = packet.connect_request {
-                return Ok(ServerMessage::Connect(connect, packet.iteration));
-            }
-
-            if let Some(fragment) = packet.fragments {
-                if let Some(message) = Self::parse_fragment_message(fragment.data) {
-                    self.pending_messages.push_back(message);
-                }
-                // The generated S2CPacket reader only reads the first
-                // BlobFragment; read any trailing fragments in the same packet.
-                while (cursor.position() as usize) + FRAGMENT_HEADER_SIZE <= size {
-                    let start = cursor.position() as usize;
-                    let fragment_size =
-                        u16::from_le_bytes([buffer[start + 10], buffer[start + 11]]) as usize;
-                    if fragment_size < FRAGMENT_HEADER_SIZE || fragment_size > size - start {
-                        break;
-                    }
-                    match BlobFragments::read(&mut cursor) {
-                        Ok(fragment) => {
-                            if let Some(message) = Self::parse_fragment_message(fragment.data) {
-                                self.pending_messages.push_back(message);
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-                if let Some(message) = self.pending_messages.pop_front() {
-                    return Ok(ServerMessage::Message(message));
-                }
-                // Some prototype world-state messages contain values not yet
-                // represented by asheron-rs; keep receiving datagrams.
-                return Ok(ServerMessage::Ignored);
-            }
-
-            if packet.flags.contains(PacketHeaderFlags::ACK_SEQUENCE)
-                || packet.flags.contains(PacketHeaderFlags::TIME_SYNC)
-            {
-                return Ok(ServerMessage::Ignored);
-            }
-            return Err("received an AC packet without a connect request or fragment".to_string());
+            // Some prototype world-state messages contain values not yet
+            // represented by asheron-rs; keep receiving datagrams.
+            return Ok(ServerMessage::Ignored);
         }
+
+        if packet.flags.contains(PacketHeaderFlags::ACK_SEQUENCE)
+            || packet.flags.contains(PacketHeaderFlags::TIME_SYNC)
+        {
+            return Ok(ServerMessage::Ignored);
+        }
+        Err("received an AC packet without a connect request or fragment".to_string())
     }
 }
 
