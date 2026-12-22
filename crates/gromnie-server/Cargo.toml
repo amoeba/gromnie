@@ -1,0 +1,23 @@
+[package]
+name = "gromnie-server"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native local binary for the gromnie-server core"
+
+[[bin]]
+name = "gromnie-server"
+path = "src/main.rs"
+
+[dependencies]
+gromnie-server-core = { path = "../gromnie-server-core" }
+gromnie-server-storage = { path = "../gromnie-server-storage" }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "sync", "time", "rt"] }
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+gromnie-client = { path = "../gromnie-client" }
+gromnie-events = { path = "../gromnie-events" }
+asheron-rs.workspace = true
