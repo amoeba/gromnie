@@ -169,6 +169,26 @@ impl TestConn {
     }
 }
 
+/// Summarize every fragment in an S2C BlobFragments packet:
+/// (fragment sequence, opcode, count, index, group).
+fn fragment_summaries(datagram: &[u8]) -> Vec<(u32, u32, u16, u16, u16)> {
+    let mut out = Vec::new();
+    let mut off = 20;
+    while off + 16 <= datagram.len() {
+        let seq = u32::from_le_bytes(datagram[off..off + 4].try_into().unwrap());
+        let count = u16::from_le_bytes(datagram[off + 8..off + 10].try_into().unwrap());
+        let size = u16::from_le_bytes(datagram[off + 10..off + 12].try_into().unwrap()) as usize;
+        let index = u16::from_le_bytes(datagram[off + 12..off + 14].try_into().unwrap());
+        let group = u16::from_le_bytes(datagram[off + 14..off + 16].try_into().unwrap());
+        let opcode = u32::from_le_bytes(datagram[off + 16..off + 20].try_into().unwrap());
+        out.push((seq, opcode, count, index, group));
+        assert!(size >= 20, "fragment size must include header + opcode");
+        off += size;
+    }
+    assert_eq!(off, datagram.len(), "fragments must cover packet body");
+    out
+}
+
 /// Perform the full handshake: login request -> connect request ->
 /// connect response -> initial TimeSync + DDD interrogation -> DDD response.
 async fn complete_handshake(conn: &mut TestConn, account: &str) {
@@ -188,8 +208,8 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
         .await;
     assert_eq!(
         replies.len(),
-        5,
-        "expected WorldInfo + CreatePlayer + PositionEvent + 2 experience int64 updates"
+        4,
+        "expected CreatePlayer + PositionEvent + 2 experience int64 updates"
     );
 }
 
@@ -206,7 +226,11 @@ async fn full_login_flow() {
     assert_eq!(t.codes(&replies), vec![0, 0xF7E5]);
 
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
-    assert_eq!(replies.len(), 3, "ACK + roster + DDD_EndDDD after DDD");
+    assert_eq!(
+        replies.len(),
+        3,
+        "ACK + roster/world + DDD_EndDDD after DDD"
+    );
     use asheron_rs::readers::ACDataType;
     let ack =
         asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(&replies[0]))
@@ -221,10 +245,27 @@ async fn full_login_flow() {
         Some(2),
         "ack must carry the client packet sequence"
     );
+    let roster = fragment_summaries(&replies[1]);
     assert_eq!(
-        t.codes(&replies[1..]),
-        vec![0xF658, 0xF7EA],
-        "roster and DDD_EndDDD sent after the DDD response"
+        roster.iter().map(|f| f.1).collect::<Vec<_>>(),
+        vec![0xF658, 0xF7E1],
+        "roster and world info share one packet (login.pcap pkt08)"
+    );
+    assert_eq!(
+        roster.iter().map(|f| f.4).collect::<Vec<_>>(),
+        vec![9, 9],
+        "both roster fragments are UIQueue/Private (0x9)"
+    );
+    assert!(roster.iter().all(|f| f.2 == 1 && f.3 == 0));
+    assert_eq!(
+        roster[1].0,
+        roster[0].0 + 1,
+        "consecutive fragment sequences"
+    );
+    assert_eq!(
+        t.codes(&replies[2..]),
+        vec![0xF7EA],
+        "DDD_EndDDD sent after the roster bundle"
     );
 
     let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;
@@ -235,8 +276,8 @@ async fn full_login_flow() {
         .await;
     assert_eq!(
         t.codes(&replies),
-        vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF],
-        "WorldInfo + CreatePlayer + PositionEvent + TotalExperience + AvailableExperience"
+        vec![0xF746, 0xF748, 0x2CF, 0x2CF],
+        "CreatePlayer + PositionEvent + TotalExperience + AvailableExperience"
     );
 }
 
@@ -364,10 +405,45 @@ async fn character_creation_sends_roster() {
             &enter_world_payload(2, "flow-created"),
         ))
         .await;
-    assert_eq!(
-        t.codes(&replies),
-        vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF]
-    );
+    assert_eq!(t.codes(&replies), vec![0xF746, 0xF748, 0x2CF, 0x2CF]);
+}
+
+fn plain_header(sequence: u32, flags: u32, size: u16) -> Vec<u8> {
+    let mut datagram = Vec::new();
+    datagram.extend_from_slice(&sequence.to_le_bytes());
+    datagram.extend_from_slice(&flags.to_le_bytes());
+    datagram.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // recipient
+    datagram.extend_from_slice(&0u16.to_le_bytes()); // time
+    datagram.extend_from_slice(&size.to_le_bytes());
+    datagram.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    datagram
+}
+
+#[tokio::test]
+async fn plain_ack_ping_is_logged_and_ignored() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-ack-ping", 1).await;
+
+    // ACK_SEQUENCE (0x4000), no fragments, with acked sequence in the body.
+    let mut ping = plain_header(4, 0x0000_4000, 4);
+    ping.extend_from_slice(&3u32.to_le_bytes());
+    let replies = t.handle(&ping).await;
+    assert!(replies.is_empty());
+    assert!(t.log_contains("ACK received"));
+    assert!(!t.log_contains("UNHANDLED_MESSAGE"));
+}
+
+#[tokio::test]
+async fn disconnect_is_logged_and_ignored() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-disconnect", 1).await;
+
+    let datagram = plain_header(4, 0x0000_8000, 0); // DISCONNECT
+    let replies = t.handle(&datagram).await;
+    assert!(replies.is_empty());
+    assert!(t.log_contains("DISCONNECT received"));
+    assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
 #[tokio::test]

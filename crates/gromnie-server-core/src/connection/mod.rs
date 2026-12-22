@@ -114,6 +114,24 @@ impl Connection {
             return outputs;
         }
 
+        // Plain ACK pings (no fragments): the client piggybacks these on
+        // keep-alive traffic in every phase. Log and ignore them.
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::ACK_SEQUENCE)
+            && !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
+        {
+            self.log("ACK received (client keep-alive)");
+            return outputs;
+        }
+
+        // DISCONNECT: the client is leaving the session. Log it and stop.
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::DISCONNECT)
+        {
+            self.log("DISCONNECT received");
+            return outputs;
+        }
+
         // Character creation can arrive in any phase (user may create a
         // character on the character-select screen before entering the world).
         let parsed = protocol::parse_fragment(datagram);
@@ -218,17 +236,21 @@ impl Connection {
                     self.log(&format!(
                         "sent ACK for DDD response (seq={client_sequence})"
                     ));
-                    // Then send the roster, matching the real flow (login.pcap,
-                    // pkt07: LoginCharacterSet comes after the DDD response).
+                    // Then send the roster + world info in one packet, matching
+                    // retail login.pcap pkt08 (CharacterList and ServerName are
+                    // both UIQueue and packed together by ACE's SendBundle).
                     if let Some(account) = self.flow.account.clone() {
-                        match self.build_login_character_set(&account).await {
-                            Ok(pkt) => {
-                                outputs.push(pkt);
-                                self.log("sent LoginLoginCharacterSet");
+                        match self
+                            .build_login_character_set_and_world_info(&account)
+                            .await
+                        {
+                            Ok(pkts) => {
+                                outputs.extend(pkts);
+                                self.log("sent LoginLoginCharacterSet + LoginWorldInfo");
                             }
                             Err(err) => {
                                 self.log(&format!(
-                                    "STORE_ERROR login_character_set({account}): {err}"
+                                    "STORE_ERROR login_character_set_and_world_info({account}): {err}"
                                 ));
                                 return outputs;
                             }
@@ -298,10 +320,9 @@ impl Connection {
                             .character_name_for(&parsed_enter.account, parsed_enter.character_id)
                             .await;
 
-                        outputs.push(self.build_world_info().await);
                         outputs.push(self.build_login_create_player(parsed_enter.character_id));
                         outputs.push(self.build_movement_position_event(parsed_enter.character_id));
-                        self.log("sent WorldInfo + CreatePlayer + PositionEvent");
+                        self.log("sent CreatePlayer + PositionEvent");
 
                         // Experience gaining: welcome grant on world entry.
                         let mut stats = self.load_stats(parsed_enter.character_id).await;

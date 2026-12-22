@@ -137,3 +137,80 @@ fn hex_preview_truncates_long_payloads_with_a_marker() {
     assert!(preview.contains("(+8 more bytes)"));
     assert_eq!(preview.matches("ab").count(), 32);
 }
+
+#[test]
+fn pack_s2c_messages_combines_same_queue_messages_in_one_packet() {
+    use asheron_rs::enums::FragmentGroup;
+    let messages = [
+        protocol::OutgoingMessage {
+            opcode: 0xF658,
+            payload: &[1, 2, 3, 4],
+            group: FragmentGroup::Private,
+        },
+        protocol::OutgoingMessage {
+            opcode: 0xF7E1,
+            payload: &[5, 6, 7, 8],
+            group: FragmentGroup::Private,
+        },
+    ];
+    let packets = protocol::pack_s2c_messages(&messages, 7);
+    assert_eq!(packets.len(), 1, "both messages fit one packet");
+    let frags = &packets[0];
+    assert_eq!(frags.len(), 2);
+    assert_eq!(frags[0].sequence, 7);
+    assert_eq!(frags[1].sequence, 8);
+    assert_eq!(frags[0].count, 1);
+    assert_eq!(frags[0].index, 0);
+    assert_eq!(frags[0].group, FragmentGroup::Private);
+    assert_eq!(&frags[0].data[..4], &0xF658u32.to_le_bytes());
+    assert_eq!(&frags[0].data[4..], &[1, 2, 3, 4]);
+    assert_eq!(&frags[1].data[..4], &0xF7E1u32.to_le_bytes());
+}
+
+#[test]
+fn pack_s2c_messages_respects_ace_packet_and_fragment_limits() {
+    use asheron_rs::enums::FragmentGroup;
+    // Message data includes the 4-byte opcode: 4 + 500 = 504 bytes -> 2 fragments.
+    let large = vec![0xAAu8; 500];
+    let messages = [protocol::OutgoingMessage {
+        opcode: 0xF700,
+        payload: &large,
+        group: FragmentGroup::Private,
+    }];
+    let packets = protocol::pack_s2c_messages(&messages, 1);
+    assert_eq!(packets.len(), 2, "448 + 56 bytes split across two packets");
+    assert_eq!(packets[0].len(), 1);
+    assert_eq!(packets[1].len(), 1);
+    let a = &packets[0][0];
+    let b = &packets[1][0];
+    assert_eq!(a.sequence, 1);
+    assert_eq!(b.sequence, 1, "split fragments share one fragment sequence");
+    assert_eq!((a.count, a.index), (2, 0));
+    assert_eq!((b.count, b.index), (2, 1));
+    assert_eq!(a.data.len(), protocol::MAX_FRAGMENT_DATA_SIZE);
+    assert_eq!(b.data.len(), 4 + 500 - protocol::MAX_FRAGMENT_DATA_SIZE);
+    assert!(a.size as usize <= protocol::MAX_PACKET_BODY_SIZE);
+    assert!(b.size as usize <= protocol::MAX_PACKET_BODY_SIZE);
+}
+
+#[test]
+fn pack_s2c_messages_never_coalesces_different_queues() {
+    use asheron_rs::enums::FragmentGroup;
+    let messages = [
+        protocol::OutgoingMessage {
+            opcode: 0xF658,
+            payload: &[1, 2, 3, 4],
+            group: FragmentGroup::Private,
+        },
+        protocol::OutgoingMessage {
+            opcode: 0xF7E5,
+            payload: &[5, 6, 7, 8],
+            group: FragmentGroup::Event,
+        },
+    ];
+    let packets = protocol::pack_s2c_messages(&messages, 1);
+    assert_eq!(packets.len(), 2, "different queues are separate bundles");
+    // ACE flushes queues in ascending numeric order: Event (0x5) before Private (0x9).
+    assert_eq!(packets[0][0].group, FragmentGroup::Event);
+    assert_eq!(packets[1][0].group, FragmentGroup::Private);
+}

@@ -11,7 +11,9 @@ use crate::protocol::{
     OPCODE_MOVEMENT_POSITION_EVENT,
 };
 use crate::store::{StoreError, WorldInfo};
-use asheron_rs::enums::{CharacterErrorType, MovementOption, PositionFlags, StanceMode};
+use asheron_rs::enums::{
+    CharacterErrorType, FragmentGroup, MovementOption, PositionFlags, StanceMode,
+};
 use asheron_rs::messages::s2c::{
     CharacterCharacterError, DDDInterrogationMessage, DDDOnEndDDD, EffectsPlayerTeleport,
     LoginCreatePlayer, LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
@@ -49,31 +51,67 @@ impl Connection {
         pkt
     }
 
-    /// Build a single-fragment S2C packet; bumps the sequence numbers.
+    /// Build one or more S2C packets from a batch of queued messages, using
+    /// ACE's per-queue bundle packing. Each packet consumes one server
+    /// sequence and one ISAAC key; each message consumes one fragment sequence.
+    pub(crate) fn build_s2c_messages(
+        &mut self,
+        messages: &[protocol::OutgoingMessage<'_>],
+    ) -> Vec<Vec<u8>> {
+        if messages.is_empty() {
+            return Vec::new();
+        }
+        let packed = protocol::pack_s2c_messages(messages, self.flow.fragment_sequence);
+        self.flow.fragment_sequence += messages.len() as u32;
+        let time = portal_time((self.now_fn)()) as u64 as u16;
+        let mut packets = Vec::with_capacity(packed.len());
+        for fragments in packed {
+            let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
+            let meta = protocol::S2CPacketMeta {
+                sequence: self.flow.server_sequence,
+                table: self.flow.table,
+                server_id: 0xB,
+                time,
+                encrypted_key: key,
+            };
+            packets.push(protocol::build_s2c_fragment_packet_from_fragments(
+                meta, &fragments,
+            ));
+            self.flow.server_sequence += 1;
+        }
+        packets
+    }
+
+    /// Build a single-message S2C packet; bumps the sequence numbers.
     pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<u8> {
-        self.build_s2c_message_in_group(opcode, payload, asheron_rs::enums::FragmentGroup::Object)
+        self.build_s2c_message_in_group(opcode, payload, FragmentGroup::Object)
     }
 
     fn build_s2c_message_in_group(
         &mut self,
         opcode: u32,
         payload: &[u8],
-        group: asheron_rs::enums::FragmentGroup,
+        group: FragmentGroup,
     ) -> Vec<u8> {
         // Every packet after the handshake is encrypted (ACE: NetworkBundle
         // sets both flags for game messages). The key for this packet is its
         // sequence: the generator hands out one key per new packet.
         let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
+        let meta = protocol::S2CPacketMeta {
+            sequence: self.flow.server_sequence,
+            table: self.flow.table,
+            server_id: 0xB,
+            time: portal_time((self.now_fn)()) as u64 as u16,
+            encrypted_key: key,
+        };
         let pkt = protocol::build_s2c_fragment_packet(
-            self.flow.server_sequence,
-            self.flow.table,
-            0xB,
-            portal_time((self.now_fn)()) as u64 as u16,
-            group,
+            meta,
             self.flow.fragment_sequence,
-            opcode,
-            payload,
-            key,
+            protocol::OutgoingMessage {
+                opcode,
+                payload,
+                group,
+            },
         );
         self.flow.server_sequence += 1;
         self.flow.fragment_sequence += 1;
@@ -121,15 +159,14 @@ impl Connection {
     /// 0xbadd70dd placeholder (login.pcap, pkt10/12). ACK-only packets reuse
     /// the current outgoing sequence and do not consume a sequence number.
     pub(crate) fn build_ack(&mut self, ack_sequence: u32) -> Vec<u8> {
-        let pkt = protocol::build_s2c_ack_packet(
+        protocol::build_s2c_ack_packet(
             self.flow.server_sequence.saturating_sub(1),
             self.flow.table,
             0xB,
             portal_time((self.now_fn)()) as u64 as u16,
             ack_sequence,
             None,
-        );
-        pkt
+        )
     }
 
     pub(crate) fn build_ddd_interrogation(&mut self) -> Vec<u8> {
@@ -145,27 +182,16 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message_in_group(
-            OPCODE_DDD_INTERROGATION,
-            &payload,
-            asheron_rs::enums::FragmentGroup::Event,
-        )
+        self.build_s2c_message_in_group(OPCODE_DDD_INTERROGATION, &payload, FragmentGroup::Event)
     }
 
     pub(crate) fn build_ddd_end_ddd(&mut self) -> Vec<u8> {
         let msg = DDDOnEndDDD {};
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message_in_group(
-            OPCODE_DDD_END_DDD,
-            &payload,
-            asheron_rs::enums::FragmentGroup::Event,
-        )
+        self.build_s2c_message_in_group(OPCODE_DDD_END_DDD, &payload, FragmentGroup::Event)
     }
 
-    pub(crate) async fn build_login_character_set(
-        &mut self,
-        account_name: &str,
-    ) -> Result<Vec<u8>, StoreError> {
+    async fn encode_login_character_set(&self, account_name: &str) -> Result<Vec<u8>, StoreError> {
         let account = self.characters_for(account_name).await?;
         let characters: Vec<CharacterIdentity> = account
             .iter()
@@ -191,28 +217,10 @@ impl Connection {
             use_turbine_chat: false,
             has_throneof_destiny: false,
         };
-        let payload = protocol::encode_message(&msg);
-        // ACE queues CharacterList on UIQueue (0x9), which is also the
-        // fragment group the retail client expects for this message.
-        Ok(self.build_s2c_message_in_group(
-            OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-            &payload,
-            asheron_rs::enums::FragmentGroup::Private,
-        ))
+        Ok(protocol::encode_message(&msg))
     }
 
-    pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<u8> {
-        let msg = LoginEnterGameServerReady {};
-        let payload = protocol::encode_message(&msg);
-        // ACE queues EnterGameServerReady on UIQueue (fragment group 0x9).
-        self.build_s2c_message_in_group(
-            OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
-            &payload,
-            asheron_rs::enums::FragmentGroup::Private,
-        )
-    }
-
-    pub(crate) async fn build_world_info(&mut self) -> Vec<u8> {
+    async fn encode_world_info(&self) -> Vec<u8> {
         let info = self.store.world_info().await.unwrap_or_else(|err| {
             self.log(&format!("STORE_ERROR world_info: {err}"));
             WorldInfo {
@@ -225,11 +233,56 @@ impl Connection {
             max_connections: info.max_connections,
             world_name: info.name,
         };
-        let payload = protocol::encode_message(&msg);
-        self.build_s2c_message_in_group(
-            OPCODE_LOGIN_WORLD_INFO,
+        protocol::encode_message(&msg)
+    }
+
+    pub(crate) async fn build_login_character_set(
+        &mut self,
+        account_name: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        let payload = self.encode_login_character_set(account_name).await?;
+        // ACE queues CharacterList on UIQueue (0x9), which is also the
+        // fragment group the retail client expects for this message.
+        Ok(self.build_s2c_message_in_group(
+            OPCODE_LOGIN_LOGIN_CHARACTER_SET,
             &payload,
-            asheron_rs::enums::FragmentGroup::Private,
+            FragmentGroup::Private,
+        ))
+    }
+
+    /// Build the post-DDD roster bundle: CharacterList and ServerName
+    /// (LoginWorldInfo) are both UIQueue messages, so ACE enqueues them into
+    /// the same bundle and SendBundle packs them into one packet (login.pcap
+    /// pkt08 has two fragments in one packet).
+    pub(crate) async fn build_login_character_set_and_world_info(
+        &mut self,
+        account_name: &str,
+    ) -> Result<Vec<Vec<u8>>, StoreError> {
+        let roster_payload = self.encode_login_character_set(account_name).await?;
+        let world_payload = self.encode_world_info().await;
+        let messages = [
+            protocol::OutgoingMessage {
+                opcode: OPCODE_LOGIN_LOGIN_CHARACTER_SET,
+                payload: &roster_payload,
+                group: FragmentGroup::Private,
+            },
+            protocol::OutgoingMessage {
+                opcode: OPCODE_LOGIN_WORLD_INFO,
+                payload: &world_payload,
+                group: FragmentGroup::Private,
+            },
+        ];
+        Ok(self.build_s2c_messages(&messages))
+    }
+
+    pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<u8> {
+        let msg = LoginEnterGameServerReady {};
+        let payload = protocol::encode_message(&msg);
+        // ACE queues EnterGameServerReady on UIQueue (fragment group 0x9).
+        self.build_s2c_message_in_group(
+            OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
+            &payload,
+            FragmentGroup::Private,
         )
     }
 

@@ -176,6 +176,13 @@ impl TestConn {
     }
 }
 
+/// Payload of the first fragment in a multi-fragment packet (the test helper
+/// `parse_fragment` only accepts single-fragment packets).
+fn first_fragment_payload(datagram: &[u8]) -> Vec<u8> {
+    let size = u16::from_le_bytes(datagram[30..32].try_into().unwrap()) as usize;
+    datagram[40..20 + size].to_vec()
+}
+
 fn make_store(tag: &str, file: bool) -> (TestStore, std::path::PathBuf) {
     if file {
         let dir = std::env::temp_dir().join(format!("gromnie-e2e-{}", tag));
@@ -206,11 +213,16 @@ async fn full_flow_in_memory_and_file() {
         let replies = t.handle(&connect_response_datagram(1)).await;
         assert_eq!(
             t.codes(&replies),
-            vec![0xF658, 0xF7E5],
-            "LoginCharacterSet + DDD interrogation"
+            vec![0, 0xF7E5],
+            "TimeSync + DDD interrogation"
         );
 
-        t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> nothing
+        let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response
+        assert_eq!(
+            replies.len(),
+            3,
+            "ACK + roster/world packet + DDD_EndDDD after DDD response"
+        );
 
         let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await; // EnterWorldRequest
         assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
@@ -220,8 +232,8 @@ async fn full_flow_in_memory_and_file() {
             .await;
         assert_eq!(
             t.codes(&replies),
-            vec![0xF7E1, 0xF746, 0xF748, 0x2CF, 0x2CF],
-            "WorldInfo + CreatePlayer + PositionEvent + 2 experience int64 updates"
+            vec![0xF746, 0xF748, 0x2CF, 0x2CF],
+            "CreatePlayer + PositionEvent + 2 experience int64 updates"
         );
 
         // Chat echo.
@@ -272,8 +284,10 @@ async fn character_creation_roster_and_persistence_across_connections() {
         let mut fresh = TestConn::new(store.clone());
         fresh.handle(&login_request_datagram(&account, "pw")).await;
         let replies = fresh.handle(&connect_response_datagram(1)).await;
-        assert_eq!(fresh.codes(&replies), vec![0xF658, 0xF7E5]);
-        let payload = fresh.payload_of(&replies[0]);
+        assert_eq!(fresh.codes(&replies), vec![0, 0xF7E5]);
+        let replies = fresh.handle(&c2s_fragment(0xF7E6, &[])).await;
+        assert_eq!(replies.len(), 3);
+        let payload = first_fragment_payload(&replies[1]);
         assert!(
             payload.windows(7).any(|w| w == b"E2Eling"),
             "persisted roster should contain the new character"
@@ -316,7 +330,7 @@ async fn file_backed_account_survives_restart() {
         t.handle(&login_request_datagram("e2e-restart", "pw")).await;
         // The roster comes from the file; login proceeds (not LOGIN_FAILED).
         let replies = t.handle(&connect_response_datagram(1)).await;
-        assert_eq!(t.codes(&replies), vec![0xF658, 0xF7E5]);
+        assert_eq!(t.codes(&replies), vec![0, 0xF7E5]);
         assert!(!t.log_contains("LOGIN_FAILED"));
     }
 
