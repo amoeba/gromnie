@@ -14,6 +14,18 @@
 //! experience to spend. The server spends as much as it can from the
 //! available pool, one rank at a time, where rank `r` costs `100 * (r + 1)`
 //! experience. Ranks gained and experience spent are reported to the client.
+//!
+//! This module is the game-domain brain of leveling and training: all level
+//! derivation, rank costs, and spend logic lives here. It is deliberately
+//! kept **protocol-free** — no wire/packet types, only plain data structures
+//! — so the core's flow state machine and the hosts can use it without
+//! dragging in protocol concerns. Its serialization format (the
+//! `Serialize`/`Deserialize` representation of `CharacterStats`) is the one
+//! contract the persistence layer relies on: the SQLite and D1 adapters
+//! serialize and deserialize it as JSON, while `MemoryStore` holds typed
+//! values in memory and never round-trips through JSON. All adapters
+//! interpret only the JSON/contract shape — the store never applies game
+//! rules.
 
 use serde::{Deserialize, Serialize};
 
