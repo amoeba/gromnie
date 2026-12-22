@@ -41,4 +41,3 @@ pub mod protocol_coverage;
 mod scene;
 mod session;
 pub mod types;
-mod wire_compat;

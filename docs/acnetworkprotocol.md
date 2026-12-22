@@ -239,8 +239,8 @@ player object in the 3D world:
 - `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
   (including orientation quaternion and IsGrounded flag). Remember that
   PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
-  the pinned asheron-rs reader/writer predates that fix, so gromnie-client has a
-  local retro-compatible decoder for PositionPack and the movement payload.
+  the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
+  provides shared retro-compatible decoders for gromnie-client and the test client.
 
 Inventory items and world objects are not sent yet because the prototype has
 no items; `PlayerDescription` advertises zero inventory/equipped items.

@@ -27,7 +27,6 @@ use crate::client::protocol_conversions::{
     trade_register_trade_to_game_event_msg, trade_remove_from_trade_to_game_event_msg,
     trade_reset_trade_event_to_game_event_msg, transient_string_to_game_event_msg,
 };
-use crate::client::wire_compat;
 
 use tracing::debug;
 
@@ -147,13 +146,13 @@ fn parse_game_event_message(
 
     let event_opcode = u32::from_le_bytes(message.data[12..16].try_into().expect("4 bytes"));
     if event_opcode == GameEvent::SocialCharacterTitleTable as u32 {
-        match wire_compat::parse_social_character_title_table(&message.data[16..]) {
-            Ok((version, display_title, titles)) => {
+        match gromnie_events::wire::parse_social_character_title_table(&message.data[16..]) {
+            Ok(title_table) => {
                 let fields = serde_json::json!({
                     "SocialCharacterTitleTable": {
-                        "Version": version,
-                        "DisplayTitle": display_title,
-                        "Titles": titles,
+                        "Version": title_table.version,
+                        "DisplayTitle": title_table.display_title,
+                        "Titles": title_table.titles,
                     }
                 });
                 client.emit_parsed(ParsedProtocolMessage {
@@ -260,14 +259,14 @@ fn login_login_character_set_handler(client: &mut Client, message: RawMessage) {
 }
 
 fn movement_position_and_movement_event_handler(client: &mut Client, message: RawMessage) {
-    match wire_compat::parse_movement_position_and_movement_event(&message.data) {
+    match gromnie_events::wire::parse_movement_position_and_movement_event(&message.data) {
         Ok(parsed) => client.handle(parsed),
         Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {e}")),
     }
 }
 
 fn movement_position_event_handler(client: &mut Client, message: RawMessage) {
-    match wire_compat::parse_movement_position_event(&message.data) {
+    match gromnie_events::wire::parse_movement_position_event(&message.data) {
         Ok(parsed) => client.handle(parsed),
         Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {e}")),
     }

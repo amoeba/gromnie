@@ -1,6 +1,6 @@
-//! Local decoders for retail wire details that the pinned asheron-rs revision
-//! gets wrong. Keeping these in the client lets the server emit faithful retail
-//! packets while still letting the native client and tests decode them.
+//! Shared decoders for retail wire details that the pinned asheron-rs revision
+//! gets wrong. Used by gromnie-client and gromnie-server-test-client so both
+//! decode the same server packets identically.
 
 use std::io::Cursor;
 
@@ -73,7 +73,7 @@ fn read_position_pack(reader: &mut dyn ACReader) -> Result<PositionPack, String>
     })
 }
 
-pub(crate) fn parse_movement_position_event(data: &[u8]) -> Result<MovementPositionEvent, String> {
+pub fn parse_movement_position_event(data: &[u8]) -> Result<MovementPositionEvent, String> {
     let payload = data
         .get(4..)
         .ok_or_else(|| "short S2C message".to_string())?;
@@ -86,7 +86,7 @@ pub(crate) fn parse_movement_position_event(data: &[u8]) -> Result<MovementPosit
     })
 }
 
-pub(crate) fn parse_movement_position_and_movement_event(
+pub fn parse_movement_position_and_movement_event(
     data: &[u8],
 ) -> Result<MovementPositionAndMovementEvent, String> {
     let payload = data
@@ -106,14 +106,25 @@ pub(crate) fn parse_movement_position_and_movement_event(
 /// Retail `Social_CharacterTitleTable` payload (after the event opcode):
 /// `version` (1), `display_title`, then a PackableList of titles. The pinned
 /// asheron-rs schema omits the version prefix, which shifts every field.
-pub(crate) fn parse_social_character_title_table(
+#[derive(Clone, Debug, PartialEq)]
+pub struct SocialCharacterTitleTable {
+    pub version: u32,
+    pub display_title: u32,
+    pub titles: PackableList<u32>,
+}
+
+pub fn parse_social_character_title_table(
     payload: &[u8],
-) -> Result<(u32, u32, PackableList<u32>), String> {
+) -> Result<SocialCharacterTitleTable, String> {
     let mut cursor = Cursor::new(payload);
     let version = read_u32(&mut cursor).map_err(parse_error)?;
     let display_title = read_u32(&mut cursor).map_err(parse_error)?;
     let titles = read_packable_list::<u32>(&mut cursor).map_err(parse_error)?;
-    Ok((version, display_title, titles))
+    Ok(SocialCharacterTitleTable {
+        version,
+        display_title,
+        titles,
+    })
 }
 
 #[cfg(test)]
@@ -217,20 +228,18 @@ mod tests {
             14u32.to_le_bytes(),
         ]
         .concat();
-        let (version, display_title, titles) =
-            parse_social_character_title_table(&payload).expect("title table parses");
-        assert_eq!(version, 1);
-        assert_eq!(display_title, 14);
-        assert_eq!(titles.count, 1);
-        assert_eq!(titles.list, vec![14]);
+        let table = parse_social_character_title_table(&payload).expect("title table parses");
+        assert_eq!(table.version, 1);
+        assert_eq!(table.display_title, 14);
+        assert_eq!(table.titles.count, 1);
+        assert_eq!(table.titles.list, vec![14]);
 
         // Current server payload: version 1, no display title, no titles.
         let payload = [1u32.to_le_bytes(), 0u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
-        let (version, display_title, titles) =
-            parse_social_character_title_table(&payload).expect("empty title table parses");
-        assert_eq!(version, 1);
-        assert_eq!(display_title, 0);
-        assert_eq!(titles.count, 0);
-        assert!(titles.list.is_empty());
+        let table = parse_social_character_title_table(&payload).expect("empty title table parses");
+        assert_eq!(table.version, 1);
+        assert_eq!(table.display_title, 0);
+        assert_eq!(table.titles.count, 0);
+        assert!(table.titles.list.is_empty());
     }
 }

@@ -97,7 +97,7 @@ impl MessageAssembler {
             }
             pos += 20;
 
-            pos = skip_optional_headers(payload, pos, flags, end);
+            pos = skip_optional_headers(direction, payload, pos, flags, end);
             if flags & FLAG_LOGIN_REQUEST != 0 {
                 pos = end;
                 continue;
@@ -277,61 +277,73 @@ fn udp_payloads(packet: &[u8]) -> Result<Vec<(&'static str, &[u8])>> {
     Ok(vec![(direction, payload)])
 }
 
-fn skip_optional_headers(payload: &[u8], mut pos: usize, flags: u32, end: usize) -> usize {
-    // Order matches ACE PacketHeaderOptional / asheron-rs packet parser.
-    if flags & 0x100 != 0 {
-        pos += 8;
-    }
-    if flags & 0x200 != 0 {
-        pos += 16;
-    }
-    if flags & 0x1000 != 0
-        && let Ok(n) = le_u32(payload, pos)
-    {
-        pos += 4 + (n as usize) * 4;
-    }
-    if flags & 0x2000 != 0
-        && let Ok(n) = le_u32(payload, pos)
-    {
-        pos += 4 + (n as usize) * 4;
-    }
-    if flags & FLAG_REFERRAL != 0 {
-        // Cookie (8) + SocketAddress (16) + IdServer (2) + DWORD alignment (2)
-        // + Unknown (4) = 32 bytes.
-        pos += 32;
-    }
-    if flags & FLAG_ACK_SEQUENCE != 0 {
-        pos += 4;
-    }
-    if flags & FLAG_WORLD_LOGIN_REQUEST != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_CONNECT_REQUEST != 0 {
-        pos += 32;
-    }
-    if flags & FLAG_CONNECT_RESPONSE != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_NET_ERROR != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_NET_ERROR_DISCONNECT != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_CICMDCOMMAND != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_TIME_SYNC != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_ECHO_REQUEST != 0 {
-        pos += 4;
-    }
-    if flags & FLAG_ECHO_RESPONSE != 0 {
-        pos += 8;
-    }
-    if flags & FLAG_FLOW != 0 {
-        pos += 6;
+fn skip_optional_headers(
+    direction: &str,
+    payload: &[u8],
+    mut pos: usize,
+    flags: u32,
+    end: usize,
+) -> usize {
+    // Match the C2S and S2C schemas separately (asheron-rs protocol.xml).
+    if direction == "S2C" {
+        if flags & FLAG_ACK_SEQUENCE != 0 {
+            pos += 4;
+        }
+        if flags & 0x200 != 0 {
+            pos += 16; // LogonServerAddr
+        }
+        if flags & FLAG_REFERRAL != 0 {
+            // Cookie (8) + SocketAddress (16) + IdServer (2) + alignment (2)
+            // + Unknown (4) = 32 bytes.
+            pos += 32;
+        }
+        if flags & FLAG_CONNECT_REQUEST != 0 {
+            pos += 32;
+        }
+        if flags & FLAG_NET_ERROR != 0 {
+            pos += 8;
+        }
+        if flags & FLAG_NET_ERROR_DISCONNECT != 0 {
+            pos += 8;
+        }
+        if flags & FLAG_ECHO_RESPONSE != 0 {
+            pos += 8;
+        }
+    } else {
+        if flags & 0x100 != 0 {
+            pos += 8; // ServerSwitch
+        }
+        if flags & 0x1000 != 0
+            && let Ok(n) = le_u32(payload, pos)
+        {
+            pos += 4 + (n as usize) * 4; // RequestRetransmit
+        }
+        if flags & 0x2000 != 0
+            && let Ok(n) = le_u32(payload, pos)
+        {
+            pos += 4 + (n as usize) * 4; // RejectRetransmit
+        }
+        if flags & FLAG_ACK_SEQUENCE != 0 {
+            pos += 4;
+        }
+        if flags & FLAG_WORLD_LOGIN_REQUEST != 0 {
+            pos += 8;
+        }
+        if flags & FLAG_CONNECT_RESPONSE != 0 {
+            pos += 8;
+        }
+        if flags & FLAG_CICMDCOMMAND != 0 {
+            pos += 8;
+        }
+        if flags & FLAG_TIME_SYNC != 0 {
+            pos += 8;
+        }
+        if flags & FLAG_ECHO_REQUEST != 0 {
+            pos += 4;
+        }
+        if flags & FLAG_FLOW != 0 {
+            pos += 6;
+        }
     }
     pos.min(end)
 }
@@ -358,14 +370,26 @@ mod tests {
     fn skip_optional_headers_handles_referral_and_all_optional_headers() {
         let buf = vec![0u8; 256];
 
-        let flags = 0x100 | 0x200 | FLAG_REFERRAL | FLAG_ACK_SEQUENCE;
+        let flags = 0x200 | FLAG_REFERRAL | FLAG_ACK_SEQUENCE;
         assert_eq!(
-            skip_optional_headers(&buf, 0, flags, buf.len()),
-            8 + 16 + 32 + 4
+            skip_optional_headers("S2C", &buf, 0, flags, buf.len()),
+            16 + 32 + 4
         );
 
-        let flags = 0x1000 | 0x2000 | FLAG_REFERRAL;
-        assert_eq!(skip_optional_headers(&buf, 0, flags, buf.len()), 4 + 4 + 32);
+        let flags = 0x100
+            | 0x1000
+            | 0x2000
+            | FLAG_ACK_SEQUENCE
+            | FLAG_WORLD_LOGIN_REQUEST
+            | FLAG_CONNECT_RESPONSE
+            | FLAG_CICMDCOMMAND
+            | FLAG_TIME_SYNC
+            | FLAG_ECHO_REQUEST
+            | FLAG_FLOW;
+        assert_eq!(
+            skip_optional_headers("C2S", &buf, 0, flags, buf.len()),
+            8 + 4 + 4 + 4 + 8 + 8 + 8 + 8 + 4 + 6
+        );
     }
 
     fn ethernet_udp_packet(c2s: bool, payload: &[u8]) -> Vec<u8> {
@@ -528,5 +552,44 @@ mod tests {
         assert_eq!(one[0].fragment_sequence, 1);
         let all = collect_messages(&[packet], None).unwrap();
         assert_eq!(all.len(), 2);
+    }
+    #[test]
+    fn assembles_s2c_fragment_after_ack_and_referral_headers() {
+        let blob = message_bytes(0xF7DF, &[7, 8, 9]);
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x11223344u32.to_le_bytes()); // AckSequence
+        body.extend_from_slice(&[0xAB; 32]); // ReferralHeader
+        body.extend_from_slice(&fragment(5, 1, 0, 9, &blob));
+        let packet = ethernet_udp_packet(
+            false,
+            &ac_payload(
+                FLAG_ACK_SEQUENCE | FLAG_REFERRAL | FLAG_BLOB_FRAGMENTS,
+                &body,
+            ),
+        );
+
+        let messages = collect_messages(&[packet], None).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].data, blob);
+        assert_eq!(messages[0].opcode, 0xF7DF);
+    }
+
+    #[test]
+    fn assembles_c2s_fragment_after_retransmit_and_ack_headers() {
+        let blob = message_bytes(0xF657, &[1, 2, 3]);
+        let mut body = Vec::new();
+        body.extend_from_slice(&1u32.to_le_bytes()); // RequestRetransmit count
+        body.extend_from_slice(&77u32.to_le_bytes()); // one sequence
+        body.extend_from_slice(&0x55667788u32.to_le_bytes()); // AckSequence
+        body.extend_from_slice(&fragment(6, 1, 0, 4, &blob));
+        let packet = ethernet_udp_packet(
+            true,
+            &ac_payload(0x1000 | FLAG_ACK_SEQUENCE | FLAG_BLOB_FRAGMENTS, &body),
+        );
+
+        let messages = collect_messages(&[packet], None).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].data, blob);
+        assert_eq!(messages[0].opcode, 0xF657);
     }
 }
