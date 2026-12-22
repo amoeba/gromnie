@@ -95,8 +95,12 @@ fn assert_asheron_s2c(packet: &[u8]) {
                 .flags
                 .contains(asheron_rs::enums::PacketHeaderFlags::ACK_SEQUENCE)
         );
+    } else if parsed
+        .flags
+        .contains(asheron_rs::enums::PacketHeaderFlags::TIME_SYNC)
+    {
     } else {
-        panic!("non-fragment S2C must be ConnectRequest or ACK");
+        panic!("non-fragment S2C must be ConnectRequest, ACK, or TimeSync");
     }
 }
 
