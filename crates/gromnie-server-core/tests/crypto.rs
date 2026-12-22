@@ -95,14 +95,11 @@ fn retail_capture_verifies_against_our_isaac() {
 fn our_encrypted_packet_verifies_like_retail_expects() {
     // Build a packet the way the server does: single-fragment, encrypted.
     let key = 0xBEEF_CAFE;
-    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
+    let packet = gromnie_server_core::protocol::build_s2c_multi_fragment_packet(
         2, // sequence: first encrypted packet
         1, // iteration / table
         0xB,
-        1,      // fragment sequence
-        0xF7E5, // opcode
-        &[0x01, 0x02, 0x03, 0x04],
-        FragmentGroup::Event,
+        &[(1, 0xF7E5, &[0x01, 0x02, 0x03, 0x04], FragmentGroup::Event)],
         Some(key),
     );
 
@@ -126,14 +123,11 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
 
 #[test]
 fn plain_packet_still_uses_plain_checksum() {
-    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
+    let packet = gromnie_server_core::protocol::build_s2c_multi_fragment_packet(
         0,
         1,
         0xB,
-        1,
-        0xF7E5,
-        &[0x01, 0x02],
-        FragmentGroup::Event,
+        &[(1, 0xF7E5, &[0x01, 0x02], FragmentGroup::Event)],
         None,
     );
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());

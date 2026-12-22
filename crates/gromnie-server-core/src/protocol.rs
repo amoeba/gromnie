@@ -186,27 +186,6 @@ fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
     magic
 }
 
-/// Serialize an S2C packet using asheron-rs's generated packet and fragment
-/// types, then apply the checksum that asheron-rs 0.2.0 does not yet expose.
-pub fn build_s2c_fragment_packet(
-    sequence: u32,
-    table: u16,
-    server_id: u16,
-    fragment_sequence: u32,
-    message_opcode: u32,
-    message_payload: &[u8],
-    group: FragmentGroup,
-    encrypted_key: Option<u32>,
-) -> Vec<u8> {
-    build_s2c_multi_fragment_packet(
-        sequence,
-        table,
-        server_id,
-        &[(fragment_sequence, message_opcode, message_payload, group)],
-        encrypted_key,
-    )
-}
-
 /// Build an S2C packet carrying one or more BlobFragments back to back.
 /// `fragments` is a list of (fragment_sequence, opcode, payload, group).
 /// Mirrors the retail wire layout in etc/data/pcaps/login.pcap.

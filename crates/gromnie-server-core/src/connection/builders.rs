@@ -36,14 +36,11 @@ impl Connection {
         // sets both flags for game messages). The key for this packet is its
         // sequence: the generator hands out one key per new packet.
         let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
-        let pkt = protocol::build_s2c_fragment_packet(
+        let pkt = protocol::build_s2c_multi_fragment_packet(
             self.flow.server_sequence,
             self.flow.table,
             0xB,
-            self.flow.fragment_sequence,
-            opcode,
-            payload,
-            group,
+            &[(self.flow.fragment_sequence, opcode, payload, group)],
             key,
         );
         self.flow.server_sequence += 1;
