@@ -204,12 +204,31 @@ async fn full_login_flow() {
     let replies = t.handle(&connect_response_datagram(1)).await;
     assert_eq!(
         t.codes(&replies),
-        vec![0xF658, 0xF7E5],
-        "LoginCharacterSet + DDD interrogation"
+        vec![0xF7E5],
+        "DDD interrogation first (roster comes after the DDD response)"
     );
 
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
-    assert!(replies.is_empty(), "DDD response needs no reply");
+    assert_eq!(replies.len(), 2, "ACK + roster after the DDD response");
+    use asheron_rs::readers::ACDataType;
+    let ack =
+        asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(&replies[0]))
+            .expect("ack parses as s2c packet");
+    assert!(
+        ack.flags
+            .contains(asheron_rs::enums::PacketHeaderFlags::ACK_SEQUENCE),
+        "ack must carry the ACK_SEQUENCE flag"
+    );
+    assert_eq!(
+        ack.ack_sequence,
+        Some(2),
+        "ack must carry the client packet sequence"
+    );
+    assert_eq!(
+        t.codes(&replies[1..]),
+        vec![0xF658],
+        "roster sent after the DDD response"
+    );
 
     let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;
     assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
@@ -399,8 +418,8 @@ async fn account_persists_across_connections() {
     let replies = b.handle(&connect_response_datagram(1)).await;
     assert_eq!(
         b.codes(&replies),
-        vec![0xF658, 0xF7E5],
-        "roster for existing account"
+        vec![0xF7E5],
+        "DDD interrogation for existing account"
     );
 }
 

@@ -184,20 +184,9 @@ impl Connection {
                         return outputs;
                     }
                     self.log("CONNECT_RESPONSE received");
-                    if let Some(account) = self.flow.account.clone() {
-                        match self.build_login_character_set(&account).await {
-                            Ok(pkt) => {
-                                outputs.push(pkt);
-                                self.log("sent LoginLoginCharacterSet");
-                            }
-                            Err(err) => {
-                                self.log(&format!(
-                                    "STORE_ERROR login_character_set({account}): {err}"
-                                ));
-                                return outputs;
-                            }
-                        }
-                    }
+                    // The real flow sends the DDD interrogation first; the
+                    // client answers with a DDD response, and only then does the
+                    // server send the roster (login.pcap, pkt05-07).
                     outputs.push(self.build_ddd_interrogation());
                     self.log("sent DDDInterrogation");
                     self.flow.phase = Phase::AwaitDDDResponse;
@@ -214,6 +203,31 @@ impl Connection {
             Phase::AwaitDDDResponse => match &parsed {
                 Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE => {
                     self.log("DDD_RESPONSE_UP_TO_DATE received");
+                    // Acknowledge the DDD response so the client knows the
+                    // handshake is done and can move on to the world login.
+                    let client_sequence = PacketHeader::read(&mut Cursor::new(datagram))
+                        .map(|h| h.sequence)
+                        .unwrap_or(0);
+                    outputs.push(self.build_ack(client_sequence));
+                    self.log(&format!(
+                        "sent ACK for DDD response (seq={client_sequence})"
+                    ));
+                    // Then send the roster, matching the real flow (login.pcap,
+                    // pkt07: LoginCharacterSet comes after the DDD response).
+                    if let Some(account) = self.flow.account.clone() {
+                        match self.build_login_character_set(&account).await {
+                            Ok(pkt) => {
+                                outputs.push(pkt);
+                                self.log("sent LoginLoginCharacterSet");
+                            }
+                            Err(err) => {
+                                self.log(&format!(
+                                    "STORE_ERROR login_character_set({account}): {err}"
+                                ));
+                                return outputs;
+                            }
+                        }
+                    }
                     self.flow.phase = Phase::AwaitEnterWorldRequest;
                 }
                 // Some clients send the enter-world request before the DDD

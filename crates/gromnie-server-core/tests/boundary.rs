@@ -86,11 +86,17 @@ fn assert_asheron_s2c(packet: &[u8]) {
         let message = Message::from_fragment(fragment.data, fragment.sequence, fragment.id)
             .expect("valid generated S2C message");
         assert_eq!(message.sequence, fragment.sequence);
-    } else {
+    } else if parsed.connect_request.is_some() {
+        // ConnectRequest is the one non-fragment S2C with a body.
+    } else if parsed.ack_sequence.is_some() {
+        // Plain ACK packets carry only the ACK_SEQUENCE flag + u32 payload.
         assert!(
-            parsed.connect_request.is_some(),
-            "non-fragment S2C must be ConnectRequest"
+            parsed
+                .flags
+                .contains(asheron_rs::enums::PacketHeaderFlags::ACK_SEQUENCE)
         );
+    } else {
+        panic!("non-fragment S2C must be ConnectRequest or ACK");
     }
 }
 

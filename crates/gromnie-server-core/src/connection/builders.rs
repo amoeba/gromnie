@@ -78,6 +78,21 @@ impl Connection {
         self.build_s2c_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
     }
 
+    /// Build an ACK packet for a consumed client message. Retail ACK packets
+    /// are plain: ACK_SEQUENCE flag only, checksum over header + body with the
+    /// 0xbadd70dd placeholder (login.pcap, pkt10/12).
+    pub(crate) fn build_ack(&mut self, ack_sequence: u32) -> Vec<u8> {
+        let pkt = protocol::build_s2c_ack_packet(
+            self.flow.server_sequence,
+            self.flow.table,
+            0xB,
+            ack_sequence,
+            None,
+        );
+        self.flow.server_sequence += 1;
+        pkt
+    }
+
     pub(crate) fn build_ddd_interrogation(&mut self) -> Vec<u8> {
         let msg = DDDInterrogationMessage {
             servers_region: 0,
