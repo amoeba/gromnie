@@ -360,6 +360,11 @@ async fn teleport_ack() {
         .expect("PositionAndMovementEvent reply");
     let payload = protocol::parse_fragment(movement_packet).unwrap().2;
     assert_eq!(payload.len(), 64);
+    assert_eq!(
+        u16::from_le_bytes(payload[40..42].try_into().unwrap()),
+        1,
+        "teleport PositionPack instance sequence"
+    );
     assert_eq!(&payload[54..56], &[0, 0], "movement type + option flags");
     assert_eq!(&payload[56..58], &0x3Du16.to_le_bytes(), "NonCombat stance");
     assert_eq!(&payload[58..62], &0u32.to_le_bytes(), "empty motion state");
@@ -877,6 +882,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         obj.physics_description.position.unwrap().landcell.0,
         0xEDEE_0025
     );
+    assert_eq!(obj.physics_description.object_instance_sequence, 1);
 
     // Movement position packet carries the same valid landcell in PositionPack.
     let position_packet = replies
@@ -890,4 +896,9 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     let payload = protocol::parse_fragment(position_packet).unwrap().2;
     assert_eq!(&payload[4..8], &0x4u32.to_le_bytes(), "grounded flag");
     assert_eq!(&payload[8..12], &0xEDEE_0025u32.to_le_bytes());
+    assert_eq!(
+        u16::from_le_bytes(payload[40..42].try_into().unwrap()),
+        obj.physics_description.object_instance_sequence,
+        "PositionPack instance sequence must match ItemCreateObject"
+    );
 }

@@ -42,6 +42,7 @@ const SPAWN_QX: f32 = 0.0;
 const SPAWN_QY: f32 = 0.0;
 const SPAWN_QZ: f32 = 0.326123;
 
+const PLAYER_INSTANCE_SEQUENCE: u16 = 1;
 const PLAYER_SETUP_ID: u32 = 0x0200_0001;
 const PLAYER_MOTION_TABLE_ID: u32 = 0x0900_0001;
 const PLAYER_SOUND_TABLE_ID: u32 = 0x2000_0001;
@@ -242,11 +243,11 @@ pub(crate) fn encode_player_create_object(character_id: u32, name: &str) -> Vec<
             PLAYER_SETUP_ID,
         ],
     );
-    // Nine object sequences, instance sequence 1.
+    // Nine object sequences; the last is ObjectInstance.
     for _ in 0..8 {
         push_u16(&mut out, 0);
     }
-    push_u16(&mut out, 1);
+    push_u16(&mut out, PLAYER_INSTANCE_SEQUENCE);
     align4(&mut out);
 
     // PublicWeenieDesc: ItemsCapacity | ContainersCapacity | Usable |
@@ -297,7 +298,7 @@ const SPAWN_POSITION: PositionPackData = PositionPackData {
     qx: SPAWN_QX,
     qy: SPAWN_QY,
     qz: SPAWN_QZ,
-    instance_sequence: 0,
+    instance_sequence: PLAYER_INSTANCE_SEQUENCE,
     position_sequence: 0,
     teleport_sequence: 0,
     force_position_sequence: 0,
