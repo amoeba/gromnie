@@ -383,6 +383,45 @@ pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
     buf
 }
 
+/// Build an ACK packet: an S2C header carrying the ACK_SEQUENCE flag and a
+/// single u32 body holding the client's packet sequence number. Sent in reply
+/// to a C2S message the server has consumed; without it the client keeps
+/// waiting (and re-sending keeps keep-alive ACKs).
+pub fn build_s2c_ack_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    ack_sequence: u32,
+    encrypted_key: Option<u32>,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::ACK_SEQUENCE,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: 0,
+        size: 4,
+        iteration: table,
+        ack_sequence: Some(ack_sequence),
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: None,
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], buf.len() - PACKET_HEADER_SIZE);
+    let total = match encrypted_key {
+        Some(key) => header_checksum.wrapping_add(body_checksum ^ key),
+        None => header_checksum.wrapping_add(body_checksum),
+    };
+    buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
 /// Encode a message payload using asheron-rs writers.
 pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
