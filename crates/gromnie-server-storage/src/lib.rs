@@ -23,6 +23,9 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use gromnie_server_core::appearance::{
+    CharacterSetup, DEFAULT_GENDER, DEFAULT_HERITAGE_GROUP, DEFAULT_SETUP_ID,
+};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
@@ -115,6 +118,38 @@ impl SqliteStore {
             .map_err(err)?;
         conn.execute_batch(&world_schema(Some("world")))
             .map_err(err)?;
+        // Older databases predate character appearance columns; add them so
+        // existing shards keep opening after the setup fields were introduced.
+        let mut columns = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA shard.table_info(characters)")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(err)?;
+            for row in rows {
+                columns.push(row.map_err(err)?);
+            }
+        }
+        for (name, ddl) in [
+            (
+                "setup_id",
+                "ALTER TABLE shard.characters ADD COLUMN setup_id INTEGER NOT NULL DEFAULT 33554433",
+            ),
+            (
+                "heritage_group",
+                "ALTER TABLE shard.characters ADD COLUMN heritage_group INTEGER NOT NULL DEFAULT 1",
+            ),
+            (
+                "gender",
+                "ALTER TABLE shard.characters ADD COLUMN gender INTEGER NOT NULL DEFAULT 1",
+            ),
+        ] {
+            if !columns.iter().any(|c| c == name) {
+                conn.execute_batch(ddl).map_err(err)?;
+            }
+        }
         Ok(())
     }
 
@@ -166,6 +201,25 @@ impl Store for SqliteStore {
         name: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        self.add_character_with_setup(
+            account,
+            name,
+            CharacterSetup {
+                setup_id: DEFAULT_SETUP_ID,
+                heritage_group: DEFAULT_HERITAGE_GROUP,
+                gender: DEFAULT_GENDER,
+            },
+            created_at,
+        )
+    }
+
+    fn add_character_with_setup<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        setup: CharacterSetup,
+        created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock();
 
@@ -191,8 +245,16 @@ impl Store for SqliteStore {
                 .map_err(err)?;
 
             conn.execute(
-                "INSERT INTO shard.characters (id, account, name, created_at) VALUES (?1, ?2, ?3, ?4)",
-                (next_id, account, name, created_at),
+                "INSERT INTO shard.characters (id, account, name, created_at, setup_id, heritage_group, gender) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (
+                    next_id,
+                    account,
+                    name,
+                    created_at,
+                    setup.setup_id,
+                    setup.heritage_group,
+                    setup.gender,
+                ),
             )
             .map_err(err)?;
 
@@ -247,7 +309,7 @@ impl Store for SqliteStore {
             let conn = self.lock();
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, account, name, created_at FROM shard.characters WHERE account = ?1 ORDER BY id",
+                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters WHERE account = ?1 ORDER BY id",
                 )
                 .map_err(err)?;
             let rows = stmt
@@ -257,6 +319,9 @@ impl Store for SqliteStore {
                         account: row.get(1)?,
                         name: row.get(2)?,
                         created_at: row.get(3)?,
+                        setup_id: row.get(4)?,
+                        heritage_group: row.get(5)?,
+                        gender: row.get(6)?,
                     })
                 })
                 .map_err(err)?;

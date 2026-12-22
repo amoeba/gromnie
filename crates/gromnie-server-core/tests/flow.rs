@@ -92,6 +92,33 @@ fn ordered_game_action_payload(action_opcode: u32, action_data: Vec<u8>) -> Vec<
     v
 }
 
+fn chargen_payload_with_setup(
+    account: &str,
+    name: &str,
+    heritage_group: u32,
+    gender: u32,
+) -> Vec<u8> {
+    // ACE-format payload with an explicit heritage/gender selection.
+    let mut payload = string_bytes(account);
+    payload.extend_from_slice(&1u32.to_le_bytes()); // one
+    payload.extend_from_slice(&heritage_group.to_le_bytes());
+    payload.extend_from_slice(&gender.to_le_bytes());
+    for _ in 0..14 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for _ in 0..6 {
+        payload.extend_from_slice(&0u64.to_le_bytes());
+    }
+    for _ in 0..9 {
+        payload.extend_from_slice(&0u32.to_le_bytes());
+    }
+    payload.extend_from_slice(&2u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&string_bytes(name));
+    payload
+}
+
 fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&character_id.to_le_bytes());
@@ -434,7 +461,11 @@ async fn character_creation_sends_roster() {
             &chargen_payload("flow-created", "Testling"),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF658], "roster re-sent");
+    assert_eq!(
+        t.codes(&replies),
+        vec![0xF643, 0xF658],
+        "verification response + roster re-sent"
+    );
 
     t.handle(&c2s_fragment(0xF7C8, &[])).await; // EnterWorldRequest -> ready
 
@@ -452,6 +483,79 @@ async fn character_creation_sends_roster() {
             0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
         ]
     );
+}
+
+#[tokio::test]
+async fn character_creation_setup_reaches_world_entry() {
+    let mut t = TestConn::new();
+    let account = "flow-appearance";
+    t.handle(&login_request_datagram(account, "pw")).await;
+    t.handle(&connect_response_datagram(1)).await;
+    t.handle(&c2s_fragment(0xF7E6, &[])).await;
+
+    // Create a Shadowbound female: setup 0x02001970 instead of the default.
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF656,
+            &chargen_payload_with_setup(account, "Shade", 5, 2),
+        ))
+        .await;
+    assert_eq!(
+        t.codes(&replies),
+        vec![0xF643, 0xF658],
+        "verification response + roster re-sent"
+    );
+    assert!(t.log_contains("setup=0x02001970"));
+
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    let replies = t
+        .handle(&c2s_fragment(0xF657, &enter_world_payload(2, account)))
+        .await;
+
+    use asheron_rs::readers::ACDataType;
+    let create_obj = replies
+        .iter()
+        .find_map(|datagram| {
+            protocol::parse_fragment(datagram)
+                .and_then(|(_, opcode, payload)| (opcode == 0xF745).then_some(payload))
+        })
+        .expect("player ItemCreateObject at world entry");
+    let mut cursor = std::io::Cursor::new(create_obj);
+    let obj = asheron_rs::messages::s2c::ItemCreateObject::read(&mut cursor).unwrap();
+    assert_eq!(obj.object_id.0, 2);
+    assert_eq!(obj.weenie_description.name, "Shade");
+    assert_eq!(
+        obj.physics_description.setup_id,
+        Some(asheron_rs::types::DataId(0x0200_1970)),
+        "world object setup must match character creation heritage/gender"
+    );
+
+    let desc_payload = replies
+        .iter()
+        .find_map(|datagram| {
+            let (_, opcode, payload) = protocol::parse_fragment(datagram)?;
+            if opcode != 0xF7B0 || payload.len() < 12 {
+                return None;
+            }
+            let event = u32::from_le_bytes(payload[8..12].try_into().ok()?);
+            (event == 0x13).then_some(payload)
+        })
+        .expect("Login_PlayerDescription at world entry");
+    let mut wire = 0xF7B0u32.to_le_bytes().to_vec();
+    wire.extend_from_slice(&desc_payload);
+    let mut cursor = std::io::Cursor::new(wire);
+    match asheron_rs::message::S2CMessage::read(&mut cursor).unwrap() {
+        asheron_rs::message::S2CMessage::OrderedGameEvent { event, .. } => match *event {
+            asheron_rs::message::GameEventMessage::LoginPlayerDescription(desc) => {
+                use asheron_rs::enums::PropertyInt;
+                let ints = desc.base_qualities.int_properties.unwrap();
+                assert_eq!(ints.table.get(&PropertyInt::HeritageGroup), Some(&5));
+                assert_eq!(ints.table.get(&PropertyInt::Gender), Some(&2));
+            }
+            other => panic!("expected PlayerDescription, got {other:?}"),
+        },
+        other => panic!("expected OrderedGameEvent, got {other:?}"),
+    }
 }
 
 fn plain_header(sequence: u32, flags: u32, size: u16) -> Vec<u8> {

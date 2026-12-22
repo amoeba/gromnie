@@ -40,6 +40,8 @@ pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = message_opcode!(LoginLoginChar
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = message_opcode!(LoginCreatePlayer);
 pub const OPCODE_ITEM_CREATE_OBJECT: u32 = message_opcode!(ItemCreateObject);
 pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = message_opcode!(CharacterCharacterError);
+pub const OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE: u32 =
+    message_opcode!(CharacterCharGenVerificationResponse);
 pub const OPCODE_LOGIN_ENTER_GAME_SERVER_READY: u32 = message_opcode!(LoginEnterGameServerReady);
 pub const OPCODE_LOGIN_WORLD_INFO: u32 = message_opcode!(LoginWorldInfo);
 pub const OPCODE_ORDERED_GAME_EVENT: u32 = message_opcode!(OrderedGameEvent);
@@ -849,10 +851,14 @@ fn parse_communication_talk_direct_by_name_inner(action_data: &[u8]) -> Option<(
     Some((action.message, action.target_name))
 }
 
-/// Parsed `Character_SendCharGenResult` (0xF656) — account + character name.
+/// Parsed `Character_SendCharGenResult` (0xF656) — account, character name and
+/// the appearance setup selected by heritage/gender.
 pub struct ParsedCharGenResult {
     pub account: String,
     pub name: String,
+    pub heritage_group: u32,
+    pub gender: u32,
+    pub setup_id: u32,
 }
 
 impl ParsedCharGenResult {
@@ -865,21 +871,30 @@ impl ParsedCharGenResult {
         let mut cursor = Cursor::new(payload);
         let outer_account = read_string(&mut cursor).ok()?;
         let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
+        let heritage_group = result.heritage_group as u32;
+        let gender = result.gender as u32;
         Some(ParsedCharGenResult {
             account: outer_account,
             name: result.name,
+            heritage_group,
+            gender,
+            setup_id: crate::appearance::setup_id_for(heritage_group, gender),
         })
     }
 
     /// ACE does not include the redundant inner account string and encodes
-    /// heritage/gender as u32. We only need the character name, so we skip the
-    /// known field layout and read the name string.
+    /// heritage/gender as u32. Read the known field layout so we can keep the
+    /// appearance setup fields and then read the name string.
     fn from_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
         let mut cursor = Cursor::new(payload);
         let outer_account = read_string(&mut cursor).ok()?;
 
         // one, heritage, gender, then 14 more u32 style/color fields
-        for _ in 0..17 {
+        let one = read_u32(&mut cursor).ok()?;
+        let _ = one;
+        let heritage_group = read_u32(&mut cursor).ok()?;
+        let gender = read_u32(&mut cursor).ok()?;
+        for _ in 0..14 {
             let _ = read_u32(&mut cursor).ok()?;
         }
         // six u64 shades
@@ -903,6 +918,9 @@ impl ParsedCharGenResult {
         Some(ParsedCharGenResult {
             account: outer_account,
             name,
+            heritage_group,
+            gender,
+            setup_id: crate::appearance::setup_id_for(heritage_group, gender),
         })
     }
 }

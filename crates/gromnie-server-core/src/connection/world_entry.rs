@@ -9,6 +9,7 @@ use asheron_rs::enums::{FragmentGroup, PropertyInt, PropertyInt64, PropertyStrin
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
+use crate::appearance::CharacterSetup;
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::protocol;
 use crate::protocol::{
@@ -43,7 +44,6 @@ const SPAWN_QY: f32 = 0.0;
 const SPAWN_QZ: f32 = 0.326123;
 
 const PLAYER_INSTANCE_SEQUENCE: u16 = 1;
-const PLAYER_SETUP_ID: u32 = 0x0200_0001;
 const PLAYER_MOTION_TABLE_ID: u32 = 0x0900_0001;
 const PLAYER_SOUND_TABLE_ID: u32 = 0x2000_0001;
 const PLAYER_PHYSICS_SCRIPT_ID: u32 = 0x3400_0004;
@@ -76,12 +76,21 @@ fn push_u16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-pub(crate) fn encode_login_player_description(name: &str, stats: &CharacterStats) -> Vec<u8> {
+pub(crate) fn encode_login_player_description(
+    name: &str,
+    stats: &CharacterStats,
+    setup: CharacterSetup,
+) -> Vec<u8> {
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 3] = [
+    let int_props: [(u32, i32); 5] = [
         (PropertyInt::TotalSkillCredits as u32, 0),
         (PropertyInt::AvailableSkillCredits as u32, 0),
         (PropertyInt::Level as u32, stats.level.max(1) as i32),
+        (
+            PropertyInt::HeritageGroup as u32,
+            setup.heritage_group as i32,
+        ),
+        (PropertyInt::Gender as u32, setup.gender as i32),
     ];
     let int64_props: [(u32, i64); 2] = [
         (
@@ -212,7 +221,7 @@ pub(crate) fn encode_textbox_string(text: &str) -> Vec<u8> {
 }
 
 /// ACE `GameMessageCreateObject` for the player's own creature object.
-pub(crate) fn encode_player_create_object(character_id: u32, name: &str) -> Vec<u8> {
+pub(crate) fn encode_player_create_object(character_id: u32, name: &str, setup_id: u32) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&character_id.to_le_bytes());
 
@@ -240,7 +249,7 @@ pub(crate) fn encode_player_create_object(character_id: u32, name: &str) -> Vec<
             PLAYER_MOTION_TABLE_ID,
             PLAYER_SOUND_TABLE_ID,
             PLAYER_PHYSICS_SCRIPT_ID,
-            PLAYER_SETUP_ID,
+            setup_id,
         ],
     );
     // Nine object sequences; the last is ObjectInstance.
@@ -345,8 +354,9 @@ impl Connection {
         character_id: u32,
         name: &str,
         stats: &CharacterStats,
+        setup: CharacterSetup,
     ) -> Vec<u8> {
-        let payload = encode_login_player_description(name, stats);
+        let payload = encode_login_player_description(name, stats, setup);
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 
@@ -396,8 +406,13 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_player_create_object(&mut self, character_id: u32, name: &str) -> Vec<u8> {
-        let payload = encode_player_create_object(character_id, name);
+    pub(crate) fn build_player_create_object(
+        &mut self,
+        character_id: u32,
+        name: &str,
+        setup_id: u32,
+    ) -> Vec<u8> {
+        let payload = encode_player_create_object(character_id, name, setup_id);
         self.build_s2c_message_in_group(
             protocol::OPCODE_ITEM_CREATE_OBJECT,
             &payload,
