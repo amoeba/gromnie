@@ -7,22 +7,15 @@ use crate::protocol::{
     OPCODE_CHARACTER_CHARACTER_ERROR, OPCODE_DDD_END_DDD, OPCODE_DDD_INTERROGATION,
     OPCODE_EFFECTS_PLAYER_TELEPORT, OPCODE_LOGIN_CREATE_PLAYER,
     OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-    OPCODE_LOGIN_WORLD_INFO, OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
-    OPCODE_MOVEMENT_POSITION_EVENT,
+    OPCODE_LOGIN_WORLD_INFO,
 };
 use crate::store::{StoreError, WorldInfo};
-use asheron_rs::enums::{
-    CharacterErrorType, FragmentGroup, MovementOption, PositionFlags, StanceMode,
-};
+use asheron_rs::enums::{CharacterErrorType, FragmentGroup};
 use asheron_rs::messages::s2c::{
     CharacterCharacterError, DDDInterrogationMessage, DDDOnEndDDD, EffectsPlayerTeleport,
     LoginCreatePlayer, LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
-    MovementPositionAndMovementEvent, MovementPositionEvent,
 };
-use asheron_rs::types::{
-    CharacterIdentity, InterpretedMotionState, LandcellId, MovementData, MovementDataType0,
-    ObjectId, Origin, PackableList, PositionPack, Vector3,
-};
+use asheron_rs::types::{CharacterIdentity, ObjectId, PackableList};
 
 // ACE's PortalYearTicks are seconds since the final retail day, midnight
 // Eastern time (2017-01-31 17:00 UTC).
@@ -87,7 +80,7 @@ impl Connection {
         self.build_s2c_message_in_group(opcode, payload, FragmentGroup::Object)
     }
 
-    fn build_s2c_message_in_group(
+    pub(crate) fn build_s2c_message_in_group(
         &mut self,
         opcode: u32,
         payload: &[u8],
@@ -299,88 +292,6 @@ impl Connection {
         };
         let payload = protocol::encode_message(&msg);
         self.build_s2c_message(OPCODE_LOGIN_CREATE_PLAYER, &payload)
-    }
-
-    /// Position of the character in world space (origin at landcell 0, spawn point).
-    pub(crate) fn build_movement_position_event(&mut self, character_id: u32) -> Vec<u8> {
-        let msg = MovementPositionEvent {
-            object_id: ObjectId(character_id),
-            position: PositionPack {
-                flags: PositionFlags::empty(),
-                origin: Origin {
-                    landcell: LandcellId(0),
-                    location: Vector3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                },
-                w_quat: None,
-                x_quat: None,
-                y_quat: None,
-                z_quat: None,
-                velocity: None,
-                placement_id: None,
-                object_instance_sequence: 0,
-                object_position_sequence: 0,
-                object_teleport_sequence: 0,
-                object_force_position_sequence: 0,
-            },
-        };
-        let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_MOVEMENT_POSITION_EVENT, &payload)
-    }
-
-    /// Send the character's position + movement event (after the player teleports).
-    pub(crate) fn build_movement_position_and_movement_event(
-        &mut self,
-        character_id: u32,
-    ) -> Vec<u8> {
-        let msg = MovementPositionAndMovementEvent {
-            object_id: ObjectId(character_id),
-            position: PositionPack {
-                flags: PositionFlags::empty(),
-                origin: Origin {
-                    landcell: LandcellId(0),
-                    location: Vector3 {
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
-                    },
-                },
-                w_quat: None,
-                x_quat: None,
-                y_quat: None,
-                z_quat: None,
-                velocity: None,
-                placement_id: None,
-                object_instance_sequence: 0,
-                object_position_sequence: 0,
-                object_teleport_sequence: 1,
-                object_force_position_sequence: 0,
-            },
-            movement_data: MovementData::Type0(MovementDataType0 {
-                object_movement_sequence: 1,
-                object_server_control_sequence: 1,
-                autonomous: 0,
-                option_flags: MovementOption::None,
-                stance: StanceMode::NonCombat,
-                state: InterpretedMotionState {
-                    flags: 0,
-                    current_style: None,
-                    forward_command: None,
-                    sidestep_command: None,
-                    turn_command: None,
-                    forward_speed: None,
-                    sidestep_speed: None,
-                    turn_speed: None,
-                    commands: vec![],
-                },
-                sticky_object: None,
-            }),
-        };
-        let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT, &payload)
     }
 
     /// Send the Effects_PlayerTeleport event so the client applies the teleport.

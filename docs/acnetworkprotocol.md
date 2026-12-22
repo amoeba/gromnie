@@ -179,8 +179,10 @@ client:
 10. C2S `DDDOnEndDDD` echo (0xF7EA) -> S2C ACK.
 11. C2S `LoginSendEnterWorldRequest` (0xF7C8), LogonQueue 0x4
     -> S2C `LoginEnterGameServerReady` (0xF7DF), UIQueue 0x9.
-12. C2S `LoginSendEnterWorld` (0xF657) -> S2C `LoginCreatePlayer` (0xF746),
-    movement/position events, and welcome experience updates.
+12. C2S `LoginSendEnterWorld` (0xF657) -> S2C character info/chat-channel
+    events, welcome text, `LoginCreatePlayer` (0xF746) + player
+    `ItemCreateObject` (0xF745), movement/position events, and welcome
+    experience updates (see “World-entry messages implemented” below).
 
 gromnie also accepts `LoginSendEnterWorldRequest` before the DDD response;
 in that early-ordering path the post-DDD roster bundle is skipped, so the
@@ -198,3 +200,47 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
   ACE, not verified against retail captures.
 - C2S multi-fragment message reassembly is limited; server parsing currently
   handles single-fragment client messages.
+
+## Inspecting captures
+
+`cargo run -p xtask -- pcap etc/data/pcaps/entergameworld.pcap` prints one
+concise line per assembled message (direction, opcode, type, payload length,
+fragment sequence/count, queue). Add `--raw` for payload hex or `--limit N`.
+The tool uses asheron-rs's PCAP reader and generated opcode enums, but keeps
+its own direction-scoped fragment assembly so multiple fragments (e.g. the
+player description) and repeated fragment sequence numbers in both directions
+are handled correctly.
+
+## World-entry messages implemented
+
+After `LoginSendEnterWorld` (0xF657), gromnie sends the messages the retail
+client uses to populate character info, register chat channels, and create the
+player object in the 3D world:
+
+- `OrderedGameEvent` (0xF7B0, UIQueue 0x9): `Login_PlayerDescription` (0x0013)
+  with name, level, experience, attributes/vitals, player options, and empty
+  inventory/equipped lists.
+- `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1 followed
+  by display title and PackableList of titles — confirmed by
+  `entergameworld.pcap`) and `Social_FriendsUpdate` (0x0021, empty full list).
+- `OrderedGameEvent`: `Communication_WeenieError` (0x028A) with
+  `TurbineChatIsEnabled` (0x051D), then per channel
+  `Communication_WeenieErrorWithString` (0x028B) with
+  `YouHaveEnteredThe_Channel` (0x051B) and `Communication_ChatRoomTracker`
+  (0x0295) carrying the General/Trade/LFG/Roleplay channel ids.
+- `Communication_TextboxString` (0xF7E0) welcome message and
+  `Qualities_PrivateUpdateInt` (0x02CD) Age update.
+- `Login_CreatePlayer` (0xF746, SmartBoxQueue 0xA) followed by
+  `Item_CreateObject` (0xF745, SmartBoxQueue 0xA) for the player creature with
+  name, physics state/flags, human setup id, and an outdoor spawn landcell/frame
+  in a flat, object-free retail landblock (`0xEDEE0025`, flat SandYellow height
+  0; all 3x3 neighbours are flat too), so the client renders a flat plane from
+  its local cell/portal DATs without any server-supplied DAT or DDD data.
+- `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
+  (including orientation quaternion and IsGrounded flag). Remember that
+  PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
+  the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
+  provides shared retro-compatible decoders for gromnie-client and the test client.
+
+Inventory items and world objects are not sent yet because the prototype has
+no items; `PlayerDescription` advertises zero inventory/equipped items.

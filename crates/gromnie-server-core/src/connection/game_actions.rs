@@ -27,7 +27,7 @@ impl Connection {
     pub(crate) fn handle_teleport(&mut self, outputs: &mut Vec<Vec<u8>>, name: &str) {
         let (id, actor_name) = self.actor_identity();
         self.log(&format!("Teleporting {} ({}) via {}", actor_name, id, name));
-        outputs.push(self.build_movement_position_and_movement_event(id));
+        outputs.push(self.build_player_position_and_movement_event(id));
         outputs.push(self.build_effects_player_teleport());
     }
     pub(crate) fn actor_identity(&self) -> (u32, String) {
