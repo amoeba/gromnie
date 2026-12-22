@@ -6,8 +6,9 @@
 //! checksum construction are right, this packet verifies with the same
 //! check the retail client runs.
 
-use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::{FragmentGroup, PacketHeaderFlags};
 use gromnie_server_core::crypto::ISAAC;
+use gromnie_server_core::protocol::{OutgoingMessage, S2CFragment, S2CPacketMeta};
 
 fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
     let mut magic = (size as u32) << 16;
@@ -96,13 +97,19 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
     // Build a packet the way the server does: single-fragment, encrypted.
     let key = 0xBEEF_CAFE;
     let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
-        2, // sequence: first encrypted packet
-        1, // iteration / table
-        0xB,
-        1,      // fragment sequence
-        0xF7E5, // opcode
-        &[0x01, 0x02, 0x03, 0x04],
-        Some(key),
+        S2CPacketMeta {
+            sequence: 2, // first encrypted packet
+            table: 1,    // iteration / table
+            server_id: 0xB,
+            time: 0, // header time
+            encrypted_key: Some(key),
+        },
+        1, // fragment sequence
+        OutgoingMessage {
+            opcode: 0xF7E5,
+            payload: &[0x01, 0x02, 0x03, 0x04],
+            group: FragmentGroup::Object,
+        },
     );
 
     let sequence = u32::from_le_bytes(packet[0..4].try_into().unwrap());
@@ -126,19 +133,63 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
 #[test]
 fn plain_packet_still_uses_plain_checksum() {
     let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
-        0,
+        S2CPacketMeta {
+            sequence: 0,
+            table: 1,
+            server_id: 0xB,
+            time: 0,
+            encrypted_key: None,
+        },
         1,
-        0xB,
-        1,
-        0xF7E5,
-        &[0x01, 0x02],
-        None,
+        OutgoingMessage {
+            opcode: 0xF7E5,
+            payload: &[0x01, 0x02],
+            group: FragmentGroup::Object,
+        },
     );
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
     let plain = header_checksum(&packet).wrapping_add(payload_checksum(&packet));
     assert_eq!(checksum, plain);
     let flags = u32::from_le_bytes(packet[4..8].try_into().unwrap());
     assert_eq!(flags, PacketHeaderFlags::BLOB_FRAGMENTS.bits());
+}
+
+#[test]
+fn multi_fragment_packet_checksum_verifies_like_retail() {
+    // Two UIQueue messages in one packet (like login.pcap pkt08).
+    let key = 0x1234_5678;
+    let messages = [
+        OutgoingMessage {
+            opcode: 0xF658,
+            payload: &[0x11, 0x12, 0x13, 0x14],
+            group: FragmentGroup::Private,
+        },
+        OutgoingMessage {
+            opcode: 0xF7E1,
+            payload: &[0x21, 0x22, 0x23, 0x24],
+            group: FragmentGroup::Private,
+        },
+    ];
+    let mut packets = gromnie_server_core::protocol::pack_s2c_messages(&messages, 1);
+    assert_eq!(packets.len(), 1);
+    let fragments: Vec<S2CFragment> = packets.remove(0);
+    assert_eq!(fragments.len(), 2);
+    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet_from_fragments(
+        S2CPacketMeta {
+            sequence: 3,
+            table: 1,
+            server_id: 0xB,
+            time: 0,
+            encrypted_key: Some(key),
+        },
+        &fragments,
+    );
+    let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
+    assert_eq!(
+        (checksum.wrapping_sub(header_checksum(&packet))) ^ payload_checksum(&packet),
+        key,
+        "multi-fragment encrypted packet must verify with per-fragment checksums"
+    );
 }
 
 #[test]

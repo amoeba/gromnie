@@ -6,7 +6,7 @@
 //! children (write-behind, cache refresh, …).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -104,7 +104,11 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         idle_timeout,
     };
 
-    let mut connections: HashMap<IpAddr, ConnectionHandle> = HashMap::new();
+    // A host can have more than one UDP client connected at once (for example,
+    // the launcher probes the login server while the game client is logging
+    // in). Key sessions by the complete endpoint so that one source port does
+    // not replace another session from the same IP address.
+    let mut connections: HashMap<SocketAddr, ConnectionHandle> = HashMap::new();
     let mut login_buf = vec![0u8; 65535];
     let mut world_buf = vec![0u8; 65535];
     let mut reaper = tokio::time::interval(REAPER_INTERVAL);
@@ -122,40 +126,37 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             }
             _ = reaper.tick() => {
                 let mut dead = Vec::new();
-                for (ip, handle) in connections.iter() {
+                for (peer, handle) in connections.iter() {
                     if handle.tx.is_closed() {
-                        dead.push(*ip);
+                        dead.push(*peer);
                     }
                 }
-                for ip in dead {
-                    connections.remove(&ip);
-                    debug!("reaped stale connection {ip}");
+                for peer in dead {
+                    connections.remove(&peer);
+                    debug!("reaped stale connection {peer}");
                 }
                 continue;
             }
         };
 
-        let peer_ip = peer.ip();
         debug_inbound_datagram(&datagram, from_world, peer, datagram.len());
 
         let is_login = is_login_request(&datagram);
         if is_login {
             info!("connect attempt from {peer}");
-            if connections.remove(&peer_ip).is_some() {
+            if connections.remove(&peer).is_some() {
                 info!("resetting stale connection for {peer}");
             }
         }
 
-        if !connections.contains_key(&peer_ip) {
+        if !connections.contains_key(&peer) {
             if connections.len() >= MAX_CONNECTIONS {
-                warn!(
-                    "connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer_ip}"
-                );
+                warn!("connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer}");
                 continue;
             }
             let handle = ConnectionHandle::spawn(peer, ctx());
             debug!("new connection for {peer}");
-            connections.insert(peer_ip, handle);
+            connections.insert(peer, handle);
         }
 
         // Non-blocking forward: a full queue or dead task drops the datagram
@@ -166,23 +167,23 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             from_world,
         };
         let mut delivered = false;
-        if let Some(handle) = connections.get_mut(&peer_ip) {
+        if let Some(handle) = connections.get_mut(&peer) {
             match handle.tx.try_send(msg) {
                 Ok(()) => delivered = true,
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    warn!("connection task for {peer_ip} is overloaded; dropping datagram");
+                    warn!("connection task for {peer} is overloaded; dropping datagram");
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                    debug!("stale connection handle for {peer_ip}; respawning");
-                    connections.remove(&peer_ip);
+                    debug!("stale connection handle for {peer}; respawning");
+                    connections.remove(&peer);
                 }
             }
         }
-        if !delivered && !connections.contains_key(&peer_ip) {
+        if !delivered && !connections.contains_key(&peer) {
             let handle = ConnectionHandle::spawn(peer, ctx());
-            debug!("respawned connection task for {peer_ip}");
+            debug!("respawned connection task for {peer}");
             let tx = handle.tx.clone();
-            connections.insert(peer_ip, handle);
+            connections.insert(peer, handle);
             let _ = tx.try_send(ConnectionMsg::Datagram {
                 datagram,
                 peer,

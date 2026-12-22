@@ -2,6 +2,7 @@
 //!
 //! AC packet helpers built around asheron-rs's generated network types.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{C2SMessage, FragmentGroup, GameAction, PacketHeaderFlags, S2CMessage};
@@ -34,6 +35,7 @@ macro_rules! message_opcode {
 }
 
 pub const OPCODE_DDD_INTERROGATION: u32 = message_opcode!(DDDInterrogationMessage);
+pub const OPCODE_DDD_END_DDD: u32 = message_opcode!(DDDOnEndDDD);
 pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = message_opcode!(LoginLoginCharacterSet);
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = message_opcode!(LoginCreatePlayer);
 pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = message_opcode!(CharacterCharacterError);
@@ -58,6 +60,7 @@ pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = C2SMessage::LoginSendEnterWorld a
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
     C2SMessage::LoginSendEnterWorldRequest as u32;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
+pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
 
 macro_rules! action_opcode {
@@ -185,68 +188,244 @@ fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
     magic
 }
 
-/// Serialize an S2C packet using asheron-rs's generated packet and fragment
-/// types, then apply the checksum that asheron-rs 0.2.0 does not yet expose.
-pub fn build_s2c_fragment_packet(
-    sequence: u32,
-    table: u16,
-    server_id: u16,
-    fragment_sequence: u32,
-    message_opcode: u32,
-    message_payload: &[u8],
-    encrypted_key: Option<u32>,
-) -> Vec<u8> {
-    let mut msg_data = Vec::with_capacity(4 + message_payload.len());
-    msg_data.extend_from_slice(&message_opcode.to_le_bytes());
-    msg_data.extend_from_slice(message_payload);
+// ACE's ServerPacket.MaxPacketSize / PacketFragment.MaxFragmentDataSize.
+// A packet body holds at most 464 bytes; a single message fragment carries at
+// most 448 bytes of message data (16-byte fragment header + 448 = 464).
+pub const MAX_PACKET_BODY_SIZE: usize = 464;
+pub const MAX_FRAGMENT_DATA_SIZE: usize = 448;
 
-    let fragment_size = 16 + msg_data.len();
-    let flags = if encrypted_key.is_some() {
+/// S2C packet header metadata (one key and one server sequence per packet).
+#[derive(Clone, Copy, Debug)]
+pub struct S2CPacketMeta {
+    pub sequence: u32,
+    pub table: u16,
+    pub server_id: u16,
+    pub time: u16,
+    pub encrypted_key: Option<u32>,
+}
+
+/// An application-level message to place on a queue/group.
+#[derive(Clone, Debug)]
+pub struct OutgoingMessage<'a> {
+    pub opcode: u32,
+    pub payload: &'a [u8],
+    pub group: FragmentGroup,
+}
+
+/// One serialized BlobFragments fragment (header fields plus its data bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct S2CFragment {
+    pub sequence: u32,
+    pub id: u32,
+    pub count: u16,
+    pub size: u16,
+    pub index: u16,
+    pub group: FragmentGroup,
+    pub data: Vec<u8>,
+}
+
+struct MessageFragmentState {
+    sequence: u32,
+    group: FragmentGroup,
+    data: Vec<u8>,
+    offset: usize,
+    index: u16,
+    count: u16,
+}
+
+impl MessageFragmentState {
+    fn remaining(&self) -> usize {
+        self.data.len() - self.offset
+    }
+}
+
+/// Pack a batch of queued messages into packets using ACE's `SendBundle`
+/// algorithm (`NetworkSession.SendBundle`).
+///
+/// Messages belong to a queue (`group`); ACE keeps one current bundle per
+/// queue and never coalesces different queues into one packet. Within each
+/// queue bundle:
+/// - a packet body is capped at 464 bytes (ACE `ServerPacket.MaxPacketSize`);
+/// - each message is split into fragments of at most 448 data bytes
+///   (`MAX_FRAGMENT_DATA_SIZE`), with `count`/`index` describing the split
+///   and one fragment sequence number per message;
+/// - messages are packed in enqueue order while they fit; UIQueue (`Private`)
+///   stops at the first message that does not fit to preserve UI ordering,
+///   while other queues may skip ahead to a smaller later message (matching
+///   ACE's packing loop).
+///
+/// Queues are flushed in ascending numeric order, like ACE's
+/// `currentBundles` array walk.
+pub fn pack_s2c_messages(
+    messages: &[OutgoingMessage<'_>],
+    first_fragment_sequence: u32,
+) -> Vec<Vec<S2CFragment>> {
+    let mut by_group: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for (i, msg) in messages.iter().enumerate() {
+        by_group
+            .entry(msg.group.clone() as u16)
+            .or_default()
+            .push(i);
+    }
+
+    let mut next_fragment_sequence = first_fragment_sequence;
+    let mut packets = Vec::new();
+
+    for indices in by_group.into_values() {
+        let mut states: Vec<MessageFragmentState> = Vec::with_capacity(indices.len());
+        for i in indices {
+            let msg = messages[i].clone();
+            let mut data = Vec::with_capacity(4 + msg.payload.len());
+            data.extend_from_slice(&msg.opcode.to_le_bytes());
+            data.extend_from_slice(msg.payload);
+            let count = data.len().div_ceil(MAX_FRAGMENT_DATA_SIZE).max(1) as u16;
+            states.push(MessageFragmentState {
+                sequence: next_fragment_sequence,
+                group: msg.group.clone(),
+                data,
+                offset: 0,
+                index: 0,
+                count,
+            });
+            next_fragment_sequence += 1;
+        }
+
+        let is_ui_queue = states
+            .first()
+            .is_some_and(|s| s.group.clone() as u16 == 0x09);
+
+        while states.iter().any(|s| s.remaining() > 0) {
+            let mut fragments = Vec::new();
+            let mut available = MAX_PACKET_BODY_SIZE;
+
+            // ACE: if the first pending message has at least a full packet's
+            // data left, send only one fragment for it in this packet.
+            let first_index = states.iter().position(|s| s.remaining() > 0);
+            let first_large = first_index.filter(|&i| states[i].remaining() >= available);
+            if let Some(i) = first_large {
+                let state = &mut states[i];
+                let chunk_len = state.remaining().min(MAX_FRAGMENT_DATA_SIZE);
+                let data = state.data[state.offset..state.offset + chunk_len].to_vec();
+                let size = 16 + data.len();
+                fragments.push(S2CFragment {
+                    sequence: state.sequence,
+                    id: 0x8000_0000,
+                    count: state.count,
+                    size: size as u16,
+                    index: state.index,
+                    group: state.group.clone(),
+                    data,
+                });
+                state.offset += chunk_len;
+                state.index += 1;
+            } else {
+                for state in states.iter_mut() {
+                    if state.remaining() == 0 {
+                        continue;
+                    }
+                    let chunk_len = state.remaining().min(MAX_FRAGMENT_DATA_SIZE);
+                    let size = 16 + chunk_len;
+                    if available >= size {
+                        let data = state.data[state.offset..state.offset + chunk_len].to_vec();
+                        fragments.push(S2CFragment {
+                            sequence: state.sequence,
+                            id: 0x8000_0000,
+                            count: state.count,
+                            size: size as u16,
+                            index: state.index,
+                            group: state.group.clone(),
+                            data,
+                        });
+                        state.offset += chunk_len;
+                        state.index += 1;
+                        available -= size;
+                    } else if is_ui_queue {
+                        // UIQueue must go out in order; don't skip over a
+                        // message that didn't fit to pack a later one.
+                        break;
+                    }
+                }
+            }
+
+            debug_assert!(!fragments.is_empty());
+            packets.push(fragments);
+        }
+    }
+
+    packets
+}
+
+/// Serialize one S2C packet from one or more already-built fragments. The
+/// encrypted checksum sums each fragment header and data checksum separately,
+/// matching ACE's `ServerPacket.CreateReadyToSendPacket`.
+pub fn build_s2c_fragment_packet_from_fragments(
+    meta: S2CPacketMeta,
+    fragments: &[S2CFragment],
+) -> Vec<u8> {
+    let mut body = Vec::with_capacity(fragments.iter().map(|f| f.size as usize).sum());
+    for frag in fragments {
+        body.extend_from_slice(&frag.sequence.to_le_bytes());
+        body.extend_from_slice(&frag.id.to_le_bytes());
+        body.extend_from_slice(&frag.count.to_le_bytes());
+        body.extend_from_slice(&frag.size.to_le_bytes());
+        body.extend_from_slice(&frag.index.to_le_bytes());
+        body.extend_from_slice(&(frag.group.clone() as u16).to_le_bytes());
+        body.extend_from_slice(&frag.data);
+    }
+
+    let flags = if meta.encrypted_key.is_some() {
         PacketHeaderFlags::BLOB_FRAGMENTS | PacketHeaderFlags::ENCRYPTED_CHECKSUM
     } else {
         PacketHeaderFlags::BLOB_FRAGMENTS
     };
-    let packet = S2CPacket {
-        sequence,
-        flags,
-        checksum: 0xbadd70dd,
-        recipient_id: server_id,
-        time_since_last_packet: 0,
-        size: fragment_size as u16,
-        iteration: table,
-        ack_sequence: None,
-        logon_server_addr: None,
-        referral: None,
-        connect_request: None,
-        net_error: None,
-        net_error_disconnect: None,
-        echo_response: None,
-        fragments: Some(BlobFragments {
-            sequence: fragment_sequence,
-            id: 0x8000_0000,
-            count: 1,
-            size: fragment_size as u16,
-            index: 0,
-            group: FragmentGroup::Object,
-            data: msg_data,
-        }),
-    };
-    let mut buf = encode_message(&packet);
+    let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + body.len());
+    buf.extend_from_slice(&meta.sequence.to_le_bytes());
+    buf.extend_from_slice(&flags.bits().to_le_bytes());
+    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes());
+    buf.extend_from_slice(&meta.server_id.to_le_bytes());
+    buf.extend_from_slice(&meta.time.to_le_bytes());
+    buf.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&meta.table.to_le_bytes());
+    buf.extend_from_slice(&body);
 
     let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let fragment_header_checksum =
-        ac_checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16], 16);
-    let fragment_data_checksum = ac_checksum(
-        &buf[PACKET_HEADER_SIZE + 16..],
-        buf.len() - PACKET_HEADER_SIZE - 16,
-    );
-    let payload_checksum = fragment_header_checksum.wrapping_add(fragment_data_checksum);
-    let total = match encrypted_key {
+    let mut payload_checksum = 0u32;
+    let mut offset = PACKET_HEADER_SIZE;
+    for frag in fragments {
+        let size = frag.size as usize;
+        payload_checksum = payload_checksum
+            .wrapping_add(ac_checksum(&buf[offset..offset + 16], 16))
+            .wrapping_add(ac_checksum(&buf[offset + 16..offset + size], size - 16));
+        offset += size;
+    }
+    let total = match meta.encrypted_key {
         Some(key) => header_checksum.wrapping_add(payload_checksum ^ key),
         None => header_checksum.wrapping_add(payload_checksum),
     };
     buf[8..12].copy_from_slice(&total.to_le_bytes());
     buf
+}
+
+/// Serialize a single-fragment S2C message.
+pub fn build_s2c_fragment_packet(
+    meta: S2CPacketMeta,
+    fragment_sequence: u32,
+    message: OutgoingMessage<'_>,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(4 + message.payload.len());
+    data.extend_from_slice(&message.opcode.to_le_bytes());
+    data.extend_from_slice(message.payload);
+    let size = 16 + data.len();
+    let fragment = S2CFragment {
+        sequence: fragment_sequence,
+        id: 0x8000_0000,
+        count: 1,
+        size: size as u16,
+        index: 0,
+        group: message.group,
+        data,
+    };
+    build_s2c_fragment_packet_from_fragments(meta, &[fragment])
 }
 
 /// Build a plain (unencrypted) C2S packet: 20-byte header + payload.
@@ -391,6 +570,7 @@ pub fn build_s2c_ack_packet(
     sequence: u32,
     table: u16,
     server_id: u16,
+    time: u16,
     ack_sequence: u32,
     encrypted_key: Option<u32>,
 ) -> Vec<u8> {
@@ -399,7 +579,7 @@ pub fn build_s2c_ack_packet(
         flags: PacketHeaderFlags::ACK_SEQUENCE,
         checksum: 0xbadd70dd,
         recipient_id: server_id,
-        time_since_last_packet: 0,
+        time_since_last_packet: time,
         size: 4,
         iteration: table,
         ack_sequence: Some(ack_sequence),
@@ -419,6 +599,44 @@ pub fn build_s2c_ack_packet(
         None => header_checksum.wrapping_add(body_checksum),
     };
     buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
+/// Build ACE's initial post-connect TimeSync packet. ACE sends this at
+/// sequence 2 before its first game message (the DDD interrogation at seq 3).
+pub fn build_s2c_time_sync_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    server_time: f64,
+    encrypted_key: u32,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: server_time as u64 as u16,
+        size: 8,
+        iteration: table,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: None,
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    buf.extend_from_slice(&server_time.to_le_bytes());
+    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], 8);
+    buf[8..12].copy_from_slice(
+        &header_checksum
+            .wrapping_add(body_checksum ^ encrypted_key)
+            .to_le_bytes(),
+    );
     buf
 }
 
@@ -543,17 +761,20 @@ pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
-    if !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS) {
+    let mut cursor = Cursor::new(datagram);
+    let packet = C2SPacket::read(&mut cursor).ok()?;
+    if !packet.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
+        || packet.size as usize != datagram.len().checked_sub(PACKET_HEADER_SIZE)?
+        || cursor.position() as usize != datagram.len()
+    {
         return None;
     }
-    let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
-    let fragment = packet.fragments?;
-    if fragment.count != 1 || fragment.group != FragmentGroup::Object || fragment.data.len() < 4 {
+    let fragments = packet.fragments?;
+    if fragments.count != 1 || fragments.index != 0 || fragments.data.len() < 4 {
         return None;
     }
-    let opcode = u32::from_le_bytes(fragment.data[0..4].try_into().ok()?);
-    Some((fragment.id, opcode, fragment.data[4..].to_vec()))
+    let opcode = u32::from_le_bytes(fragments.data[..4].try_into().ok()?);
+    Some((fragments.id, opcode, fragments.data[4..].to_vec()))
 }
 
 /// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.
