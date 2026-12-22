@@ -2671,6 +2671,132 @@ mod tests {
         }
     }
 
+    fn spawn_position_pack(teleport_sequence: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x04u32.to_le_bytes());
+        out.extend_from_slice(&0xEDEE_0025u32.to_le_bytes());
+        for value in [108.0f32, 108.0, 0.005, 0.945327, 0.0, 0.0, 0.326123] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0u16, 0, teleport_sequence, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn server_position_event_preserves_quaternion_and_sequences() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = (S2CMessage::MovementPositionEvent as u32)
+            .to_le_bytes()
+            .to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&spawn_position_pack(0));
+        client.handle_message(raw_message(S2CMessage::MovementPositionEvent as u32, data));
+
+        match event_rx.try_recv().expect("expected position event") {
+            ClientEvent::Protocol(ProtocolEvent::S2C(
+                gromnie_events::S2CEvent::MovementPositionEvent {
+                    object_id,
+                    landcell,
+                    quat_w,
+                    quat_z,
+                    object_teleport_sequence,
+                    ..
+                },
+            )) => {
+                assert_eq!(object_id, 1);
+                assert_eq!(landcell, 0xEDEE_0025);
+                assert_eq!(quat_w, Some(0.945327));
+                assert_eq!(quat_z, Some(0.326123));
+                assert_eq!(object_teleport_sequence, 0);
+            }
+            other => panic!("expected MovementPositionEvent, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn server_position_and_movement_event_parses_full_payload() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = (S2CMessage::MovementPositionAndMovementEvent as u32)
+            .to_le_bytes()
+            .to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&spawn_position_pack(1));
+        for value in [1u16, 1, 0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.push(0); // movement type
+        data.push(0); // option flags
+        data.extend_from_slice(&0x3Du16.to_le_bytes()); // stance NonCombat
+        data.extend_from_slice(&0u32.to_le_bytes()); // state flags
+        data.extend_from_slice(&[0, 0]); // alignment
+        client.handle_message(raw_message(
+            S2CMessage::MovementPositionAndMovementEvent as u32,
+            data,
+        ));
+
+        match event_rx
+            .try_recv()
+            .expect("expected position+movement event")
+        {
+            ClientEvent::Protocol(ProtocolEvent::S2C(
+                gromnie_events::S2CEvent::MovementPositionAndMovementEvent {
+                    object_id,
+                    landcell,
+                    quat_w,
+                    object_teleport_sequence,
+                    movement_data,
+                    ..
+                },
+            )) => {
+                assert_eq!(object_id, 1);
+                assert_eq!(landcell, 0xEDEE_0025);
+                assert_eq!(quat_w, Some(0.945327));
+                assert_eq!(object_teleport_sequence, 1);
+                match movement_data {
+                    asheron_rs::types::MovementData::Type0(movement) => {
+                        assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
+                        assert_eq!(movement.state.flags, 0);
+                        assert!(movement.state.commands.is_empty());
+                    }
+                    other => panic!("expected Type0 movement, got {other:?}"),
+                }
+            }
+            other => panic!("expected MovementPositionAndMovementEvent, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn retail_character_title_table_keeps_version_prefix() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = Vec::new();
+        for value in [
+            S2CMessage::OrderedGameEvent as u32,
+            0x5000_0001,
+            0x1234_5678,
+            GameEventType::SocialCharacterTitleTable as u32,
+            1,
+            14,
+            1,
+            14,
+        ] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        client.handle_message(raw_message(S2CMessage::OrderedGameEvent as u32, data));
+
+        match event_rx.try_recv().expect("expected parsed title event") {
+            ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)) => {
+                let fields = &parsed.fields["Social_CharacterTitleTable"];
+                assert_eq!(fields["Version"].as_u64(), Some(1));
+                assert_eq!(fields["DisplayTitle"].as_u64(), Some(14));
+                assert_eq!(fields["Titles"]["Count"].as_u64(), Some(1));
+                assert_eq!(fields["Titles"]["List"][0].as_u64(), Some(14));
+            }
+            other => panic!("expected Parsed title event, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn emote_messages_are_emitted_as_typed_chat_events() {
         let (mut client, mut event_rx, _action_tx) = test_client().await;

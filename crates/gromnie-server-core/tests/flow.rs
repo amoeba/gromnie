@@ -349,6 +349,38 @@ async fn teleport_ack() {
         ))
         .await;
     assert_eq!(t.codes(&replies), vec![0xF619, 0xF751]);
+
+    let movement_packet = replies
+        .iter()
+        .find(|d| {
+            protocol::parse_fragment(d)
+                .map(|(_, op, _)| op == 0xF619)
+                .unwrap_or(false)
+        })
+        .expect("PositionAndMovementEvent reply");
+    let payload = protocol::parse_fragment(movement_packet).unwrap().2;
+    assert_eq!(payload.len(), 64);
+    assert_eq!(&payload[54..56], &[0, 0], "movement type + option flags");
+    assert_eq!(&payload[56..58], &0x3Du16.to_le_bytes(), "NonCombat stance");
+    assert_eq!(&payload[58..62], &0u32.to_le_bytes(), "empty motion state");
+    assert_eq!(&payload[62..64], &[0, 0], "DWORD alignment padding");
+
+    // The manually encoded tail must round-trip through the protocol reader
+    // (the pinned asheron-rs writer emits a u32 MovementType and is malformed).
+    let mut cursor = std::io::Cursor::new(&payload[48..]);
+    let movement = asheron_rs::types::MovementData::read(&mut cursor).unwrap();
+    assert_eq!(cursor.position(), 16);
+    match movement {
+        asheron_rs::types::MovementData::Type0(movement) => {
+            assert_eq!(movement.object_movement_sequence, 1);
+            assert_eq!(movement.object_server_control_sequence, 1);
+            assert_eq!(movement.autonomous, 0);
+            assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
+            assert_eq!(movement.state.flags, 0);
+            assert!(movement.state.commands.is_empty());
+        }
+        other => panic!("expected Type0 movement, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -765,6 +797,13 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         (1..=12).collect::<Vec<_>>()
     );
 
+    // Retail GameEventCharacterTitle payload carries a version prefix (pcap).
+    assert_eq!(
+        events[1].2,
+        vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "CharacterTitleTable version=1, display title=0, count=0"
+    );
+
     // WeenieError(TurbineChatIsEnabled) and channel tracker payloads.
     assert_eq!(events[3].2, 0x051Du32.to_le_bytes());
     for (i, channel) in ["General", "Trade", "LFG", "Roleplay"].iter().enumerate() {
@@ -778,8 +817,10 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         );
         let (_, _, tracker) = &events[5 + i * 2];
         let ids: Vec<u32> = tracker
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect();
         assert_eq!(ids, vec![0, 2, 3, 4, 5, 10, 0, 7, 8, 9]);
     }

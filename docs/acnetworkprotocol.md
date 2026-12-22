@@ -218,8 +218,9 @@ player object in the 3D world:
 - `OrderedGameEvent` (0xF7B0, UIQueue 0x9): `Login_PlayerDescription` (0x0013)
   with name, level, experience, attributes/vitals, player options, and empty
   inventory/equipped lists.
-- `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1) and
-  `Social_FriendsUpdate` (0x0021, empty full list).
+- `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1 followed
+  by display title and PackableList of titles — confirmed by
+  `entergameworld.pcap`) and `Social_FriendsUpdate` (0x0021, empty full list).
 - `OrderedGameEvent`: `Communication_WeenieError` (0x028A) with
   `TurbineChatIsEnabled` (0x051D), then per channel
   `Communication_WeenieErrorWithString` (0x028B) with
@@ -234,7 +235,10 @@ player object in the 3D world:
   0; all 3x3 neighbours are flat too), so the client renders a flat plane from
   its local cell/portal DATs without any server-supplied DAT or DDD data.
 - `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
-  (including orientation quaternion and IsGrounded flag).
+  (including orientation quaternion and IsGrounded flag). Remember that
+  PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
+  the pinned asheron-rs reader/writer predates that fix, so gromnie-client has a
+  local retro-compatible decoder for PositionPack and the movement payload.
 
 Inventory items and world objects are not sent yet because the prototype has
 no items; `PlayerDescription` advertises zero inventory/equipped items.

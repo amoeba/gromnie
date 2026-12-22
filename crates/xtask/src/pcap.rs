@@ -13,6 +13,7 @@ use asheron_rs::enums::{C2SMessage, GameAction, GameEvent, S2CMessage};
 use asheron_rs::network::pcap;
 
 const FLAG_BLOB_FRAGMENTS: u32 = 0x0000_0004;
+const FLAG_REFERRAL: u32 = 0x0000_0800;
 const FLAG_ACK_SEQUENCE: u32 = 0x0000_4000;
 const FLAG_LOGIN_REQUEST: u32 = 0x0001_0000;
 const FLAG_WORLD_LOGIN_REQUEST: u32 = 0x0002_0000;
@@ -110,11 +111,11 @@ pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
                                 fragment_count: done.count,
                                 data,
                             };
-                            print_message(next_id, &msg, raw, limit);
-                            next_id += 1;
                             if limit.is_some_and(|l| next_id >= l) {
                                 return Ok(());
                             }
+                            print_message(next_id, &msg, raw);
+                            next_id += 1;
                         }
                     }
                 }
@@ -127,8 +128,7 @@ pub fn inspect(path: &str, raw: bool, limit: Option<usize>) -> Result<()> {
     Ok(())
 }
 
-fn print_message(id: usize, msg: &PcapMessage, raw: bool, limit: Option<usize>) {
-    let _ = limit;
+fn print_message(id: usize, msg: &PcapMessage, raw: bool) {
     println!(
         "{id:>3} {:2} op=0x{:04X} {:<36} len={:<4} seq={:<4} group=0x{:X} frags={}",
         msg.direction,
@@ -234,8 +234,10 @@ fn skip_optional_headers(payload: &[u8], mut pos: usize, flags: u32, end: usize)
     {
         pos += 4 + (n as usize) * 4;
     }
-    if flags & 0x800 != 0 {
-        pos += 36;
+    if flags & FLAG_REFERRAL != 0 {
+        // Cookie (8) + SocketAddress (16) + IdServer (2) + DWORD alignment (2)
+        // + Unknown (4) = 32 bytes.
+        pos += 32;
     }
     if flags & FLAG_ACK_SEQUENCE != 0 {
         pos += 4;
@@ -285,4 +287,23 @@ fn le_u32(data: &[u8], offset: usize) -> io::Result<u32> {
         .and_then(|b| b.try_into().ok())
         .map(u32::from_le_bytes)
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "short u32"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_optional_headers_handles_referral_and_all_optional_headers() {
+        let buf = vec![0u8; 256];
+
+        let flags = 0x100 | 0x200 | FLAG_REFERRAL | FLAG_ACK_SEQUENCE;
+        assert_eq!(
+            skip_optional_headers(&buf, 0, flags, buf.len()),
+            8 + 16 + 32 + 4
+        );
+
+        let flags = 0x1000 | 0x2000 | FLAG_REFERRAL;
+        assert_eq!(skip_optional_headers(&buf, 0, flags, buf.len()), 4 + 4 + 32);
+    }
 }

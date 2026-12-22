@@ -5,10 +5,7 @@
 
 use std::io::Cursor;
 
-use asheron_rs::enums::{
-    FragmentGroup, MovementOption, PropertyInt, PropertyInt64, PropertyString, StanceMode,
-};
-use asheron_rs::types::{InterpretedMotionState, MovementData, MovementDataType0};
+use asheron_rs::enums::{FragmentGroup, PropertyInt, PropertyInt64, PropertyString};
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
@@ -51,7 +48,7 @@ const PLAYER_SOUND_TABLE_ID: u32 = 0x2000_0001;
 const PLAYER_PHYSICS_SCRIPT_ID: u32 = 0x3400_0004;
 
 fn align4(buf: &mut Vec<u8>) {
-    while buf.len() % 4 != 0 {
+    while !buf.len().is_multiple_of(4) {
         buf.push(0);
     }
 }
@@ -275,9 +272,8 @@ fn write_u8_into(out: &mut Vec<u8>, value: u8) {
     out.push(value);
 }
 
-/// PositionPack with all orientation components present (flags are body
-/// semantics: zero means write W/X/Y/Z rather than omit them).
-pub(crate) fn encode_position_pack(
+#[derive(Clone, Copy)]
+struct PositionPackData {
     landcell: u32,
     x: f32,
     y: f32,
@@ -286,25 +282,45 @@ pub(crate) fn encode_position_pack(
     qx: f32,
     qy: f32,
     qz: f32,
-    instance_seq: u16,
-    position_seq: u16,
-    teleport_seq: u16,
-    force_position_seq: u16,
-) -> Vec<u8> {
+    instance_sequence: u16,
+    position_sequence: u16,
+    teleport_sequence: u16,
+    force_position_sequence: u16,
+}
+
+const SPAWN_POSITION: PositionPackData = PositionPackData {
+    landcell: SPAWN_LANDCELL,
+    x: SPAWN_X,
+    y: SPAWN_Y,
+    z: SPAWN_Z,
+    w: SPAWN_QW,
+    qx: SPAWN_QX,
+    qy: SPAWN_QY,
+    qz: SPAWN_QZ,
+    instance_sequence: 0,
+    position_sequence: 0,
+    teleport_sequence: 0,
+    force_position_sequence: 0,
+};
+
+/// PositionPack with all orientation components present. PositionFlags'
+/// orientation bits are inverted (`OrientationHasNoW/X/Y/Z`), so IsGrounded
+/// (`0x04`) with all four bits clear means W/X/Y/Z are present in the body.
+fn encode_position_pack(position: &PositionPackData) -> Vec<u8> {
     let mut out = Vec::new();
     write_u32s(&mut out, &[0x04]); // PositionFlags::IsGrounded
-    write_u32s(&mut out, &[landcell]);
-    out.extend_from_slice(&x.to_le_bytes());
-    out.extend_from_slice(&y.to_le_bytes());
-    out.extend_from_slice(&z.to_le_bytes());
-    out.extend_from_slice(&w.to_le_bytes());
-    out.extend_from_slice(&qx.to_le_bytes());
-    out.extend_from_slice(&qy.to_le_bytes());
-    out.extend_from_slice(&qz.to_le_bytes());
-    push_u16(&mut out, instance_seq);
-    push_u16(&mut out, position_seq);
-    push_u16(&mut out, teleport_seq);
-    push_u16(&mut out, force_position_seq);
+    write_u32s(&mut out, &[position.landcell]);
+    out.extend_from_slice(&position.x.to_le_bytes());
+    out.extend_from_slice(&position.y.to_le_bytes());
+    out.extend_from_slice(&position.z.to_le_bytes());
+    out.extend_from_slice(&position.w.to_le_bytes());
+    out.extend_from_slice(&position.qx.to_le_bytes());
+    out.extend_from_slice(&position.qy.to_le_bytes());
+    out.extend_from_slice(&position.qz.to_le_bytes());
+    push_u16(&mut out, position.instance_sequence);
+    push_u16(&mut out, position.position_sequence);
+    push_u16(&mut out, position.teleport_sequence);
+    push_u16(&mut out, position.force_position_sequence);
     out
 }
 
@@ -406,20 +422,7 @@ impl Connection {
     pub(crate) fn build_player_position_event(&mut self, character_id: u32) -> Vec<u8> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&character_id.to_le_bytes());
-        payload.extend_from_slice(&encode_position_pack(
-            SPAWN_LANDCELL,
-            SPAWN_X,
-            SPAWN_Y,
-            SPAWN_Z,
-            SPAWN_QW,
-            SPAWN_QX,
-            SPAWN_QY,
-            SPAWN_QZ,
-            0,
-            0,
-            0,
-            0,
-        ));
+        payload.extend_from_slice(&encode_position_pack(&SPAWN_POSITION));
         self.build_s2c_message(protocol::OPCODE_MOVEMENT_POSITION_EVENT, &payload)
     }
 
@@ -429,40 +432,26 @@ impl Connection {
     ) -> Vec<u8> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&character_id.to_le_bytes());
-        payload.extend_from_slice(&encode_position_pack(
-            SPAWN_LANDCELL,
-            SPAWN_X,
-            SPAWN_Y,
-            SPAWN_Z,
-            SPAWN_QW,
-            SPAWN_QX,
-            SPAWN_QY,
-            SPAWN_QZ,
-            0,
-            0,
-            1,
-            0,
-        ));
-        let movement = MovementData::Type0(MovementDataType0 {
-            object_movement_sequence: 1,
-            object_server_control_sequence: 1,
-            autonomous: 0,
-            option_flags: MovementOption::None,
-            stance: StanceMode::NonCombat,
-            state: InterpretedMotionState {
-                flags: 0,
-                current_style: None,
-                forward_command: None,
-                sidestep_command: None,
-                turn_command: None,
-                forward_speed: None,
-                sidestep_speed: None,
-                turn_speed: None,
-                commands: vec![],
-            },
-            sticky_object: None,
-        });
-        payload.extend_from_slice(&protocol::encode_message(&movement));
+        let position = PositionPackData {
+            teleport_sequence: 1,
+            ..SPAWN_POSITION
+        };
+        payload.extend_from_slice(&encode_position_pack(&position));
+
+        // asheron-rs's MovementData writer has the header layout wrong (it
+        // writes MovementType as u32 instead of u8), so encode the Type0
+        // InterpretedMotionState wire format explicitly to match its reader
+        // and ACE: u16 movement seq, u16 server-control seq, u16 autonomous,
+        // u8 movement type, u8 option flags, u16 stance, state flags, align.
+        push_u16(&mut payload, 1); // ObjectMovementSequence
+        push_u16(&mut payload, 1); // ObjectServerControlSequence
+        push_u16(&mut payload, 0); // Autonomous = server controlled
+        payload.push(0); // MovementType::InterpretedMotionState
+        payload.push(0); // MovementOption::None
+        push_u16(&mut payload, 0x3D); // StanceMode::NonCombat
+        payload.extend_from_slice(&0u32.to_le_bytes()); // state flags: no commands/styles
+        align4(&mut payload);
+
         self.build_s2c_message(
             protocol::OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
             &payload,

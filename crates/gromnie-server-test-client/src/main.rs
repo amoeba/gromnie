@@ -13,18 +13,19 @@ use std::io::Cursor;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::{PacketHeaderFlags, PositionFlags};
 use asheron_rs::gameactions::{
     CharacterLoginCompleteNotification, CharacterTeleToLifestone, CharacterTeleToMarketplace,
     CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationEmote,
     CommunicationSetAFKMessage, CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
     HouseTeleToHouse, HouseTeleToMansion,
 };
-use asheron_rs::message::{C2SMessage, GameActionMessage, S2CMessage};
+use asheron_rs::message::{C2SMessage, GameActionMessage, GameEventMessage, S2CMessage};
 use asheron_rs::packets::s2c_packet::S2CPacket;
-use asheron_rs::readers::ACDataType;
+use asheron_rs::readers::{ACDataType, ACReader, read_f32, read_packable_list, read_u16, read_u32};
 use asheron_rs::types::{
-    BlobFragments, CharacterIdentity, ConnectRequestHeader, ObjectId, PackableList,
+    BlobFragments, CharacterIdentity, ConnectRequestHeader, MovementData, ObjectId, Origin,
+    PackableList, PositionPack, Vector3,
 };
 use asheron_rs::writers::{write_i32, write_packable_list, write_string, write_u32, write_u64};
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, encode_message};
@@ -163,8 +164,20 @@ impl UdpClient {
     }
 
     fn parse_fragment_message(data: Vec<u8>) -> Option<S2CMessage> {
-        let mut message = Cursor::new(data);
-        S2CMessage::read(&mut message).ok()
+        let opcode = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+        match opcode {
+            0xF748 => parse_movement_position_event(&data)
+                .ok()
+                .map(S2CMessage::MovementPositionEvent),
+            0xF619 => parse_movement_position_and_movement_event(&data)
+                .ok()
+                .map(S2CMessage::MovementPositionAndMovementEvent),
+            0xF7B0 => parse_ordered_game_event(&data),
+            _ => {
+                let mut message = Cursor::new(data);
+                S2CMessage::read(&mut message).ok()
+            }
+        }
     }
 
     async fn receive(&mut self, deadline: Instant) -> Result<ServerMessage, String> {
@@ -229,6 +242,119 @@ impl UdpClient {
         }
         Err("received an AC packet without a connect request or fragment".to_string())
     }
+}
+
+fn parse_ordered_game_event(data: &[u8]) -> Option<S2CMessage> {
+    if data.len() >= 16 && u32::from_le_bytes(data[12..16].try_into().ok()?) == 0x0029 {
+        let object_id = u32::from_le_bytes(data[4..8].try_into().ok()?);
+        let sequence = u32::from_le_bytes(data[8..12].try_into().ok()?);
+        let payload = &data[16..];
+        let mut cursor = Cursor::new(payload);
+        let _version = read_u32(&mut cursor).ok()?;
+        let display_title = read_u32(&mut cursor).ok()?;
+        let titles = read_packable_list::<u32>(&mut cursor).ok()?;
+        return Some(S2CMessage::OrderedGameEvent {
+            object_id,
+            sequence,
+            event: Box::new(GameEventMessage::SocialCharacterTitleTable(
+                asheron_rs::gameevents::SocialCharacterTitleTable {
+                    display_title,
+                    titles,
+                },
+            )),
+        });
+    }
+    let mut message = Cursor::new(data);
+    S2CMessage::read(&mut message).ok()
+}
+
+fn parse_error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn read_retail_position_pack(reader: &mut dyn ACReader) -> Result<PositionPack, String> {
+    let flags_raw = read_u32(reader).map_err(parse_error)?;
+    let flags = PositionFlags::from_bits_retain(flags_raw);
+    let origin = Origin::read(reader).map_err(parse_error)?;
+    let orientation_bits = flags_raw ^ 0x78;
+    let w_quat = if orientation_bits & 0x08 != 0 {
+        Some(read_f32(reader).map_err(parse_error)?)
+    } else {
+        None
+    };
+    let x_quat = if orientation_bits & 0x10 != 0 {
+        Some(read_f32(reader).map_err(parse_error)?)
+    } else {
+        None
+    };
+    let y_quat = if orientation_bits & 0x20 != 0 {
+        Some(read_f32(reader).map_err(parse_error)?)
+    } else {
+        None
+    };
+    let z_quat = if orientation_bits & 0x40 != 0 {
+        Some(read_f32(reader).map_err(parse_error)?)
+    } else {
+        None
+    };
+    let velocity = if flags_raw & 0x01 != 0 {
+        Some(Vector3::read(reader).map_err(parse_error)?)
+    } else {
+        None
+    };
+    let placement_id = if flags_raw & 0x02 != 0 {
+        Some(read_u32(reader).map_err(parse_error)?)
+    } else {
+        None
+    };
+    Ok(PositionPack {
+        flags,
+        origin,
+        w_quat,
+        x_quat,
+        y_quat,
+        z_quat,
+        velocity,
+        placement_id,
+        object_instance_sequence: read_u16(reader).map_err(parse_error)?,
+        object_position_sequence: read_u16(reader).map_err(parse_error)?,
+        object_teleport_sequence: read_u16(reader).map_err(parse_error)?,
+        object_force_position_sequence: read_u16(reader).map_err(parse_error)?,
+    })
+}
+
+fn parse_movement_position_event(
+    data: &[u8],
+) -> Result<asheron_rs::messages::s2c::MovementPositionEvent, String> {
+    let payload = data
+        .get(4..)
+        .ok_or_else(|| "short S2C message".to_string())?;
+    let mut cursor = Cursor::new(payload);
+    let object_id = ObjectId(read_u32(&mut cursor).map_err(parse_error)?);
+    let position = read_retail_position_pack(&mut cursor)?;
+    Ok(asheron_rs::messages::s2c::MovementPositionEvent {
+        object_id,
+        position,
+    })
+}
+
+fn parse_movement_position_and_movement_event(
+    data: &[u8],
+) -> Result<asheron_rs::messages::s2c::MovementPositionAndMovementEvent, String> {
+    let payload = data
+        .get(4..)
+        .ok_or_else(|| "short S2C message".to_string())?;
+    let mut cursor = Cursor::new(payload);
+    let object_id = ObjectId(read_u32(&mut cursor).map_err(parse_error)?);
+    let position = read_retail_position_pack(&mut cursor)?;
+    let movement_data = MovementData::read(&mut cursor).map_err(parse_error)?;
+    Ok(
+        asheron_rs::messages::s2c::MovementPositionAndMovementEvent {
+            object_id,
+            position,
+            movement_data,
+        },
+    )
 }
 
 fn write_error(error: Box<dyn std::error::Error>) -> String {
@@ -586,6 +712,74 @@ async fn main() -> ExitCode {
         Err(error) => {
             eprintln!("FAILED: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawn_position_pack() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x04u32.to_le_bytes());
+        out.extend_from_slice(&0xEDEE_0025u32.to_le_bytes());
+        for value in [108.0f32, 108.0, 0.005, 0.945327, 0.0, 0.0, 0.326123] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0u16, 0, 1, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn parses_position_and_movement_event() {
+        let mut data = 0xF619u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&spawn_position_pack());
+        for value in [1u16, 1, 0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.push(0);
+        data.push(0);
+        data.extend_from_slice(&0x3Du16.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&[0, 0]);
+
+        match UdpClient::parse_fragment_message(data).expect("event parses") {
+            S2CMessage::MovementPositionAndMovementEvent(message) => {
+                assert_eq!(message.position.origin.landcell.0, 0xEDEE_0025);
+                assert_eq!(message.position.w_quat, Some(0.945327));
+                assert_eq!(message.position.object_teleport_sequence, 1);
+                match message.movement_data {
+                    MovementData::Type0(movement) => {
+                        assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
+                        assert_eq!(movement.state.flags, 0);
+                    }
+                    other => panic!("expected Type0, got {other:?}"),
+                }
+            }
+            other => panic!("expected position+movement event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_versioned_character_title_table() {
+        let mut data = Vec::new();
+        for value in [0xF7B0u32, 0x5000_0001, 7, 0x29, 1, 14, 1, 14] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        match UdpClient::parse_fragment_message(data).expect("title event parses") {
+            S2CMessage::OrderedGameEvent { event, .. } => match *event {
+                GameEventMessage::SocialCharacterTitleTable(title) => {
+                    assert_eq!(title.display_title, 14);
+                    assert_eq!(title.titles.count, 1);
+                    assert_eq!(title.titles.list, vec![14]);
+                }
+                other => panic!("expected title table, got {other:?}"),
+            },
+            other => panic!("expected ordered game event, got {other:?}"),
         }
     }
 }
