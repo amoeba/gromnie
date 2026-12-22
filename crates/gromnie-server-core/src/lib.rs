@@ -28,7 +28,8 @@
 //!   -> LoginSendEnterWorld (client) -> character info/chat channels +
 //!      LoginCreatePlayer + ItemCreateObject + MovementPositionEvent + XP updates
 //!
-//! Also supports character creation (Character_SendCharGenResult), chat
+//! Also supports character creation (Character_SendCharGenResult) including
+//! heritage/gender-based player setup persisted for world entry, chat
 //! (Communication_Talk / Communication_TalkDirectByName echoed as
 //! Communication_HearSpeech), emotes (Communication_Emote /
 //! Communication_SoulEmote), teleports (empty-payload teleport game actions),
@@ -44,6 +45,7 @@
 //! `experience` the leveling/training math, and `store` the persistence
 //! contract.
 
+pub mod appearance;
 mod connection;
 pub mod crypto;
 pub mod experience;

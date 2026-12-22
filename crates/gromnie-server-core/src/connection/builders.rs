@@ -4,14 +4,15 @@ use super::Connection;
 use crate::crypto::ISAAC;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_CHARACTER_ERROR, OPCODE_DDD_END_DDD, OPCODE_DDD_INTERROGATION,
-    OPCODE_EFFECTS_PLAYER_TELEPORT, OPCODE_LOGIN_CREATE_PLAYER,
-    OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-    OPCODE_LOGIN_WORLD_INFO,
+    OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
+    OPCODE_DDD_END_DDD, OPCODE_DDD_INTERROGATION, OPCODE_EFFECTS_PLAYER_TELEPORT,
+    OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
+    OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_WORLD_INFO,
 };
 use crate::store::{StoreError, WorldInfo};
 use asheron_rs::enums::{CharacterErrorType, FragmentGroup};
 use asheron_rs::messages::s2c::{
+    CharacterCharGenVerificationResponse, CharacterCharGenVerificationResponseType1,
     CharacterCharacterError, DDDInterrogationMessage, DDDOnEndDDD, EffectsPlayerTeleport,
     LoginCreatePlayer, LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
 };
@@ -281,6 +282,26 @@ impl Connection {
         // ACE queues EnterGameServerReady on UIQueue (fragment group 0x9).
         self.build_s2c_message_in_group(
             OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
+            &payload,
+            FragmentGroup::Private,
+        )
+    }
+
+    pub(crate) fn build_char_gen_verification_response(
+        &mut self,
+        character_id: u32,
+        name: &str,
+    ) -> Vec<u8> {
+        let msg = CharacterCharGenVerificationResponse::Type1(
+            CharacterCharGenVerificationResponseType1 {
+                character_id: ObjectId(character_id),
+                name: name.to_string(),
+                seconds_until_deletion: 0,
+            },
+        );
+        let payload = protocol::encode_message(&msg);
+        self.build_s2c_message_in_group(
+            OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE,
             &payload,
             FragmentGroup::Private,
         )

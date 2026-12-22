@@ -10,6 +10,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use gromnie_server_core::appearance::{
+    CharacterSetup, DEFAULT_GENDER, DEFAULT_HERITAGE_GROUP, DEFAULT_SETUP_ID,
+};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
@@ -35,6 +38,9 @@ struct CharacterRow {
     account: String,
     name: String,
     created_at: f64,
+    setup_id: u32,
+    heritage_group: u32,
+    gender: u32,
 }
 
 #[derive(serde::Deserialize)]
@@ -140,6 +146,25 @@ impl Store for D1Store {
         name: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        self.add_character_with_setup(
+            account,
+            name,
+            CharacterSetup {
+                setup_id: DEFAULT_SETUP_ID,
+                heritage_group: DEFAULT_HERITAGE_GROUP,
+                gender: DEFAULT_GENDER,
+            },
+            created_at,
+        )
+    }
+
+    fn add_character_with_setup<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        setup: CharacterSetup,
+        created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             // Account must exist (the core creates it before adding characters).
             let exists = SendFuture::new(self.get_account(account)).await?.is_some();
@@ -158,13 +183,16 @@ impl Store for D1Store {
             let stmt = self
                 .shard
                 .prepare(
-                    "INSERT INTO characters (id, account, name, created_at) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO characters (id, account, name, created_at, setup_id, heritage_group, gender) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&[
                     JsValue::from_f64(next_id as f64),
                     JsValue::from_str(account),
                     JsValue::from_str(name),
                     JsValue::from_f64(created_at),
+                    JsValue::from_f64(setup.setup_id as f64),
+                    JsValue::from_f64(setup.heritage_group as f64),
+                    JsValue::from_f64(setup.gender as f64),
                 ])
                 .map_err(err)?;
             let result = SendFuture::new(stmt.run()).await.map_err(err)?;
@@ -235,7 +263,7 @@ impl Store for D1Store {
             let stmt = self
                 .shard
                 .prepare(
-                    "SELECT id, account, name, created_at FROM characters WHERE account = ? ORDER BY id",
+                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM characters WHERE account = ? ORDER BY id",
                 )
                 .bind(&[JsValue::from_str(account)])
                 .map_err(err)?;
@@ -248,6 +276,9 @@ impl Store for D1Store {
                     account: r.account,
                     name: r.name,
                     created_at: r.created_at,
+                    setup_id: r.setup_id,
+                    heritage_group: r.heritage_group,
+                    gender: r.gender,
                 })
                 .collect())
         })

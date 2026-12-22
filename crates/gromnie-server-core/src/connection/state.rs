@@ -1,6 +1,7 @@
 //! The connection's internal state: the phase state machine, and the
 //! scratch space that carries sequence numbers and identity across datagrams.
 
+use crate::appearance::CharacterSetup;
 use crate::crypto::ISAAC;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,6 +37,8 @@ pub(crate) struct FlowState {
     pub(crate) account: Option<String>,
     pub(crate) character_id: Option<u32>,
     pub(crate) character_name: Option<String>,
+    /// Appearance setup established at character creation; sent at world entry.
+    pub(crate) character_setup: CharacterSetup,
     /// Whether the post-DDD roster bundle (including LoginWorldInfo) has
     /// been sent on this connection.
     pub(crate) world_info_sent: bool,
@@ -67,6 +70,7 @@ impl FlowState {
             account: None,
             character_id: None,
             character_name: None,
+            character_setup: CharacterSetup::default(),
             world_info_sent: false,
             game_event_sequence: 0,
             outgoing_seed: 0,

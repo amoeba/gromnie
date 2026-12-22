@@ -79,13 +79,14 @@ impl Connection {
         self.store.list_characters(name).await
     }
 
-    /// Find a character's name within an account; `None` if unknown.
-    async fn character_name_for(&self, account: &str, character_id: u32) -> Option<String> {
+    /// Find a character record within an account; `None` if unknown.
+    async fn character_record_for(
+        &self,
+        account: &str,
+        character_id: u32,
+    ) -> Option<CharacterRecord> {
         match self.store.list_characters(account).await {
-            Ok(chars) => chars
-                .into_iter()
-                .find(|c| c.id == character_id)
-                .map(|c| c.name),
+            Ok(chars) => chars.into_iter().find(|c| c.id == character_id),
             Err(err) => {
                 self.log(&format!("STORE_ERROR list_characters({account}): {err}"));
                 None
@@ -318,9 +319,14 @@ impl Connection {
                         ));
                         self.flow.character_id = Some(parsed_enter.character_id);
                         self.flow.account = Some(parsed_enter.account.clone());
-                        self.flow.character_name = self
-                            .character_name_for(&parsed_enter.account, parsed_enter.character_id)
+                        let character = self
+                            .character_record_for(&parsed_enter.account, parsed_enter.character_id)
                             .await;
+                        self.flow.character_name = character.as_ref().map(|c| c.name.clone());
+                        self.flow.character_setup = character
+                            .as_ref()
+                            .map(CharacterRecord::setup)
+                            .unwrap_or_default();
 
                         if !self.flow.world_info_sent {
                             outputs.push(self.build_world_info().await);
@@ -361,10 +367,12 @@ impl Connection {
                             .character_name
                             .clone()
                             .unwrap_or_else(|| "Hero".to_string());
+                        let setup = self.flow.character_setup;
                         outputs.push(self.build_character_description(
                             parsed_enter.character_id,
                             &name,
                             &stats,
+                            setup,
                         ));
                         outputs.push(self.build_character_title_table(parsed_enter.character_id));
                         outputs.push(self.build_friends_update(parsed_enter.character_id));
@@ -378,9 +386,11 @@ impl Connection {
                         outputs.push(self.build_textbox_string("Welcome to gromnie."));
                         outputs.push(self.build_age_update(parsed_enter.character_id));
                         outputs.push(self.build_login_create_player(parsed_enter.character_id));
-                        outputs.push(
-                            self.build_player_create_object(parsed_enter.character_id, &name),
-                        );
+                        outputs.push(self.build_player_create_object(
+                            parsed_enter.character_id,
+                            &name,
+                            setup.setup_id,
+                        ));
                         outputs.push(self.build_player_position_event(parsed_enter.character_id));
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
