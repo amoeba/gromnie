@@ -128,3 +128,28 @@ have caused real "retail client never connects" failures:
    "Thwarg-Launcher" ping (`acservertracker:jj9h26hcsggc`, NetAuthType=Account,
    no password) — the gromnie-server currently has special-case Pong handling
    for it; `AccountPassword` logins (e.g. `root`) follow the full handshake.
+
+## Boundaries
+
+Who owns what across the stack:
+
+- **asheron-rs** owns the wire protocol: packet/message *definitions* and
+  parsing/serialization primitives. The core protocol module (`core/src/protocol.rs`)
+  adapts those to the server's needs — checksum computation, legacy/compatibility
+  parsing paths, and game-flow helpers — and is the only code allowed to bridge
+  protocol knowledge and flow control. Do not re-implement protocol logic in
+  hosts, test-client, or storage.
+- **gromnie-server core** owns the login/game flow state machine and
+  per-connection state: it decides which messages to send when, and tracks
+  each connection's progress through the handshake and the game.
+- **`core/src/experience.rs`** owns character game-domain state: levels,
+  attribute/vital training, and the leveling/training math.
+- **store is persistence, not game rules**: it persists accounts, characters,
+  and world info/stats (as JSON or rows) and returns them. It must not encode
+  protocol or gameplay logic.
+- **hosts** (the `local` binary and the Cloudflare `worker`) are glue only:
+  they wire a transport to the core and pick a `Store` adapter. They must not
+  re-implement protocol parsing.
+
+The three store backends — `memory` (built in), SQLite (`storage` crate), and
+D1 (`worker`) — are adapters behind the `Store` trait in `core/src/store.rs`.

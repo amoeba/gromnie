@@ -42,6 +42,7 @@ pub mod experience;
 pub mod protocol;
 pub mod store;
 
+use std::io::Cursor;
 use std::sync::Arc;
 
 use experience::{CharacterStats, WELCOME_EXPERIENCE};
@@ -49,6 +50,7 @@ use store::{CharacterRecord, Store, StoreError, WorldInfo};
 
 use asheron_rs::enums::AttributeId;
 use asheron_rs::enums::CharacterErrorType;
+use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::enums::PropertyInt64;
 use asheron_rs::enums::VitalId;
 use asheron_rs::enums::{ChatFragmentType, MovementOption, PositionFlags, StanceMode};
@@ -59,6 +61,8 @@ use asheron_rs::messages::s2c::{
     MovementPositionAndMovementEvent, MovementPositionEvent, QualitiesPrivateUpdateAttribute,
     QualitiesPrivateUpdateAttribute2nd, QualitiesPrivateUpdateInt64,
 };
+use asheron_rs::network::packet::PacketHeader;
+use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
     AttributeInfo, CharacterIdentity, InterpretedMotionState, LandcellId, MovementData,
     MovementDataType0, ObjectId, Origin, PackableList, PositionPack, SecondaryAttributeInfo,
@@ -67,15 +71,14 @@ use asheron_rs::types::{
 
 use crypto::ISAAC;
 use protocol::{
-    FLAG_CONNECT_REQUEST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
-    GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
-    GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
-    GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
-    GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
-    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
-    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
-    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_TRAIN_ATTRIBUTE,
-    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_CHARACTER_CHARACTER_ERROR,
+    GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE,
+    GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
+    GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_COMMUNICATION_EMOTE,
+    GAME_ACTION_COMMUNICATION_SOUL_EMOTE, GAME_ACTION_COMMUNICATION_TALK,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
+    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
+    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_CHARACTER_CHARACTER_ERROR,
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_DDD_INTERROGATION, OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_EFFECTS_PLAYER_TELEPORT,
@@ -256,11 +259,10 @@ impl Connection {
         ));
 
         // Client-sent TIME_SYNC pings: ignore silently.
-        if datagram.len() >= 8 {
-            let flags = u32::from_le_bytes(datagram[4..8].try_into().unwrap_or([0, 0, 0, 0]));
-            if flags & protocol::FLAG_TIME_SYNC != 0 {
-                return outputs;
-            }
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
+        {
+            return outputs;
         }
 
         // Character creation can arrive in any phase (user may create a
@@ -509,7 +511,7 @@ impl Connection {
         // sets both flags for game messages). The key for this packet is its
         // sequence: the generator hands out one key per new packet.
         let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
-        let pkt = protocol::build_blob_fragment_packet(
+        let pkt = protocol::build_s2c_fragment_packet(
             self.flow.server_sequence,
             self.flow.table,
             0xB,
@@ -536,26 +538,21 @@ impl Connection {
         self.flow.outgoing_seed = outgoing_seed;
         self.flow.issac = Some(ISAAC::new(outgoing_seed));
 
-        let payload = protocol::encode_connect_request(
-            server_time,
-            self.flow.cookie,
-            self.flow.net_id,
-            outgoing_seed,
-            0x1e4d_9a2c, // incoming seed (arbitrary; the client does not use it to verify us)
-            0,
-        );
         // The retail client requires the connect request to carry sequence 0
         // (retail: ClientNet::HandleConnectionRequest); the low 16 bits of the
         // server's seconds are the header time, as ACE does.
-        protocol::build_packet(
-            0,
-            FLAG_CONNECT_REQUEST,
-            0xB,
-            server_time as u64 as u16,
-            payload.len() as u16,
-            0x01,
-            &payload,
-        )
+        protocol::build_connect_request_packet(protocol::ConnectRequestParams {
+            sequence: 0,
+            server_time,
+            cookie: self.flow.cookie,
+            net_id: self.flow.net_id,
+            outgoing_seed,
+            incoming_seed: 0x1e4d_9a2c, // arbitrary; the client does not use it to verify us
+            unknown: 0,
+            server_id: 0xB,
+            time: server_time as u64 as u16,
+            iteration: 0x01,
+        })
     }
 
     fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<u8> {
@@ -1076,7 +1073,10 @@ impl Connection {
                 | GAME_ACTION_HOUSE_TELE_TO_HOUSE
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
-                    self.handle_teleport(outputs, name_of_game_action_opcode(action.action_opcode));
+                    self.handle_teleport(
+                        outputs,
+                        &name_of_game_action_opcode(action.action_opcode),
+                    );
                 }
                 // AFK + squelch notifications carry no server action for us: we
                 // accept them and move on (the character itself is not AFK until

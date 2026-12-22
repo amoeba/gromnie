@@ -18,6 +18,19 @@
 //! deliberately NOT `Send`-bounded: the worker runtime (wasm) does not
 //! require `Send`, and SQLite callers can use the same trait without waking
 //! up a Send model. Adapters themselves stay `Send + Sync`.
+//!
+//! What the store deliberately does **NOT** own:
+//!
+//! - **Game rules** — leveling/training math lives in `crate::experience`;
+//!   the store only persists the resulting stats and returns them.
+//! - **Protocol** — no wire/packet types here; the core owns flow state and
+//!   asheron-rs owns packet parsing.
+//! - **Leveling math** — levels are derived from experience by
+//!   `crate::experience`, never recomputed here.
+//!
+//! The store's contract is dumb persistence: it stores the JSON/rows it is
+//! handed and returns them unchanged. Any interpretation of that data is the
+//! caller's job.
 
 use std::collections::HashMap;
 use std::future::Future;

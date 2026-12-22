@@ -6,8 +6,25 @@
 //! checksum construction are right, this packet verifies with the same
 //! check the retail client runs.
 
+use asheron_rs::enums::PacketHeaderFlags;
 use gromnie_server_core::crypto::ISAAC;
-use gromnie_server_core::protocol::{FLAG_BLOB_FRAGMENTS, FLAG_ENCRYPTED_CHECKSUM, magic_number};
+
+fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
+    let mut magic = (size as u32) << 16;
+    let full_words = size / 4;
+    for index in 0..full_words {
+        let start = index * 4;
+        magic = magic.wrapping_add(u32::from_le_bytes(
+            buffer[start..start + 4].try_into().unwrap(),
+        ));
+    }
+    let mut shift = 3;
+    for byte in &buffer[full_words * 4..size] {
+        magic = magic.wrapping_add((*byte as u32) << (shift * 8));
+        shift -= 1;
+    }
+    magic
+}
 
 fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
@@ -19,7 +36,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 fn header_checksum(packet: &[u8]) -> u32 {
     let mut header = packet[0..20].to_vec();
     header[8..12].copy_from_slice(&0xbadd70dd_u32.to_le_bytes());
-    magic_number(&header, 20, true)
+    ac_checksum(&header, 20)
 }
 
 fn payload_checksum(packet: &[u8]) -> u32 {
@@ -29,8 +46,8 @@ fn payload_checksum(packet: &[u8]) -> u32 {
     while offset < payload.len() {
         let size = u16::from_le_bytes([payload[offset + 10], payload[offset + 11]]) as usize;
         let frag = &payload[offset..offset + size];
-        sum = sum.wrapping_add(magic_number(&frag[0..16], 16, true));
-        sum = sum.wrapping_add(magic_number(&frag[16..], size - 16, true));
+        sum = sum.wrapping_add(ac_checksum(&frag[0..16], 16));
+        sum = sum.wrapping_add(ac_checksum(&frag[16..], size - 16));
         offset += size;
     }
     assert_eq!(offset, payload.len());
@@ -56,7 +73,10 @@ fn retail_capture_verifies_against_our_isaac() {
     let flags = u32::from_le_bytes(packet[4..8].try_into().unwrap());
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
 
-    assert_eq!(flags, FLAG_BLOB_FRAGMENTS | FLAG_ENCRYPTED_CHECKSUM);
+    assert_eq!(
+        flags,
+        (PacketHeaderFlags::BLOB_FRAGMENTS | PacketHeaderFlags::ENCRYPTED_CHECKSUM).bits()
+    );
     assert_eq!(sequence, 3);
 
     // The capture's server seed (from the accompanying connect request).
@@ -75,7 +95,7 @@ fn retail_capture_verifies_against_our_isaac() {
 fn our_encrypted_packet_verifies_like_retail_expects() {
     // Build a packet the way the server does: single-fragment, encrypted.
     let key = 0xBEEF_CAFE;
-    let packet = gromnie_server_core::protocol::build_blob_fragment_packet(
+    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
         2, // sequence: first encrypted packet
         1, // iteration / table
         0xB,
@@ -89,7 +109,10 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
     let flags = u32::from_le_bytes(packet[4..8].try_into().unwrap());
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
 
-    assert_eq!(flags, FLAG_BLOB_FRAGMENTS | FLAG_ENCRYPTED_CHECKSUM);
+    assert_eq!(
+        flags,
+        (PacketHeaderFlags::BLOB_FRAGMENTS | PacketHeaderFlags::ENCRYPTED_CHECKSUM).bits()
+    );
     assert_eq!(sequence, 2);
 
     // Retail-style verification, with the key this packet was built with.
@@ -102,7 +125,7 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
 
 #[test]
 fn plain_packet_still_uses_plain_checksum() {
-    let packet = gromnie_server_core::protocol::build_blob_fragment_packet(
+    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
         0,
         1,
         0xB,
@@ -115,7 +138,7 @@ fn plain_packet_still_uses_plain_checksum() {
     let plain = header_checksum(&packet).wrapping_add(payload_checksum(&packet));
     assert_eq!(checksum, plain);
     let flags = u32::from_le_bytes(packet[4..8].try_into().unwrap());
-    assert_eq!(flags, FLAG_BLOB_FRAGMENTS);
+    assert_eq!(flags, PacketHeaderFlags::BLOB_FRAGMENTS.bits());
 }
 
 #[test]
