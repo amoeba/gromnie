@@ -10,7 +10,7 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND,
     OPCODE_QUALITIES_PRIVATE_UPDATE_INT64,
 };
-use asheron_rs::enums::{AttributeId, PropertyInt64, VitalId};
+use asheron_rs::enums::{AttributeId, FragmentGroup, PropertyInt64, VitalId};
 use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateAttribute, QualitiesPrivateUpdateAttribute2nd,
     QualitiesPrivateUpdateInt64,
@@ -111,7 +111,11 @@ impl Connection {
             value,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT64, &payload)
+        self.build_s2c_message(
+            OPCODE_QUALITIES_PRIVATE_UPDATE_INT64,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     pub(crate) fn build_private_update_attribute(
@@ -131,7 +135,11 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, &payload)
+        self.build_s2c_message(
+            OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     pub(crate) fn build_private_update_attribute2nd(
@@ -154,7 +162,11 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
+        self.build_s2c_message(
+            OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     pub(crate) async fn handle_train_attribute(

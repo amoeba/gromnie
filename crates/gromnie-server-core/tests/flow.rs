@@ -209,7 +209,11 @@ async fn full_login_flow() {
     );
 
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
-    assert_eq!(replies.len(), 2, "ACK + roster after the DDD response");
+    assert_eq!(
+        replies.len(),
+        3,
+        "ACK + roster packet + DDDOnEndDDD after the DDD response"
+    );
     use asheron_rs::readers::ACDataType;
     let ack =
         asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(&replies[0]))
@@ -225,9 +229,14 @@ async fn full_login_flow() {
         "ack must carry the client packet sequence"
     );
     assert_eq!(
-        t.codes(&replies[1..]),
+        t.codes(&replies[1..2]),
         vec![0xF658],
-        "roster sent after the DDD response"
+        "roster (with world info) sent after the DDD response"
+    );
+    assert_eq!(
+        t.codes(&replies[2..]),
+        vec![0xF7EA],
+        "DDDOnEndDDD after the roster"
     );
 
     let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await;

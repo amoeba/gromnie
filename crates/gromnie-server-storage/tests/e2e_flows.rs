@@ -206,11 +206,16 @@ async fn full_flow_in_memory_and_file() {
         let replies = t.handle(&connect_response_datagram(1)).await;
         assert_eq!(
             t.codes(&replies),
-            vec![0xF658, 0xF7E5],
-            "LoginCharacterSet + DDD interrogation"
+            vec![0xF7E5],
+            "DDD interrogation first (roster comes after the DDD response)"
         );
 
-        t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response -> nothing
+        let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response
+        assert_eq!(
+            replies.len(),
+            3,
+            "ACK + roster + DDDOnEndDDD after the DDD response"
+        );
 
         let replies = t.handle(&c2s_fragment(0xF7C8, &[])).await; // EnterWorldRequest
         assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
@@ -272,8 +277,10 @@ async fn character_creation_roster_and_persistence_across_connections() {
         let mut fresh = TestConn::new(store.clone());
         fresh.handle(&login_request_datagram(&account, "pw")).await;
         let replies = fresh.handle(&connect_response_datagram(1)).await;
-        assert_eq!(fresh.codes(&replies), vec![0xF658, 0xF7E5]);
-        let payload = fresh.payload_of(&replies[0]);
+        assert_eq!(fresh.codes(&replies), vec![0xF7E5]);
+        let replies = fresh.handle(&c2s_fragment(0xF7E6, &[])).await;
+        // replies[1] is the roster packet; it carries LoginCharacterSet (+ world info).
+        let payload = fresh.payload_of(&replies[1]);
         assert!(
             payload.windows(7).any(|w| w == b"E2Eling"),
             "persisted roster should contain the new character"
@@ -316,7 +323,7 @@ async fn file_backed_account_survives_restart() {
         t.handle(&login_request_datagram("e2e-restart", "pw")).await;
         // The roster comes from the file; login proceeds (not LOGIN_FAILED).
         let replies = t.handle(&connect_response_datagram(1)).await;
-        assert_eq!(t.codes(&replies), vec![0xF658, 0xF7E5]);
+        assert_eq!(t.codes(&replies), vec![0xF7E5]);
         assert!(!t.log_contains("LOGIN_FAILED"));
     }
 

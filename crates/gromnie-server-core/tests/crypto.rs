@@ -6,7 +6,7 @@
 //! checksum construction are right, this packet verifies with the same
 //! check the retail client runs.
 
-use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::{FragmentGroup, PacketHeaderFlags};
 use gromnie_server_core::crypto::ISAAC;
 
 fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
@@ -102,6 +102,7 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
         1,      // fragment sequence
         0xF7E5, // opcode
         &[0x01, 0x02, 0x03, 0x04],
+        FragmentGroup::Event,
         Some(key),
     );
 
@@ -132,6 +133,7 @@ fn plain_packet_still_uses_plain_checksum() {
         1,
         0xF7E5,
         &[0x01, 0x02],
+        FragmentGroup::Event,
         None,
     );
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());

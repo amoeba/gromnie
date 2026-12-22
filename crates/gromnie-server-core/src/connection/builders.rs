@@ -4,13 +4,16 @@ use super::Connection;
 use crate::crypto::ISAAC;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_CHARACTER_ERROR, OPCODE_DDD_INTERROGATION, OPCODE_EFFECTS_PLAYER_TELEPORT,
-    OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
-    OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_WORLD_INFO,
-    OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT, OPCODE_MOVEMENT_POSITION_EVENT,
+    OPCODE_CHARACTER_CHARACTER_ERROR, OPCODE_DDD_INTERROGATION, OPCODE_DDD_ON_END_DDD,
+    OPCODE_EFFECTS_PLAYER_TELEPORT, OPCODE_LOGIN_CREATE_PLAYER,
+    OPCODE_LOGIN_ENTER_GAME_SERVER_READY, OPCODE_LOGIN_LOGIN_CHARACTER_SET,
+    OPCODE_LOGIN_WORLD_INFO, OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
+    OPCODE_MOVEMENT_POSITION_EVENT,
 };
 use crate::store::{StoreError, WorldInfo};
-use asheron_rs::enums::{CharacterErrorType, MovementOption, PositionFlags, StanceMode};
+use asheron_rs::enums::{
+    CharacterErrorType, FragmentGroup, MovementOption, PositionFlags, StanceMode,
+};
 use asheron_rs::messages::s2c::{
     CharacterCharacterError, DDDInterrogationMessage, EffectsPlayerTeleport, LoginCreatePlayer,
     LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
@@ -23,7 +26,12 @@ use asheron_rs::types::{
 
 impl Connection {
     /// Build a single-fragment S2C packet; bumps the sequence numbers.
-    pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn build_s2c_message(
+        &mut self,
+        opcode: u32,
+        payload: &[u8],
+        group: FragmentGroup,
+    ) -> Vec<u8> {
         // Every packet after the handshake is encrypted (ACE: NetworkBundle
         // sets both flags for game messages). The key for this packet is its
         // sequence: the generator hands out one key per new packet.
@@ -35,6 +43,7 @@ impl Connection {
             self.flow.fragment_sequence,
             opcode,
             payload,
+            group,
             key,
         );
         self.flow.server_sequence += 1;
@@ -75,7 +84,11 @@ impl Connection {
     pub(crate) fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<u8> {
         let msg = CharacterCharacterError { reason };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
+        self.build_s2c_message(
+            OPCODE_CHARACTER_CHARACTER_ERROR,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     /// Build an ACK packet for a consumed client message. Retail ACK packets
@@ -94,17 +107,24 @@ impl Connection {
     }
 
     pub(crate) fn build_ddd_interrogation(&mut self) -> Vec<u8> {
+        // Match the real server (login.pcap, pkt05): Event group and the
+        // values the real server sends.
         let msg = DDDInterrogationMessage {
-            servers_region: 0,
-            name_rule_language: 0,
-            product_id: 0,
+            servers_region: 1,
+            name_rule_language: 1,
+            product_id: 1,
             supported_languages: PackableList {
-                count: 1,
-                list: vec![0],
+                count: 2,
+                list: vec![0, 1],
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_DDD_INTERROGATION, &payload)
+        self.build_s2c_message(OPCODE_DDD_INTERROGATION, &payload, FragmentGroup::Event)
+    }
+
+    /// DDDOnEndDDD (0xF7EA): just the opcode, Event group (login.pcap, pkt08/09).
+    pub(crate) fn build_ddd_on_end_ddd(&mut self) -> Vec<u8> {
+        self.build_s2c_message(OPCODE_DDD_ON_END_DDD, &[], FragmentGroup::Event)
     }
 
     pub(crate) async fn build_login_character_set(
@@ -137,15 +157,25 @@ impl Connection {
             has_throneof_destiny: false,
         };
         let payload = protocol::encode_message(&msg);
-        Ok(self.build_s2c_message(OPCODE_LOGIN_LOGIN_CHARACTER_SET, &payload))
+        Ok(self.build_s2c_message(
+            OPCODE_LOGIN_LOGIN_CHARACTER_SET,
+            &payload,
+            FragmentGroup::Private,
+        ))
     }
 
     pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<u8> {
         let msg = LoginEnterGameServerReady {};
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_LOGIN_ENTER_GAME_SERVER_READY, &payload)
+        self.build_s2c_message(
+            OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
+    /// Roster + world info in one packet, matching the retail handshake
+    /// (login.pcap, pkt07: LoginLoginCharacterSet then LoginWorldInfo).
     pub(crate) async fn build_world_info(&mut self) -> Vec<u8> {
         let info = self.store.world_info().await.unwrap_or_else(|err| {
             self.log(&format!("STORE_ERROR world_info: {err}"));
@@ -160,7 +190,80 @@ impl Connection {
             world_name: info.name,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_LOGIN_WORLD_INFO, &payload)
+        self.build_s2c_message(OPCODE_LOGIN_WORLD_INFO, &payload, FragmentGroup::Private)
+    }
+
+    pub(crate) async fn build_roster_packet(
+        &mut self,
+        account_name: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        let account = self.characters_for(account_name).await?;
+        let characters: Vec<CharacterIdentity> = account
+            .iter()
+            .map(|c| CharacterIdentity {
+                character_id: ObjectId(c.id),
+                name: c.name.clone(),
+                seconds_greyed_out: 0,
+            })
+            .collect();
+        let num_allowed = 5u32;
+        let roster_msg = LoginLoginCharacterSet {
+            status: 0,
+            characters: PackableList {
+                count: characters.len() as u32,
+                list: characters,
+            },
+            deleted_characters: PackableList {
+                count: 0,
+                list: Vec::new(),
+            },
+            num_allowed_characters: num_allowed,
+            account: account_name.to_string(),
+            use_turbine_chat: false,
+            has_throneof_destiny: false,
+        };
+        let roster_payload = protocol::encode_message(&roster_msg);
+
+        let info = self.store.world_info().await.unwrap_or_else(|err| {
+            self.log(&format!("STORE_ERROR world_info: {err}"));
+            WorldInfo {
+                name: "gromnie".to_string(),
+                max_connections: 1,
+            }
+        });
+        let world_msg = LoginWorldInfo {
+            connections: 1,
+            max_connections: info.max_connections,
+            world_name: info.name,
+        };
+        let world_payload = protocol::encode_message(&world_msg);
+
+        let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
+        let frag_base = self.flow.fragment_sequence;
+        let fragments: [(u32, u32, &[u8], FragmentGroup); 2] = [
+            (
+                frag_base,
+                OPCODE_LOGIN_LOGIN_CHARACTER_SET,
+                &roster_payload,
+                FragmentGroup::Private,
+            ),
+            (
+                frag_base + 1,
+                OPCODE_LOGIN_WORLD_INFO,
+                &world_payload,
+                FragmentGroup::Private,
+            ),
+        ];
+        let pkt = protocol::build_s2c_multi_fragment_packet(
+            self.flow.server_sequence,
+            self.flow.table,
+            0xB,
+            &fragments,
+            key,
+        );
+        self.flow.server_sequence += 1;
+        self.flow.fragment_sequence += 2;
+        Ok(pkt)
     }
 
     pub(crate) fn build_login_create_player(&mut self, character_id: u32) -> Vec<u8> {
@@ -168,7 +271,7 @@ impl Connection {
             character_id: ObjectId(character_id),
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_LOGIN_CREATE_PLAYER, &payload)
+        self.build_s2c_message(OPCODE_LOGIN_CREATE_PLAYER, &payload, FragmentGroup::Object)
     }
 
     /// Position of the character in world space (origin at landcell 0, spawn point).
@@ -198,7 +301,11 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_MOVEMENT_POSITION_EVENT, &payload)
+        self.build_s2c_message(
+            OPCODE_MOVEMENT_POSITION_EVENT,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     /// Send the character's position + movement event (after the player teleports).
@@ -250,7 +357,11 @@ impl Connection {
             }),
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT, &payload)
+        self.build_s2c_message(
+            OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     /// Send the Effects_PlayerTeleport event so the client applies the teleport.
@@ -259,6 +370,10 @@ impl Connection {
             object_teleport_sequence: 1,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_EFFECTS_PLAYER_TELEPORT, &payload)
+        self.build_s2c_message(
+            OPCODE_EFFECTS_PLAYER_TELEPORT,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 }

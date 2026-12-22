@@ -26,7 +26,7 @@ use asheron_rs::readers::ACDataType;
 use crate::experience::WELCOME_EXPERIENCE;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
+    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_DDD_ON_END_DDD, OPCODE_DDD_RESPONSE_UP_TO_DATE,
     OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST,
     OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode,
 };
@@ -111,6 +111,24 @@ impl Connection {
         if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
             && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
         {
+            return outputs;
+        }
+
+        // Plain ACK pings (no fragments): the client piggybacks these on
+        // keep-alive traffic in every phase. Log and ignore them.
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::ACK_SEQUENCE)
+            && !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
+        {
+            self.log("ACK received (client keep-alive)");
+            return outputs;
+        }
+
+        // DISCONNECT: the client is leaving the session. Log it and stop.
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::DISCONNECT)
+        {
+            self.log("DISCONNECT received");
             return outputs;
         }
 
@@ -212,22 +230,23 @@ impl Connection {
                     self.log(&format!(
                         "sent ACK for DDD response (seq={client_sequence})"
                     ));
-                    // Then send the roster, matching the real flow (login.pcap,
-                    // pkt07: LoginCharacterSet comes after the DDD response).
+                    // Then send the roster + world info in one packet, matching
+                    // the real flow (login.pcap, pkt07), then DDDOnEndDDD
+                    // (pkt08). The client answers with DDDOnEndDDD (pkt09).
                     if let Some(account) = self.flow.account.clone() {
-                        match self.build_login_character_set(&account).await {
+                        match self.build_roster_packet(&account).await {
                             Ok(pkt) => {
                                 outputs.push(pkt);
-                                self.log("sent LoginLoginCharacterSet");
+                                self.log("sent LoginLoginCharacterSet + LoginWorldInfo");
                             }
                             Err(err) => {
-                                self.log(&format!(
-                                    "STORE_ERROR login_character_set({account}): {err}"
-                                ));
+                                self.log(&format!("STORE_ERROR roster_packet({account}): {err}"));
                                 return outputs;
                             }
                         }
                     }
+                    outputs.push(self.build_ddd_on_end_ddd());
+                    self.log("sent DDDOnEndDDD");
                     self.flow.phase = Phase::AwaitEnterWorldRequest;
                 }
                 // Some clients send the enter-world request before the DDD
@@ -258,6 +277,11 @@ impl Connection {
                     if *opcode == OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST =>
                 {
                     self.handle_enter_world_request(&mut outputs);
+                }
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_ON_END_DDD => {
+                    // The client echoes our DDDOnEndDDD (login.pcap, pkt09).
+                    // Log and continue waiting for the EnterWorld request.
+                    self.log("DDDOnEndDDD acknowledged");
                 }
                 Some((_id, opcode, payload)) => {
                     self.log_unhandled(

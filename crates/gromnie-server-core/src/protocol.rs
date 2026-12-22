@@ -34,6 +34,7 @@ macro_rules! message_opcode {
 }
 
 pub const OPCODE_DDD_INTERROGATION: u32 = message_opcode!(DDDInterrogationMessage);
+pub const OPCODE_DDD_ON_END_DDD: u32 = message_opcode!(DDDOnEndDDD);
 pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = message_opcode!(LoginLoginCharacterSet);
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = message_opcode!(LoginCreatePlayer);
 pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = message_opcode!(CharacterCharacterError);
@@ -194,53 +195,67 @@ pub fn build_s2c_fragment_packet(
     fragment_sequence: u32,
     message_opcode: u32,
     message_payload: &[u8],
+    group: FragmentGroup,
     encrypted_key: Option<u32>,
 ) -> Vec<u8> {
-    let mut msg_data = Vec::with_capacity(4 + message_payload.len());
-    msg_data.extend_from_slice(&message_opcode.to_le_bytes());
-    msg_data.extend_from_slice(message_payload);
+    build_s2c_multi_fragment_packet(
+        sequence,
+        table,
+        server_id,
+        &[(fragment_sequence, message_opcode, message_payload, group)],
+        encrypted_key,
+    )
+}
 
-    let fragment_size = 16 + msg_data.len();
+/// Build an S2C packet carrying one or more BlobFragments back to back.
+/// `fragments` is a list of (fragment_sequence, opcode, payload, group).
+/// Mirrors the retail wire layout in etc/data/pcaps/login.pcap.
+pub fn build_s2c_multi_fragment_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    fragments: &[(u32, u32, &[u8], FragmentGroup)],
+    encrypted_key: Option<u32>,
+) -> Vec<u8> {
+    // Fragment bodies: 16-byte fragment header + 4-byte opcode + payload.
+    let mut bodies = Vec::with_capacity(fragments.len());
+    let mut total_body = 0usize;
+    for &(frag_seq, opcode, payload, ref group) in fragments {
+        let mut msg_data = Vec::with_capacity(4 + payload.len());
+        msg_data.extend_from_slice(&opcode.to_le_bytes());
+        msg_data.extend_from_slice(payload);
+        let fragment_size = 16 + msg_data.len();
+        let mut frag = Vec::with_capacity(16 + msg_data.len());
+        frag.extend_from_slice(&frag_seq.to_le_bytes());
+        frag.extend_from_slice(&0x8000_0000_u32.to_le_bytes()); // fragment id
+        frag.extend_from_slice(&1u16.to_le_bytes()); // count
+        frag.extend_from_slice(&(fragment_size as u16).to_le_bytes()); // size
+        frag.extend_from_slice(&0u16.to_le_bytes()); // index
+        frag.extend_from_slice(&(group.clone() as u16).to_le_bytes());
+        frag.extend_from_slice(&msg_data);
+        total_body += frag.len();
+        bodies.push(frag);
+    }
+
     let flags = if encrypted_key.is_some() {
         PacketHeaderFlags::BLOB_FRAGMENTS | PacketHeaderFlags::ENCRYPTED_CHECKSUM
     } else {
         PacketHeaderFlags::BLOB_FRAGMENTS
     };
-    let packet = S2CPacket {
-        sequence,
-        flags,
-        checksum: 0xbadd70dd,
-        recipient_id: server_id,
-        time_since_last_packet: 0,
-        size: fragment_size as u16,
-        iteration: table,
-        ack_sequence: None,
-        logon_server_addr: None,
-        referral: None,
-        connect_request: None,
-        net_error: None,
-        net_error_disconnect: None,
-        echo_response: None,
-        fragments: Some(BlobFragments {
-            sequence: fragment_sequence,
-            id: 0x8000_0000,
-            count: 1,
-            size: fragment_size as u16,
-            index: 0,
-            group: FragmentGroup::Object,
-            data: msg_data,
-        }),
-    };
-    let mut buf = encode_message(&packet);
+    let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + total_body);
+    buf.extend_from_slice(&sequence.to_le_bytes());
+    buf.extend_from_slice(&flags.bits().to_le_bytes());
+    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes());
+    buf.extend_from_slice(&server_id.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // time_since_last_packet
+    buf.extend_from_slice(&(total_body as u16).to_le_bytes());
+    buf.extend_from_slice(&table.to_le_bytes());
+    for frag in bodies {
+        buf.extend_from_slice(&frag);
+    }
 
     let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let fragment_header_checksum =
-        ac_checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16], 16);
-    let fragment_data_checksum = ac_checksum(
-        &buf[PACKET_HEADER_SIZE + 16..],
-        buf.len() - PACKET_HEADER_SIZE - 16,
-    );
-    let payload_checksum = fragment_header_checksum.wrapping_add(fragment_data_checksum);
+    let payload_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], buf.len() - PACKET_HEADER_SIZE);
     let total = match encrypted_key {
         Some(key) => header_checksum.wrapping_add(payload_checksum ^ key),
         None => header_checksum.wrapping_add(payload_checksum),
@@ -549,7 +564,7 @@ fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     }
     let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
     let fragment = packet.fragments?;
-    if fragment.count != 1 || fragment.group != FragmentGroup::Object || fragment.data.len() < 4 {
+    if fragment.count != 1 || fragment.data.len() < 4 {
         return None;
     }
     let opcode = u32::from_le_bytes(fragment.data[0..4].try_into().ok()?);

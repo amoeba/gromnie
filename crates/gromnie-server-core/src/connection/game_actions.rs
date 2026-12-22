@@ -17,6 +17,7 @@ use crate::protocol::{
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use asheron_rs::enums::ChatFragmentType;
+use asheron_rs::enums::FragmentGroup;
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
 };
@@ -48,7 +49,11 @@ impl Connection {
             text: text.to_string(),
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_EMOTE, &payload)
+        self.build_s2c_message(
+            OPCODE_COMMUNICATION_HEAR_EMOTE,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     pub(crate) fn build_hear_soul_emote(&mut self, text: &str) -> Vec<u8> {
@@ -59,7 +64,11 @@ impl Connection {
             text: text.to_string(),
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, &payload)
+        self.build_s2c_message(
+            OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     pub(crate) fn build_hear_speech(&mut self, text: &str, chat_type: ChatFragmentType) -> Vec<u8> {
@@ -71,7 +80,11 @@ impl Connection {
             type_: chat_type,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_SPEECH, &payload)
+        self.build_s2c_message(
+            OPCODE_COMMUNICATION_HEAR_SPEECH,
+            &payload,
+            FragmentGroup::Object,
+        )
     }
 
     /// Handle a Character_SendCharGenResult: add the character and re-send the roster.
