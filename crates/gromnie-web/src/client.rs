@@ -5,11 +5,9 @@ use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use gromnie_client::client::ClientEvent;
-use gromnie_client::client::SimpleClientAction;
+use gromnie_client::client::{ClientEvent, Pump, PumpError, SimpleClientAction, Step};
 
 use crate::GromnieWispClient;
-use crate::session::{self, SessionEnd};
 use crate::transport::{NetLogCallback, format_net_entry};
 use crate::util::{js_error, log_error};
 
@@ -47,26 +45,35 @@ fn spawn_session(
     error_tx: tokio::sync::mpsc::Sender<ClientEvent>,
 ) {
     spawn_local(async move {
-        let tick = || TimeoutFuture::new(TICK_MS);
         let on_packet = |bytes: &[u8]| {
             if let Some(cb) = net_log.borrow().as_ref() {
                 let msg = format_net_entry("RX", "?", bytes);
                 cb.call1(&JsValue::NULL, &msg.into()).ok();
             }
         };
-        match session::run(&mut client, tick, on_packet).await {
-            SessionEnd::TimedOut => log_error("the server didn't respond in time"),
-            SessionEnd::RecvFailed(e) => {
-                log_error(&format!("recv error: {e}"));
-                let _ = error_tx
-                    .send(ClientEvent::System(
-                        gromnie_client::client::ClientSystemEvent::Disconnected {
-                            will_reconnect: false,
-                            reconnect_attempt: 0,
-                            delay_secs: 0,
-                        },
-                    ))
-                    .await;
+        let mut pump = Pump::new();
+        loop {
+            let tick = TimeoutFuture::new(TICK_MS);
+            match pump.step(&mut client, tick, on_packet).await {
+                Ok(Step::Continue) => {}
+                Ok(Step::TimedOut) => {
+                    log_error("the server didn't respond in time");
+                    break;
+                }
+                Err(e @ PumpError::Send(_)) => log_error(&e.to_string()),
+                Err(e @ PumpError::Recv(_)) => {
+                    log_error(&e.to_string());
+                    let _ = error_tx
+                        .send(ClientEvent::System(
+                            gromnie_client::client::ClientSystemEvent::Disconnected {
+                                will_reconnect: false,
+                                reconnect_attempt: 0,
+                                delay_secs: 0,
+                            },
+                        ))
+                        .await;
+                    break;
+                }
             }
         }
     });
