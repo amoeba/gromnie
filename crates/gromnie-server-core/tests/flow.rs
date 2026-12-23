@@ -1189,3 +1189,27 @@ async fn cannot_enter_the_world_as_another_accounts_character() {
     .await;
     assert!(store.get_stats(own).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn cannot_create_characters_on_another_account() {
+    let store = Arc::new(MemoryStore::new());
+    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    let create = c2s_fragment(0xF656, &chargen_payload("flow-owner", "Intruder"));
+
+    let mut without_login = TestConn::with_store(store.clone());
+    assert!(without_login.handle(&create).await.is_empty());
+
+    let mut other_account = TestConn::with_store(store.clone());
+    complete_handshake(&mut other_account, "flow-other").await;
+    other_account.handle(&create).await;
+
+    // Naming the other account when entering the world doesn't help.
+    let own = store.list_characters("flow-other").await.unwrap()[0].id;
+    let enter = enter_world_payload(own, "flow-owner");
+    other_account.handle(&c2s_fragment(0xF7C8, &[])).await;
+    other_account.handle(&c2s_fragment(0xF657, &enter)).await;
+    other_account.handle(&create).await;
+
+    let characters = store.list_characters("flow-owner").await.unwrap();
+    assert!(characters.is_empty(), "{characters:?}");
+}

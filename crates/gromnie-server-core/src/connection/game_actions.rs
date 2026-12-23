@@ -84,6 +84,11 @@ impl Connection {
         payload: &[u8],
         outputs: &mut Vec<Vec<u8>>,
     ) {
+        // Use the account that logged in, not the one that the client names.
+        let Some(account) = self.flow.account.clone() else {
+            self.log("CHARGEN_REJECTED: not logged in");
+            return;
+        };
         if let Some(parsed) = ParsedCharGenResult::parse(payload) {
             let now = (self.now_fn)();
             let setup = crate::appearance::CharacterSetup {
@@ -93,7 +98,7 @@ impl Connection {
             };
             match self
                 .store
-                .add_character_with_setup(&parsed.account, &parsed.name, setup, now)
+                .add_character_with_setup(&account, &parsed.name, setup, now)
                 .await
             {
                 Ok(Some(id)) => {
@@ -101,13 +106,12 @@ impl Connection {
                         "Created character {} (id {}) for account {} heritage={} gender={} setup=0x{:08X}",
                         parsed.name,
                         id,
-                        parsed.account,
+                        account,
                         parsed.heritage_group,
                         parsed.gender,
                         parsed.setup_id
                     ));
                     outputs.extend(self.build_char_gen_verification_response(id, &parsed.name));
-                    let account = parsed.account;
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
                         Err(err) => {
@@ -120,14 +124,11 @@ impl Connection {
                 Ok(None) => {
                     self.log(&format!(
                         "Failed to add character {} to unknown account {}",
-                        parsed.name, parsed.account
+                        parsed.name, account
                     ));
                 }
                 Err(err) => {
-                    self.log(&format!(
-                        "STORE_ERROR add_character({}): {err}",
-                        parsed.account
-                    ));
+                    self.log(&format!("STORE_ERROR add_character({account}): {err}"));
                 }
             }
         } else {
