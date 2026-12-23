@@ -103,6 +103,10 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default();
+            eprintln!("gromnie-server log:\n{log}");
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
