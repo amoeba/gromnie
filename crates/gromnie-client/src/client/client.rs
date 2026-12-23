@@ -1591,9 +1591,9 @@ impl Client {
 
             // Update progress to ConnectResponseSent (100%) and transition to Patching phase
             if let Some(connecting) = self.scene.as_connecting_mut() {
+                connecting.reset(); // Reset timing for patching phase
                 connecting.connect_progress = ConnectingProgress::ConnectResponseSent;
                 connecting.patch_progress = PatchingProgress::WaitingForDDD;
-                connecting.reset(); // Reset timing for patching phase
                 self.emit_progress(ClientSystemEvent::ConnectingProgress { progress: 1.0 });
                 info!(target: "net", "Progress: ConnectResponse sent (100%)");
                 info!(target: "net", "Scene transition: Connecting phase -> Patching phase");
@@ -2625,6 +2625,32 @@ mod tests {
         )
         .await;
         (client, event_rx, action_tx)
+    }
+
+    #[tokio::test]
+    async fn stalling_after_the_handshake_is_a_patching_timeout() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let mut packet = vec![0; PACKET_HEADER_SIZE + 32];
+        packet[4..8].copy_from_slice(&PacketHeaderFlags::CONNECT_REQUEST.bits().to_le_bytes());
+        packet[16..18].copy_from_slice(&32u16.to_le_bytes());
+
+        client
+            .process_packet(&packet, packet.len(), &"127.0.0.1:9000".parse().unwrap())
+            .await;
+        let connecting = client.scene.as_connecting().unwrap();
+        assert_eq!(
+            connecting.connect_progress,
+            ConnectingProgress::ConnectResponseSent
+        );
+        assert_eq!(connecting.patch_progress, PatchingProgress::WaitingForDDD);
+
+        client.login_timeout = std::time::Duration::ZERO;
+        client.check_state_timeout();
+        assert!(matches!(
+            &client.scene,
+            Scene::Error(error) if matches!(error.error, ClientError::PatchingTimeout)
+        ));
     }
 
     #[tokio::test]
