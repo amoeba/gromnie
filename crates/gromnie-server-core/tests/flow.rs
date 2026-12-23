@@ -1306,3 +1306,18 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
     assert_eq!(t.handle(&enter).await.len(), 19);
 }
+
+#[tokio::test]
+async fn host_with_one_port_does_not_wait_for_the_connect_response() {
+    let mut t = TestConn::new();
+    t.conn = t.conn.without_world_port();
+
+    let replies = t.handle(&login_request_datagram("flow-one", "pw")).await;
+    assert_eq!(
+        t.codes(&replies),
+        vec![0, 0, 0xF7E5],
+        "ConnectRequest + TimeSync + DDD interrogation"
+    );
+    let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    assert_eq!(replies.len(), 3, "ACK + roster/world + DDD_EndDDD");
+}

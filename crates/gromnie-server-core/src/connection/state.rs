@@ -34,6 +34,8 @@ pub(crate) struct FlowState {
     pub(crate) net_id: u32,
     pub(crate) table: u16,
     pub(crate) phase: Phase,
+    /// Whether the client's `ConnectResponse` can reach this connection.
+    pub(crate) has_world_port: bool,
     pub(crate) account: Option<String>,
     pub(crate) character_id: Option<u32>,
     pub(crate) character_name: Option<String>,
@@ -67,6 +69,7 @@ impl FlowState {
             net_id: 0,
             table: 1,
             phase: Phase::AwaitLogin,
+            has_world_port: true,
             account: None,
             character_id: None,
             character_name: None,
