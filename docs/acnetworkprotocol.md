@@ -15,6 +15,8 @@ Sources of truth, in order:
    - `login.pcap` — LoginRequest through DDDOnEndDDD and plain ACKs.
    - `entergameworld.pcap` — EnterWorldRequest, EnterGameServerReady,
      CreatePlayer/Position events.
+   - A sample of 108 January 2017 captures from 9 servers (not in this
+     repository), used for the client fragment and group details below.
 3. **ACE server source** (`ACE.Server/Network/`):
    - `NetworkSession.cs` (`SendBundle`, `FlushPackets`, optional headers,
      ACK sequencing)
@@ -57,7 +59,7 @@ Each fragment starts with a 16-byte header:
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | Fragment Sequence (`u32`; one per application message) |
-| 4 | 4 | Fragment Id (`u32`; `0x80000000` for server messages) |
+| 4 | 4 | Fragment Id (`u32`; `0x80000000` for server messages; client ids are described below) |
 | 8 | 2 | Count (`u16`; number of fragments for this message) |
 | 10 | 2 | Size (`u16`; 16-byte fragment header + data) |
 | 12 | 2 | Index (`u16`; 0-based fragment index) |
@@ -74,6 +76,17 @@ Confirmed in `login.pcap`:
 - Large messages use `Count`/`Index`; ACE caps a packet body at **464 bytes**
   and uses at most **448 bytes** of message data per fragment
   (`ServerPacket.MaxPacketSize` / `PacketFragment.MaxFragmentDataSize`).
+
+Confirmed in the 108-capture sample:
+
+- Clients kept to the same limits: up to 448 bytes of data per fragment and
+  never more than 464 bytes after the packet header.
+- All fragments of a message share its sequence and id. They often arrived out
+  of order.
+- About 10% of client packets with fragments held more than one.
+- The low 24 bits of a client fragment's id are the message's sequence. The
+  high byte was `0x23` for groups 4 and 5 and `0x03` for groups 2 and 3; its
+  meaning is unknown.
 
 ## Checksums and ISAAC
 
@@ -119,17 +132,21 @@ calls it a **Queue**. Values observed or implemented:
 
 | Value | ACE queue | asheron-rs name | Uses |
 | --- | --- | --- | --- |
-| `0x03` | WeenieQueue | `Weenie` | C2S OrderedGameAction (`entergameworld.pcap`) |
-| `0x04` | LoginQueue | `Logon` | C2S EnterWorldRequest (0xF7C8), EnterWorld (0xF657) (`entergameworld.pcap` pkt004) |
-| `0x05` | DatabaseQueue | `Database` | DDDInterrogation (0xF7E5), DDDOnEndDDD (0xF7EA) |
-| `0x09` | UIQueue | `UIQueue` | CharacterList (0xF658), ServerName/LoginWorldInfo (0xF7E1), EnterGameServerReady (0xF7DF) |
-| `0x0A` | SmartboxQueue | `SmartBox` | generic game/object messages |
+| `0x02` | ControlQueue | `Control` | C2S Object_SendForceObjdesc (0xF6EA) |
+| `0x03` | WeenieQueue | `Weenie` | C2S OrderedGameAction (0xF7B1), all actions |
+| `0x04` | LoginQueue | `Logon` | C2S character creation (0xF656), EnterWorldRequest (0xF7C8), EnterWorld (0xF657), log off (0xF653), Communication_TurbineChat (0xF7DE) |
+| `0x05` | DatabaseQueue | `Database` | S2C DDDInterrogation (0xF7E5); C2S DDDRequestData (0xF7E3), DDDInterrogationResponse (0xF7E6); DDDOnEndDDD (0xF7EA) both ways |
+| `0x09` | UIQueue | `UIQueue` | S2C CharacterList (0xF658), ServerName/LoginWorldInfo (0xF7E1), EnterGameServerReady (0xF7DF) |
+| `0x0A` | SmartboxQueue | `SmartBox` | S2C generic game/object messages |
 
-ACE also defines `Invalid=0x00`, `EventQueue=0x01`, `ControlQueue=0x02`,
-`SecureControl=0x06`, `SecureWeenie=0x07`, `SecureLogin=0x08`,
-`Observer=0x0B`. Those values are known from ACE, but their client-side
-ordering/dispatch behavior for gromnie messages has not been capture-verified
-beyond the values above.
+The C2S uses come from the 108-capture sample, where clients sent each message
+type in only one group. The S2C uses were seen in `login.pcap` and
+`entergameworld.pcap`.
+
+ACE also defines `Invalid=0x00`, `EventQueue=0x01`, `SecureControl=0x06`,
+`SecureWeenie=0x07`, `SecureLogin=0x08`, `Observer=0x0B`. Those values are
+known from ACE, but their client-side ordering/dispatch behavior for gromnie
+messages has not been capture-verified.
 
 ## Bundling, ordering, and ACKs
 
@@ -197,8 +214,8 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 - ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
   cadence, 20-second TimeSync cadence) is simplified to request-driven
   immediate sends.
-- Client behavior for queues other than 0x04/0x05/0x09/0x0A is inferred from
-  ACE, not verified against retail captures.
+- Client behavior for queues other than 0x02-0x05, 0x09 and 0x0A is inferred
+  from ACE, not verified against retail captures.
 - C2S multi-fragment message reassembly is limited; server parsing currently
   handles single-fragment client messages.
 
