@@ -2,9 +2,15 @@
 //! `Connection`. Each test gets a fresh in-memory `MemoryStore`, so tests
 //! stay isolated and never depend on process-wide state.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::store::{
+    AccountRecord, CharacterRecord, MemoryStore, Store, StoreError, WorldInfo,
+};
 use gromnie_server_core::{Connection, protocol};
 
 // ---------- datagram constructors ----------
@@ -189,7 +195,7 @@ impl TestConn {
         Self::with_store(Arc::new(MemoryStore::new()))
     }
 
-    fn with_store(store: Arc<MemoryStore>) -> Self {
+    fn with_store(store: Arc<dyn Store>) -> Self {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let logs2 = logs.clone();
         Self {
@@ -1157,4 +1163,91 @@ async fn message_in_a_time_sync_packet_is_handled() {
         .await;
 
     assert!(echoes(&replies, &["on time"]));
+}
+
+type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
+
+/// A store that can be made to fail when loading stats.
+#[derive(Default)]
+struct FlakyStore {
+    inner: MemoryStore,
+    failing: AtomicBool,
+}
+
+impl Store for FlakyStore {
+    fn get_stats(&self, id: u32) -> StoreFuture<'_, Option<CharacterStats>> {
+        if self.failing.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.inner.get_stats(id)
+    }
+
+    fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {
+        self.inner.save_stats(id, stats)
+    }
+
+    fn get_account<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Option<AccountRecord>> {
+        self.inner.get_account(name)
+    }
+
+    fn create_account<'a>(
+        &'a self,
+        name: &'a str,
+        password: &'a str,
+        created_at: f64,
+    ) -> StoreFuture<'a, ()> {
+        self.inner.create_account(name, password, created_at)
+    }
+
+    fn add_character<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        created_at: f64,
+    ) -> StoreFuture<'a, Option<u32>> {
+        self.inner.add_character(account, name, created_at)
+    }
+
+    fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
+        self.inner.list_characters(account)
+    }
+
+    fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
+        self.inner.world_info()
+    }
+}
+
+#[tokio::test]
+async fn failing_to_load_stats_does_not_overwrite_them() {
+    let store = Arc::new(FlakyStore::default());
+    let mut t = TestConn::with_store(store.clone());
+    enter_world_ready(&mut t, "flow-flaky", 1).await;
+    let saved = store.inner.get_stats(1).await.unwrap();
+    assert!(saved.is_some());
+
+    store.failing.store(true, Ordering::Relaxed);
+
+    // Training an attribute (0x45) and a vital (0x44).
+    let mut train = 1u32.to_le_bytes().to_vec();
+    train.extend_from_slice(&100u32.to_le_bytes());
+    for action in [0x45, 0x44] {
+        let payload = ordered_game_action_payload(action, train.clone());
+        let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
+        assert!(replies.is_empty());
+        assert_eq!(store.inner.get_stats(1).await.unwrap(), saved);
+    }
+
+    // Entering the world.
+    let mut t = TestConn::with_store(store.clone());
+    complete_handshake(&mut t, "flow-flaky").await;
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    let enter = c2s_fragment(0xF657, &enter_world_payload(1, "flow-flaky"));
+    let replies = t.handle(&enter).await;
+    assert_eq!(t.codes(&replies), vec![0xF659], "Character_CharacterError");
+    assert_eq!(store.inner.get_stats(1).await.unwrap(), saved);
+
+    // The client can try again.
+    store.failing.store(false, Ordering::Relaxed);
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    assert_eq!(t.handle(&enter).await.len(), 19);
 }

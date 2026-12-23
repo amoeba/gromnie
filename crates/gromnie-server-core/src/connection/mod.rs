@@ -369,7 +369,14 @@ impl Connection {
 
                         // Experience gaining: welcome grant on world entry
                         // (before building PlayerDescription so it reflects it).
-                        let mut stats = self.load_stats(parsed_enter.character_id).await;
+                        let Some(mut stats) = self.load_stats(parsed_enter.character_id).await
+                        else {
+                            outputs.extend(
+                                self.build_character_error(CharacterErrorType::EnterGameGeneric),
+                            );
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
                         if leveled {
                             self.log(&format!(

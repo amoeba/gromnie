@@ -18,16 +18,16 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::{AttributeInfo, SecondaryAttributeInfo};
 
 impl Connection {
-    /// Load a character's stats; default innate stats on miss or error.
-    pub(crate) async fn load_stats(&self, character_id: u32) -> CharacterStats {
+    /// Load a character's stats, or the defaults if it has none yet.
+    ///
+    /// Returns `None` if the store fails. Callers save the stats back, so
+    /// defaults here would overwrite the real ones.
+    pub(crate) async fn load_stats(&self, character_id: u32) -> Option<CharacterStats> {
         match self.store.get_stats(character_id).await {
-            Ok(Some(stats)) => stats,
-            Ok(None) => CharacterStats::new(),
+            Ok(stats) => Some(stats.unwrap_or_else(CharacterStats::new)),
             Err(err) => {
-                self.log(&format!(
-                    "STORE_ERROR get_stats({character_id}): {err} — using defaults"
-                ));
-                CharacterStats::new()
+                self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
+                None
             }
         }
     }
@@ -168,7 +168,9 @@ impl Connection {
         outputs: &mut Vec<Vec<u8>>,
     ) {
         let character_id = self.flow.character_id.unwrap_or(1);
-        let mut stats = self.load_stats(character_id).await;
+        let Some(mut stats) = self.load_stats(character_id).await else {
+            return;
+        };
         let outcome = stats.train_attribute(index, amount);
         if outcome.ranks_gained > 0 {
             self.log(&format!(
@@ -202,7 +204,9 @@ impl Connection {
         outputs: &mut Vec<Vec<u8>>,
     ) {
         let character_id = self.flow.character_id.unwrap_or(1);
-        let mut stats = self.load_stats(character_id).await;
+        let Some(mut stats) = self.load_stats(character_id).await else {
+            return;
+        };
         let outcome = stats.train_vital(index, amount);
         if outcome.ranks_gained > 0 {
             self.log(&format!(
