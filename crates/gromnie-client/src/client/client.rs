@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 // Import from our new modules
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
+use crate::client::pending_message::PendingMessage;
 use crate::client::protocol::{C2SPacketExt, CustomLoginRequest};
 use crate::client::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError,
@@ -30,8 +31,8 @@ use crate::client::scene::{
 };
 use crate::client::session::{Account, ClientSession, ConnectionState, SessionState};
 
+use asheron_rs::network::RawMessage;
 use asheron_rs::network::packet::PacketHeader;
-use asheron_rs::network::{Fragment, RawMessage};
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
@@ -78,7 +79,7 @@ pub struct Client {
     last_receive_time: Option<crate::instant::Instant>, // Track when we last received any packet from server
     fragment_sequence: u32,                             // Counter for outgoing fragment sequences
     next_game_action_sequence: u32,                     // Sequence counter for GameAction messages
-    pending_fragments: HashMap<u32, Fragment>,          // Track incomplete fragment sequences
+    pending_fragments: HashMap<u32, PendingMessage>,    // Track incomplete fragment sequences
     message_queue: VecDeque<RawMessage>,                // Queue of parsed messages to process
     pub(crate) outgoing_message_queue: VecDeque<OutgoingMessage>, // Queue of messages to send with optional delays
     pub(crate) raw_event_tx: mpsc::Sender<ClientEvent>,           // Raw event sender to runner
@@ -1459,33 +1460,18 @@ impl Client {
     /// Handle a fragment received from the server
     fn handle_fragment(&mut self, blob_fragment: asheron_rs::types::BlobFragments) {
         let sequence = blob_fragment.sequence;
-        let index = blob_fragment.index as usize;
-        let count = blob_fragment.count;
 
-        // Calculate the actual fragment data size (size includes the fragment header overhead)
-        // In C#: fragLength = fragHeader.Size - FragmentHeader.SizeOf
-        // FragmentHeader.SizeOf = 16 bytes (sequence:4 + id:4 + count:2 + size:2 + index:2 + group:2)
-        let chunk_size = blob_fragment.data.len();
-
-        // Get or create Fragment for this sequence
-        let fragment = self
+        let pending = self
             .pending_fragments
             .entry(sequence)
-            .or_insert_with(|| Fragment::new(sequence, count));
+            .or_insert_with(|| PendingMessage::new(blob_fragment.count));
+        pending.add(blob_fragment.index as usize, &blob_fragment.data);
 
-        // Set size and group metadata
-        fragment.set_fragment_info(blob_fragment.size, blob_fragment.group as u16);
-
-        // Add this chunk to the fragment
-        fragment.add_chunk(&blob_fragment.data, index, chunk_size);
-
-        // Check if fragment is complete
-        if fragment.is_complete() {
-            // Get the reassembled data
-            let data = fragment.get_data();
-
+        if pending.is_complete()
+            && let Some(pending) = self.pending_fragments.remove(&sequence)
+        {
             // Parse the reassembled data as an AC protocol message
-            match RawMessage::from_fragment(data.to_vec(), sequence, blob_fragment.id) {
+            match RawMessage::from_fragment(pending.into_data(), sequence, blob_fragment.id) {
                 Ok(message) => {
                     // Add to message queue for processing
                     self.message_queue.push_back(message);
@@ -1494,10 +1480,6 @@ impl Client {
                     error!(target: "net", "Error parsing message from fragment {}: {}", sequence, e);
                 }
             }
-
-            // Clean up metadata and remove from pending
-            fragment.cleanup();
-            self.pending_fragments.remove(&sequence);
         }
     }
 
@@ -2238,6 +2220,54 @@ mod tests {
             }
             assert!(client.pending_fragments.is_empty());
         }
+    }
+
+    async fn fragment_test_client() -> Client {
+        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+        client
+    }
+
+    fn fragment(sequence: u32, count: u16, index: u16, data: Vec<u8>) -> BlobFragments {
+        BlobFragments {
+            sequence,
+            id: 0x8000_0000,
+            count,
+            size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
+            index,
+            group: GameMessageGroup::Database,
+            data,
+        }
+    }
+
+    /// Each connection's messages are numbered from 1, so clients sharing a process
+    /// reassemble the same fragment sequences at the same time.
+    #[tokio::test]
+    async fn clients_reassemble_the_same_sequence_independently() {
+        let mut first = fragment_test_client().await;
+        let mut second = fragment_test_client().await;
+        let mut start = vec![0xAA; 448];
+        start[..4].copy_from_slice(&0xF7DCu32.to_le_bytes());
+
+        first.handle_fragment(fragment(1, 2, 0, start));
+        second.handle_fragment(fragment(1, 1, 0, 0xF7DCu32.to_le_bytes().to_vec()));
+        first.handle_fragment(fragment(1, 2, 1, vec![0xBB; 4]));
+
+        assert_eq!(second.message_queue.len(), 1);
+        assert_eq!(first.message_queue.len(), 1);
+        let message = first.message_queue.pop_front().unwrap();
+        assert_eq!(message.data[447..452], [0xAA, 0xBB, 0xBB, 0xBB, 0xBB]);
+        assert!(first.pending_fragments.is_empty());
     }
 
     /// Append an AC-protocol string (u16 length prefix + bytes).

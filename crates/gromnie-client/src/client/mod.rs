@@ -35,6 +35,7 @@ pub mod game_event_handler;
 pub mod message_handler;
 mod message_handlers;
 mod messages;
+mod pending_message;
 mod protocol;
 mod protocol_conversions;
 pub mod protocol_coverage;
