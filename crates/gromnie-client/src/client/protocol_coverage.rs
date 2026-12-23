@@ -648,6 +648,7 @@ pub const ALL_S2C_OPCODES: &[S2CMessage] = &[
     S2CMessage::EffectsPlayScriptId,
     S2CMessage::EffectsPlayScriptType,
     S2CMessage::LoginAccountBanned,
+    S2CMessage::AdminUnknownF7C2,
     S2CMessage::AdminReceiveAccountData,
     S2CMessage::AdminReceivePlayerData,
     S2CMessage::ItemUpdateObject,
@@ -839,6 +840,8 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
         S2CMessage::EffectsPlayScriptType => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::LoginAccountBanned => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::AdminUnknownF7C2 => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::AdminReceiveAccountData => S2cCoverage::Parsed(parse_s2c_message),
 
@@ -1354,7 +1357,7 @@ mod tests {
         assert_complete("game event", &game);
         assert_complete("C2S", &c2s);
 
-        assert_eq!(s2c.len(), 92, "expected all protocol.xml S2C opcodes");
+        assert_eq!(s2c.len(), 93, "expected all protocol.xml S2C opcodes");
         assert_eq!(game.len(), 100, "expected all protocol.xml game events");
         assert_eq!(c2s.len(), 15, "expected all protocol.xml C2S opcodes");
     }
@@ -1379,7 +1382,7 @@ mod tests {
             .count();
         assert_eq!(
             (s2c_typed, s2c_custom, s2c_parsed, s2c_ignored),
-            (17, 6, 69, 0)
+            (17, 6, 70, 0)
         );
 
         let game_typed = ALL_GAME_EVENT_OPCODES

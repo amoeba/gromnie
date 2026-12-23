@@ -114,15 +114,15 @@ in `tests/crypto.rs`:
 
 ## Queues / fragment groups
 
-Despite asheron-rs naming the field `FragmentGroup`, ACE calls it a **Queue**
-(`GameMessageGroup`). Values observed or implemented:
+asheron-rs calls the field `GameMessageGroup`, as ACE does, though ACE also
+calls it a **Queue**. Values observed or implemented:
 
 | Value | ACE queue | asheron-rs name | Uses |
 | --- | --- | --- | --- |
 | `0x04` | LoginQueue | — | C2S EnterWorldRequest (`entergameworld.pcap` pkt004) |
-| `0x05` | DatabaseQueue | `Event` | DDDInterrogation (0xF7E5), DDDOnEndDDD (0xF7EA) |
-| `0x09` | UIQueue | `Private` | CharacterList (0xF658), ServerName/LoginWorldInfo (0xF7E1), EnterGameServerReady (0xF7DF) |
-| `0x0A` | SmartboxQueue | `Object` | generic game/object messages |
+| `0x05` | DatabaseQueue | `Database` | DDDInterrogation (0xF7E5), DDDOnEndDDD (0xF7EA) |
+| `0x09` | UIQueue | `UIQueue` | CharacterList (0xF658), ServerName/LoginWorldInfo (0xF7E1), EnterGameServerReady (0xF7DF) |
+| `0x0A` | SmartboxQueue | `SmartBox` | generic game/object messages |
 
 ACE also defines `Invalid=0x00`, `EventQueue=0x01`, `ControlQueue=0x02`,
 `WeenieQueue=0x03`, `SecureControl=0x06`, `SecureWeenie=0x07`,
@@ -139,7 +139,7 @@ ACE's `NetworkSession` uses one current `NetworkBundle` per queue:
 - Queues flush in ascending numeric order.
 - Within a bundle, messages are packed in enqueue order while they fit within
   the 464-byte body limit, splitting individual messages at 448 data bytes.
-  UIQueue (`Private`) stops at the first message that does not fit to preserve
+  `UIQueue` stops at the first message that does not fit to preserve
   order; other queues may skip a non-fitting message and try later ones.
 - ACK, TimeSync, and EchoResponse are optional packet headers written once on
   the first packet of a bundle. ACE normally sends ACKs on its header-only

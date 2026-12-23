@@ -54,7 +54,7 @@ fn c2s_fragment(opcode: u32, payload: &[u8]) -> Vec<u8> {
     frag.extend_from_slice(&1u16.to_le_bytes()); // count = 1
     frag.extend_from_slice(&((16 + 4 + payload.len()) as u16).to_le_bytes()); // size
     frag.extend_from_slice(&0u16.to_le_bytes()); // index
-    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = Object
+    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = SmartBox
     frag.extend_from_slice(&opcode.to_le_bytes());
     frag.extend_from_slice(payload);
 

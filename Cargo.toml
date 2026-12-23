@@ -41,7 +41,7 @@ repository = "https://github.com/amoeba/gromnie.git"
 license = "MIT"
 
 [workspace.dependencies]
-asheron-rs = { git = "https://github.com/amoeba/asheron-rs.git", rev = "8bd76b5" }
+asheron-rs = "=0.3.1"
 anyhow = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
