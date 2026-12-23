@@ -140,17 +140,17 @@ fn hex_preview_truncates_long_payloads_with_a_marker() {
 
 #[test]
 fn pack_s2c_messages_combines_same_queue_messages_in_one_packet() {
-    use asheron_rs::enums::FragmentGroup;
+    use asheron_rs::enums::GameMessageGroup;
     let messages = [
         protocol::OutgoingMessage {
             opcode: 0xF658,
             payload: &[1, 2, 3, 4],
-            group: FragmentGroup::Private,
+            group: GameMessageGroup::UIQueue,
         },
         protocol::OutgoingMessage {
             opcode: 0xF7E1,
             payload: &[5, 6, 7, 8],
-            group: FragmentGroup::Private,
+            group: GameMessageGroup::UIQueue,
         },
     ];
     let packets = protocol::pack_s2c_messages(&messages, 7);
@@ -161,7 +161,7 @@ fn pack_s2c_messages_combines_same_queue_messages_in_one_packet() {
     assert_eq!(frags[1].sequence, 8);
     assert_eq!(frags[0].count, 1);
     assert_eq!(frags[0].index, 0);
-    assert_eq!(frags[0].group, FragmentGroup::Private);
+    assert_eq!(frags[0].group, GameMessageGroup::UIQueue);
     assert_eq!(&frags[0].data[..4], &0xF658u32.to_le_bytes());
     assert_eq!(&frags[0].data[4..], &[1, 2, 3, 4]);
     assert_eq!(&frags[1].data[..4], &0xF7E1u32.to_le_bytes());
@@ -169,13 +169,13 @@ fn pack_s2c_messages_combines_same_queue_messages_in_one_packet() {
 
 #[test]
 fn pack_s2c_messages_respects_ace_packet_and_fragment_limits() {
-    use asheron_rs::enums::FragmentGroup;
+    use asheron_rs::enums::GameMessageGroup;
     // Message data includes the 4-byte opcode: 4 + 500 = 504 bytes -> 2 fragments.
     let large = vec![0xAAu8; 500];
     let messages = [protocol::OutgoingMessage {
         opcode: 0xF700,
         payload: &large,
-        group: FragmentGroup::Private,
+        group: GameMessageGroup::UIQueue,
     }];
     let packets = protocol::pack_s2c_messages(&messages, 1);
     assert_eq!(packets.len(), 2, "448 + 56 bytes split across two packets");
@@ -195,24 +195,24 @@ fn pack_s2c_messages_respects_ace_packet_and_fragment_limits() {
 
 #[test]
 fn pack_s2c_messages_never_coalesces_different_queues() {
-    use asheron_rs::enums::FragmentGroup;
+    use asheron_rs::enums::GameMessageGroup;
     let messages = [
         protocol::OutgoingMessage {
             opcode: 0xF658,
             payload: &[1, 2, 3, 4],
-            group: FragmentGroup::Private,
+            group: GameMessageGroup::UIQueue,
         },
         protocol::OutgoingMessage {
             opcode: 0xF7E5,
             payload: &[5, 6, 7, 8],
-            group: FragmentGroup::Event,
+            group: GameMessageGroup::Database,
         },
     ];
     let packets = protocol::pack_s2c_messages(&messages, 1);
     assert_eq!(packets.len(), 2, "different queues are separate bundles");
-    // ACE flushes queues in ascending numeric order: Event (0x5) before Private (0x9).
-    assert_eq!(packets[0][0].group, FragmentGroup::Event);
-    assert_eq!(packets[1][0].group, FragmentGroup::Private);
+    // ACE flushes queues in ascending numeric order: Database (0x5) before UIQueue (0x9).
+    assert_eq!(packets[0][0].group, GameMessageGroup::Database);
+    assert_eq!(packets[1][0].group, GameMessageGroup::UIQueue);
 }
 
 fn string_bytes(s: &str) -> Vec<u8> {

@@ -6,7 +6,7 @@
 //! checksum construction are right, this packet verifies with the same
 //! check the retail client runs.
 
-use asheron_rs::enums::{FragmentGroup, PacketHeaderFlags};
+use asheron_rs::enums::{GameMessageGroup, PacketHeaderFlags};
 use gromnie_server_core::crypto::ISAAC;
 use gromnie_server_core::protocol::{OutgoingMessage, S2CFragment, S2CPacketMeta};
 
@@ -108,7 +108,7 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
         OutgoingMessage {
             opcode: 0xF7E5,
             payload: &[0x01, 0x02, 0x03, 0x04],
-            group: FragmentGroup::Object,
+            group: GameMessageGroup::SmartBox,
         },
     );
 
@@ -144,7 +144,7 @@ fn plain_packet_still_uses_plain_checksum() {
         OutgoingMessage {
             opcode: 0xF7E5,
             payload: &[0x01, 0x02],
-            group: FragmentGroup::Object,
+            group: GameMessageGroup::SmartBox,
         },
     );
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
@@ -162,12 +162,12 @@ fn multi_fragment_packet_checksum_verifies_like_retail() {
         OutgoingMessage {
             opcode: 0xF658,
             payload: &[0x11, 0x12, 0x13, 0x14],
-            group: FragmentGroup::Private,
+            group: GameMessageGroup::UIQueue,
         },
         OutgoingMessage {
             opcode: 0xF7E1,
             payload: &[0x21, 0x22, 0x23, 0x24],
-            group: FragmentGroup::Private,
+            group: GameMessageGroup::UIQueue,
         },
     ];
     let mut packets = gromnie_server_core::protocol::pack_s2c_messages(&messages, 1);

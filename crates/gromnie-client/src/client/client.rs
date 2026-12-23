@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AuthFlags, FragmentGroup, GameEvent as GameEventType, PacketHeaderFlags, S2CMessage,
+    AuthFlags, GameEvent as GameEventType, GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
 
 use asheron_rs::gameactions::CharacterLoginCompleteNotification;
@@ -1154,7 +1154,7 @@ impl Client {
             }
             OutgoingMessageContent::GameAction(message_data) => {
                 info!(target: "outgoing_msg", "→ GameAction ({}bytes)", message_data.len());
-                self.send_fragmented_message(message_data, FragmentGroup::Object)
+                self.send_fragmented_message(message_data, GameMessageGroup::SmartBox)
                     .await
             }
         }
@@ -1164,7 +1164,7 @@ impl Client {
     async fn send_fragmented_message(
         &mut self,
         message_data: Vec<u8>,
-        group: FragmentGroup,
+        group: GameMessageGroup,
     ) -> Result<(), std::io::Error> {
         info!(target: "net", "send_fragmented_message: message_data len={}, group={:?}", message_data.len(), group);
 
@@ -1306,7 +1306,7 @@ impl Client {
                 .write(&mut cursor)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
         }
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
+        self.send_fragmented_message(message_data, GameMessageGroup::SmartBox)
             .await
     }
 
@@ -1335,7 +1335,7 @@ impl Client {
         }
 
         // Send as a proper fragmented packet
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
+        self.send_fragmented_message(message_data, GameMessageGroup::SmartBox)
             .await
     }
 
@@ -2254,7 +2254,7 @@ mod tests {
                     count: 1,
                     size: 20,
                     index: 0,
-                    group: FragmentGroup::Event,
+                    group: GameMessageGroup::Database,
                     data: 0xF7DCu32.to_le_bytes().to_vec(),
                 };
                 fragment.write(&mut body).unwrap();

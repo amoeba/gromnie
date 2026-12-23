@@ -68,7 +68,7 @@ fn c2s_fragment(opcode: u32, payload: &[u8]) -> Vec<u8> {
     frag.extend_from_slice(&1u16.to_le_bytes()); // count = 1
     frag.extend_from_slice(&((16 + 4 + payload.len()) as u16).to_le_bytes()); // size
     frag.extend_from_slice(&0u16.to_le_bytes()); // index
-    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = Object
+    frag.extend_from_slice(&0x0Au16.to_le_bytes()); // group = SmartBox
     frag.extend_from_slice(&opcode.to_le_bytes());
     frag.extend_from_slice(payload);
 
@@ -281,7 +281,7 @@ async fn full_login_flow() {
     assert_eq!(
         roster.iter().map(|f| f.4).collect::<Vec<_>>(),
         vec![9, 9],
-        "both roster fragments are UIQueue/Private (0x9)"
+        "both roster fragments are UIQueue (0x9)"
     );
     assert!(roster.iter().all(|f| f.2 == 1 && f.3 == 0));
     assert_eq!(
@@ -308,6 +308,46 @@ async fn full_login_flow() {
             0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
         ],
         "character info + chat + CreatePlayer/Object + Position + experience"
+    );
+}
+
+#[tokio::test]
+async fn login_messages_keep_their_group_wire_values() {
+    let mut t = TestConn::new();
+    t.handle(&login_request_datagram("flow-groups", "pw")).await;
+    let mut replies = t.handle(&connect_response_datagram(1)).await.split_off(1); // skip TimeSync
+    replies.extend(t.handle(&c2s_fragment(0xF7E6, &[])).await.split_off(1)); // skip ACK
+    replies.extend(t.handle(&c2s_fragment(0xF7C8, &[])).await);
+    replies.extend(
+        t.handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(1, "flow-groups"),
+        ))
+        .await,
+    );
+
+    let mut groups: Vec<(u32, u16)> = replies
+        .iter()
+        .flat_map(|datagram| fragment_summaries(datagram))
+        .map(|(_, opcode, _, _, group)| (opcode, group))
+        .collect();
+    groups.dedup();
+    assert_eq!(
+        groups,
+        vec![
+            (0xF7E5, 0x5), // DDDInterrogation
+            (0xF658, 0x9), // CharacterList
+            (0xF7E1, 0x9), // LoginWorldInfo
+            (0xF7EA, 0x5), // DDDOnEndDDD
+            (0xF7DF, 0x9), // EnterGameServerReady
+            (0xF7B0, 0x9), // OrderedGameEvent
+            (0xF7E0, 0x9), // TextboxString
+            (0x02CD, 0x9), // PrivateUpdateInt
+            (0xF746, 0xA), // CreatePlayer
+            (0xF745, 0xA), // ItemCreateObject
+            (0xF748, 0xA), // PositionEvent
+            (0x02CF, 0xA), // PrivateUpdateInt64
+        ]
     );
 }
 

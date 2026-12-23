@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use asheron_rs::enums::{C2SMessage, FragmentGroup, GameAction, PacketHeaderFlags, S2CMessage};
+use asheron_rs::enums::{C2SMessage, GameAction, GameMessageGroup, PacketHeaderFlags, S2CMessage};
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
 use asheron_rs::readers::{ACDataType, read_i32, read_string, read_string32l, read_u32, read_u64};
@@ -215,7 +215,7 @@ pub struct S2CPacketMeta {
 pub struct OutgoingMessage<'a> {
     pub opcode: u32,
     pub payload: &'a [u8],
-    pub group: FragmentGroup,
+    pub group: GameMessageGroup,
 }
 
 /// One serialized BlobFragments fragment (header fields plus its data bytes).
@@ -226,13 +226,13 @@ pub struct S2CFragment {
     pub count: u16,
     pub size: u16,
     pub index: u16,
-    pub group: FragmentGroup,
+    pub group: GameMessageGroup,
     pub data: Vec<u8>,
 }
 
 struct MessageFragmentState {
     sequence: u32,
-    group: FragmentGroup,
+    group: GameMessageGroup,
     data: Vec<u8>,
     offset: usize,
     index: u16,
@@ -255,7 +255,7 @@ impl MessageFragmentState {
 /// - each message is split into fragments of at most 448 data bytes
 ///   (`MAX_FRAGMENT_DATA_SIZE`), with `count`/`index` describing the split
 ///   and one fragment sequence number per message;
-/// - messages are packed in enqueue order while they fit; UIQueue (`Private`)
+/// - messages are packed in enqueue order while they fit; `UIQueue`
 ///   stops at the first message that does not fit to preserve UI ordering,
 ///   while other queues may skip ahead to a smaller later message (matching
 ///   ACE's packing loop).
@@ -502,7 +502,7 @@ pub fn build_c2s_fragment_packet(
             count: 1,
             size: fragment_size as u16,
             index: 0,
-            group: FragmentGroup::Object,
+            group: GameMessageGroup::SmartBox,
             data: msg_data,
         }),
     };

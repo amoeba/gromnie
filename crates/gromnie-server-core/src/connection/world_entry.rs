@@ -5,7 +5,7 @@
 
 use std::io::Cursor;
 
-use asheron_rs::enums::{FragmentGroup, PropertyInt, PropertyInt64, PropertyString};
+use asheron_rs::enums::{GameMessageGroup, PropertyInt, PropertyInt64, PropertyString};
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
@@ -346,7 +346,11 @@ impl Connection {
         let mut payload = Vec::with_capacity(12 + event_payload.len());
         write_u32s(&mut payload, &[character_id, sequence, event_opcode]);
         payload.extend_from_slice(event_payload);
-        self.build_s2c_message_in_group(OPCODE_ORDERED_GAME_EVENT, &payload, FragmentGroup::Private)
+        self.build_s2c_message_in_group(
+            OPCODE_ORDERED_GAME_EVENT,
+            &payload,
+            GameMessageGroup::UIQueue,
+        )
     }
 
     pub(crate) fn build_character_description(
@@ -402,7 +406,7 @@ impl Connection {
         self.build_s2c_message_in_group(
             OPCODE_COMMUNICATION_TEXTBOX_STRING,
             &payload,
-            FragmentGroup::Private,
+            GameMessageGroup::UIQueue,
         )
     }
 
@@ -416,7 +420,7 @@ impl Connection {
         self.build_s2c_message_in_group(
             protocol::OPCODE_ITEM_CREATE_OBJECT,
             &payload,
-            FragmentGroup::Object,
+            GameMessageGroup::SmartBox,
         )
     }
 
@@ -431,7 +435,7 @@ impl Connection {
         self.build_s2c_message_in_group(
             OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
             &payload,
-            FragmentGroup::Private,
+            GameMessageGroup::UIQueue,
         )
     }
 
