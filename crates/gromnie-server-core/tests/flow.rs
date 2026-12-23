@@ -1160,6 +1160,37 @@ async fn message_in_a_time_sync_packet_is_handled() {
 }
 
 #[tokio::test]
+async fn cannot_enter_the_world_as_another_accounts_character() {
+    let store = Arc::new(MemoryStore::new());
+    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    store.add_character("flow-owner", "One", 0.0).await.unwrap();
+    let theirs = store.add_character("flow-owner", "Two", 0.0).await;
+    let theirs = theirs.unwrap().unwrap();
+
+    let mut t = TestConn::with_store(store.clone());
+    complete_handshake(&mut t, "flow-thief").await;
+    t.handle(&c2s_fragment(0xF7C8, &[])).await; // Login_SendEnterWorldRequest
+    let replies = t
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(theirs, "flow-owner"),
+        ))
+        .await;
+    assert_eq!(t.codes(&replies), vec![0xF659], "Character_CharacterError");
+    assert!(store.get_stats(theirs).await.unwrap().is_none());
+
+    // The client can still pick one of its own.
+    let own = store.list_characters("flow-thief").await.unwrap()[0].id;
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    t.handle(&c2s_fragment(
+        0xF657,
+        &enter_world_payload(own, "flow-thief"),
+    ))
+    .await;
+    assert!(store.get_stats(own).await.unwrap().is_some());
+}
+
+#[tokio::test]
 async fn cannot_create_characters_on_another_account() {
     let store = Arc::new(MemoryStore::new());
     store.create_account("flow-owner", "pw", 0.0).await.unwrap();
@@ -1170,6 +1201,13 @@ async fn cannot_create_characters_on_another_account() {
 
     let mut other_account = TestConn::with_store(store.clone());
     complete_handshake(&mut other_account, "flow-other").await;
+    other_account.handle(&create).await;
+
+    // Naming the other account when entering the world doesn't help.
+    let own = store.list_characters("flow-other").await.unwrap()[0].id;
+    let enter = enter_world_payload(own, "flow-owner");
+    other_account.handle(&c2s_fragment(0xF7C8, &[])).await;
+    other_account.handle(&c2s_fragment(0xF657, &enter)).await;
     other_account.handle(&create).await;
 
     let characters = store.list_characters("flow-owner").await.unwrap();
