@@ -56,6 +56,7 @@ impl TestServer {
     fn spawn_with_args(tag: &str, data_dir: Option<PathBuf>, extra_args: Vec<String>) -> Self {
         // Something else can be using the ports, which makes the server exit.
         // Try again with others if so.
+        let mut last_log = String::new();
         for _attempt in 0..5 {
             let port = next_port();
             let dir = data_dir.clone().unwrap_or_else(|| temp_data_dir(tag));
@@ -66,6 +67,7 @@ impl TestServer {
                 .args(["--host", "127.0.0.1", "--port", &port.to_string()])
                 .args(&extra_args)
                 .env("DATA_DIR", &dir)
+                .env("GROMNIE_LOG_LEVEL", "info") // Its log says when it's ready
                 .stdout(std::process::Stdio::from(log))
                 .stderr(std::process::Stdio::from(log2))
                 .spawn()
@@ -83,8 +85,9 @@ impl TestServer {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
+            last_log = std::fs::read_to_string(&log_path).unwrap_or_default();
         }
-        panic!("gromnie-server failed to bind after 5 attempts");
+        panic!("gromnie-server exited in all 5 attempts, last log: {last_log}");
     }
 
     /// Kill this server without removing the temp dir. Consumes the guard,

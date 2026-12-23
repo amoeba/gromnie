@@ -225,8 +225,6 @@ async fn connection_task(
                 let Some(msg) = msg else { break };
                 let ConnectionMsg::Datagram { datagram, peer, from_world } = msg;
 
-                idle = idle.rearm();
-
                 let replies = conn.handle_datagram(&datagram).await;
                 let socket = if from_world { &ctx.world_socket } else { &ctx.login_socket };
                 for out in replies {
