@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 // Import from our new modules
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
+use crate::client::pending_message::PendingMessage;
 use crate::client::protocol::{C2SPacketExt, CustomLoginRequest};
 use crate::client::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError,
@@ -30,8 +31,8 @@ use crate::client::scene::{
 };
 use crate::client::session::{Account, ClientSession, ConnectionState, SessionState};
 
+use asheron_rs::network::RawMessage;
 use asheron_rs::network::packet::PacketHeader;
-use asheron_rs::network::{Fragment, RawMessage};
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
@@ -78,7 +79,7 @@ pub struct Client {
     last_receive_time: Option<crate::instant::Instant>, // Track when we last received any packet from server
     fragment_sequence: u32,                             // Counter for outgoing fragment sequences
     next_game_action_sequence: u32,                     // Sequence counter for GameAction messages
-    pending_fragments: HashMap<u32, Fragment>,          // Track incomplete fragment sequences
+    pending_fragments: HashMap<u32, PendingMessage>,    // Track incomplete fragment sequences
     message_queue: VecDeque<RawMessage>,                // Queue of parsed messages to process
     pub(crate) outgoing_message_queue: VecDeque<OutgoingMessage>, // Queue of messages to send with optional delays
     pub(crate) raw_event_tx: mpsc::Sender<ClientEvent>,           // Raw event sender to runner
@@ -131,6 +132,18 @@ fn group_for_queue(queue: MessageQueue) -> GameMessageGroup {
         MessageQueue::UIQueue => GameMessageGroup::UIQueue,
         MessageQueue::Weenie => GameMessageGroup::Weenie,
     }
+}
+
+/// The ID retail clients gave a message's fragments: the low 24 bits of the
+/// sequence, and a high byte that depended on the group. They were only seen
+/// sending the `Logon`, `Database`, `Control` and `Weenie` groups, so the high
+/// byte for any other group is a guess.
+fn fragment_id(sequence: u32, group: &GameMessageGroup) -> u32 {
+    let high_byte = match group {
+        GameMessageGroup::Logon | GameMessageGroup::Database => 0x23,
+        _ => 0x03,
+    };
+    high_byte << 24 | (sequence & 0x00FF_FFFF)
 }
 
 /// Stable tracing target for unhandled-message diagnostics.
@@ -1111,7 +1124,7 @@ impl Client {
         }
     }
 
-    /// Send a message wrapped in a BlobFragment
+    /// Send a message, split into as many fragments as it needs
     async fn send_fragmented_message(
         &mut self,
         message_data: Vec<u8>,
@@ -1119,21 +1132,32 @@ impl Client {
     ) -> Result<(), std::io::Error> {
         info!(target: "net", "send_fragmented_message: message_data len={}, group={:?}", message_data.len(), group);
 
-        // Get current fragment sequence and increment
-        let frag_sequence = self.fragment_sequence;
+        // All of a message's fragments share its sequence and ID
+        let sequence = self.fragment_sequence;
         self.fragment_sequence += 1;
+        let id = fragment_id(sequence, &group);
 
-        // Create BlobFragment structure
-        let fragment_size = (FRAGMENT_HEADER_SIZE + message_data.len()) as u16;
-        let blob_fragment = BlobFragments {
-            sequence: frag_sequence,
-            id: 0x80000000, // Object ID (0x80000000 for game messages)
-            count: 1,       // Single fragment
-            size: fragment_size,
-            index: 0, // First (and only) fragment
-            group,
-            data: message_data,
-        };
+        let chunks = message_data.chunks(FRAGMENT_CHUNK_SIZE);
+        let count = u16::try_from(chunks.len())
+            .map_err(|_| std::io::Error::other("Message is too long to send"))?;
+        for (index, data) in (0..count).zip(chunks) {
+            self.send_fragment(BlobFragments {
+                sequence,
+                id,
+                count,
+                size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
+                index,
+                group: group.clone(),
+                data: data.to_vec(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Send a fragment in a packet of its own
+    async fn send_fragment(&mut self, blob_fragment: BlobFragments) -> Result<(), std::io::Error> {
+        let frag_sequence = blob_fragment.sequence;
 
         // Extract session values
         let (client_id, table) = {
@@ -1154,7 +1178,10 @@ impl Client {
 
         // CRITICAL: Automatically include ACK if we have received packets that need acknowledging
         // This matches actestclient behavior and keeps the connection alive!
-        let should_ack = self.recv_count > self.last_ack_sent;
+        // A full fragment doesn't leave room for one, so it waits for the next packet.
+        let ack_fits =
+            blob_fragment.size as usize + std::mem::size_of::<u32>() <= MAX_PACKET_BODY_SIZE;
+        let should_ack = self.recv_count > self.last_ack_sent && ack_fits;
         let ack_seq = if should_ack {
             let seq = self.recv_count;
             self.last_ack_sent = seq;
@@ -1459,33 +1486,18 @@ impl Client {
     /// Handle a fragment received from the server
     fn handle_fragment(&mut self, blob_fragment: asheron_rs::types::BlobFragments) {
         let sequence = blob_fragment.sequence;
-        let index = blob_fragment.index as usize;
-        let count = blob_fragment.count;
 
-        // Calculate the actual fragment data size (size includes the fragment header overhead)
-        // In C#: fragLength = fragHeader.Size - FragmentHeader.SizeOf
-        // FragmentHeader.SizeOf = 16 bytes (sequence:4 + id:4 + count:2 + size:2 + index:2 + group:2)
-        let chunk_size = blob_fragment.data.len();
-
-        // Get or create Fragment for this sequence
-        let fragment = self
+        let pending = self
             .pending_fragments
             .entry(sequence)
-            .or_insert_with(|| Fragment::new(sequence, count));
+            .or_insert_with(|| PendingMessage::new(blob_fragment.count));
+        pending.add(blob_fragment.index as usize, &blob_fragment.data);
 
-        // Set size and group metadata
-        fragment.set_fragment_info(blob_fragment.size, blob_fragment.group as u16);
-
-        // Add this chunk to the fragment
-        fragment.add_chunk(&blob_fragment.data, index, chunk_size);
-
-        // Check if fragment is complete
-        if fragment.is_complete() {
-            // Get the reassembled data
-            let data = fragment.get_data();
-
+        if pending.is_complete()
+            && let Some(pending) = self.pending_fragments.remove(&sequence)
+        {
             // Parse the reassembled data as an AC protocol message
-            match RawMessage::from_fragment(data.to_vec(), sequence, blob_fragment.id) {
+            match RawMessage::from_fragment(pending.into_data(), sequence, blob_fragment.id) {
                 Ok(message) => {
                     // Add to message queue for processing
                     self.message_queue.push_back(message);
@@ -1494,10 +1506,6 @@ impl Client {
                     error!(target: "net", "Error parsing message from fragment {}: {}", sequence, e);
                 }
             }
-
-            // Clean up metadata and remove from pending
-            fragment.cleanup();
-            self.pending_fragments.remove(&sequence);
         }
     }
 
@@ -2240,6 +2248,54 @@ mod tests {
         }
     }
 
+    async fn fragment_test_client() -> Client {
+        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+        client
+    }
+
+    fn fragment(sequence: u32, count: u16, index: u16, data: Vec<u8>) -> BlobFragments {
+        BlobFragments {
+            sequence,
+            id: 0x8000_0000,
+            count,
+            size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
+            index,
+            group: GameMessageGroup::Database,
+            data,
+        }
+    }
+
+    /// Each connection's messages are numbered from 1, so clients sharing a process
+    /// reassemble the same fragment sequences at the same time.
+    #[tokio::test]
+    async fn clients_reassemble_the_same_sequence_independently() {
+        let mut first = fragment_test_client().await;
+        let mut second = fragment_test_client().await;
+        let mut start = vec![0xAA; 448];
+        start[..4].copy_from_slice(&0xF7DCu32.to_le_bytes());
+
+        first.handle_fragment(fragment(1, 2, 0, start));
+        second.handle_fragment(fragment(1, 1, 0, 0xF7DCu32.to_le_bytes().to_vec()));
+        first.handle_fragment(fragment(1, 2, 1, vec![0xBB; 4]));
+
+        assert_eq!(second.message_queue.len(), 1);
+        assert_eq!(first.message_queue.len(), 1);
+        let message = first.message_queue.pop_front().unwrap();
+        assert_eq!(message.data[447..452], [0xAA, 0xBB, 0xBB, 0xBB, 0xBB]);
+        assert!(first.pending_fragments.is_empty());
+    }
+
     /// Append an AC-protocol string (u16 length prefix + bytes).
     fn push_ac_string(data: &mut Vec<u8>, text: &str) {
         data.extend_from_slice(&(text.len() as u16).to_le_bytes());
@@ -2811,6 +2867,132 @@ mod tests {
         fn recv<'a>(&'a mut self, _buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
             Box::pin(async { Ok((0, "127.0.0.1:1".parse().unwrap())) })
         }
+    }
+
+    /// Retail clients never sent a packet with more than 464 bytes after its
+    /// header, and split longer messages into fragments with 448 bytes of data.
+    #[tokio::test]
+    async fn splits_long_messages_like_retail_clients() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+        client.recv_count = 5; // Something to acknowledge
+        let message: Vec<u8> = (0..1001u32).map(|i| i as u8).collect();
+
+        client
+            .send_fragmented_message(message.clone(), GameMessageGroup::Weenie)
+            .await
+            .unwrap();
+        client
+            .send_fragmented_message(vec![1; 448], GameMessageGroup::Weenie)
+            .await
+            .unwrap();
+
+        let sent = transport.0.lock().unwrap().clone();
+        assert!(sent.iter().all(|p| p.len() <= PACKET_HEADER_SIZE + 464));
+        for packet in &sent {
+            // ACE adds up separate checksums for the header, any ACK, and the
+            // fragment's header and data.
+            let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
+            header[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+                .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+            let has_ack = C2SPacket::read(&mut Cursor::new(packet))
+                .unwrap()
+                .ack_sequence
+                .is_some();
+            let (ack, fragment) =
+                packet[PACKET_HEADER_SIZE..].split_at(if has_ack { 4 } else { 0 });
+            let (fragment_header, data) = fragment.split_at(FRAGMENT_HEADER_SIZE);
+            let expected = [&header[..], ack, fragment_header, data]
+                .iter()
+                .map(|part| get_magic_number(part, part.len(), true))
+                .fold(0u32, u32::wrapping_add);
+            assert_eq!(
+                packet[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
+                expected.to_le_bytes()
+            );
+        }
+        let packets: Vec<C2SPacket> = sent
+            .iter()
+            .map(|p| C2SPacket::read(&mut Cursor::new(p)).unwrap())
+            .collect();
+        let sequences: Vec<u32> = packets.iter().map(|p| p.sequence).collect();
+        assert!(sequences.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        let acks: Vec<_> = packets.iter().map(|p| p.ack_sequence).collect();
+        assert_eq!(acks, [None, None, Some(5), None]);
+
+        let fragments: Vec<_> = packets.into_iter().map(|p| p.fragments.unwrap()).collect();
+        let layout: Vec<_> = fragments
+            .iter()
+            .map(|f| (f.sequence - fragments[0].sequence, f.count, f.index, f.size))
+            .collect();
+        assert_eq!(
+            layout,
+            [
+                (0, 3, 0, 464),
+                (0, 3, 1, 464),
+                (0, 3, 2, 121),
+                (1, 1, 0, 464)
+            ]
+        );
+        let data: Vec<u8> = fragments[..3].iter().flat_map(|f| f.data.clone()).collect();
+        assert_eq!(data, message);
+    }
+
+    /// Retail clients' first message had sequence 1, and every fragment's ID
+    /// had the message's sequence in its low 24 bits and a high byte that
+    /// depended on the group.
+    #[tokio::test]
+    async fn sends_fragment_ids_like_retail_clients() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+
+        for (group, len) in [
+            (GameMessageGroup::Database, 4),
+            (GameMessageGroup::Logon, 4),
+            (GameMessageGroup::Weenie, 500), // Split into two fragments
+            (GameMessageGroup::Control, 4),
+        ] {
+            client
+                .send_fragmented_message(vec![0; len], group)
+                .await
+                .unwrap();
+        }
+
+        let sent: Vec<(u32, u32)> = transport
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|packet| {
+                let packet = C2SPacket::read(&mut Cursor::new(packet)).unwrap();
+                let fragment = packet.fragments.unwrap();
+                (fragment.sequence, fragment.id)
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (1, 0x23000001),
+                (2, 0x23000002),
+                (3, 0x03000003),
+                (3, 0x03000003),
+                (4, 0x03000004),
+            ]
+        );
     }
 
     /// Retail clients sent each of these messages in only one group.

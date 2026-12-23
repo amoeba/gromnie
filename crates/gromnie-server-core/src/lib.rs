@@ -49,6 +49,7 @@ pub mod appearance;
 mod connection;
 pub mod crypto;
 pub mod experience;
+mod fragments;
 pub mod protocol;
 pub mod store;
 

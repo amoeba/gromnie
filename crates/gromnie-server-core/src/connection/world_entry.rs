@@ -340,7 +340,7 @@ impl Connection {
         character_id: u32,
         event_opcode: u32,
         event_payload: &[u8],
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         self.flow.game_event_sequence += 1;
         let sequence = self.flow.game_event_sequence;
         let mut payload = Vec::with_capacity(12 + event_payload.len());
@@ -359,22 +359,22 @@ impl Connection {
         name: &str,
         stats: &CharacterStats,
         setup: CharacterSetup,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         let payload = encode_login_player_description(name, stats, setup);
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 
-    pub(crate) fn build_character_title_table(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_character_title_table(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let payload = encode_character_title_table();
         self.build_ordered_game_event(character_id, EVENT_SOCIAL_CHARACTER_TITLE_TABLE, &payload)
     }
 
-    pub(crate) fn build_friends_update(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_friends_update(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let payload = encode_friends_update();
         self.build_ordered_game_event(character_id, EVENT_SOCIAL_FRIENDS_UPDATE, &payload)
     }
 
-    pub(crate) fn build_turbine_chat_enabled(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_turbine_chat_enabled(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let payload = encode_weenie_error(WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED);
         self.build_ordered_game_event(character_id, EVENT_COMMUNICATION_WEENIE_ERROR, &payload)
     }
@@ -383,7 +383,7 @@ impl Connection {
         &mut self,
         character_id: u32,
         channel: &str,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         let payload = encode_weenie_error_with_string(WEENIE_ERROR_STRING_ENTERED_CHANNEL, channel);
         self.build_ordered_game_event(
             character_id,
@@ -392,7 +392,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_chat_room_tracker(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_chat_room_tracker(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let payload = encode_chat_room_tracker();
         self.build_ordered_game_event(
             character_id,
@@ -401,7 +401,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_textbox_string(&mut self, text: &str) -> Vec<u8> {
+    pub(crate) fn build_textbox_string(&mut self, text: &str) -> Vec<Vec<u8>> {
         let payload = encode_textbox_string(text);
         self.build_s2c_message_in_group(
             OPCODE_COMMUNICATION_TEXTBOX_STRING,
@@ -415,7 +415,7 @@ impl Connection {
         character_id: u32,
         name: &str,
         setup_id: u32,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         let payload = encode_player_create_object(character_id, name, setup_id);
         self.build_s2c_message_in_group(
             protocol::OPCODE_ITEM_CREATE_OBJECT,
@@ -424,7 +424,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_age_update(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_age_update(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let _ = character_id;
         let payload = {
             let mut out = Vec::new();
@@ -439,7 +439,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_player_position_event(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_player_position_event(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&character_id.to_le_bytes());
         payload.extend_from_slice(&encode_position_pack(&SPAWN_POSITION));
@@ -449,7 +449,7 @@ impl Connection {
     pub(crate) fn build_player_position_and_movement_event(
         &mut self,
         character_id: u32,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&character_id.to_le_bytes());
         let position = PositionPackData {

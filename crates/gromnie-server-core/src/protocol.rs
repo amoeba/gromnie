@@ -412,28 +412,6 @@ pub fn build_s2c_fragment_packet_from_fragments(
     buf
 }
 
-/// Serialize a single-fragment S2C message.
-pub fn build_s2c_fragment_packet(
-    meta: S2CPacketMeta,
-    fragment_sequence: u32,
-    message: OutgoingMessage<'_>,
-) -> Vec<u8> {
-    let mut data = Vec::with_capacity(4 + message.payload.len());
-    data.extend_from_slice(&message.opcode.to_le_bytes());
-    data.extend_from_slice(message.payload);
-    let size = 16 + data.len();
-    let fragment = S2CFragment {
-        sequence: fragment_sequence,
-        id: 0x8000_0000,
-        count: 1,
-        size: size as u16,
-        index: 0,
-        group: message.group,
-        data,
-    };
-    build_s2c_fragment_packet_from_fragments(meta, &[fragment])
-}
-
 /// Build a plain (unencrypted) C2S packet: 20-byte header + payload.
 /// Used by the headless test client; framing stays in core.
 pub fn build_c2s_packet(
@@ -761,26 +739,42 @@ fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
     packet.connect_response
 }
 
-/// Parse a received BlobFragments packet. Returns (fragment_id, opcode, payload).
+/// Parse a received BlobFragments packet that holds one whole message.
+/// Returns (fragment_id, opcode, payload).
 pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    safe_parse(|| parse_fragment_inner(datagram))
+    let [fragment] = <[_; 1]>::try_from(parse_fragments(datagram)?).ok()?;
+    if fragment.count != 1 || fragment.index != 0 {
+        return None;
+    }
+    let (opcode, payload) = split_opcode(&fragment.data)?;
+    Some((fragment.id, opcode, payload.to_vec()))
 }
 
-fn parse_fragment_inner(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// Split a message into its opcode and payload.
+pub(crate) fn split_opcode(message: &[u8]) -> Option<(u32, &[u8])> {
+    let (opcode, payload) = message.split_first_chunk()?;
+    Some((u32::from_le_bytes(*opcode), payload))
+}
+
+/// Parse every fragment in a received BlobFragments packet.
+pub(crate) fn parse_fragments(datagram: &[u8]) -> Option<Vec<BlobFragments>> {
+    safe_parse(|| parse_fragments_inner(datagram))
+}
+
+fn parse_fragments_inner(datagram: &[u8]) -> Option<Vec<BlobFragments>> {
     let mut cursor = Cursor::new(datagram);
+    // This only reads the first fragment.
     let packet = C2SPacket::read(&mut cursor).ok()?;
     if !packet.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
         || packet.size as usize != datagram.len().checked_sub(PACKET_HEADER_SIZE)?
-        || cursor.position() as usize != datagram.len()
     {
         return None;
     }
-    let fragments = packet.fragments?;
-    if fragments.count != 1 || fragments.index != 0 || fragments.data.len() < 4 {
-        return None;
+    let mut fragments = vec![packet.fragments?];
+    while (cursor.position() as usize) < datagram.len() {
+        fragments.push(BlobFragments::read(&mut cursor).ok()?);
     }
-    let opcode = u32::from_le_bytes(fragments.data[..4].try_into().ok()?);
-    Some((fragments.id, opcode, fragments.data[4..].to_vec()))
+    Some(fragments)
 }
 
 /// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.

@@ -103,7 +103,11 @@ impl Connection {
         self.flow.int64_sequence[idx]
     }
 
-    pub(crate) fn build_private_update_int64(&mut self, key: PropertyInt64, value: i64) -> Vec<u8> {
+    pub(crate) fn build_private_update_int64(
+        &mut self,
+        key: PropertyInt64,
+        value: i64,
+    ) -> Vec<Vec<u8>> {
         let sequence = self.next_int64_sequence(&key);
         let msg = QualitiesPrivateUpdateInt64 {
             sequence,
@@ -118,7 +122,7 @@ impl Connection {
         &mut self,
         index: usize,
         stat: &AttributeStat,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         self.flow.attribute_sequence[index] = self.flow.attribute_sequence[index].wrapping_add(1);
         let sequence = self.flow.attribute_sequence[index];
         let msg = QualitiesPrivateUpdateAttribute {
@@ -138,7 +142,7 @@ impl Connection {
         &mut self,
         index: usize,
         stat: &VitalStat,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         self.flow.vital_sequence[index] = self.flow.vital_sequence[index].wrapping_add(1);
         let sequence = self.flow.vital_sequence[index];
         let msg = QualitiesPrivateUpdateAttribute2nd {
@@ -184,8 +188,8 @@ impl Connection {
         if let Err(err) = self.store.save_stats(character_id, &stats).await {
             self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
         }
-        outputs.push(self.build_private_update_attribute(index, &stats.attributes[index]));
-        outputs.push(self.build_private_update_int64(
+        outputs.extend(self.build_private_update_attribute(index, &stats.attributes[index]));
+        outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
             stats.available_experience as i64,
         ));
@@ -219,8 +223,8 @@ impl Connection {
         if let Err(err) = self.store.save_stats(character_id, &stats).await {
             self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
         }
-        outputs.push(self.build_private_update_attribute2nd(index, &stats.vitals[index]));
-        outputs.push(self.build_private_update_int64(
+        outputs.extend(self.build_private_update_attribute2nd(index, &stats.vitals[index]));
+        outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
             stats.available_experience as i64,
         ));

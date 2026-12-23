@@ -172,8 +172,9 @@ ACE's `NetworkSession` uses one current `NetworkBundle` per queue:
 
 gromnie's `protocol::pack_s2c_messages` implements this queue-bundle packing
 algorithm and `build_s2c_fragment_packet_from_fragments` emits the matching
-fragment headers and per-fragment checksum. Currently the server uses it to
-send `LoginCharacterSet` + `LoginWorldInfo` in one packet.
+fragment headers and per-fragment checksum. The server sends every message
+through it, which splits the long ones. Only `LoginCharacterSet` +
+`LoginWorldInfo` are sent in one packet; other messages get their own.
 
 ## Confirmed login / world-entry sequence
 
@@ -216,8 +217,8 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
   immediate sends.
 - Client behavior for queues other than 0x02-0x05, 0x09 and 0x0A is inferred
   from ACE, not verified against retail captures.
-- C2S multi-fragment message reassembly is limited; server parsing currently
-  handles single-fragment client messages.
+- The server reassembles C2S messages of up to 64 fragments, and holds up to 16
+  incomplete ones per connection. Those limits are gromnie's own.
 
 ## Inspecting captures
 
