@@ -84,6 +84,38 @@ fn c2s_fragment(opcode: u32, payload: &[u8]) -> Vec<u8> {
     datagram
 }
 
+/// One fragment of a message, header included.
+fn fragment(sequence: u32, count: u16, index: u16, data: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&sequence.to_le_bytes());
+    v.extend_from_slice(&0x8000_0000u32.to_le_bytes()); // id
+    v.extend_from_slice(&count.to_le_bytes());
+    v.extend_from_slice(&((16 + data.len()) as u16).to_le_bytes()); // size
+    v.extend_from_slice(&index.to_le_bytes());
+    v.extend_from_slice(&3u16.to_le_bytes()); // group = Weenie
+    v.extend_from_slice(data);
+    v
+}
+
+/// A packet with `body` after its header. `flags` must match `body`.
+fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&2u32.to_le_bytes()); // sequence
+    v.extend_from_slice(&flags.to_le_bytes());
+    v.extend_from_slice(&[0; 8]); // checksum, id, time
+    v.extend_from_slice(&(body.len() as u16).to_le_bytes()); // size
+    v.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    v.extend_from_slice(body);
+    v
+}
+
+/// A whole Communication_Talk message, opcode included.
+fn talk_message(text: &str) -> Vec<u8> {
+    let mut v = 0xF7B1u32.to_le_bytes().to_vec();
+    v.extend_from_slice(&ordered_game_action_payload(0x0015, string_bytes(text)));
+    v
+}
+
 fn ordered_game_action_payload(action_opcode: u32, action_data: Vec<u8>) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&0u32.to_le_bytes()); // sequence
@@ -1045,4 +1077,84 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         obj.physics_description.object_instance_sequence,
         "PositionPack instance sequence must match ItemCreateObject"
     );
+}
+
+// ---------- fragments ----------
+
+const BLOB_FRAGMENTS: u32 = 0x4;
+const TIME_SYNC: u32 = 0x0100_0000;
+
+/// Whether each reply echoes the matching text, with none left over.
+fn echoes(replies: &[Vec<u8>], texts: &[&str]) -> bool {
+    replies.len() == texts.len()
+        && replies.iter().zip(texts).all(|(reply, text)| {
+            reply
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        })
+}
+
+/// Retail clients split long messages, and often sent the pieces out of order.
+#[tokio::test]
+async fn split_message_is_handled_once_all_of_it_arrives() {
+    let mut conn = TestConn::new();
+    enter_world_ready(&mut conn, "split", 1).await;
+    let text = "x".repeat(1000);
+    let message = talk_message(&text);
+    let pieces: Vec<&[u8]> = message.chunks(448).collect();
+    assert_eq!(pieces.len(), 3);
+
+    for index in [2, 0, 0] {
+        let datagram = packet(
+            BLOB_FRAGMENTS,
+            &fragment(9, 3, index, pieces[index as usize]),
+        );
+        assert!(conn.handle(&datagram).await.is_empty());
+    }
+    let replies = conn
+        .handle(&packet(BLOB_FRAGMENTS, &fragment(9, 3, 1, pieces[1])))
+        .await;
+
+    // The reply is just as long, so it's split too.
+    assert_eq!(replies.len(), 3);
+    assert!(replies.iter().all(|reply| reply.len() <= 20 + 464));
+    let layout: Vec<_> = replies
+        .iter()
+        .flat_map(|reply| fragment_summaries(reply))
+        .map(|(sequence, _, count, index, _)| (sequence, count, index))
+        .collect();
+    let sequence = layout[0].0;
+    assert_eq!(
+        layout,
+        [(sequence, 3, 0), (sequence, 3, 1), (sequence, 3, 2)]
+    );
+    let echoed: Vec<u8> = replies.iter().flat_map(|r| r[36..].to_vec()).collect();
+    assert!(echoes(&[echoed], &[&text]));
+}
+
+/// Retail clients put several messages in one packet when they had them.
+#[tokio::test]
+async fn every_message_in_a_packet_is_handled() {
+    let mut conn = TestConn::new();
+    enter_world_ready(&mut conn, "bundle", 1).await;
+    let mut body = fragment(9, 1, 0, &talk_message("first words"));
+    body.extend_from_slice(&fragment(10, 1, 0, &talk_message("second words")));
+
+    let replies = conn.handle(&packet(BLOB_FRAGMENTS, &body)).await;
+
+    assert!(echoes(&replies, &["first words", "second words"]));
+}
+
+#[tokio::test]
+async fn message_in_a_time_sync_packet_is_handled() {
+    let mut conn = TestConn::new();
+    enter_world_ready(&mut conn, "timesync", 1).await;
+    let mut body = 1234.5f64.to_le_bytes().to_vec();
+    body.extend_from_slice(&fragment(9, 1, 0, &talk_message("on time")));
+
+    let replies = conn
+        .handle(&packet(BLOB_FRAGMENTS | TIME_SYNC, &body))
+        .await;
+
+    assert!(echoes(&replies, &["on time"]));
 }

@@ -27,8 +27,8 @@ impl Connection {
     pub(crate) fn handle_teleport(&mut self, outputs: &mut Vec<Vec<u8>>, name: &str) {
         let (id, actor_name) = self.actor_identity();
         self.log(&format!("Teleporting {} ({}) via {}", actor_name, id, name));
-        outputs.push(self.build_player_position_and_movement_event(id));
-        outputs.push(self.build_effects_player_teleport());
+        outputs.extend(self.build_player_position_and_movement_event(id));
+        outputs.extend(self.build_effects_player_teleport());
     }
     pub(crate) fn actor_identity(&self) -> (u32, String) {
         let id = self.flow.character_id.unwrap_or(1);
@@ -40,7 +40,7 @@ impl Connection {
         (id, name)
     }
 
-    pub(crate) fn build_hear_emote(&mut self, text: &str) -> Vec<u8> {
+    pub(crate) fn build_hear_emote(&mut self, text: &str) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         let msg = CommunicationHearEmote {
             sender_id: ObjectId(id),
@@ -51,7 +51,7 @@ impl Connection {
         self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_EMOTE, &payload)
     }
 
-    pub(crate) fn build_hear_soul_emote(&mut self, text: &str) -> Vec<u8> {
+    pub(crate) fn build_hear_soul_emote(&mut self, text: &str) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         let msg = CommunicationHearSoulEmote {
             sender_id: ObjectId(id),
@@ -62,7 +62,11 @@ impl Connection {
         self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, &payload)
     }
 
-    pub(crate) fn build_hear_speech(&mut self, text: &str, chat_type: ChatFragmentType) -> Vec<u8> {
+    pub(crate) fn build_hear_speech(
+        &mut self,
+        text: &str,
+        chat_type: ChatFragmentType,
+    ) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         let msg = CommunicationHearSpeech {
             message: text.to_string(),
@@ -102,10 +106,10 @@ impl Connection {
                         parsed.gender,
                         parsed.setup_id
                     ));
-                    outputs.push(self.build_char_gen_verification_response(id, &parsed.name));
+                    outputs.extend(self.build_char_gen_verification_response(id, &parsed.name));
                     let account = parsed.account;
                     match self.build_login_character_set(&account).await {
-                        Ok(pkt) => outputs.push(pkt),
+                        Ok(pkts) => outputs.extend(pkts),
                         Err(err) => {
                             self.log(&format!(
                                 "STORE_ERROR login_character_set({account}): {err}"
@@ -148,19 +152,19 @@ impl Connection {
                     if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
                         let (id, name) = self.actor_identity();
                         self.log(&format!("Emote from {} ({}): {}", name, id, text));
-                        outputs.push(self.build_hear_emote(&text));
+                        outputs.extend(self.build_hear_emote(&text));
                     }
                 }
                 GAME_ACTION_COMMUNICATION_SOUL_EMOTE => {
                     if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
                         let (id, name) = self.actor_identity();
                         self.log(&format!("Soul emote from {} ({}): {}", name, id, text));
-                        outputs.push(self.build_hear_soul_emote(&text));
+                        outputs.extend(self.build_hear_soul_emote(&text));
                     }
                 }
                 GAME_ACTION_COMMUNICATION_TALK => {
                     if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
-                        outputs.push(self.build_hear_speech(&text, ChatFragmentType::Speech));
+                        outputs.extend(self.build_hear_speech(&text, ChatFragmentType::Speech));
                     }
                 }
                 GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
@@ -168,7 +172,7 @@ impl Connection {
                         protocol::parse_communication_talk_direct_by_name(&action.action_data)
                     {
                         // Tell is only visible to the speaker; echo as an outgoing tell.
-                        outputs.push(self.build_hear_speech(
+                        outputs.extend(self.build_hear_speech(
                             &format!("[to {}] {}", target, message),
                             ChatFragmentType::OutgoingTell,
                         ));

@@ -8,7 +8,10 @@
 
 use asheron_rs::enums::{GameMessageGroup, PacketHeaderFlags};
 use gromnie_server_core::crypto::ISAAC;
-use gromnie_server_core::protocol::{OutgoingMessage, S2CFragment, S2CPacketMeta};
+use gromnie_server_core::protocol::{
+    OutgoingMessage, S2CFragment, S2CPacketMeta, build_s2c_fragment_packet_from_fragments,
+    pack_s2c_messages,
+};
 
 fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
     let mut magic = (size as u32) << 16;
@@ -96,7 +99,7 @@ fn retail_capture_verifies_against_our_isaac() {
 fn our_encrypted_packet_verifies_like_retail_expects() {
     // Build a packet the way the server does: single-fragment, encrypted.
     let key = 0xBEEF_CAFE;
-    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
+    let packet = build_s2c_fragment_packet_from_fragments(
         S2CPacketMeta {
             sequence: 2, // first encrypted packet
             table: 1,    // iteration / table
@@ -104,12 +107,14 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
             time: 0, // header time
             encrypted_key: Some(key),
         },
-        1, // fragment sequence
-        OutgoingMessage {
-            opcode: 0xF7E5,
-            payload: &[0x01, 0x02, 0x03, 0x04],
-            group: GameMessageGroup::SmartBox,
-        },
+        &pack_s2c_messages(
+            &[OutgoingMessage {
+                opcode: 0xF7E5,
+                payload: &[0x01, 0x02, 0x03, 0x04],
+                group: GameMessageGroup::SmartBox,
+            }],
+            1,
+        )[0],
     );
 
     let sequence = u32::from_le_bytes(packet[0..4].try_into().unwrap());
@@ -132,7 +137,7 @@ fn our_encrypted_packet_verifies_like_retail_expects() {
 
 #[test]
 fn plain_packet_still_uses_plain_checksum() {
-    let packet = gromnie_server_core::protocol::build_s2c_fragment_packet(
+    let packet = build_s2c_fragment_packet_from_fragments(
         S2CPacketMeta {
             sequence: 0,
             table: 1,
@@ -140,12 +145,14 @@ fn plain_packet_still_uses_plain_checksum() {
             time: 0,
             encrypted_key: None,
         },
-        1,
-        OutgoingMessage {
-            opcode: 0xF7E5,
-            payload: &[0x01, 0x02],
-            group: GameMessageGroup::SmartBox,
-        },
+        &pack_s2c_messages(
+            &[OutgoingMessage {
+                opcode: 0xF7E5,
+                payload: &[0x01, 0x02],
+                group: GameMessageGroup::SmartBox,
+            }],
+            1,
+        )[0],
     );
     let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
     let plain = header_checksum(&packet).wrapping_add(payload_checksum(&packet));
