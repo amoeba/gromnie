@@ -89,11 +89,11 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let bind = format!("{host}:{port}");
     let world_bind = format!("{host}:{}", port + 1);
 
-    info!("listening on {bind} (UDP login)");
-    info!("listening on {world_bind} (UDP world)");
-
     let login_socket = Arc::new(UdpSocket::bind(&bind).await?);
     let world_socket = Arc::new(UdpSocket::bind(&world_bind).await?);
+
+    info!("listening on {bind} (UDP login)");
+    info!("listening on {world_bind} (UDP world)");
 
     let ctx = || ConnectionCtx {
         login_socket: login_socket.clone(),

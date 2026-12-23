@@ -11,9 +11,9 @@
 //! Each test spawns the real binary with a fresh temp `DATA_DIR` and
 //! drives it with the real `gromnie-client`.
 
-use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use gromnie_client::api::GromnieClient;
@@ -23,12 +23,16 @@ use gromnie_client::client::ace_protocol::{
 };
 use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
 
-fn free_port() -> u16 {
-    // Best-effort: bind, read the port, drop the socket. Accept the small race.
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    drop(socket);
-    port
+/// A port for a server to use along with the one after it.
+///
+/// These are below the ports that operating systems hand out, so they can't
+/// clash with a client's. On Windows, a client can be given the same port as a
+/// server that's only bound to 127.0.0.1, and then it never gets any replies.
+fn next_port() -> u16 {
+    static USED: AtomicU16 = AtomicU16::new(0);
+    // Keep test processes that run at the same time apart.
+    let first = 20_000 + (std::process::id() % 600) as u16 * 20;
+    first + USED.fetch_add(2, Ordering::Relaxed)
 }
 
 fn temp_data_dir(tag: &str) -> PathBuf {
@@ -50,14 +54,13 @@ impl TestServer {
     }
 
     fn spawn_with_args(tag: &str, data_dir: Option<PathBuf>, extra_args: Vec<String>) -> Self {
-        // Retry on bind races: the free-port probe in `free_port()` can be
-        // grabbed by another process before the server binds. A bind failure
-        // makes the binary exit immediately, so poll briefly for that and
-        // retry with a fresh port.
+        // Something else can be using the ports, which makes the server exit.
+        // Try again with others if so.
         for _attempt in 0..5 {
-            let port = free_port();
+            let port = next_port();
             let dir = data_dir.clone().unwrap_or_else(|| temp_data_dir(tag));
-            let log = std::fs::File::create(dir.join("server.log")).unwrap();
+            let log_path = dir.join("server.log");
+            let log = std::fs::File::create(&log_path).unwrap();
             let log2 = log.try_clone().unwrap();
             let mut child = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
                 .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -67,17 +70,18 @@ impl TestServer {
                 .stderr(std::process::Stdio::from(log2))
                 .spawn()
                 .expect("spawn gromnie-server");
-            // Give the binary a moment to fail fast (bind error).
-            for _ in 0..30 {
-                match child.try_wait().expect("try_wait") {
-                    Some(_) => break, // exited — retry with a fresh port
-                    None => std::thread::sleep(Duration::from_millis(50)),
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while child.try_wait().expect("try_wait").is_none() {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                // The server logs this once both of its sockets are bound.
+                if log.contains("(UDP world)") {
+                    return Self { child, port, dir };
                 }
-            }
-            // A successfully-spawned child that didn't exit in time is good.
-            match child.try_wait().expect("try_wait") {
-                Some(_) => continue,
-                None => return Self { child, port, dir },
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    panic!("gromnie-server didn't start in time, log: {log}");
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
         panic!("gromnie-server failed to bind after 5 attempts");
