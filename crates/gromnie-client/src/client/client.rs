@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AuthFlags, GameEvent as GameEventType, GameMessageGroup, PacketHeaderFlags, S2CMessage,
+    AuthFlags, GameEvent as GameEventType, GameMessageGroup, MessageQueue, PacketHeaderFlags,
+    S2CMessage,
 };
 
 use asheron_rs::gameactions::CharacterLoginCompleteNotification;
@@ -118,6 +119,18 @@ pub struct PendingTradeState {
     pub initiator_id: u32,
     pub partner_id: u32,
     pub stamp: i64,
+}
+
+/// The fragment group for a message's queue in protocol.xml.
+fn group_for_queue(queue: MessageQueue) -> GameMessageGroup {
+    match queue {
+        MessageQueue::CLCache => GameMessageGroup::Database,
+        MessageQueue::Control => GameMessageGroup::Control,
+        MessageQueue::Logon => GameMessageGroup::Logon,
+        MessageQueue::SmartBox => GameMessageGroup::SmartBox,
+        MessageQueue::UIQueue => GameMessageGroup::UIQueue,
+        MessageQueue::Weenie => GameMessageGroup::Weenie,
+    }
 }
 
 /// Stable tracing target for unhandled-message diagnostics.
@@ -541,24 +554,8 @@ impl Client {
 
         info!(target: "net", "Sending LoginComplete notification to server");
 
-        // Create OrderedGameAction with CharacterLoginCompleteNotification
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            let action = GameActionMessage::CharacterLoginCompleteNotification(
-                CharacterLoginCompleteNotification {},
-            );
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        // Queue for sending
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+        self.queue_game_action(GameActionMessage::CharacterLoginCompleteNotification(
+            CharacterLoginCompleteNotification {},
         ));
 
         let character_id = entering.character_id;
@@ -586,56 +583,27 @@ impl Client {
     /// This sends a general chat message that will appear as a /say command
     /// TODO: Parse message for @tell, /say, /emote, etc. commands
     fn send_chat_say(&mut self, message: String) {
+        use asheron_rs::gameactions::CommunicationTalk;
+
         info!(target: "net", "Sending chat say: {}", message);
 
-        // Create OrderedGameAction with CommunicationTalk (for general chat)
-        // This is the correct message type for general chat (equivalent to /say command)
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            use asheron_rs::gameactions::CommunicationTalk;
-            let action = GameActionMessage::CommunicationTalk(CommunicationTalk {
-                message: message.clone(),
-            });
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        // Queue for sending
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
-        ));
+        // CommunicationTalk is general chat, equivalent to the /say command
+        self.queue_game_action(GameActionMessage::CommunicationTalk(CommunicationTalk {
+            message,
+        }));
         info!(target: "net", "Chat say message queued for sending");
     }
 
     fn send_chat_tell(&mut self, recipient_name: String, message: String) {
+        use asheron_rs::gameactions::CommunicationTalkDirectByName;
+
         info!(target: "net", "Sending tell to '{}': {}", recipient_name, message);
 
-        // Create OrderedGameAction with CommunicationTalkDirectByName (for direct messages)
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            use asheron_rs::gameactions::CommunicationTalkDirectByName;
-            let action =
-                GameActionMessage::CommunicationTalkDirectByName(CommunicationTalkDirectByName {
-                    message: message.clone(),
-                    target_name: recipient_name.clone(),
-                });
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        // Queue for sending
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+        self.queue_game_action(GameActionMessage::CommunicationTalkDirectByName(
+            CommunicationTalkDirectByName {
+                message,
+                target_name: recipient_name,
+            },
         ));
         info!(target: "net", "Chat tell message queued for sending");
     }
@@ -659,23 +627,11 @@ impl Client {
         self.pending_trade.as_ref()
     }
 
-    /// Serialize and enqueue a GameActionMessage for sending to the server
+    /// Queue a game action with the next game action sequence.
     pub fn queue_game_action(&mut self, action: GameActionMessage) {
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
-        ));
+        let sequence = self.next_game_action_sequence;
+        self.next_game_action_sequence += 1;
+        self.queue_c2s_message(C2SMessage::OrderedGameAction { sequence, action });
     }
 
     /// Drain the direct game action channel and queue each message for sending
@@ -1152,11 +1108,6 @@ impl Client {
                 info!(target: "outgoing_msg", "→ C2S {:?}", message);
                 self.send_c2s_message_internal(&message).await
             }
-            OutgoingMessageContent::GameAction(message_data) => {
-                info!(target: "outgoing_msg", "→ GameAction ({}bytes)", message_data.len());
-                self.send_fragmented_message(message_data, GameMessageGroup::SmartBox)
-                    .await
-            }
         }
     }
 
@@ -1306,8 +1257,10 @@ impl Client {
                 .write(&mut cursor)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
         }
-        self.send_fragmented_message(message_data, GameMessageGroup::SmartBox)
-            .await
+        let group = message.queue().map(group_for_queue).ok_or_else(|| {
+            std::io::Error::other(format!("No queue is defined for {:?}", message))
+        })?;
+        self.send_fragmented_message(message_data, group).await
     }
 
     /// Send character creation request with ACE-compatible serialization
@@ -1335,7 +1288,7 @@ impl Client {
         }
 
         // Send as a proper fragmented packet
-        self.send_fragmented_message(message_data, GameMessageGroup::SmartBox)
+        self.send_fragmented_message(message_data, GameMessageGroup::Logon)
             .await
     }
 
@@ -2838,6 +2791,109 @@ mod tests {
             }
             other => panic!("expected generic C2S message, got {:?}", other),
         }
+    }
+
+    /// A transport that keeps the packets it's given.
+    #[derive(Clone, Default)]
+    struct RecordingTransport(Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+
+    impl ClientTransport for RecordingTransport {
+        fn send<'a>(
+            &'a mut self,
+            _server: &'a ServerInfo,
+            _channel: TransportChannel,
+            bytes: Vec<u8>,
+        ) -> TransportFuture<'a, ()> {
+            self.0.lock().unwrap().push(bytes);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(&'a mut self, _buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+            Box::pin(async { Ok((0, "127.0.0.1:1".parse().unwrap())) })
+        }
+    }
+
+    /// Retail clients sent each of these messages in only one group.
+    #[tokio::test]
+    async fn sends_messages_in_the_groups_retail_clients_used() {
+        use crate::client::ace_protocol::{AceCharGenResult, tests::test_config};
+        use crate::client::message_handler::MessageHandler;
+        use asheron_rs::messages::c2s::{
+            DDDOnEndDDD, LoginLogOffCharacter, ObjectSendForceObjdesc,
+        };
+        use asheron_rs::messages::s2c::DDDInterrogationMessage;
+        use asheron_rs::types::PackableList;
+
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+
+        MessageHandler::handle(
+            &mut client,
+            DDDInterrogationMessage {
+                servers_region: 1,
+                name_rule_language: 1,
+                product_id: 1,
+                supported_languages: PackableList {
+                    count: 0,
+                    list: vec![],
+                },
+            },
+        );
+        client.queue_c2s_message(C2SMessage::DDDOnEndDDD(DDDOnEndDDD {}));
+        client
+            .outgoing_message_queue
+            .push_back(OutgoingMessage::new(
+                OutgoingMessageContent::CharacterCreationAce(
+                    "acct".to_string(),
+                    Box::new(AceCharGenResult::from_generic(test_config())),
+                ),
+            ));
+        client.queue_c2s_message(C2SMessage::LoginSendEnterWorldRequest(
+            LoginSendEnterWorldRequest {},
+        ));
+        client.queue_c2s_message(C2SMessage::ObjectSendForceObjdesc(ObjectSendForceObjdesc {
+            object_id: asheron_rs::types::ObjectId(1),
+        }));
+        client.send_chat_say("hello".to_string());
+        client.send_chat_tell("Bob".to_string(), "hello".to_string());
+        client.send_stop_movement_command(0, 0);
+        client.queue_c2s_message(C2SMessage::LoginLogOffCharacter(LoginLogOffCharacter {}));
+        client.send_pending_messages().await.unwrap();
+
+        let sent: Vec<(u32, u16)> = transport
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|packet| {
+                let packet = C2SPacket::read(&mut Cursor::new(packet)).unwrap();
+                let fragment = packet.fragments.unwrap();
+                let opcode = u32::from_le_bytes(fragment.data[..4].try_into().unwrap());
+                (opcode, fragment.group as u16)
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (0xF7E6, 5), // DDD_InterrogationResponseMessage
+                (0xF7EA, 5), // DDD_OnEndDDD
+                (0xF656, 4), // Character_SendCharGenResult
+                (0xF7C8, 4), // Login_SendEnterWorldRequest
+                (0xF6EA, 2), // Object_SendForceObjdesc
+                (0xF7B1, 3), // Communication_Talk
+                (0xF7B1, 3), // Communication_TalkDirectByName
+                (0xF7B1, 3), // Movement_StopMovementCommand
+                (0xF653, 4), // Login_LogOffCharacter
+            ]
+        );
     }
 
     #[test]

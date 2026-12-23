@@ -246,7 +246,7 @@ impl ACWritable for AceCharGenResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Mirror of the ACE (not protocol.xml) serialization layout — this is a
     // documented custom byte format, so pin the layout with a fixture.
     use super::*;
@@ -254,7 +254,7 @@ mod tests {
     use asheron_rs::types::PackableList;
     use asheron_rs::writers::ACWritable;
 
-    fn test_config() -> AceCharGenConfig {
+    pub(crate) fn test_config() -> AceCharGenConfig {
         AceCharGenConfig {
             heritage: HeritageGroup::Aluvian, // 1
             gender: Gender::Male,             // 1
