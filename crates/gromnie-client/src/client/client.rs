@@ -134,6 +134,18 @@ fn group_for_queue(queue: MessageQueue) -> GameMessageGroup {
     }
 }
 
+/// The ID retail clients gave a message's fragments: the low 24 bits of the
+/// sequence, and a high byte that depended on the group. They were only seen
+/// sending the `Logon`, `Database`, `Control` and `Weenie` groups, so the high
+/// byte for any other group is a guess.
+fn fragment_id(sequence: u32, group: &GameMessageGroup) -> u32 {
+    let high_byte = match group {
+        GameMessageGroup::Logon | GameMessageGroup::Database => 0x23,
+        _ => 0x03,
+    };
+    high_byte << 24 | (sequence & 0x00FF_FFFF)
+}
+
 /// Stable tracing target for unhandled-message diagnostics.
 const UNHANDLED_LOG_TARGET: &str = "net";
 
@@ -1120,9 +1132,10 @@ impl Client {
     ) -> Result<(), std::io::Error> {
         info!(target: "net", "send_fragmented_message: message_data len={}, group={:?}", message_data.len(), group);
 
-        // All of a message's fragments share its sequence
+        // All of a message's fragments share its sequence and ID
         let sequence = self.fragment_sequence;
         self.fragment_sequence += 1;
+        let id = fragment_id(sequence, &group);
 
         let chunks = message_data.chunks(FRAGMENT_CHUNK_SIZE);
         let count = u16::try_from(chunks.len())
@@ -1130,7 +1143,7 @@ impl Client {
         for (index, data) in (0..count).zip(chunks) {
             self.send_fragment(BlobFragments {
                 sequence,
-                id: 0x80000000, // Object ID (0x80000000 for game messages)
+                id,
                 count,
                 size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
                 index,
@@ -2930,6 +2943,56 @@ mod tests {
         );
         let data: Vec<u8> = fragments[..3].iter().flat_map(|f| f.data.clone()).collect();
         assert_eq!(data, message);
+    }
+
+    /// Retail clients' first message had sequence 1, and every fragment's ID
+    /// had the message's sequence in its low 24 bits and a high byte that
+    /// depended on the group.
+    #[tokio::test]
+    async fn sends_fragment_ids_like_retail_clients() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+
+        for (group, len) in [
+            (GameMessageGroup::Database, 4),
+            (GameMessageGroup::Logon, 4),
+            (GameMessageGroup::Weenie, 500), // Split into two fragments
+            (GameMessageGroup::Control, 4),
+        ] {
+            client
+                .send_fragmented_message(vec![0; len], group)
+                .await
+                .unwrap();
+        }
+
+        let sent: Vec<(u32, u32)> = transport
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|packet| {
+                let packet = C2SPacket::read(&mut Cursor::new(packet)).unwrap();
+                let fragment = packet.fragments.unwrap();
+                (fragment.sequence, fragment.id)
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (1, 0x23000001),
+                (2, 0x23000002),
+                (3, 0x03000003),
+                (3, 0x03000003),
+                (4, 0x03000004),
+            ]
+        );
     }
 
     /// Retail clients sent each of these messages in only one group.
