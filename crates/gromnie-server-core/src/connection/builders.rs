@@ -10,7 +10,7 @@ use crate::protocol::{
     OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_WORLD_INFO,
 };
 use crate::store::{StoreError, WorldInfo};
-use asheron_rs::enums::{CharacterErrorType, FragmentGroup};
+use asheron_rs::enums::{CharacterErrorType, GameMessageGroup};
 use asheron_rs::messages::s2c::{
     CharacterCharGenVerificationResponse, CharacterCharGenVerificationResponseType1,
     CharacterCharacterError, DDDInterrogationMessage, DDDOnEndDDD, EffectsPlayerTeleport,
@@ -78,14 +78,14 @@ impl Connection {
 
     /// Build a single-message S2C packet; bumps the sequence numbers.
     pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<u8> {
-        self.build_s2c_message_in_group(opcode, payload, FragmentGroup::Object)
+        self.build_s2c_message_in_group(opcode, payload, GameMessageGroup::SmartBox)
     }
 
     pub(crate) fn build_s2c_message_in_group(
         &mut self,
         opcode: u32,
         payload: &[u8],
-        group: FragmentGroup,
+        group: GameMessageGroup,
     ) -> Vec<u8> {
         // Every packet after the handshake is encrypted (ACE: NetworkBundle
         // sets both flags for game messages). The key for this packet is its
@@ -176,13 +176,17 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message_in_group(OPCODE_DDD_INTERROGATION, &payload, FragmentGroup::Event)
+        self.build_s2c_message_in_group(
+            OPCODE_DDD_INTERROGATION,
+            &payload,
+            GameMessageGroup::Database,
+        )
     }
 
     pub(crate) fn build_ddd_end_ddd(&mut self) -> Vec<u8> {
         let msg = DDDOnEndDDD {};
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message_in_group(OPCODE_DDD_END_DDD, &payload, FragmentGroup::Event)
+        self.build_s2c_message_in_group(OPCODE_DDD_END_DDD, &payload, GameMessageGroup::Database)
     }
 
     async fn encode_login_character_set(&self, account_name: &str) -> Result<Vec<u8>, StoreError> {
@@ -240,7 +244,7 @@ impl Connection {
         Ok(self.build_s2c_message_in_group(
             OPCODE_LOGIN_LOGIN_CHARACTER_SET,
             &payload,
-            FragmentGroup::Private,
+            GameMessageGroup::UIQueue,
         ))
     }
 
@@ -248,7 +252,11 @@ impl Connection {
     /// EnterWorldRequest ordering path where the roster bundle was skipped).
     pub(crate) async fn build_world_info(&mut self) -> Vec<u8> {
         let payload = self.encode_world_info().await;
-        self.build_s2c_message_in_group(OPCODE_LOGIN_WORLD_INFO, &payload, FragmentGroup::Private)
+        self.build_s2c_message_in_group(
+            OPCODE_LOGIN_WORLD_INFO,
+            &payload,
+            GameMessageGroup::UIQueue,
+        )
     }
 
     /// Build the post-DDD roster bundle: CharacterList and ServerName
@@ -265,12 +273,12 @@ impl Connection {
             protocol::OutgoingMessage {
                 opcode: OPCODE_LOGIN_LOGIN_CHARACTER_SET,
                 payload: &roster_payload,
-                group: FragmentGroup::Private,
+                group: GameMessageGroup::UIQueue,
             },
             protocol::OutgoingMessage {
                 opcode: OPCODE_LOGIN_WORLD_INFO,
                 payload: &world_payload,
-                group: FragmentGroup::Private,
+                group: GameMessageGroup::UIQueue,
             },
         ];
         Ok(self.build_s2c_messages(&messages))
@@ -283,7 +291,7 @@ impl Connection {
         self.build_s2c_message_in_group(
             OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
             &payload,
-            FragmentGroup::Private,
+            GameMessageGroup::UIQueue,
         )
     }
 
@@ -303,7 +311,7 @@ impl Connection {
         self.build_s2c_message_in_group(
             OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE,
             &payload,
-            FragmentGroup::Private,
+            GameMessageGroup::UIQueue,
         )
     }
 
