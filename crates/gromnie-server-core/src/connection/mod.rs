@@ -25,6 +25,7 @@ use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::readers::ACDataType;
 
 use crate::experience::WELCOME_EXPERIENCE;
+use crate::fragments::FragmentAssembler;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
@@ -38,6 +39,7 @@ use crate::store::{CharacterRecord, Store, StoreError};
 /// `handle_datagram`.
 pub struct Connection {
     flow: FlowState,
+    fragments: FragmentAssembler,
     store: Arc<dyn Store>,
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
@@ -54,6 +56,7 @@ impl Connection {
     ) -> Self {
         Self {
             flow: FlowState::new(),
+            fragments: FragmentAssembler::default(),
             store,
             log_fn: Arc::new(log),
             now_fn: Arc::new(now),
@@ -112,6 +115,7 @@ impl Connection {
         // Client-sent TIME_SYNC pings: ignore silently.
         if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
             && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
+            && !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
         {
             return outputs;
         }
@@ -134,9 +138,31 @@ impl Connection {
             return outputs;
         }
 
+        let Some(fragments) = protocol::parse_fragments(datagram) else {
+            return self.handle_message(datagram, None).await;
+        };
+        for fragment in fragments {
+            let id = fragment.id;
+            if let Some(message) = self.fragments.add(fragment) {
+                let parsed = protocol::split_opcode(&message)
+                    .map(|(opcode, payload)| (id, opcode, payload.to_vec()));
+                outputs.extend(self.handle_message(datagram, parsed).await);
+            }
+        }
+        outputs
+    }
+
+    /// Handle one whole message, or a datagram without any (`None`).
+    /// `datagram` is the one that completed the message.
+    async fn handle_message(
+        &mut self,
+        datagram: &[u8],
+        parsed: Option<(u32, u32, Vec<u8>)>,
+    ) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+
         // Character creation can arrive in any phase (user may create a
         // character on the character-select screen before entering the world).
-        let parsed = protocol::parse_fragment(datagram);
         if let Some((_id, opcode, payload)) = &parsed
             && *opcode == OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT
         {
@@ -155,7 +181,7 @@ impl Connection {
                     if req.account == "acservertracker:jj9h26hcsggc" {
                         let server_time = (self.now_fn)();
                         outputs.push(self.build_connect_request(server_time));
-                        outputs.push(self.build_character_error(CharacterErrorType::ServerCrash));
+                        outputs.extend(self.build_character_error(CharacterErrorType::ServerCrash));
                         self.log("sent ConnectRequest + CharacterError (Pong) — launcher ping");
                         return outputs;
                     }
@@ -213,7 +239,7 @@ impl Connection {
                     // The real flow sends the DDD interrogation first; the
                     // client answers with a DDD response, and only then does the
                     // server send the roster (login.pcap, pkt05-07).
-                    outputs.push(self.build_ddd_interrogation());
+                    outputs.extend(self.build_ddd_interrogation());
                     self.log("sent DDDInterrogation");
                     self.flow.phase = Phase::AwaitDDDResponse;
                 } else {
@@ -261,7 +287,7 @@ impl Connection {
                     }
                     // Retail login captures put DDD_EndDDD immediately after
                     // the roster; this marker completes the patching screen.
-                    outputs.push(self.build_ddd_end_ddd());
+                    outputs.extend(self.build_ddd_end_ddd());
                     self.log("sent DDDOnEndDDD");
                     self.flow.phase = Phase::AwaitEnterWorldRequest;
                 }
@@ -329,7 +355,7 @@ impl Connection {
                             .unwrap_or_default();
 
                         if !self.flow.world_info_sent {
-                            outputs.push(self.build_world_info().await);
+                            outputs.extend(self.build_world_info().await);
                             self.flow.world_info_sent = true;
                             self.log("sent deferred LoginWorldInfo (roster bundle was skipped)");
                         }
@@ -368,37 +394,37 @@ impl Connection {
                             .clone()
                             .unwrap_or_else(|| "Hero".to_string());
                         let setup = self.flow.character_setup;
-                        outputs.push(self.build_character_description(
+                        outputs.extend(self.build_character_description(
                             parsed_enter.character_id,
                             &name,
                             &stats,
                             setup,
                         ));
-                        outputs.push(self.build_character_title_table(parsed_enter.character_id));
-                        outputs.push(self.build_friends_update(parsed_enter.character_id));
-                        outputs.push(self.build_turbine_chat_enabled(parsed_enter.character_id));
+                        outputs.extend(self.build_character_title_table(parsed_enter.character_id));
+                        outputs.extend(self.build_friends_update(parsed_enter.character_id));
+                        outputs.extend(self.build_turbine_chat_enabled(parsed_enter.character_id));
                         for channel in ["General", "Trade", "LFG", "Roleplay"] {
-                            outputs.push(
+                            outputs.extend(
                                 self.build_joined_chat_channel(parsed_enter.character_id, channel),
                             );
-                            outputs.push(self.build_chat_room_tracker(parsed_enter.character_id));
+                            outputs.extend(self.build_chat_room_tracker(parsed_enter.character_id));
                         }
-                        outputs.push(self.build_textbox_string("Welcome to gromnie."));
-                        outputs.push(self.build_age_update(parsed_enter.character_id));
-                        outputs.push(self.build_login_create_player(parsed_enter.character_id));
-                        outputs.push(self.build_player_create_object(
+                        outputs.extend(self.build_textbox_string("Welcome to gromnie."));
+                        outputs.extend(self.build_age_update(parsed_enter.character_id));
+                        outputs.extend(self.build_login_create_player(parsed_enter.character_id));
+                        outputs.extend(self.build_player_create_object(
                             parsed_enter.character_id,
                             &name,
                             setup.setup_id,
                         ));
-                        outputs.push(self.build_player_position_event(parsed_enter.character_id));
+                        outputs.extend(self.build_player_position_event(parsed_enter.character_id));
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
-                        outputs.push(self.build_private_update_int64(
+                        outputs.extend(self.build_private_update_int64(
                             PropertyInt64::TotalExperience,
                             stats.total_experience as i64,
                         ));
-                        outputs.push(self.build_private_update_int64(
+                        outputs.extend(self.build_private_update_int64(
                             PropertyInt64::AvailableExperience,
                             stats.available_experience as i64,
                         ));
@@ -443,7 +469,7 @@ impl Connection {
     /// Returns the outbound packets (LoginEnterGameServerReady) and logs.
     fn handle_enter_world_request(&mut self, outputs: &mut Vec<Vec<u8>>) {
         self.log("LOGIN_SEND_ENTER_WORLD_REQUEST received");
-        outputs.push(self.build_login_enter_game_server_ready());
+        outputs.extend(self.build_login_enter_game_server_ready());
         self.log("sent LoginEnterGameServerReady");
         self.flow.phase = Phase::AwaitEnterWorld;
     }

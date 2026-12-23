@@ -137,26 +137,26 @@ async fn login_roster_enter_world_and_chat() {
         characters
     );
 
-    // Chat echo.
-    let text = "hello from local e2e";
+    // Chat echo, for a short message and one that has to be split.
     let mut events = client.subscribe();
-    client.say(text).await.expect("say should queue");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
-            Ok(Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
-                message,
-                ..
-            }))))
-                if message == text =>
-            {
-                return;
+    for text in ["hello from local e2e".to_string(), "long ".repeat(200)] {
+        client.say(&text).await.expect("say should queue");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+                Ok(Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
+                    message,
+                    ..
+                }))))
+                    if message == text =>
+                {
+                    break;
+                }
+                Ok(Err(_)) => panic!("event stream closed before chat echo"),
+                Ok(Ok(_)) | Err(_) => {} // keep looking until the deadline
             }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => panic!("event stream closed before chat echo"),
-            Err(_) => {} // per-tick timeout; loop again until the deadline
+            assert!(Instant::now() < deadline, "timed out waiting for chat echo");
         }
-        assert!(Instant::now() < deadline, "timed out waiting for chat echo");
     }
 }
 
