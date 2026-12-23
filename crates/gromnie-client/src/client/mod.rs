@@ -8,6 +8,7 @@ pub use self::driver::{
 };
 pub use self::messages::{OutgoingMessage, OutgoingMessageContent};
 pub use self::protocol::{C2SPacketExt, CustomLoginRequest};
+pub use self::pump::{Pump, PumpError, Step};
 pub use self::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError, ConnectingProgress, ConnectingScene,
     EnteringWorldState, ErrorScene, InWorldScene, PatchingProgress, Scene,
@@ -27,8 +28,8 @@ mod client;
 mod connection;
 mod constants;
 // The driver loop uses `tokio::time` deadlines, which have no timer driver on
-// wasm32 (see `crate::instant` for the same reason). `gromnie-web` drives its
-// own loop over a WISP transport.
+// wasm32 (see `crate::instant` for the same reason). `gromnie-web` has its own
+// loop, which shares `pump` with this one.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod driver;
 pub mod game_event_handler;
@@ -39,6 +40,7 @@ mod pending_message;
 mod protocol;
 mod protocol_conversions;
 pub mod protocol_coverage;
+mod pump;
 mod scene;
 mod session;
 pub mod types;

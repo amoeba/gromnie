@@ -1,10 +1,8 @@
 //! The client driver loop.
 //!
-//! This is the single place where a [`Client`] is pumped: receive a packet,
-//! process it, drain queued work, flush outgoing messages, and service
-//! keepalives and timeouts. It was previously private to
-//! `gromnie-runner`; it lives here so that any embedder — the runner, the
-//! TUI, a headless facade — drives the client identically.
+//! Drives a native [`Client`] for the runner, the TUI and the headless facade.
+//! Each iteration is a [`Pump::step`], which the web and iOS loops share, plus
+//! the commands, reconnection and scene snapshots that only this loop has.
 //!
 //! Consumers interact through [`ClientHandle`], which exposes channels and a
 //! [`Scene`] watch. It deliberately exposes no `Arc<RwLock<Client>>`: callers
@@ -24,7 +22,12 @@ use tracing::{error, info};
 
 use crate::client::Client;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
+use crate::client::pump::{Pump, PumpError, Step};
 use crate::client::scene::{ClientError, ErrorScene, Scene};
+
+/// How often to do what's due, such as sending queued actions, when no packets
+/// arrive.
+const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Session-level commands issued by a [`ClientHandle`].
 ///
@@ -341,15 +344,7 @@ async fn run(
     }
     info!(target: "net", "Initial LoginRequest sent - entering state machine loop");
 
-    let mut buf = [0u8; 1024];
-    let mut last_keepalive = tokio::time::Instant::now();
-    // Send keepalive every 5 seconds to stay well within the server's timeout window
-    // (Server timeout is configurable but defaults to 60s for gameplay, could be as low as 10s)
-    let keepalive_interval = tokio::time::Duration::from_secs(5);
-
-    // Tick interval for checking retries and timeouts
-    let tick_interval = tokio::time::Duration::from_millis(100); // Check every 100ms
-    let mut last_tick = tokio::time::Instant::now();
+    let mut pump = Pump::new();
 
     // `break` carries the reason out so the final scene is published and the exit
     // reason recorded exactly once, in a deterministic order.
@@ -363,120 +358,50 @@ async fn run(
             }
         }
 
-        tokio::select! {
-            // Add a timeout to transport recv so we can respond to shutdown signals
-            recv_result = async {
-                let mut client_guard = client.write().await;
-                tokio::time::timeout(tokio::time::Duration::from_millis(100), client_guard.recv_packet(&mut buf)).await
-            } => {
-                match recv_result {
-                    Ok(Ok((size, peer))) => {
-                        let mut client_guard = client.write().await;
-                        client_guard.process_packet(&buf[..size], size, &peer).await;
-
-                        if client_guard.has_messages() {
-                            client_guard.process_messages();
-                        }
-
-                        client_guard.process_actions();
-                        client_guard.process_game_actions();
-
-                        if client_guard.has_pending_outgoing_messages()
-                            && let Err(e) = client_guard.send_pending_messages().await {
-                            error!(target: "net", "Failed to send pending messages: {}", e);
-                            }
-                    }
-                    Ok(Err(e)) => {
-                        error!(target: "net", "Error in receive loop: {}", e);
-                        // Always transition to disconnected state on transport error
-                        client.write().await.enter_disconnected();
-                    }
-                    Err(_) => {
-                        // Timeout - this is normal, just continue to check other branches
-                    }
-                }
-            }
-            _ = tokio::time::sleep_until(last_tick + tick_interval) => {
-                last_tick = tokio::time::Instant::now();
-
-                // Check for state timeouts
-                if client.write().await.check_state_timeout() {
-                    error!(target: "net", "Client entered Failed state - shutting down");
-                    break LoopExit::Failed;
-                }
-
-                // Check if we should attempt reconnection (separate from retry logic)
-                if client.write().await.should_reconnect() {
-                    let mut client_guard = client.write().await;
-                    info!(target: "net", "Reconnection timer expired, attempting reconnection...");
-                    if !client_guard.start_reconnection() {
-                        info!(target: "net", "Reconnection not available (max attempts or disabled), exiting loop");
-                        break LoopExit::ReconnectUnavailable;
-                    }
-                    // Send initial LoginRequest for reconnection
-                    if let Err(e) = client_guard.do_login().await {
-                        error!(target: "net", "Failed to send LoginRequest for reconnection: {}", e);
-                    }
-                    scene_tx.send_replace(client_guard.scene.clone());
-                }
-
-                // Check if we should retry in current state. Login retries are
-                // opt-in and off by default (`Client::set_login_retry`), so this
-                // block is inactive unless explicitly enabled.
-                {
-                    let mut client_guard = client.write().await;
-                    if client_guard.should_retry() {
-                        match &client_guard.scene {
-                            Scene::Connecting(_connecting) => {
-                                info!(target: "net", "Retrying LoginRequest...");
-                                if let Err(e) = client_guard.do_login().await {
-                                    error!(target: "net", "Failed to send LoginRequest retry: {}", e);
-                                }
-                                if let Some(connecting) = client_guard.scene.as_connecting_mut() {
-                                    connecting.update_retry_time();
-                                }
-                            }
-                            Scene::CharacterSelect(_) => {
-                                // In character select, no automatic retry for now
-                                // Waiting for character selection from user
-                            }
-                            Scene::InWorld(_) => {
-                                // Already in world, no retry needed
-                            }
-                            Scene::CharacterCreate(_) => {
-                                // Character creation in progress, no retry
-                            }
-                            Scene::Error(_) => {
-                                // Error state - reconnection is handled above, not here
-                            }
-                        }
-                    }
-                }
-
-                // Flush queued game actions (e.g. chat) and pending outgoing
-                // messages even when the server is quiet. This matches the
-                // recv branch, which flushes right after processing packets.
-                {
-                    let mut client_guard = client.write().await;
-                    client_guard.process_game_actions();
-                    if client_guard.has_pending_outgoing_messages()
-                        && let Err(e) = client_guard.send_pending_messages().await
-                    {
-                        error!(target: "net", "Failed to send pending messages: {}", e);
-                    }
-                }
-
-                // Send keepalive if needed
-                if last_keepalive.elapsed() >= keepalive_interval {
-                    if let Err(e) = client.write().await.send_keepalive().await {
-                        error!(target: "net", "Failed to send keep-alive: {}", e);
-                    }
-                    last_keepalive = tokio::time::Instant::now();
-                }
-            }
+        let step = async {
+            let tick = tokio::time::sleep(TICK_INTERVAL);
+            pump.step(&mut *client.write().await, tick, |_| {}).await
+        };
+        let stepped = tokio::select! {
+            biased;
             _ = shutdown_rx.changed() => {
                 info!(target: "net", "Client task received shutdown signal");
                 break LoopExit::Shutdown;
+            }
+            stepped = step => stepped,
+        };
+
+        let timed_out = match stepped {
+            Ok(step) => step == Step::TimedOut,
+            Err(PumpError::Recv(e)) => {
+                error!(target: "net", "Error in receive loop: {}", e);
+                // Always transition to disconnected state on transport error
+                let mut guard = client.write().await;
+                guard.enter_disconnected();
+                guard.check_state_timeout()
+            }
+            Err(PumpError::Send(e)) => {
+                error!(target: "net", "Failed to send: {}", e);
+                false
+            }
+        };
+        if timed_out {
+            error!(target: "net", "Client entered Failed state - shutting down");
+            break LoopExit::Failed;
+        }
+
+        {
+            let mut guard = client.write().await;
+            if guard.should_reconnect() {
+                info!(target: "net", "Reconnection timer expired, attempting reconnection...");
+                if !guard.start_reconnection() {
+                    info!(target: "net", "Reconnection not available (max attempts or disabled), exiting loop");
+                    break LoopExit::ReconnectUnavailable;
+                }
+                // Send initial LoginRequest for reconnection
+                if let Err(e) = guard.do_login().await {
+                    error!(target: "net", "Failed to send LoginRequest for reconnection: {}", e);
+                }
             }
         }
 
@@ -552,6 +477,52 @@ mod tests {
         .await;
         let client = Arc::new(RwLock::new(client));
         spawn_client_loop(client, Duration::ZERO).await
+    }
+
+    /// The TUI logs in and chats through this channel.
+    #[tokio::test]
+    async fn handles_actions_while_the_server_is_quiet() {
+        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (mut client, action_tx) = Client::new_with_transport(
+            0,
+            "127.0.0.1:9000".to_string(),
+            "account".to_string(),
+            "password".to_string(),
+            None,
+            raw_event_tx,
+            false,
+            Box::new(PendingTransport),
+        )
+        .await;
+        client.session.connection = Some(crate::client::ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(crate::crypto::crypto_system::CryptoSystem::new(
+                0,
+            )),
+        });
+        client.transition_to_char_select(Vec::new());
+        let handle = spawn_client_loop(Arc::new(RwLock::new(client)), Duration::ZERO).await;
+
+        action_tx
+            .send(gromnie_events::SimpleClientAction::LoginCharacter {
+                character_id: 1,
+                character_name: "Hero".to_string(),
+                account: "account".to_string(),
+            })
+            .unwrap();
+        let mut scene = handle.subscribe_scene();
+        let entering = scene.wait_for(|scene| {
+            scene
+                .as_character_select()
+                .is_some_and(|select| select.is_entering_world())
+        });
+        tokio::time::timeout(Duration::from_secs(2), entering)
+            .await
+            .expect("the login should start without waiting for a packet")
+            .unwrap();
+        handle.shutdown_and_join().await;
     }
 
     #[tokio::test]
