@@ -1432,6 +1432,7 @@ dependencies = [
  "gromnie-events",
  "gromnie-server-core",
  "gromnie-server-storage",
+ "rand 0.8.6",
  "tokio",
  "tracing",
  "tracing-subscriber",

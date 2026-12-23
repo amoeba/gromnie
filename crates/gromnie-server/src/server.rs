@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gromnie_server_core::Connection;
-use gromnie_server_core::protocol::is_login_request;
+use gromnie_server_core::protocol::{is_login_request, parse_connect_response};
 use gromnie_server_core::store::Store;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -38,8 +38,12 @@ enum ConnectionMsg {
     },
 }
 
+#[derive(Clone)]
 struct ConnectionHandle {
     tx: mpsc::Sender<ConnectionMsg>,
+    /// The address that the client logged in from.
+    peer: SocketAddr,
+    cookie: u64,
 }
 
 #[derive(Clone)]
@@ -107,7 +111,8 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     // A host can have more than one UDP client connected at once (for example,
     // the launcher probes the login server while the game client is logging
     // in). Key sessions by the complete endpoint so that one source port does
-    // not replace another session from the same IP address.
+    // not replace another session from the same IP address. A client that uses
+    // a socket for each of our ports has an entry for each.
     let mut connections: HashMap<SocketAddr, ConnectionHandle> = HashMap::new();
     let mut login_buf = vec![0u8; 65535];
     let mut world_buf = vec![0u8; 65535];
@@ -144,9 +149,26 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         let is_login = is_login_request(&datagram);
         if is_login {
             info!("connect attempt from {peer}");
-            if connections.remove(&peer).is_some() {
+            if let Some(stale) = connections.remove(&peer) {
                 info!("resetting stale connection for {peer}");
+                connections.retain(|_, handle| !handle.tx.same_channel(&stale.tx));
             }
+        }
+
+        // The ConnectResponse is the first packet a client sends to the world
+        // port. Like ACE, find its connection by cookie and IP address, as its
+        // port can differ from the one that logged in.
+        if let Some(cookie) = parse_connect_response(&datagram)
+            && let Some(handle) = connections
+                .values()
+                .find(|handle| handle.cookie == cookie && handle.peer.ip() == peer.ip())
+                .cloned()
+        {
+            // Keep one address besides the login one, so that a client can't
+            // fill the map. It's fine for these to go over the cap.
+            connections
+                .retain(|addr, other| *addr == other.peer || !other.tx.same_channel(&handle.tx));
+            connections.insert(peer, handle);
         }
 
         if !connections.contains_key(&peer) {
@@ -196,13 +218,15 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
 impl ConnectionHandle {
     fn spawn(peer: SocketAddr, ctx: ConnectionCtx) -> Self {
         let (tx, rx) = mpsc::channel::<ConnectionMsg>(64);
-        tokio::spawn(connection_task(peer, ctx, rx));
-        Self { tx }
+        let cookie = rand::random();
+        tokio::spawn(connection_task(peer, cookie, ctx, rx));
+        Self { tx, peer, cookie }
     }
 }
 
 async fn connection_task(
     peer: SocketAddr,
+    cookie: u64,
     ctx: ConnectionCtx,
     mut rx: mpsc::Receiver<ConnectionMsg>,
 ) {
@@ -216,7 +240,8 @@ async fn connection_task(
             move |msg: &str| log_fn(msg)
         },
         ctx.store.clone(),
-    );
+    )
+    .with_cookie(cookie);
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
 
     loop {

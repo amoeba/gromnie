@@ -7,21 +7,28 @@
 //!   - character creation + roster re-send + entering the world as the new character
 //!   - chat echo
 //!   - persistence across restart (account survives a binary restart)
+//!   - clients that use a separate socket for each server port
 //!
 //! Each test spawns the real binary with a fresh temp `DATA_DIR` and
 //! drives it with the real `gromnie-client`.
 
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
+use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::GromnieClient;
 use gromnie_client::client::Scene;
 use gromnie_client::client::ace_protocol::{
     AceCharGenConfig, AceCharGenResult, RawSkillAdvancementClass,
 };
 use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
+use gromnie_server_core::protocol::{
+    OPCODE_DDD_RESPONSE_UP_TO_DATE, build_c2s_fragment_packet, build_c2s_packet,
+};
 
 /// A port for a server to use along with the one after it.
 ///
@@ -392,5 +399,116 @@ async fn idle_connection_is_reaped_by_the_timer_child_task() {
             "timed out waiting for idle-shutdown log line"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// A client with a socket for each of the server's ports, which is what
+/// `gromnie-proxy` uses, so its packets come from two addresses.
+struct TwoSocketClient {
+    account: &'static str,
+    login: tokio::net::UdpSocket,
+    world: tokio::net::UdpSocket,
+}
+
+fn contains(datagram: &[u8], text: &str) -> bool {
+    datagram
+        .windows(text.len())
+        .any(|bytes| bytes == text.as_bytes())
+}
+
+async fn recv(socket: &tokio::net::UdpSocket) -> Vec<u8> {
+    let mut buf = vec![0; 2048];
+    let len = tokio::time::timeout(Duration::from_secs(10), socket.recv(&mut buf))
+        .await
+        .expect("the server should reply")
+        .unwrap();
+    buf.truncate(len);
+    buf
+}
+
+impl TwoSocketClient {
+    async fn connect(server: &TestServer, account: &'static str) -> Self {
+        let login = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        login.connect(("127.0.0.1", server.port)).await.unwrap();
+        let world = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        world.connect(("127.0.0.1", server.port + 1)).await.unwrap();
+        Self {
+            account,
+            login,
+            world,
+        }
+    }
+
+    /// Returns the cookie from the server's reply.
+    async fn request_login(&self) -> u64 {
+        let mut payload = Vec::new();
+        let mut cursor = Cursor::new(&mut payload);
+        write_string(&mut cursor, "1802").unwrap();
+        write_u32(&mut cursor, 0).unwrap();
+        write_u32(&mut cursor, 2).unwrap();
+        write_u32(&mut cursor, 0).unwrap();
+        write_i32(&mut cursor, 0).unwrap();
+        write_string(&mut cursor, self.account).unwrap();
+        write_string(&mut cursor, "").unwrap();
+        write_string32l(&mut cursor, "pw", false).unwrap();
+        let size = payload.len() as u16;
+        let flags = PacketHeaderFlags::LOGIN_REQUEST;
+        self.login
+            .send(&build_c2s_packet(0, flags, 0, 0, size, 0, &payload))
+            .await
+            .unwrap();
+        // The cookie follows the header and an 8-byte time.
+        let reply = recv(&self.login).await;
+        u64::from_le_bytes(reply[28..36].try_into().unwrap())
+    }
+
+    async fn respond(&self, cookie: u64) {
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        self.world
+            .send(&build_c2s_packet(
+                0,
+                flags,
+                0,
+                0,
+                8,
+                1,
+                &cookie.to_le_bytes(),
+            ))
+            .await
+            .unwrap();
+        recv(&self.world).await;
+    }
+
+    /// Returns the packet with the character list.
+    async fn roster(&self) -> Vec<u8> {
+        let ddd = build_c2s_fragment_packet(2, 1, 0, 1, OPCODE_DDD_RESPONSE_UP_TO_DATE, &[0; 12]);
+        self.login.send(&ddd).await.unwrap();
+        loop {
+            let packet = recv(&self.login).await;
+            if contains(&packet, "Hero") {
+                return packet;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn clients_can_use_a_socket_per_port() {
+    let server = TestServer::spawn("two-sockets", None);
+    let a = TwoSocketClient::connect(&server, "account-a").await;
+    let b = TwoSocketClient::connect(&server, "account-b").await;
+
+    let cookie_a = a.request_login().await;
+    let cookie_b = b.request_login().await;
+    b.respond(cookie_b).await;
+    a.respond(cookie_a).await;
+
+    for client in [&a, &b] {
+        let roster = client.roster().await;
+        assert!(
+            contains(&roster, client.account),
+            "{} should get its own character list",
+            client.account
+        );
     }
 }
