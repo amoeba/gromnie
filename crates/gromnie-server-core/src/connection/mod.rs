@@ -350,16 +350,26 @@ impl Connection {
                             "LOGIN_SEND_ENTER_WORLD received account={} character_id={}",
                             parsed_enter.account, parsed_enter.character_id
                         ));
+                        // Use the account that logged in, not the one that the
+                        // client names here.
+                        let account = self.flow.account.clone().unwrap_or_default();
+                        let Some(character) = self
+                            .character_record_for(&account, parsed_enter.character_id)
+                            .await
+                        else {
+                            self.log(&format!(
+                                "ENTER_WORLD_REJECTED account={account} has no character {}",
+                                parsed_enter.character_id
+                            ));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterNotOwned,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         self.flow.character_id = Some(parsed_enter.character_id);
-                        self.flow.account = Some(parsed_enter.account.clone());
-                        let character = self
-                            .character_record_for(&parsed_enter.account, parsed_enter.character_id)
-                            .await;
-                        self.flow.character_name = character.as_ref().map(|c| c.name.clone());
-                        self.flow.character_setup = character
-                            .as_ref()
-                            .map(CharacterRecord::setup)
-                            .unwrap_or_default();
+                        self.flow.character_setup = character.setup();
+                        self.flow.character_name = Some(character.name);
 
                         if !self.flow.world_info_sent {
                             outputs.extend(self.build_world_info().await);
