@@ -60,6 +60,9 @@ impl Connection {
         let time = portal_time((self.now_fn)()) as u64 as u16;
         let mut packets = Vec::with_capacity(packed.len());
         for fragments in packed {
+            // Every packet after the handshake is encrypted (ACE: NetworkBundle
+            // sets both flags for game messages). The key for this packet is its
+            // sequence: the generator hands out one key per new packet.
             let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
             let meta = protocol::S2CPacketMeta {
                 sequence: self.flow.server_sequence,
@@ -76,8 +79,8 @@ impl Connection {
         packets
     }
 
-    /// Build a single-message S2C packet; bumps the sequence numbers.
-    pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<u8> {
+    /// Build the packets for a single message.
+    pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
         self.build_s2c_message_in_group(opcode, payload, GameMessageGroup::SmartBox)
     }
 
@@ -86,30 +89,12 @@ impl Connection {
         opcode: u32,
         payload: &[u8],
         group: GameMessageGroup,
-    ) -> Vec<u8> {
-        // Every packet after the handshake is encrypted (ACE: NetworkBundle
-        // sets both flags for game messages). The key for this packet is its
-        // sequence: the generator hands out one key per new packet.
-        let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
-        let meta = protocol::S2CPacketMeta {
-            sequence: self.flow.server_sequence,
-            table: self.flow.table,
-            server_id: 0xB,
-            time: portal_time((self.now_fn)()) as u64 as u16,
-            encrypted_key: key,
-        };
-        let pkt = protocol::build_s2c_fragment_packet(
-            meta,
-            self.flow.fragment_sequence,
-            protocol::OutgoingMessage {
-                opcode,
-                payload,
-                group,
-            },
-        );
-        self.flow.server_sequence += 1;
-        self.flow.fragment_sequence += 1;
-        pkt
+    ) -> Vec<Vec<u8>> {
+        self.build_s2c_messages(&[protocol::OutgoingMessage {
+            opcode,
+            payload,
+            group,
+        }])
     }
 
     pub(crate) fn build_connect_request(&mut self, server_time: f64) -> Vec<u8> {
@@ -142,7 +127,7 @@ impl Connection {
         })
     }
 
-    pub(crate) fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<u8> {
+    pub(crate) fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<Vec<u8>> {
         let msg = CharacterCharacterError { reason };
         let payload = protocol::encode_message(&msg);
         self.build_s2c_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
@@ -163,7 +148,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_ddd_interrogation(&mut self) -> Vec<u8> {
+    pub(crate) fn build_ddd_interrogation(&mut self) -> Vec<Vec<u8>> {
         let msg = DDDInterrogationMessage {
             // Match the retail login capture (login.pcap): region 1,
             // language 1, product 1, and supported languages [0, 1].
@@ -183,7 +168,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_ddd_end_ddd(&mut self) -> Vec<u8> {
+    pub(crate) fn build_ddd_end_ddd(&mut self) -> Vec<Vec<u8>> {
         let msg = DDDOnEndDDD {};
         let payload = protocol::encode_message(&msg);
         self.build_s2c_message_in_group(OPCODE_DDD_END_DDD, &payload, GameMessageGroup::Database)
@@ -237,7 +222,7 @@ impl Connection {
     pub(crate) async fn build_login_character_set(
         &mut self,
         account_name: &str,
-    ) -> Result<Vec<u8>, StoreError> {
+    ) -> Result<Vec<Vec<u8>>, StoreError> {
         let payload = self.encode_login_character_set(account_name).await?;
         // ACE queues CharacterList on UIQueue (0x9), which is also the
         // fragment group the retail client expects for this message.
@@ -250,7 +235,7 @@ impl Connection {
 
     /// Build a standalone LoginWorldInfo packet (fallback for the early
     /// EnterWorldRequest ordering path where the roster bundle was skipped).
-    pub(crate) async fn build_world_info(&mut self) -> Vec<u8> {
+    pub(crate) async fn build_world_info(&mut self) -> Vec<Vec<u8>> {
         let payload = self.encode_world_info().await;
         self.build_s2c_message_in_group(
             OPCODE_LOGIN_WORLD_INFO,
@@ -284,7 +269,7 @@ impl Connection {
         Ok(self.build_s2c_messages(&messages))
     }
 
-    pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<u8> {
+    pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<Vec<u8>> {
         let msg = LoginEnterGameServerReady {};
         let payload = protocol::encode_message(&msg);
         // ACE queues EnterGameServerReady on UIQueue (fragment group 0x9).
@@ -299,7 +284,7 @@ impl Connection {
         &mut self,
         character_id: u32,
         name: &str,
-    ) -> Vec<u8> {
+    ) -> Vec<Vec<u8>> {
         let msg = CharacterCharGenVerificationResponse::Type1(
             CharacterCharGenVerificationResponseType1 {
                 character_id: ObjectId(character_id),
@@ -315,7 +300,7 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_login_create_player(&mut self, character_id: u32) -> Vec<u8> {
+    pub(crate) fn build_login_create_player(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let msg = LoginCreatePlayer {
             character_id: ObjectId(character_id),
         };
@@ -324,7 +309,7 @@ impl Connection {
     }
 
     /// Send the Effects_PlayerTeleport event so the client applies the teleport.
-    pub(crate) fn build_effects_player_teleport(&mut self) -> Vec<u8> {
+    pub(crate) fn build_effects_player_teleport(&mut self) -> Vec<Vec<u8>> {
         let msg = EffectsPlayerTeleport {
             object_teleport_sequence: 1,
         };
