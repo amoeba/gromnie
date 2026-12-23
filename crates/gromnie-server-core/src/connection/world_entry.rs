@@ -60,12 +60,14 @@ fn write_u32s(out: &mut Vec<u8>, values: &[u32]) {
     }
 }
 
+#[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 fn write_string16l(out: &mut Vec<u8>, value: &str) {
     let mut cursor = Cursor::new(Vec::new());
     write_string(&mut cursor, value).expect("writing a string to Vec cannot fail");
     out.extend_from_slice(&cursor.into_inner());
 }
 
+#[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 fn write_packed(out: &mut Vec<u8>, value: u32) {
     let mut cursor = Cursor::new(Vec::new());
     write_packed_dword(&mut cursor, value).expect("writing a packed dword to Vec cannot fail");

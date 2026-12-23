@@ -30,8 +30,12 @@ impl FromSocket for UdpSocket {
                 "received a non-UDP socket in a UDP connect handler".into(),
             ));
         }
-        let writer = socket.writable().unwrap().get_writer().unwrap();
-        let reader = socket.readable().unwrap().get_reader().dyn_into().unwrap();
+        let writer = socket.writable()?.get_writer()?;
+        let reader = socket
+            .readable()?
+            .get_reader()
+            .dyn_into()
+            .map_err(|_| Error::RustError("the UDP socket has no default reader".into()))?;
         Ok(Self {
             reader,
             writer,
@@ -43,10 +47,10 @@ impl FromSocket for UdpSocket {
 impl UdpSocket {
     /// Receives one datagram, or `None` when the UDP flow has ended.
     pub async fn recv(&mut self) -> Result<Option<Vec<u8>>> {
-        if self.pending.is_none() {
-            self.pending = Some(JsFuture::from(self.reader.read()));
-        }
-        let result = self.pending.as_mut().unwrap().await;
+        let result = self
+            .pending
+            .get_or_insert_with(|| JsFuture::from(self.reader.read()))
+            .await;
         self.pending = None;
         let value = result?;
 
