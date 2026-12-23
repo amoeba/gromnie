@@ -27,6 +27,7 @@ use wisp_mux::{
     },
 };
 
+mod session;
 pub(crate) mod util;
 
 pub mod transport;

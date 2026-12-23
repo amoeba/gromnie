@@ -1,11 +1,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use futures::lock::Mutex;
-use futures_util::{FutureExt, SinkExt, StreamExt, pin_mut, select};
+use futures_util::{SinkExt, Stream, StreamExt};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
@@ -38,6 +40,35 @@ pub(crate) fn format_net_entry(dir: &str, channel: &str, bytes: &[u8]) -> String
     } else {
         let hex = gromnie_wisp::hex_preview(bytes, usize::MAX);
         format!("[{}] {} len={} | {}", dir, channel, bytes.len(), hex)
+    }
+}
+
+/// Poll for an item from any of the streams, and remove the ones that have
+/// closed. Yields `None` once they all have.
+///
+/// The streams stay in the map, so giving up on a wait doesn't close them.
+fn poll_any<K, S: Stream + Unpin>(
+    streams: &mut HashMap<K, S>,
+    cx: &mut Context<'_>,
+) -> Poll<Option<S::Item>> {
+    let mut item = None;
+    streams.retain(|_, stream| {
+        if item.is_some() {
+            return true;
+        }
+        match stream.poll_next_unpin(cx) {
+            Poll::Ready(Some(next)) => {
+                item = Some(next);
+                true
+            }
+            Poll::Ready(None) => false,
+            Poll::Pending => true,
+        }
+    });
+    if item.is_some() || streams.is_empty() {
+        Poll::Ready(item)
+    } else {
+        Poll::Pending
     }
 }
 
@@ -131,51 +162,7 @@ impl ClientTransport for WispUdpTransport {
                 ));
             }
 
-            let mut login = self.streams.remove(&TransportChannel::Login);
-            let mut world = self.streams.remove(&TransportChannel::World);
-
-            let result = match (&mut login, &mut world) {
-                (Some(l), Some(w)) => {
-                    // Both streams available: race them with select!
-                    let l_fut = StreamExt::next(l).fuse();
-                    let w_fut = StreamExt::next(w).fuse();
-                    pin_mut!(l_fut, w_fut);
-
-                    let r = select! {
-                        r = l_fut => {
-                            if r.is_none() { login = None; }
-                            r
-                        }
-                        r = w_fut => {
-                            if r.is_none() { world = None; }
-                            r
-                        }
-                    };
-
-                    if r.is_some() {
-                        r
-                    } else {
-                        // One stream closed; fall back to the other.
-                        match (&mut login, &mut world) {
-                            (Some(l), None) => StreamExt::next(l).await,
-                            (None, Some(w)) => StreamExt::next(w).await,
-                            _ => None,
-                        }
-                    }
-                }
-                (Some(l), None) => StreamExt::next(l).await,
-                (None, Some(w)) => StreamExt::next(w).await,
-                (None, None) => None,
-            };
-
-            if let Some(s) = login {
-                self.streams.insert(TransportChannel::Login, s);
-            }
-            if let Some(s) = world {
-                self.streams.insert(TransportChannel::World, s);
-            }
-
-            match result {
+            match poll_fn(|cx| poll_any(&mut self.streams, cx)).await {
                 Some(Ok(payload)) => {
                     let data: Vec<u8> = payload.into();
                     let len = std::cmp::min(data.len(), buf.len());
@@ -190,5 +177,44 @@ impl ClientTransport for WispUdpTransport {
                 )),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::channel::mpsc;
+    use futures_util::task::noop_waker;
+
+    fn poll(streams: &mut HashMap<&str, mpsc::UnboundedReceiver<u8>>) -> Poll<Option<u8>> {
+        poll_any(streams, &mut Context::from_waker(&noop_waker()))
+    }
+
+    #[test]
+    fn streams_stay_open_while_waiting() {
+        let (login_tx, login) = mpsc::unbounded();
+        let (world_tx, world) = mpsc::unbounded();
+        let mut streams = HashMap::from([("login", login), ("world", world)]);
+
+        assert_eq!(poll(&mut streams), Poll::Pending);
+
+        world_tx.unbounded_send(1).unwrap();
+        assert_eq!(poll(&mut streams), Poll::Ready(Some(1)));
+        login_tx.unbounded_send(2).unwrap();
+        assert_eq!(poll(&mut streams), Poll::Ready(Some(2)));
+    }
+
+    #[test]
+    fn closed_streams_are_removed() {
+        let (login_tx, login) = mpsc::unbounded::<u8>();
+        let (world_tx, world) = mpsc::unbounded();
+        let mut streams = HashMap::from([("login", login), ("world", world)]);
+
+        drop(login_tx);
+        assert_eq!(poll(&mut streams), Poll::Pending);
+        assert!(!streams.contains_key("login"));
+
+        drop(world_tx);
+        assert_eq!(poll(&mut streams), Poll::Ready(None));
     }
 }

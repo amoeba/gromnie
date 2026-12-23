@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
@@ -8,8 +9,12 @@ use gromnie_client::client::ClientEvent;
 use gromnie_client::client::SimpleClientAction;
 
 use crate::GromnieWispClient;
+use crate::session::{self, SessionEnd};
 use crate::transport::{NetLogCallback, format_net_entry};
-use crate::util::js_error;
+use crate::util::{js_error, log_error};
+
+/// How often to send queued actions and check for timeouts when no packets arrive.
+const TICK_MS: u32 = 100;
 
 type AsyncCallback = Rc<RefCell<Option<js_sys::Function>>>;
 
@@ -32,58 +37,36 @@ fn event_to_js(event: &ClientEvent) -> JsValue {
     JsValue::from_str(&desc)
 }
 
-/// Spawn the recv loop on the local executor.
+/// Run the client on the local executor until its session ends.
 ///
-/// Receives packets from the WISP transport, logs them, sends periodic
-/// keepalives, and processes incoming messages. On error, emits a
-/// `Disconnected` system event and terminates.
-fn spawn_recv_loop(
+/// Logs each received packet. If the connection closes, emits a `Disconnected`
+/// system event; a timeout has already been reported by the client.
+fn spawn_session(
     mut client: gromnie_client::client::Client,
     net_log: NetLogCallback,
     error_tx: tokio::sync::mpsc::Sender<ClientEvent>,
 ) {
-    const KEEPALIVE_INTERVAL_MS: u64 = 5000;
     spawn_local(async move {
-        let mut buf = vec![0u8; 65536];
-        let mut last_keepalive_ms = js_sys::Date::now() as u64;
-
-        loop {
-            match client.recv_packet(&mut buf).await {
-                Ok((len, addr)) => {
-                    if let Some(cb) = net_log.borrow().as_ref() {
-                        let msg = format_net_entry("RX", "?", &buf[..len]);
-                        cb.call1(&JsValue::NULL, &msg.into()).ok();
-                    }
-
-                    let now_ms = js_sys::Date::now() as u64;
-                    if now_ms - last_keepalive_ms >= KEEPALIVE_INTERVAL_MS {
-                        if let Err(e) = client.send_keepalive().await {
-                            web_sys::console::error_1(&format!("keepalive error: {e}").into());
-                        }
-                        last_keepalive_ms = now_ms;
-                    }
-
-                    client.process_packet(&buf[..len], len, &addr).await;
-                    client.process_messages();
-                    client.process_actions();
-                    client.process_game_actions();
-                    if let Err(e) = client.send_pending_messages().await {
-                        web_sys::console::error_1(&format!("send_pending error: {e}").into());
-                    }
-                }
-                Err(e) => {
-                    web_sys::console::error_1(&format!("recv error: {e}").into());
-                    let _ = error_tx
-                        .send(ClientEvent::System(
-                            gromnie_client::client::ClientSystemEvent::Disconnected {
-                                will_reconnect: false,
-                                reconnect_attempt: 0,
-                                delay_secs: 0,
-                            },
-                        ))
-                        .await;
-                    break;
-                }
+        let tick = || TimeoutFuture::new(TICK_MS);
+        let on_packet = |bytes: &[u8]| {
+            if let Some(cb) = net_log.borrow().as_ref() {
+                let msg = format_net_entry("RX", "?", bytes);
+                cb.call1(&JsValue::NULL, &msg.into()).ok();
+            }
+        };
+        match session::run(&mut client, tick, on_packet).await {
+            SessionEnd::TimedOut => log_error("the server didn't respond in time"),
+            SessionEnd::RecvFailed(e) => {
+                log_error(&format!("recv error: {e}"));
+                let _ = error_tx
+                    .send(ClientEvent::System(
+                        gromnie_client::client::ClientSystemEvent::Disconnected {
+                            will_reconnect: false,
+                            reconnect_attempt: 0,
+                            delay_secs: 0,
+                        },
+                    ))
+                    .await;
             }
         }
     });
@@ -185,10 +168,10 @@ impl GromnieClient {
         // 7. Send the first LoginRequest packet
         client.do_login().await.map_err(js_error)?;
 
-        web_sys::console::log_1(&"[wasm] step 8: spawning recv loop".into());
+        web_sys::console::log_1(&"[wasm] step 8: spawning session".into());
 
-        // 8. Spawn the recv loop with keepalive
-        spawn_recv_loop(client, self.on_net_log.clone(), error_tx_clone);
+        // 8. Spawn the loop that drives the client
+        spawn_session(client, self.on_net_log.clone(), error_tx_clone);
 
         // 9. Spawn event forwarder
         spawn_event_forwarder(event_rx, self.on_event.clone());
