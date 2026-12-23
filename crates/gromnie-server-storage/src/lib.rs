@@ -17,6 +17,8 @@
 //! polled futures, so callers see the same async trait the worker's D1
 //! adapter implements.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -111,7 +113,7 @@ impl SqliteStore {
 
     /// Apply the canonical schema to all three databases. Idempotent.
     pub fn migrate(&self) -> Result<(), StoreError> {
-        let conn = self.conn.lock().expect("sqlite store connection poisoned");
+        let conn = self.lock()?;
         conn.execute_batch(&auth_schema(Some("auth")))
             .map_err(err)?;
         conn.execute_batch(&shard_schema(Some("shard")))
@@ -153,8 +155,10 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().expect("sqlite store connection poisoned")
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
+        self.conn
+            .lock()
+            .map_err(|_| StoreError::new("a panic interrupted an earlier use of the database"))
     }
 }
 
@@ -164,7 +168,7 @@ impl Store for SqliteStore {
         name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
             let mut stmt = conn
                 .prepare("SELECT name, password, created_at FROM auth.accounts WHERE name = ?1")
                 .map_err(err)?;
@@ -185,7 +189,7 @@ impl Store for SqliteStore {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
             conn.execute(
                 "INSERT OR IGNORE INTO auth.accounts (name, password, created_at) VALUES (?1, ?2, ?3)",
                 (name, password, created_at),
@@ -221,7 +225,7 @@ impl Store for SqliteStore {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
 
             // Sentinel accounts are created alongside their Hero character by
             // the core; here we only add to an existing account.
@@ -267,7 +271,7 @@ impl Store for SqliteStore {
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
             let mut stmt = conn
                 .prepare("SELECT stats FROM shard.character_stats WHERE character_id = ?1")
                 .map_err(err)?;
@@ -290,7 +294,7 @@ impl Store for SqliteStore {
         stats: &'a CharacterStats,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
             let json = serde_json::to_string(stats).map_err(err)?;
             conn.execute(
                 "INSERT OR REPLACE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
@@ -306,7 +310,7 @@ impl Store for SqliteStore {
         account: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
             let mut stmt = conn
                 .prepare(
                     "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters WHERE account = ?1 ORDER BY id",
@@ -337,7 +341,7 @@ impl Store for SqliteStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            let conn = self.lock();
+            let conn = self.lock()?;
             let mut stmt = conn
                 .prepare("SELECT key, value FROM world.world_info")
                 .map_err(err)?;

@@ -5,6 +5,8 @@
 //! can't open. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive,
 //! default `info`).
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 mod server;
 
 use std::path::PathBuf;

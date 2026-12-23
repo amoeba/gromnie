@@ -35,7 +35,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
@@ -227,16 +227,19 @@ impl MemoryStore {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, StoreError> {
+    mutex
+        .lock()
+        .map_err(|_| StoreError::new("a panic interrupted an earlier use of the memory store"))
+}
+
 impl Store for MemoryStore {
     fn get_account<'a>(
         &'a self,
         name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .lock()
-                .expect("memory store account map poisoned");
+            let guard = lock(&self.inner)?;
             Ok(guard.get(name).map(|s| s.account.clone()))
         })
     }
@@ -248,10 +251,7 @@ impl Store for MemoryStore {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .lock()
-                .expect("memory store account map poisoned");
+            let mut guard = lock(&self.inner)?;
             if guard.contains_key(name) {
                 return Ok(());
             }
@@ -296,10 +296,7 @@ impl Store for MemoryStore {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .lock()
-                .expect("memory store account map poisoned");
+            let mut guard = lock(&self.inner)?;
             let Some(stored) = guard.get_mut(account) else {
                 return Ok(None);
             };
@@ -322,10 +319,7 @@ impl Store for MemoryStore {
         account: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .lock()
-                .expect("memory store account map poisoned");
+            let guard = lock(&self.inner)?;
             Ok(guard
                 .get(account)
                 .map(|s| s.characters.clone())
@@ -338,7 +332,7 @@ impl Store for MemoryStore {
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterStats>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let guard = self.stats.lock().expect("memory store stats map poisoned");
+            let guard = lock(&self.stats)?;
             Ok(guard.get(&character_id).cloned())
         })
     }
@@ -349,7 +343,7 @@ impl Store for MemoryStore {
         stats: &'a CharacterStats,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let mut guard = self.stats.lock().expect("memory store stats map poisoned");
+            let mut guard = lock(&self.stats)?;
             guard.insert(character_id, stats.clone());
             Ok(())
         })

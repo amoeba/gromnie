@@ -625,6 +625,7 @@ pub fn build_s2c_time_sync_packet(
 }
 
 /// Encode a message payload using asheron-rs writers.
+#[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     msg.write(&mut cursor)
