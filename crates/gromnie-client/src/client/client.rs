@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AuthFlags, FragmentGroup, GameEvent as GameEventType, PacketHeaderFlags, S2CMessage,
+    AuthFlags, GameEvent as GameEventType, GameMessageGroup, MessageQueue, PacketHeaderFlags,
+    S2CMessage,
 };
 
 use asheron_rs::gameactions::CharacterLoginCompleteNotification;
@@ -21,6 +22,7 @@ use tokio::sync::mpsc;
 // Import from our new modules
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
+use crate::client::pending_message::PendingMessage;
 use crate::client::protocol::{C2SPacketExt, CustomLoginRequest};
 use crate::client::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError,
@@ -29,8 +31,8 @@ use crate::client::scene::{
 };
 use crate::client::session::{Account, ClientSession, ConnectionState, SessionState};
 
+use asheron_rs::network::RawMessage;
 use asheron_rs::network::packet::PacketHeader;
-use asheron_rs::network::{Fragment, RawMessage};
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
@@ -77,7 +79,7 @@ pub struct Client {
     last_receive_time: Option<crate::instant::Instant>, // Track when we last received any packet from server
     fragment_sequence: u32,                             // Counter for outgoing fragment sequences
     next_game_action_sequence: u32,                     // Sequence counter for GameAction messages
-    pending_fragments: HashMap<u32, Fragment>,          // Track incomplete fragment sequences
+    pending_fragments: HashMap<u32, PendingMessage>,    // Track incomplete fragment sequences
     message_queue: VecDeque<RawMessage>,                // Queue of parsed messages to process
     pub(crate) outgoing_message_queue: VecDeque<OutgoingMessage>, // Queue of messages to send with optional delays
     pub(crate) raw_event_tx: mpsc::Sender<ClientEvent>,           // Raw event sender to runner
@@ -118,6 +120,30 @@ pub struct PendingTradeState {
     pub initiator_id: u32,
     pub partner_id: u32,
     pub stamp: i64,
+}
+
+/// The fragment group for a message's queue in protocol.xml.
+fn group_for_queue(queue: MessageQueue) -> GameMessageGroup {
+    match queue {
+        MessageQueue::CLCache => GameMessageGroup::Database,
+        MessageQueue::Control => GameMessageGroup::Control,
+        MessageQueue::Logon => GameMessageGroup::Logon,
+        MessageQueue::SmartBox => GameMessageGroup::SmartBox,
+        MessageQueue::UIQueue => GameMessageGroup::UIQueue,
+        MessageQueue::Weenie => GameMessageGroup::Weenie,
+    }
+}
+
+/// The ID retail clients gave a message's fragments: the low 24 bits of the
+/// sequence, and a high byte that depended on the group. They were only seen
+/// sending the `Logon`, `Database`, `Control` and `Weenie` groups, so the high
+/// byte for any other group is a guess.
+fn fragment_id(sequence: u32, group: &GameMessageGroup) -> u32 {
+    let high_byte = match group {
+        GameMessageGroup::Logon | GameMessageGroup::Database => 0x23,
+        _ => 0x03,
+    };
+    high_byte << 24 | (sequence & 0x00FF_FFFF)
 }
 
 /// Stable tracing target for unhandled-message diagnostics.
@@ -546,24 +572,8 @@ impl Client {
 
         info!(target: "net", "Sending LoginComplete notification to server");
 
-        // Create OrderedGameAction with CharacterLoginCompleteNotification
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            let action = GameActionMessage::CharacterLoginCompleteNotification(
-                CharacterLoginCompleteNotification {},
-            );
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        // Queue for sending
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+        self.queue_game_action(GameActionMessage::CharacterLoginCompleteNotification(
+            CharacterLoginCompleteNotification {},
         ));
 
         let character_id = entering.character_id;
@@ -592,56 +602,27 @@ impl Client {
     /// This sends a general chat message that will appear as a /say command
     /// TODO: Parse message for @tell, /say, /emote, etc. commands
     fn send_chat_say(&mut self, message: String) {
+        use asheron_rs::gameactions::CommunicationTalk;
+
         info!(target: "net", "Sending chat say: {}", message);
 
-        // Create OrderedGameAction with CommunicationTalk (for general chat)
-        // This is the correct message type for general chat (equivalent to /say command)
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            use asheron_rs::gameactions::CommunicationTalk;
-            let action = GameActionMessage::CommunicationTalk(CommunicationTalk {
-                message: message.clone(),
-            });
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        // Queue for sending
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
-        ));
+        // CommunicationTalk is general chat, equivalent to the /say command
+        self.queue_game_action(GameActionMessage::CommunicationTalk(CommunicationTalk {
+            message,
+        }));
         info!(target: "net", "Chat say message queued for sending");
     }
 
     fn send_chat_tell(&mut self, recipient_name: String, message: String) {
+        use asheron_rs::gameactions::CommunicationTalkDirectByName;
+
         info!(target: "net", "Sending tell to '{}': {}", recipient_name, message);
 
-        // Create OrderedGameAction with CommunicationTalkDirectByName (for direct messages)
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-            use asheron_rs::gameactions::CommunicationTalkDirectByName;
-            let action =
-                GameActionMessage::CommunicationTalkDirectByName(CommunicationTalkDirectByName {
-                    message: message.clone(),
-                    target_name: recipient_name.clone(),
-                });
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        // Queue for sending
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
+        self.queue_game_action(GameActionMessage::CommunicationTalkDirectByName(
+            CommunicationTalkDirectByName {
+                message,
+                target_name: recipient_name,
+            },
         ));
         info!(target: "net", "Chat tell message queued for sending");
     }
@@ -665,23 +646,11 @@ impl Client {
         self.pending_trade.as_ref()
     }
 
-    /// Serialize and enqueue a GameActionMessage for sending to the server
+    /// Queue a game action with the next game action sequence.
     pub fn queue_game_action(&mut self, action: GameActionMessage) {
-        let mut message_data = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut message_data);
-
-            let msg = C2SMessage::OrderedGameAction {
-                sequence: self.next_game_action_sequence,
-                action,
-            };
-            self.next_game_action_sequence += 1;
-            msg.write(&mut cursor).expect("write failed");
-        }
-
-        self.outgoing_message_queue.push_back(OutgoingMessage::new(
-            OutgoingMessageContent::GameAction(message_data),
-        ));
+        let sequence = self.next_game_action_sequence;
+        self.next_game_action_sequence += 1;
+        self.queue_c2s_message(C2SMessage::OrderedGameAction { sequence, action });
     }
 
     /// Drain the direct game action channel and queue each message for sending
@@ -1158,37 +1127,43 @@ impl Client {
                 info!(target: "outgoing_msg", "→ C2S {:?}", message);
                 self.send_c2s_message_internal(&message).await
             }
-            OutgoingMessageContent::GameAction(message_data) => {
-                info!(target: "outgoing_msg", "→ GameAction ({}bytes)", message_data.len());
-                self.send_fragmented_message(message_data, FragmentGroup::Object)
-                    .await
-            }
         }
     }
 
-    /// Send a message wrapped in a BlobFragment
+    /// Send a message, split into as many fragments as it needs
     async fn send_fragmented_message(
         &mut self,
         message_data: Vec<u8>,
-        group: FragmentGroup,
+        group: GameMessageGroup,
     ) -> Result<(), std::io::Error> {
         info!(target: "net", "send_fragmented_message: message_data len={}, group={:?}", message_data.len(), group);
 
-        // Get current fragment sequence and increment
-        let frag_sequence = self.fragment_sequence;
+        // All of a message's fragments share its sequence and ID
+        let sequence = self.fragment_sequence;
         self.fragment_sequence += 1;
+        let id = fragment_id(sequence, &group);
 
-        // Create BlobFragment structure
-        let fragment_size = (FRAGMENT_HEADER_SIZE + message_data.len()) as u16;
-        let blob_fragment = BlobFragments {
-            sequence: frag_sequence,
-            id: 0x80000000, // Object ID (0x80000000 for game messages)
-            count: 1,       // Single fragment
-            size: fragment_size,
-            index: 0, // First (and only) fragment
-            group,
-            data: message_data,
-        };
+        let chunks = message_data.chunks(FRAGMENT_CHUNK_SIZE);
+        let count = u16::try_from(chunks.len())
+            .map_err(|_| std::io::Error::other("Message is too long to send"))?;
+        for (index, data) in (0..count).zip(chunks) {
+            self.send_fragment(BlobFragments {
+                sequence,
+                id,
+                count,
+                size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
+                index,
+                group: group.clone(),
+                data: data.to_vec(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Send a fragment in a packet of its own
+    async fn send_fragment(&mut self, blob_fragment: BlobFragments) -> Result<(), std::io::Error> {
+        let frag_sequence = blob_fragment.sequence;
 
         // Extract session values
         let (client_id, table) = {
@@ -1209,7 +1184,10 @@ impl Client {
 
         // CRITICAL: Automatically include ACK if we have received packets that need acknowledging
         // This matches actestclient behavior and keeps the connection alive!
-        let should_ack = self.recv_count > self.last_ack_sent;
+        // A full fragment doesn't leave room for one, so it waits for the next packet.
+        let ack_fits =
+            blob_fragment.size as usize + std::mem::size_of::<u32>() <= MAX_PACKET_BODY_SIZE;
+        let should_ack = self.recv_count > self.last_ack_sent && ack_fits;
         let ack_seq = if should_ack {
             let seq = self.recv_count;
             self.last_ack_sent = seq;
@@ -1312,8 +1290,10 @@ impl Client {
                 .write(&mut cursor)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
         }
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
-            .await
+        let group = message.queue().map(group_for_queue).ok_or_else(|| {
+            std::io::Error::other(format!("No queue is defined for {:?}", message))
+        })?;
+        self.send_fragmented_message(message_data, group).await
     }
 
     /// Send character creation request with ACE-compatible serialization
@@ -1341,7 +1321,7 @@ impl Client {
         }
 
         // Send as a proper fragmented packet
-        self.send_fragmented_message(message_data, FragmentGroup::Object)
+        self.send_fragmented_message(message_data, GameMessageGroup::Logon)
             .await
     }
 
@@ -1512,33 +1492,18 @@ impl Client {
     /// Handle a fragment received from the server
     fn handle_fragment(&mut self, blob_fragment: asheron_rs::types::BlobFragments) {
         let sequence = blob_fragment.sequence;
-        let index = blob_fragment.index as usize;
-        let count = blob_fragment.count;
 
-        // Calculate the actual fragment data size (size includes the fragment header overhead)
-        // In C#: fragLength = fragHeader.Size - FragmentHeader.SizeOf
-        // FragmentHeader.SizeOf = 16 bytes (sequence:4 + id:4 + count:2 + size:2 + index:2 + group:2)
-        let chunk_size = blob_fragment.data.len();
-
-        // Get or create Fragment for this sequence
-        let fragment = self
+        let pending = self
             .pending_fragments
             .entry(sequence)
-            .or_insert_with(|| Fragment::new(sequence, count));
+            .or_insert_with(|| PendingMessage::new(blob_fragment.count));
+        pending.add(blob_fragment.index as usize, &blob_fragment.data);
 
-        // Set size and group metadata
-        fragment.set_fragment_info(blob_fragment.size, blob_fragment.group as u16);
-
-        // Add this chunk to the fragment
-        fragment.add_chunk(&blob_fragment.data, index, chunk_size);
-
-        // Check if fragment is complete
-        if fragment.is_complete() {
-            // Get the reassembled data
-            let data = fragment.get_data();
-
+        if pending.is_complete()
+            && let Some(pending) = self.pending_fragments.remove(&sequence)
+        {
             // Parse the reassembled data as an AC protocol message
-            match RawMessage::from_fragment(data.to_vec(), sequence, blob_fragment.id) {
+            match RawMessage::from_fragment(pending.into_data(), sequence, blob_fragment.id) {
                 Ok(message) => {
                     // Add to message queue for processing
                     self.message_queue.push_back(message);
@@ -1547,10 +1512,6 @@ impl Client {
                     error!(target: "net", "Error parsing message from fragment {}: {}", sequence, e);
                 }
             }
-
-            // Clean up metadata and remove from pending
-            fragment.cleanup();
-            self.pending_fragments.remove(&sequence);
         }
     }
 
@@ -1636,9 +1597,9 @@ impl Client {
 
             // Update progress to ConnectResponseSent (100%) and transition to Patching phase
             if let Some(connecting) = self.scene.as_connecting_mut() {
+                connecting.reset(); // Reset timing for patching phase
                 connecting.connect_progress = ConnectingProgress::ConnectResponseSent;
                 connecting.patch_progress = PatchingProgress::WaitingForDDD;
-                connecting.reset(); // Reset timing for patching phase
                 self.emit_progress(ClientSystemEvent::ConnectingProgress { progress: 1.0 });
                 info!(target: "net", "Progress: ConnectResponse sent (100%)");
                 info!(target: "net", "Scene transition: Connecting phase -> Patching phase");
@@ -2260,7 +2221,7 @@ mod tests {
                     count: 1,
                     size: 20,
                     index: 0,
-                    group: FragmentGroup::Event,
+                    group: GameMessageGroup::Database,
                     data: 0xF7DCu32.to_le_bytes().to_vec(),
                 };
                 fragment.write(&mut body).unwrap();
@@ -2291,6 +2252,54 @@ mod tests {
             }
             assert!(client.pending_fragments.is_empty());
         }
+    }
+
+    async fn fragment_test_client() -> Client {
+        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+        client
+    }
+
+    fn fragment(sequence: u32, count: u16, index: u16, data: Vec<u8>) -> BlobFragments {
+        BlobFragments {
+            sequence,
+            id: 0x8000_0000,
+            count,
+            size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
+            index,
+            group: GameMessageGroup::Database,
+            data,
+        }
+    }
+
+    /// Each connection's messages are numbered from 1, so clients sharing a process
+    /// reassemble the same fragment sequences at the same time.
+    #[tokio::test]
+    async fn clients_reassemble_the_same_sequence_independently() {
+        let mut first = fragment_test_client().await;
+        let mut second = fragment_test_client().await;
+        let mut start = vec![0xAA; 448];
+        start[..4].copy_from_slice(&0xF7DCu32.to_le_bytes());
+
+        first.handle_fragment(fragment(1, 2, 0, start));
+        second.handle_fragment(fragment(1, 1, 0, 0xF7DCu32.to_le_bytes().to_vec()));
+        first.handle_fragment(fragment(1, 2, 1, vec![0xBB; 4]));
+
+        assert_eq!(second.message_queue.len(), 1);
+        assert_eq!(first.message_queue.len(), 1);
+        let message = first.message_queue.pop_front().unwrap();
+        assert_eq!(message.data[447..452], [0xAA, 0xBB, 0xBB, 0xBB, 0xBB]);
+        assert!(first.pending_fragments.is_empty());
     }
 
     /// Append an AC-protocol string (u16 length prefix + bytes).
@@ -2625,6 +2634,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalling_after_the_handshake_is_a_patching_timeout() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let mut packet = vec![0; PACKET_HEADER_SIZE + 32];
+        packet[4..8].copy_from_slice(&PacketHeaderFlags::CONNECT_REQUEST.bits().to_le_bytes());
+        packet[16..18].copy_from_slice(&32u16.to_le_bytes());
+
+        client
+            .process_packet(&packet, packet.len(), &"127.0.0.1:9000".parse().unwrap())
+            .await;
+        let connecting = client.scene.as_connecting().unwrap();
+        assert_eq!(
+            connecting.connect_progress,
+            ConnectingProgress::ConnectResponseSent
+        );
+        assert_eq!(connecting.patch_progress, PatchingProgress::WaitingForDDD);
+
+        client.login_timeout = std::time::Duration::ZERO;
+        client.check_state_timeout();
+        assert!(matches!(
+            &client.scene,
+            Scene::Error(error) if matches!(error.error, ClientError::PatchingTimeout)
+        ));
+    }
+
+    #[tokio::test]
     async fn parsed_s2c_message_preserves_all_fields() {
         let (mut client, mut event_rx, _action_tx) = test_client().await;
         let opcode = S2CMessage::DDDErrorMessage as u32;
@@ -2677,6 +2712,132 @@ mod tests {
         }
     }
 
+    fn spawn_position_pack(teleport_sequence: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x04u32.to_le_bytes());
+        out.extend_from_slice(&0xEDEE_0025u32.to_le_bytes());
+        for value in [108.0f32, 108.0, 0.005, 0.945327, 0.0, 0.0, 0.326123] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0u16, 0, teleport_sequence, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn server_position_event_preserves_quaternion_and_sequences() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = (S2CMessage::MovementPositionEvent as u32)
+            .to_le_bytes()
+            .to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&spawn_position_pack(0));
+        client.handle_message(raw_message(S2CMessage::MovementPositionEvent as u32, data));
+
+        match event_rx.try_recv().expect("expected position event") {
+            ClientEvent::Protocol(ProtocolEvent::S2C(
+                gromnie_events::S2CEvent::MovementPositionEvent {
+                    object_id,
+                    landcell,
+                    quat_w,
+                    quat_z,
+                    object_teleport_sequence,
+                    ..
+                },
+            )) => {
+                assert_eq!(object_id, 1);
+                assert_eq!(landcell, 0xEDEE_0025);
+                assert_eq!(quat_w, Some(0.945327));
+                assert_eq!(quat_z, Some(0.326123));
+                assert_eq!(object_teleport_sequence, 0);
+            }
+            other => panic!("expected MovementPositionEvent, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn server_position_and_movement_event_parses_full_payload() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = (S2CMessage::MovementPositionAndMovementEvent as u32)
+            .to_le_bytes()
+            .to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&spawn_position_pack(1));
+        for value in [1u16, 1, 0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.push(0); // movement type
+        data.push(0); // option flags
+        data.extend_from_slice(&0x3Du16.to_le_bytes()); // stance NonCombat
+        data.extend_from_slice(&0u32.to_le_bytes()); // state flags
+        data.extend_from_slice(&[0, 0]); // alignment
+        client.handle_message(raw_message(
+            S2CMessage::MovementPositionAndMovementEvent as u32,
+            data,
+        ));
+
+        match event_rx
+            .try_recv()
+            .expect("expected position+movement event")
+        {
+            ClientEvent::Protocol(ProtocolEvent::S2C(
+                gromnie_events::S2CEvent::MovementPositionAndMovementEvent {
+                    object_id,
+                    landcell,
+                    quat_w,
+                    object_teleport_sequence,
+                    movement_data,
+                    ..
+                },
+            )) => {
+                assert_eq!(object_id, 1);
+                assert_eq!(landcell, 0xEDEE_0025);
+                assert_eq!(quat_w, Some(0.945327));
+                assert_eq!(object_teleport_sequence, 1);
+                match movement_data {
+                    asheron_rs::types::MovementData::Type0(movement) => {
+                        assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
+                        assert_eq!(movement.state.flags, 0);
+                        assert!(movement.state.commands.is_empty());
+                    }
+                    other => panic!("expected Type0 movement, got {other:?}"),
+                }
+            }
+            other => panic!("expected MovementPositionAndMovementEvent, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn retail_character_title_table_keeps_version_prefix() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = Vec::new();
+        for value in [
+            S2CMessage::OrderedGameEvent as u32,
+            0x5000_0001,
+            0x1234_5678,
+            GameEventType::SocialCharacterTitleTable as u32,
+            1,
+            14,
+            1,
+            14,
+        ] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        client.handle_message(raw_message(S2CMessage::OrderedGameEvent as u32, data));
+
+        match event_rx.try_recv().expect("expected parsed title event") {
+            ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)) => {
+                let fields = &parsed.fields["SocialCharacterTitleTable"];
+                assert_eq!(fields["Version"].as_u64(), Some(1));
+                assert_eq!(fields["DisplayTitle"].as_u64(), Some(14));
+                assert_eq!(fields["Titles"]["Count"].as_u64(), Some(1));
+                assert_eq!(fields["Titles"]["List"][0].as_u64(), Some(14));
+            }
+            other => panic!("expected Parsed title event, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn emote_messages_are_emitted_as_typed_chat_events() {
         let (mut client, mut event_rx, _action_tx) = test_client().await;
@@ -2718,6 +2879,235 @@ mod tests {
             }
             other => panic!("expected generic C2S message, got {:?}", other),
         }
+    }
+
+    /// A transport that keeps the packets it's given.
+    #[derive(Clone, Default)]
+    struct RecordingTransport(Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+
+    impl ClientTransport for RecordingTransport {
+        fn send<'a>(
+            &'a mut self,
+            _server: &'a ServerInfo,
+            _channel: TransportChannel,
+            bytes: Vec<u8>,
+        ) -> TransportFuture<'a, ()> {
+            self.0.lock().unwrap().push(bytes);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(&'a mut self, _buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+            Box::pin(async { Ok((0, "127.0.0.1:1".parse().unwrap())) })
+        }
+    }
+
+    /// Retail clients never sent a packet with more than 464 bytes after its
+    /// header, and split longer messages into fragments with 448 bytes of data.
+    #[tokio::test]
+    async fn splits_long_messages_like_retail_clients() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+        client.recv_count = 5; // Something to acknowledge
+        let message: Vec<u8> = (0..1001u32).map(|i| i as u8).collect();
+
+        client
+            .send_fragmented_message(message.clone(), GameMessageGroup::Weenie)
+            .await
+            .unwrap();
+        client
+            .send_fragmented_message(vec![1; 448], GameMessageGroup::Weenie)
+            .await
+            .unwrap();
+
+        let sent = transport.0.lock().unwrap().clone();
+        assert!(sent.iter().all(|p| p.len() <= PACKET_HEADER_SIZE + 464));
+        for packet in &sent {
+            // ACE adds up separate checksums for the header, any ACK, and the
+            // fragment's header and data.
+            let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
+            header[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+                .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+            let has_ack = C2SPacket::read(&mut Cursor::new(packet))
+                .unwrap()
+                .ack_sequence
+                .is_some();
+            let (ack, fragment) =
+                packet[PACKET_HEADER_SIZE..].split_at(if has_ack { 4 } else { 0 });
+            let (fragment_header, data) = fragment.split_at(FRAGMENT_HEADER_SIZE);
+            let expected = [&header[..], ack, fragment_header, data]
+                .iter()
+                .map(|part| get_magic_number(part, part.len(), true))
+                .fold(0u32, u32::wrapping_add);
+            assert_eq!(
+                packet[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
+                expected.to_le_bytes()
+            );
+        }
+        let packets: Vec<C2SPacket> = sent
+            .iter()
+            .map(|p| C2SPacket::read(&mut Cursor::new(p)).unwrap())
+            .collect();
+        let sequences: Vec<u32> = packets.iter().map(|p| p.sequence).collect();
+        assert!(sequences.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        let acks: Vec<_> = packets.iter().map(|p| p.ack_sequence).collect();
+        assert_eq!(acks, [None, None, Some(5), None]);
+
+        let fragments: Vec<_> = packets.into_iter().map(|p| p.fragments.unwrap()).collect();
+        let layout: Vec<_> = fragments
+            .iter()
+            .map(|f| (f.sequence - fragments[0].sequence, f.count, f.index, f.size))
+            .collect();
+        assert_eq!(
+            layout,
+            [
+                (0, 3, 0, 464),
+                (0, 3, 1, 464),
+                (0, 3, 2, 121),
+                (1, 1, 0, 464)
+            ]
+        );
+        let data: Vec<u8> = fragments[..3].iter().flat_map(|f| f.data.clone()).collect();
+        assert_eq!(data, message);
+    }
+
+    /// Retail clients' first message had sequence 1, and every fragment's ID
+    /// had the message's sequence in its low 24 bits and a high byte that
+    /// depended on the group.
+    #[tokio::test]
+    async fn sends_fragment_ids_like_retail_clients() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+
+        for (group, len) in [
+            (GameMessageGroup::Database, 4),
+            (GameMessageGroup::Logon, 4),
+            (GameMessageGroup::Weenie, 500), // Split into two fragments
+            (GameMessageGroup::Control, 4),
+        ] {
+            client
+                .send_fragmented_message(vec![0; len], group)
+                .await
+                .unwrap();
+        }
+
+        let sent: Vec<(u32, u32)> = transport
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|packet| {
+                let packet = C2SPacket::read(&mut Cursor::new(packet)).unwrap();
+                let fragment = packet.fragments.unwrap();
+                (fragment.sequence, fragment.id)
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (1, 0x23000001),
+                (2, 0x23000002),
+                (3, 0x03000003),
+                (3, 0x03000003),
+                (4, 0x03000004),
+            ]
+        );
+    }
+
+    /// Retail clients sent each of these messages in only one group.
+    #[tokio::test]
+    async fn sends_messages_in_the_groups_retail_clients_used() {
+        use crate::client::ace_protocol::{AceCharGenResult, tests::test_config};
+        use crate::client::message_handler::MessageHandler;
+        use asheron_rs::messages::c2s::{
+            DDDOnEndDDD, LoginLogOffCharacter, ObjectSendForceObjdesc,
+        };
+        use asheron_rs::messages::s2c::DDDInterrogationMessage;
+        use asheron_rs::types::PackableList;
+
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
+        });
+
+        MessageHandler::handle(
+            &mut client,
+            DDDInterrogationMessage {
+                servers_region: 1,
+                name_rule_language: 1,
+                product_id: 1,
+                supported_languages: PackableList {
+                    count: 0,
+                    list: vec![],
+                },
+            },
+        );
+        client.queue_c2s_message(C2SMessage::DDDOnEndDDD(DDDOnEndDDD {}));
+        client
+            .outgoing_message_queue
+            .push_back(OutgoingMessage::new(
+                OutgoingMessageContent::CharacterCreationAce(
+                    "acct".to_string(),
+                    Box::new(AceCharGenResult::from_generic(test_config())),
+                ),
+            ));
+        client.queue_c2s_message(C2SMessage::LoginSendEnterWorldRequest(
+            LoginSendEnterWorldRequest {},
+        ));
+        client.queue_c2s_message(C2SMessage::ObjectSendForceObjdesc(ObjectSendForceObjdesc {
+            object_id: asheron_rs::types::ObjectId(1),
+        }));
+        client.send_chat_say("hello".to_string());
+        client.send_chat_tell("Bob".to_string(), "hello".to_string());
+        client.send_stop_movement_command(0, 0);
+        client.queue_c2s_message(C2SMessage::LoginLogOffCharacter(LoginLogOffCharacter {}));
+        client.send_pending_messages().await.unwrap();
+
+        let sent: Vec<(u32, u16)> = transport
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|packet| {
+                let packet = C2SPacket::read(&mut Cursor::new(packet)).unwrap();
+                let fragment = packet.fragments.unwrap();
+                let opcode = u32::from_le_bytes(fragment.data[..4].try_into().unwrap());
+                (opcode, fragment.group as u16)
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (0xF7E6, 5), // DDD_InterrogationResponseMessage
+                (0xF7EA, 5), // DDD_OnEndDDD
+                (0xF656, 4), // Character_SendCharGenResult
+                (0xF7C8, 4), // Login_SendEnterWorldRequest
+                (0xF6EA, 2), // Object_SendForceObjdesc
+                (0xF7B1, 3), // Communication_Talk
+                (0xF7B1, 3), // Communication_TalkDirectByName
+                (0xF7B1, 3), // Movement_StopMovementCommand
+                (0xF653, 4), // Login_LogOffCharacter
+            ]
+        );
     }
 
     #[test]

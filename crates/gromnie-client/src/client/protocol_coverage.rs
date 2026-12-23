@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::client::Client;
 use crate::client::ClientEvent;
 use crate::client::game_event_handler::dispatch_game_event;
-use crate::client::message_handler::dispatch_message;
+use crate::client::message_handler::{MessageHandler, dispatch_message};
 use crate::client::protocol_conversions::{
     communication_pop_up_string_to_game_event_msg, hear_direct_speech_to_game_event_msg,
     magic_remove_enchantment_to_game_event_msg, magic_update_enchantment_to_game_event_msg,
@@ -144,6 +144,37 @@ fn parse_game_event_message(
         return;
     }
 
+    let event_opcode = u32::from_le_bytes(message.data[12..16].try_into().expect("4 bytes"));
+    if event_opcode == GameEvent::SocialCharacterTitleTable as u32 {
+        match gromnie_events::wire::parse_social_character_title_table(&message.data[16..]) {
+            Ok(title_table) => {
+                let fields = serde_json::json!({
+                    "SocialCharacterTitleTable": {
+                        "Version": title_table.version,
+                        "DisplayTitle": title_table.display_title,
+                        "Titles": title_table.titles,
+                    }
+                });
+                client.emit_parsed(ParsedProtocolMessage {
+                    opcode: message.opcode,
+                    message_type: message.message_type.clone(),
+                    sequence: message.sequence,
+                    game_event: Some(ParsedGameEventContext {
+                        object_id,
+                        sequence,
+                    }),
+                    fields,
+                });
+            }
+            Err(e) => emit_parse_failure(
+                client,
+                message,
+                format!("Social_CharacterTitleTable parse error: {e}"),
+            ),
+        }
+        return;
+    }
+
     // The nested event opcode starts at byte 12; `GameEventMessage::read`
     // consumes it along with the payload.
     let mut cursor = Cursor::new(&message.data[12..]);
@@ -228,11 +259,17 @@ fn login_login_character_set_handler(client: &mut Client, message: RawMessage) {
 }
 
 fn movement_position_and_movement_event_handler(client: &mut Client, message: RawMessage) {
-    dispatch_s2c::<asheron_rs::messages::s2c::MovementPositionAndMovementEvent>(client, message);
+    match gromnie_events::wire::parse_movement_position_and_movement_event(&message.data) {
+        Ok(parsed) => client.handle(parsed),
+        Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {e}")),
+    }
 }
 
 fn movement_position_event_handler(client: &mut Client, message: RawMessage) {
-    dispatch_s2c::<asheron_rs::messages::s2c::MovementPositionEvent>(client, message);
+    match gromnie_events::wire::parse_movement_position_event(&message.data) {
+        Ok(parsed) => client.handle(parsed),
+        Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {e}")),
+    }
 }
 
 fn movement_set_object_movement_handler(client: &mut Client, message: RawMessage) {
@@ -611,6 +648,7 @@ pub const ALL_S2C_OPCODES: &[S2CMessage] = &[
     S2CMessage::EffectsPlayScriptId,
     S2CMessage::EffectsPlayScriptType,
     S2CMessage::LoginAccountBanned,
+    S2CMessage::AdminUnknownF7C2,
     S2CMessage::AdminReceiveAccountData,
     S2CMessage::AdminReceivePlayerData,
     S2CMessage::ItemUpdateObject,
@@ -802,6 +840,8 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
         S2CMessage::EffectsPlayScriptType => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::LoginAccountBanned => S2cCoverage::Parsed(parse_s2c_message),
+
+        S2CMessage::AdminUnknownF7C2 => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::AdminReceiveAccountData => S2cCoverage::Parsed(parse_s2c_message),
 
@@ -1317,7 +1357,7 @@ mod tests {
         assert_complete("game event", &game);
         assert_complete("C2S", &c2s);
 
-        assert_eq!(s2c.len(), 92, "expected all protocol.xml S2C opcodes");
+        assert_eq!(s2c.len(), 93, "expected all protocol.xml S2C opcodes");
         assert_eq!(game.len(), 100, "expected all protocol.xml game events");
         assert_eq!(c2s.len(), 15, "expected all protocol.xml C2S opcodes");
     }
@@ -1342,7 +1382,7 @@ mod tests {
             .count();
         assert_eq!(
             (s2c_typed, s2c_custom, s2c_parsed, s2c_ignored),
-            (17, 6, 69, 0)
+            (17, 6, 70, 0)
         );
 
         let game_typed = ALL_GAME_EVENT_OPCODES

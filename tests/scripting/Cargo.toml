@@ -9,13 +9,9 @@ publish = false
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+# Bindings come from gromnie-scripting-api, so there is only one copy of the WIT definitions.
 [dependencies]
 gromnie-scripting-api = { path = "../../crates/gromnie-scripting-api", version = "0.3.0" }
-# wit-bindgen is required to generate the Guest trait implementation and export! macro.
-# While we try to minimize dependencies, the WIT component model requires generating
-# bindings in each WASM component (script). The WIT definitions themselves come from
-# gromnie-scripting-api, so there's no duplication of interface definitions.
-wit-bindgen = { version = "0.36", default-features = false }
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
