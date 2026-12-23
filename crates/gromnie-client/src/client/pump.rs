@@ -1,82 +1,115 @@
-//! Drives a connected client until its session ends.
+//! One step of driving a [`Client`], shared by every loop that does so.
+//!
+//! The loops themselves differ in how they lock the client, take commands and
+//! report errors, so they stay with their platforms: `driver` for native
+//! clients, `gromnie-web` for browsers and `gromnie-ios-bridge` for iOS.
 
 use std::future::Future;
 use std::time::Duration;
 
-use futures_util::future::{Either, select};
-use futures_util::pin_mut;
-use gromnie_client::client::Client;
-use gromnie_client::instant::Instant;
-
-use crate::util::log_error;
+use crate::client::Client;
+use crate::instant::Instant;
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Why a session ended.
-#[derive(Debug)]
-pub(crate) enum SessionEnd {
-    /// The server didn't answer in time. The client has already emitted events
-    /// that say so.
+/// What a loop should do after a [`Pump::step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Continue,
+    /// The server didn't answer in time and the client won't try again. It has
+    /// already emitted events that say so.
     TimedOut,
-    RecvFailed(std::io::Error),
 }
 
-/// Run the client until its session ends.
-///
-/// `tick` returns a future that resolves after a short delay. It bounds how
-/// long queued actions, keepalives and timeouts wait when the server is quiet.
-pub(crate) async fn run<T: Future<Output = ()>>(
-    client: &mut Client,
-    tick: impl Fn() -> T,
-    on_packet: impl Fn(&[u8]),
-) -> SessionEnd {
-    let mut buf = vec![0u8; 65536];
-    let mut last_keepalive = Instant::now();
+/// Why a [`Pump::step`] stopped early.
+#[derive(Debug)]
+pub enum PumpError {
+    Recv(std::io::Error),
+    Send(std::io::Error),
+}
 
-    loop {
-        let received = {
-            let recv = client.recv_packet(&mut buf);
-            let tick = tick();
-            pin_mut!(recv, tick);
-            match select(recv, tick).await {
-                Either::Left((received, _)) => Some(received),
-                Either::Right(_) => None,
-            }
-        };
-        match received {
-            Some(Ok((len, addr))) => {
-                on_packet(&buf[..len]);
-                client.process_packet(&buf[..len], len, &addr).await;
-                client.process_messages();
-            }
-            Some(Err(e)) => return SessionEnd::RecvFailed(e),
-            None => {}
+impl std::fmt::Display for PumpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PumpError::Recv(e) => write!(f, "receive failed: {e}"),
+            PumpError::Send(e) => write!(f, "send failed: {e}"),
         }
+    }
+}
+
+impl std::error::Error for PumpError {}
+
+/// State kept between steps.
+pub struct Pump {
+    buf: Vec<u8>,
+    last_keepalive: Instant,
+}
+
+impl Default for Pump {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pump {
+    pub fn new() -> Self {
+        Self {
+            buf: vec![0; 65536],
+            last_keepalive: Instant::now(),
+        }
+    }
+
+    /// Wait for a packet or for `tick`, then do everything that's due: handle
+    /// the packet, send what's queued, check for timeouts, retry the login and
+    /// send a keepalive.
+    ///
+    /// `tick` should resolve after a short delay. It bounds how long the rest
+    /// waits when the server is quiet. `on_packet` sees each packet before the
+    /// client handles it.
+    pub async fn step(
+        &mut self,
+        client: &mut Client,
+        tick: impl Future<Output = ()>,
+        on_packet: impl FnOnce(&[u8]),
+    ) -> Result<Step, PumpError> {
+        let received = tokio::select! {
+            biased;
+            received = client.recv_packet(&mut self.buf) => Some(received),
+            () = tick => None,
+        };
+        if let Some(received) = received {
+            let (len, peer) = received.map_err(PumpError::Recv)?;
+            on_packet(&self.buf[..len]);
+            client.process_packet(&self.buf[..len], len, &peer).await;
+            client.process_messages();
+        }
+
+        client.send_queued().await.map_err(PumpError::Send)?;
 
         if client.check_state_timeout() {
-            return SessionEnd::TimedOut;
+            return Ok(Step::TimedOut);
         }
 
-        client.process_actions();
-        client.process_game_actions();
-        if let Err(e) = client.send_pending_messages().await {
-            log_error(&format!("send_pending error: {e}"));
+        // Off by default, see `Client::set_login_retry`.
+        if client.should_retry() {
+            client.update_retry_time();
+            client.do_login().await.map_err(PumpError::Send)?;
         }
 
-        if last_keepalive.elapsed() >= KEEPALIVE_INTERVAL {
-            if let Err(e) = client.send_keepalive().await {
-                log_error(&format!("keepalive error: {e}"));
-            }
-            last_keepalive = Instant::now();
+        if self.last_keepalive.elapsed() >= KEEPALIVE_INTERVAL {
+            self.last_keepalive = Instant::now();
+            client.send_keepalive().await.map_err(PumpError::Send)?;
         }
+
+        Ok(Step::Continue)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gromnie_client::client::{ServerInfo, SimpleClientAction};
-    use gromnie_client::transport::{ClientTransport, TransportChannel, TransportFuture};
+    use crate::client::{ServerInfo, SimpleClientAction};
+    use crate::transport::{ClientTransport, TransportChannel, TransportFuture};
     use std::net::SocketAddr;
     use tokio::sync::mpsc;
 
@@ -147,6 +180,17 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(5))
     }
 
+    /// Steps the client until its session ends.
+    async fn run(client: &mut Client) -> Result<Step, PumpError> {
+        let mut pump = Pump::new();
+        loop {
+            match pump.step(client, tick(), |_| {}).await {
+                Ok(Step::Continue) => {}
+                end => return end,
+            }
+        }
+    }
+
     fn connect_request() -> Vec<u8> {
         const CONNECT_REQUEST: u32 = 0x0004_0000;
         let mut packet = vec![0; 20 + 32];
@@ -159,7 +203,7 @@ mod tests {
     async fn sends_queued_chat_while_the_server_is_quiet() {
         let mut h = harness().await;
         h.incoming.send(connect_request()).unwrap();
-        let session = run(&mut h.client, tick, |_| {});
+        let session = run(&mut h.client);
         let check = async {
             h.sent.recv().await.expect("a reply to the handshake");
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -190,18 +234,18 @@ mod tests {
     async fn ends_when_the_server_never_answers() {
         let mut h = harness().await;
         h.client.set_login_timeout(Duration::from_millis(50));
-        let session = run(&mut h.client, tick, |_| {});
+        let session = run(&mut h.client);
         let end = tokio::time::timeout(Duration::from_secs(5), session)
             .await
             .expect("the login should time out");
-        assert!(matches!(end, SessionEnd::TimedOut), "{end:?}");
+        assert!(matches!(end, Ok(Step::TimedOut)), "{end:?}");
     }
 
     #[tokio::test]
     async fn ends_when_the_connection_closes() {
         let mut h = harness().await;
         drop(h.incoming);
-        let end = run(&mut h.client, tick, |_| {}).await;
-        assert!(matches!(end, SessionEnd::RecvFailed(_)), "{end:?}");
+        let end = run(&mut h.client).await;
+        assert!(matches!(end, Err(PumpError::Recv(_))), "{end:?}");
     }
 }

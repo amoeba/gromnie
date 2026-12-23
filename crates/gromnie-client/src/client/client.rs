@@ -422,6 +422,13 @@ impl Client {
         self.outgoing_message_queue.iter().any(|msg| msg.is_ready())
     }
 
+    /// Handle queued actions, then send every message that's ready.
+    pub async fn send_queued(&mut self) -> Result<(), std::io::Error> {
+        self.process_actions();
+        self.process_game_actions();
+        self.send_pending_messages().await
+    }
+
     /// Send all pending outgoing messages that are ready
     pub async fn send_pending_messages(&mut self) -> Result<(), std::io::Error> {
         // Create a temporary queue to hold messages that aren't ready yet
@@ -1138,6 +1145,13 @@ impl Client {
     ) -> Result<(), std::io::Error> {
         info!(target: "net", "send_fragmented_message: message_data len={}, group={:?}", message_data.len(), group);
 
+        let connection = self
+            .session
+            .connection
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("Session not established"))?;
+        let (client_id, table) = (connection.client_id, connection.table);
+
         // All of a message's fragments share its sequence and ID
         let sequence = self.fragment_sequence;
         self.fragment_sequence += 1;
@@ -1147,33 +1161,32 @@ impl Client {
         let count = u16::try_from(chunks.len())
             .map_err(|_| std::io::Error::other("Message is too long to send"))?;
         for (index, data) in (0..count).zip(chunks) {
-            self.send_fragment(BlobFragments {
-                sequence,
-                id,
-                count,
-                size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
-                index,
-                group: group.clone(),
-                data: data.to_vec(),
-            })
+            self.send_fragment(
+                client_id,
+                table,
+                BlobFragments {
+                    sequence,
+                    id,
+                    count,
+                    size: (FRAGMENT_HEADER_SIZE + data.len()) as u16,
+                    index,
+                    group: group.clone(),
+                    data: data.to_vec(),
+                },
+            )
             .await?;
         }
         Ok(())
     }
 
     /// Send a fragment in a packet of its own
-    async fn send_fragment(&mut self, blob_fragment: BlobFragments) -> Result<(), std::io::Error> {
+    async fn send_fragment(
+        &mut self,
+        client_id: u16,
+        table: u16,
+        blob_fragment: BlobFragments,
+    ) -> Result<(), std::io::Error> {
         let frag_sequence = blob_fragment.sequence;
-
-        // Extract session values
-        let (client_id, table) = {
-            let connection = self
-                .session
-                .connection
-                .as_ref()
-                .expect("Session not established");
-            (connection.client_id, connection.table)
-        };
 
         // Increment send_count first, then use it (matches actestclient behavior)
         self.send_count += 1;
@@ -2934,6 +2947,21 @@ mod tests {
 
     /// Retail clients never sent a packet with more than 464 bytes after its
     /// header, and split longer messages into fragments with 448 bytes of data.
+    /// Such as chat sent while reconnecting.
+    #[tokio::test]
+    async fn sending_without_a_session_is_an_error() {
+        let (mut client, _event_rx, action_tx) = test_client().await;
+        action_tx
+            .send(gromnie_events::SimpleClientAction::SendChatSay {
+                message: "hello".to_string(),
+            })
+            .unwrap();
+
+        assert!(client.send_queued().await.is_err());
+        assert_eq!(client.fragment_sequence, 1, "nothing was sent");
+        assert!(client.send_queued().await.is_ok(), "the chat is dropped");
+    }
+
     #[tokio::test]
     async fn splits_long_messages_like_retail_clients() {
         let (mut client, _event_rx, _action_tx) = test_client().await;
