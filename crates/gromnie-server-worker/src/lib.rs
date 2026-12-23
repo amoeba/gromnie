@@ -11,6 +11,8 @@
 //! migration failure) the worker falls back to in-memory storage — fine for
 //! local dev, not durable.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 mod d1_store;
 mod udp;
 

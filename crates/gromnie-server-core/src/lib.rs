@@ -45,6 +45,8 @@
 //! `experience` the leveling/training math, and `store` the persistence
 //! contract.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod appearance;
 mod connection;
 pub mod crypto;
