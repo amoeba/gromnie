@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::{Connection, protocol};
 
 // ---------- datagram constructors ----------
@@ -1157,4 +1157,21 @@ async fn message_in_a_time_sync_packet_is_handled() {
         .await;
 
     assert!(echoes(&replies, &["on time"]));
+}
+
+#[tokio::test]
+async fn cannot_create_characters_on_another_account() {
+    let store = Arc::new(MemoryStore::new());
+    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    let create = c2s_fragment(0xF656, &chargen_payload("flow-owner", "Intruder"));
+
+    let mut without_login = TestConn::with_store(store.clone());
+    assert!(without_login.handle(&create).await.is_empty());
+
+    let mut other_account = TestConn::with_store(store.clone());
+    complete_handshake(&mut other_account, "flow-other").await;
+    other_account.handle(&create).await;
+
+    let characters = store.list_characters("flow-owner").await.unwrap();
+    assert!(characters.is_empty(), "{characters:?}");
 }
