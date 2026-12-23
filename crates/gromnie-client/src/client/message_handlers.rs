@@ -4,6 +4,8 @@
 //! Each handler focuses on business logic only - parsing and error handling
 //! are centralized in the message_handler module.
 
+use std::sync::Arc;
+
 use tracing::{error, info, warn};
 
 use crate::client::Client;
@@ -12,7 +14,10 @@ use crate::client::message_handler::MessageHandler;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::protocol_conversions::ToProtocolEvent;
 use crate::client::scene::ClientError;
+use asheron_rs::message::C2SMessage;
+use asheron_rs::messages::c2s::DDDInterrogationResponseMessage;
 use asheron_rs::network::RawMessage;
+use asheron_rs::types::PackableList;
 use gromnie_events::{ClientSystemEvent, ProtocolEvent};
 
 /// Handle LoginCreatePlayer messages
@@ -255,6 +260,17 @@ impl MessageHandler<asheron_rs::messages::s2c::LoginLoginCharacterSet> for Clien
     }
 }
 
+/// The DDD response that tells the server no DAT files need patching.
+fn ddd_response_up_to_date() -> C2SMessage {
+    C2SMessage::DDDInterrogationResponseMessage(DDDInterrogationResponseMessage {
+        language: 1,
+        files: PackableList {
+            count: 0,
+            list: vec![],
+        },
+    })
+}
+
 /// Handle DDDInterrogationMessage messages
 impl MessageHandler<asheron_rs::messages::s2c::DDDInterrogationMessage> for Client {
     fn handle(&mut self, ddd_msg: asheron_rs::messages::s2c::DDDInterrogationMessage) {
@@ -272,9 +288,7 @@ impl MessageHandler<asheron_rs::messages::s2c::DDDInterrogationMessage> for Clie
         // Send static DDD response indicating client is up-to-date
         info!(target: "net", "Sending DDD Interrogation Response (up-to-date, no patches needed)");
 
-        let response_content = OutgoingMessageContent::GameAction(
-            crate::client::constants::DDD_RESPONSE_UP_TO_DATE.to_vec(),
-        );
+        let response_content = OutgoingMessageContent::C2S(Arc::new(ddd_response_up_to_date()));
         self.ddd_response = Some(response_content.clone());
 
         // Queue the response with delay (to make UI progress visible)
@@ -390,5 +404,21 @@ impl MessageHandler<asheron_rs::messages::s2c::EffectsPlayerTeleport> for Client
         info!(target: "net", "Player teleport effect (seq {})", msg.object_teleport_sequence);
 
         self.emit_protocol(msg.to_protocol_event());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asheron_rs::writers::ACWritable;
+
+    #[test]
+    fn ddd_response_is_up_to_date_layout() {
+        let mut bytes = Vec::new();
+        ddd_response_up_to_date()
+            .write(&mut std::io::Cursor::new(&mut bytes))
+            .unwrap();
+        // Opcode 0xF7E6, language 1, and an empty iteration list
+        assert_eq!(bytes, [0xE6, 0xF7, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
