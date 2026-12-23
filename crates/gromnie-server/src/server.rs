@@ -6,7 +6,7 @@
 //! children (write-behind, cache refresh, …).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,7 +41,8 @@ enum ConnectionMsg {
 #[derive(Clone)]
 struct ConnectionHandle {
     tx: mpsc::Sender<ConnectionMsg>,
-    ip: IpAddr,
+    /// The address that the client logged in from.
+    peer: SocketAddr,
     cookie: u64,
 }
 
@@ -158,12 +159,15 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         // port. Like ACE, find its connection by cookie and IP address, as its
         // port can differ from the one that logged in.
         if let Some(cookie) = parse_connect_response(&datagram)
-            && connections.len() < MAX_CONNECTIONS
             && let Some(handle) = connections
                 .values()
-                .find(|handle| handle.cookie == cookie && handle.ip == peer.ip())
+                .find(|handle| handle.cookie == cookie && handle.peer.ip() == peer.ip())
                 .cloned()
         {
+            // Keep one address besides the login one, so that a client can't
+            // fill the map. It's fine for these to go over the cap.
+            connections
+                .retain(|addr, other| *addr == other.peer || !other.tx.same_channel(&handle.tx));
             connections.insert(peer, handle);
         }
 
@@ -216,11 +220,7 @@ impl ConnectionHandle {
         let (tx, rx) = mpsc::channel::<ConnectionMsg>(64);
         let cookie = rand::random();
         tokio::spawn(connection_task(peer, cookie, ctx, rx));
-        Self {
-            tx,
-            ip: peer.ip(),
-            cookie,
-        }
+        Self { tx, peer, cookie }
     }
 }
 
