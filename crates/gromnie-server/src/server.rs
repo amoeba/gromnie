@@ -89,11 +89,11 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let bind = format!("{host}:{port}");
     let world_bind = format!("{host}:{}", port + 1);
 
-    info!("listening on {bind} (UDP login)");
-    info!("listening on {world_bind} (UDP world)");
-
     let login_socket = Arc::new(UdpSocket::bind(&bind).await?);
     let world_socket = Arc::new(UdpSocket::bind(&world_bind).await?);
+
+    info!("listening on {bind} (UDP login)");
+    info!("listening on {world_bind} (UDP world)");
 
     let ctx = || ConnectionCtx {
         login_socket: login_socket.clone(),
@@ -225,8 +225,6 @@ async fn connection_task(
                 let Some(msg) = msg else { break };
                 let ConnectionMsg::Datagram { datagram, peer, from_world } = msg;
 
-                idle = idle.rearm();
-
                 let replies = conn.handle_datagram(&datagram).await;
                 let socket = if from_world { &ctx.world_socket } else { &ctx.login_socket };
                 for out in replies {
@@ -234,6 +232,10 @@ async fn connection_task(
                         warn!("send reply to {peer} failed: {e}");
                     }
                 }
+
+                // Handling the datagram can outlast the timeout, and that time
+                // isn't the client's.
+                idle = idle.rearm();
             }
             _ = &mut idle.child => {
                 info!("connection {peer} idle > {:?}; shutting down", ctx.idle_timeout);
@@ -269,4 +271,70 @@ fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, l
             ""
         }
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asheron_rs::enums::PacketHeaderFlags;
+    use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
+    use gromnie_server_core::protocol::build_c2s_packet;
+    use gromnie_server_core::store::MemoryStore;
+
+    fn login_request() -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut payload);
+        write_string(&mut cursor, "1802").unwrap();
+        write_u32(&mut cursor, 0).unwrap();
+        write_u32(&mut cursor, 2).unwrap(); // AdminAccountOverride
+        write_u32(&mut cursor, 0).unwrap();
+        write_i32(&mut cursor, 0).unwrap();
+        write_string(&mut cursor, "slow").unwrap();
+        write_string(&mut cursor, "").unwrap();
+        write_string32l(&mut cursor, "pw", false).unwrap();
+        let size = payload.len() as u16;
+        build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
+    }
+
+    /// Creating an account can take longer than the idle timeout on a slow disk.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn time_spent_on_a_datagram_does_not_count_as_idle() {
+        let socket = || async { Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()) };
+        let client = socket().await;
+        let peer = client.local_addr().unwrap();
+        let handle = ConnectionHandle::spawn(
+            peer,
+            ConnectionCtx {
+                login_socket: socket().await,
+                world_socket: socket().await,
+                store: Arc::new(MemoryStore::new()),
+                now: Arc::new(|| {
+                    std::thread::sleep(Duration::from_millis(600));
+                    0.0
+                }),
+                log_fn: Arc::new(|_| {}),
+                idle_timeout: Duration::from_millis(500),
+            },
+        );
+
+        let datagram = login_request();
+        let sent = handle.tx.try_send(ConnectionMsg::Datagram {
+            datagram,
+            peer,
+            from_world: false,
+        });
+        assert!(sent.is_ok());
+        let mut buf = [0; 1024];
+        let reply = client.recv_from(&mut buf);
+        tokio::time::timeout(Duration::from_secs(10), reply)
+            .await
+            .expect("the server should reply")
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!handle.tx.is_closed(), "the client was dropped as idle");
+        tokio::time::timeout(Duration::from_secs(10), handle.tx.closed())
+            .await
+            .expect("the client should be dropped once it's idle");
+    }
 }
