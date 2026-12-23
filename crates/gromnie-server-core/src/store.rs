@@ -297,10 +297,13 @@ impl Store for MemoryStore {
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
+            // Stats are stored by character ID alone, so IDs can't repeat
+            // between accounts.
+            let characters = guard.values().flat_map(|s| &s.characters);
+            let id = characters.map(|c| c.id).max().unwrap_or(0) + 1;
             let Some(stored) = guard.get_mut(account) else {
                 return Ok(None);
             };
-            let id = stored.characters.iter().map(|c| c.id).max().unwrap_or(0) + 1;
             stored.characters.push(CharacterRecord {
                 id,
                 account: account.to_string(),
