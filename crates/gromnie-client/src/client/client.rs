@@ -487,6 +487,11 @@ impl Client {
             char_select.begin_entering_world(character_id, character_name.clone(), account.clone());
         }
 
+        // Notify observers that we are entering the world (auto-login path included)
+        let _ = self.raw_event_tx.try_send(ClientEvent::State(
+            crate::client::ClientStateEvent::EnteringWorld,
+        ));
+
         info!(target: "net", "Sent CharacterEnterWorldRequest for character: {} (ID: {})", character_name, character_id);
         Ok(())
     }
@@ -589,6 +594,7 @@ impl Client {
 
         // Transition to InWorld scene now that login is complete
         self.scene = Scene::InWorld(InWorldScene::new(character_id, character_name));
+        self.emit_scene_changed();
         info!(target: "net", "Scene transition: CharacterSelect -> InWorld");
     }
 
@@ -2625,6 +2631,37 @@ mod tests {
         )
         .await;
         (client, event_rx, action_tx)
+    }
+
+    /// Observers such as the TUI rely on these to follow an auto-login, which
+    /// they didn't start themselves.
+    #[tokio::test]
+    async fn entering_the_world_emits_state_events() {
+        use crate::client::ClientStateEvent;
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        client.transition_to_char_select(Vec::new());
+        client
+            .attempt_character_login(1, "Hero".to_string(), "acct".to_string())
+            .unwrap();
+        client.send_login_complete_notification();
+
+        let states: Vec<_> = std::iter::from_fn(|| event_rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ClientEvent::State(state) => Some(state),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                states[..],
+                [
+                    ClientStateEvent::CharacterSelect,
+                    ClientStateEvent::EnteringWorld,
+                    ClientStateEvent::InWorld,
+                ]
+            ),
+            "{states:?}"
+        );
     }
 
     #[tokio::test]
