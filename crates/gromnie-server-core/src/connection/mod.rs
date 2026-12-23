@@ -63,6 +63,13 @@ impl Connection {
         }
     }
 
+    /// Use `cookie` for the handshake. A host that has to match a client's
+    /// `ConnectResponse` to its connection should give each one its own.
+    pub fn with_cookie(mut self, cookie: u64) -> Self {
+        self.flow.cookie = cookie;
+        self
+    }
+
     /// Auto-create an account on first login (any credentials accepted).
     /// One sentinel character is created so the flow works out of the box.
     /// An existing account with a non-matching password is rejected — the
