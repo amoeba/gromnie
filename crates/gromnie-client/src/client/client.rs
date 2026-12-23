@@ -2633,6 +2633,37 @@ mod tests {
         (client, event_rx, action_tx)
     }
 
+    /// Observers such as the TUI rely on these to follow an auto-login, which
+    /// they didn't start themselves.
+    #[tokio::test]
+    async fn entering_the_world_emits_state_events() {
+        use crate::client::ClientStateEvent;
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        client.transition_to_char_select(Vec::new());
+        client
+            .attempt_character_login(1, "Hero".to_string(), "acct".to_string())
+            .unwrap();
+        client.send_login_complete_notification();
+
+        let states: Vec<_> = std::iter::from_fn(|| event_rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ClientEvent::State(state) => Some(state),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(
+                states[..],
+                [
+                    ClientStateEvent::CharacterSelect,
+                    ClientStateEvent::EnteringWorld,
+                    ClientStateEvent::InWorld,
+                ]
+            ),
+            "{states:?}"
+        );
+    }
+
     #[tokio::test]
     async fn stalling_after_the_handshake_is_a_patching_timeout() {
         let (mut client, _event_rx, _action_tx) = test_client().await;

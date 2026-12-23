@@ -761,3 +761,36 @@ impl Default for App {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_an_auto_login_into_the_world() {
+        let mut app = App::new();
+        app.game_scene = GameScene::CharacterSelect;
+
+        app.update_from_state_event(ClientStateEvent::EnteringWorld);
+        let GameScene::GameWorld {
+            state,
+            created_objects,
+        } = &mut app.game_scene
+        else {
+            panic!("still in {:?}", app.game_scene);
+        };
+        assert_eq!(*state, GameWorldState::InPortalSpace);
+        created_objects.push((1, "Hero".to_string()));
+
+        app.update_from_state_event(ClientStateEvent::InWorld);
+        let GameScene::GameWorld {
+            state,
+            created_objects,
+        } = &app.game_scene
+        else {
+            panic!("left the world for {:?}", app.game_scene);
+        };
+        assert_eq!(*state, GameWorldState::InWorld);
+        assert_eq!(created_objects.len(), 1, "objects should be kept");
+    }
+}
