@@ -2853,7 +2853,7 @@ mod tests {
             send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
         });
         client.recv_count = 5; // Something to acknowledge
-        let message: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
+        let message: Vec<u8> = (0..1001u32).map(|i| i as u8).collect();
 
         client
             .send_fragmented_message(message.clone(), GameMessageGroup::Weenie)
@@ -2866,6 +2866,28 @@ mod tests {
 
         let sent = transport.0.lock().unwrap().clone();
         assert!(sent.iter().all(|p| p.len() <= PACKET_HEADER_SIZE + 464));
+        for packet in &sent {
+            // ACE adds up separate checksums for the header, any ACK, and the
+            // fragment's header and data.
+            let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
+            header[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+                .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+            let has_ack = C2SPacket::read(&mut Cursor::new(packet))
+                .unwrap()
+                .ack_sequence
+                .is_some();
+            let (ack, fragment) =
+                packet[PACKET_HEADER_SIZE..].split_at(if has_ack { 4 } else { 0 });
+            let (fragment_header, data) = fragment.split_at(FRAGMENT_HEADER_SIZE);
+            let expected = [&header[..], ack, fragment_header, data]
+                .iter()
+                .map(|part| get_magic_number(part, part.len(), true))
+                .fold(0u32, u32::wrapping_add);
+            assert_eq!(
+                packet[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
+                expected.to_le_bytes()
+            );
+        }
         let packets: Vec<C2SPacket> = sent
             .iter()
             .map(|p| C2SPacket::read(&mut Cursor::new(p)).unwrap())
@@ -2885,7 +2907,7 @@ mod tests {
             [
                 (0, 3, 0, 464),
                 (0, 3, 1, 464),
-                (0, 3, 2, 120),
+                (0, 3, 2, 121),
                 (1, 1, 0, 464)
             ]
         );
