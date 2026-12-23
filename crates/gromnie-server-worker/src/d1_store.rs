@@ -172,21 +172,13 @@ impl Store for D1Store {
                 return Ok(None);
             }
 
-            let stmt = self
-                .shard
-                .prepare("SELECT id FROM characters WHERE account = ? ORDER BY id DESC LIMIT 1")
-                .bind(&[JsValue::from_str(account)])
-                .map_err(err)?;
-            let row: Option<CharacterRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
-            let next_id = row.map(|r| r.id + 1).unwrap_or(1) as u32;
-
+            // Without an ID, SQLite assigns one that's unique across accounts.
             let stmt = self
                 .shard
                 .prepare(
-                    "INSERT INTO characters (id, account, name, created_at, setup_id, heritage_group, gender) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO characters (account, name, created_at, setup_id, heritage_group, gender) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
                 )
                 .bind(&[
-                    JsValue::from_f64(next_id as f64),
                     JsValue::from_str(account),
                     JsValue::from_str(name),
                     JsValue::from_f64(created_at),
@@ -195,15 +187,9 @@ impl Store for D1Store {
                     JsValue::from_f64(setup.gender as f64),
                 ])
                 .map_err(err)?;
-            let result = SendFuture::new(stmt.run()).await.map_err(err)?;
-            if !result.success() {
-                return Err(StoreError::new(
-                    result
-                        .error()
-                        .unwrap_or_else(|| "add_character failed".to_string()),
-                ));
-            }
-            Ok(Some(next_id))
+            let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
+            id.map(Some)
+                .ok_or_else(|| StoreError::new("adding a character returned no ID"))
         })
     }
 
