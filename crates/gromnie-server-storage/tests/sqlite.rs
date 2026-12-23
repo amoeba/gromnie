@@ -127,3 +127,17 @@ async fn character_setup_round_trips_and_defaults_for_sentinel_characters() {
         assert_eq!(chars[1].gender, 2);
     }
 }
+
+#[tokio::test]
+async fn character_ids_are_unique_across_accounts() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        store.create_account("alice", "pw", 1.0).await.unwrap();
+        store.create_account("bob", "pw", 1.0).await.unwrap();
+        let alice = store.add_character("alice", "Hero", 1.0).await.unwrap();
+        let bob = store.add_character("bob", "Hero", 1.0).await.unwrap();
+        assert_eq!((alice, bob), (Some(1), Some(2)));
+    }
+}
