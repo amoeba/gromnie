@@ -49,7 +49,10 @@ async fn connect(mut socket: UdpSocket, env: Env, _ctx: Context) -> Result<()> {
         || Date::now().as_millis() as f64 / 1000.0,
         |msg| worker::console_log!("{}", msg),
         store,
-    );
+    )
+    // Cloudflare only gives most plans one UDP port, and a second one would be
+    // a separate flow that can't share this connection.
+    .without_world_port();
 
     while let Some(datagram) = socket.recv().await? {
         for bytes in conn.handle_datagram(&datagram).await {

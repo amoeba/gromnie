@@ -70,6 +70,13 @@ impl Connection {
         self
     }
 
+    /// Don't wait for the client's `ConnectResponse`. Clients send it to the
+    /// port after the login port, so a host with only one never gets it.
+    pub fn without_world_port(mut self) -> Self {
+        self.flow.has_world_port = false;
+        self
+    }
+
     /// Auto-create an account on first login (any credentials accepted).
     /// One sentinel character is created so the flow works out of the box.
     /// An existing account with a non-matching password is rejected — the
@@ -216,7 +223,11 @@ impl Connection {
                     let server_time = (self.now_fn)();
                     outputs.push(self.build_connect_request(server_time));
                     self.log("sent ConnectRequest");
-                    self.flow.phase = Phase::AwaitConnectResponse;
+                    if self.flow.has_world_port {
+                        self.flow.phase = Phase::AwaitConnectResponse;
+                    } else {
+                        self.start_session(&mut outputs);
+                    }
                 } else {
                     self.log_unhandled(
                         phase_name,
@@ -237,18 +248,7 @@ impl Connection {
                         return outputs;
                     }
                     self.log("CONNECT_RESPONSE received");
-                    // ACE begins the authenticated session with a TimeSync
-                    // packet at server sequence 2. Retail ACKs this packet;
-                    // the first game message (DDD) follows at sequence 3.
-                    let server_time = (self.now_fn)();
-                    outputs.push(self.build_time_sync(server_time));
-                    self.log("sent initial TimeSync");
-                    // The real flow sends the DDD interrogation first; the
-                    // client answers with a DDD response, and only then does the
-                    // server send the roster (login.pcap, pkt05-07).
-                    outputs.extend(self.build_ddd_interrogation());
-                    self.log("sent DDDInterrogation");
-                    self.flow.phase = Phase::AwaitDDDResponse;
+                    self.start_session(&mut outputs);
                 } else {
                     self.log_unhandled(
                         phase_name,
@@ -487,6 +487,22 @@ impl Connection {
         }
 
         outputs
+    }
+
+    /// Start the session once the client has connected.
+    fn start_session(&mut self, outputs: &mut Vec<Vec<u8>>) {
+        // ACE begins the authenticated session with a TimeSync
+        // packet at server sequence 2. Retail ACKs this packet;
+        // the first game message (DDD) follows at sequence 3.
+        let server_time = (self.now_fn)();
+        outputs.push(self.build_time_sync(server_time));
+        self.log("sent initial TimeSync");
+        // The real flow sends the DDD interrogation first; the
+        // client answers with a DDD response, and only then does the
+        // server send the roster (login.pcap, pkt05-07).
+        outputs.extend(self.build_ddd_interrogation());
+        self.log("sent DDDInterrogation");
+        self.flow.phase = Phase::AwaitDDDResponse;
     }
 
     /// Handle a LoginSendEnterWorldRequest datagram (0xF7C8).
