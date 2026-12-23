@@ -2945,9 +2945,7 @@ mod tests {
         }
     }
 
-    /// Retail clients never sent a packet with more than 464 bytes after its
-    /// header, and split longer messages into fragments with 448 bytes of data.
-    /// Such as chat sent while reconnecting.
+    /// Chat sent while reconnecting, for example, is dropped.
     #[tokio::test]
     async fn sending_without_a_session_is_an_error() {
         let (mut client, _event_rx, action_tx) = test_client().await;
@@ -2962,6 +2960,8 @@ mod tests {
         assert!(client.send_queued().await.is_ok(), "the chat is dropped");
     }
 
+    /// Retail clients never sent a packet with more than 464 bytes after its
+    /// header, and split longer messages into fragments with 448 bytes of data.
     #[tokio::test]
     async fn splits_long_messages_like_retail_clients() {
         let (mut client, _event_rx, _action_tx) = test_client().await;

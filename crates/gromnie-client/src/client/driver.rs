@@ -358,21 +358,18 @@ async fn run(
             }
         }
 
-        let mut shutdown = false;
-        let stepped = {
-            let tick = async {
-                tokio::select! {
-                    _ = tokio::time::sleep(TICK_INTERVAL) => {}
-                    _ = shutdown_rx.changed() => shutdown = true,
-                }
-            };
+        let step = async {
+            let tick = tokio::time::sleep(TICK_INTERVAL);
             pump.step(&mut *client.write().await, tick, |_| {}).await
         };
-        // `tick` doesn't get to see a shutdown that arrives along with a packet.
-        if shutdown || shutdown_rx.has_changed().unwrap_or(true) {
-            info!(target: "net", "Client task received shutdown signal");
-            break LoopExit::Shutdown;
-        }
+        let stepped = tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => {
+                info!(target: "net", "Client task received shutdown signal");
+                break LoopExit::Shutdown;
+            }
+            stepped = step => stepped,
+        };
 
         let timed_out = match stepped {
             Ok(step) => step == Step::TimedOut,

@@ -60,7 +60,7 @@ impl Pump {
     }
 
     /// Wait for a packet or for `tick`, then do everything that's due: handle
-    /// the packet, send what's queued, check for timeouts, retry the login and
+    /// the packet, check for timeouts, send what's queued, retry the login and
     /// send a keepalive.
     ///
     /// `tick` should resolve after a short delay. It bounds how long the rest
@@ -84,23 +84,25 @@ impl Pump {
             client.process_messages();
         }
 
-        client.send_queued().await.map_err(PumpError::Send)?;
-
         if client.check_state_timeout() {
             return Ok(Step::TimedOut);
         }
 
+        // A failure to send one thing shouldn't hold up the rest.
+        let mut sent = client.send_queued().await;
+
         // Off by default, see `Client::set_login_retry`.
         if client.should_retry() {
             client.update_retry_time();
-            client.do_login().await.map_err(PumpError::Send)?;
+            sent = sent.and(client.do_login().await);
         }
 
         if self.last_keepalive.elapsed() >= KEEPALIVE_INTERVAL {
             self.last_keepalive = Instant::now();
-            client.send_keepalive().await.map_err(PumpError::Send)?;
+            sent = sent.and(client.send_keepalive().await);
         }
 
+        sent.map_err(PumpError::Send)?;
         Ok(Step::Continue)
     }
 }
@@ -239,6 +241,30 @@ mod tests {
             .await
             .expect("the login should time out");
         assert!(matches!(end, Ok(Step::TimedOut)), "{end:?}");
+    }
+
+    #[tokio::test]
+    async fn failing_sends_do_not_hold_up_the_timeout() {
+        let mut h = harness().await;
+        h.client.set_login_timeout(Duration::from_millis(50));
+        let mut pump = Pump::new();
+        let steps = async {
+            loop {
+                // There's no session, so this fails every time.
+                h.actions
+                    .send(SimpleClientAction::SendChatSay {
+                        message: "hello".to_string(),
+                    })
+                    .unwrap();
+                if let Ok(step) = pump.step(&mut h.client, tick(), |_| {}).await {
+                    break step;
+                }
+            }
+        };
+        let step = tokio::time::timeout(Duration::from_secs(5), steps)
+            .await
+            .expect("the login should time out");
+        assert_eq!(step, Step::TimedOut);
     }
 
     #[tokio::test]
