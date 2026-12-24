@@ -12,10 +12,10 @@ use asheron_rs::enums::{
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
 use asheron_rs::readers::{
-    ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64,
+    ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64, read_wstring,
 };
 use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
-use asheron_rs::writers::{ACWritable, write_string};
+use asheron_rs::writers::{ACWritable, write_string, write_wstring};
 
 use crate::fellowship::Action;
 
@@ -76,6 +76,8 @@ pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
 pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
+/// Both ways.
+pub const OPCODE_COMMUNICATION_TURBINE_CHAT: u32 = C2SMessage::CommunicationTurbineChat as u32;
 
 macro_rules! action_opcode {
     ($name:ident) => {
@@ -860,6 +862,85 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
     })
 }
 
+/// A line that a client wants to say in a chat channel.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ChannelChat {
+    /// The client's number for this line, which the answer repeats.
+    pub(crate) context: u32,
+    pub(crate) channel: u32,
+    pub(crate) text: String,
+}
+
+// Communication_TurbineChat has a header, and then a layout that depends on
+// these. asheron-rs can't read or write it: it expects other string types.
+const CHAT_EVENT: u32 = 1;
+const CHAT_REQUEST: u32 = 3;
+const CHAT_RESPONSE: u32 = 5;
+const CHAT_BY_ROOM_ID: u32 = 2;
+
+/// Parse a Communication_TurbineChat request to talk in a channel. Its other
+/// form, which names the channel, isn't something that the retail client sends.
+pub(crate) fn parse_channel_chat(payload: &[u8]) -> Option<ChannelChat> {
+    safe_parse(|| {
+        let mut cursor = Cursor::new(payload);
+        let mut next = || read_u32(&mut cursor).ok();
+        let _size = next()?;
+        if (next()?, next()?) != (CHAT_REQUEST, CHAT_BY_ROOM_ID) {
+            return None;
+        }
+        for _ in 0..6 {
+            next()?; // Target, transport, cookie and size
+        }
+        let context = next()?;
+        let (_response_id, _method_id) = (next()?, next()?);
+        let channel = next()?;
+        let text = read_wstring(&mut cursor).ok()?;
+        for _ in 0..4 {
+            // The size of the rest, the speaker, a result and the chat type.
+            // The server knows better who the speaker is.
+            read_u32(&mut cursor).ok()?;
+        }
+        Some(ChannelChat {
+            context,
+            channel,
+            text,
+        })
+    })
+}
+
+/// A line that `speaker` said in a chat channel, as ACE encodes it.
+#[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
+pub(crate) fn encode_channel_chat(
+    channel: u32,
+    speaker_id: u32,
+    speaker: &str,
+    text: &str,
+) -> Vec<u8> {
+    let mut body = Cursor::new(channel.to_le_bytes().to_vec());
+    body.set_position(4);
+    write_wstring(&mut body, speaker).expect("writing to a Vec cannot fail");
+    write_wstring(&mut body, text).expect("writing to a Vec cannot fail");
+    let mut body = body.into_inner();
+    // The size of the rest, the speaker, a result and the chat type, which is
+    // the same as the channel for those that everyone can join.
+    body.extend([12, speaker_id, 0, channel].map(u32::to_le_bytes).concat());
+    encode_turbine_chat(CHAT_EVENT, &body)
+}
+
+/// The answer to the `ChannelChat` with this context.
+pub(crate) fn encode_channel_chat_done(context: u32) -> Vec<u8> {
+    let body = [context, CHAT_BY_ROOM_ID, CHAT_BY_ROOM_ID, 0].map(u32::to_le_bytes);
+    encode_turbine_chat(CHAT_RESPONSE, &body.concat())
+}
+
+fn encode_turbine_chat(blob_type: u32, body: &[u8]) -> Vec<u8> {
+    let size = body.len() as u32;
+    // The dispatch type, and IDs for the target and the transport. All of
+    // these are what ACE sends, also in a response.
+    let header = [size + 32, blob_type, 1, 1, 0xB_00B5, 1, 0xB_00B5, 0, size];
+    [&header.map(u32::to_le_bytes).concat(), body].concat()
+}
+
 /// Parsed `Character_SendCharGenResult` (0xF656) — account, character name and
 /// the appearance setup selected by heritage/gender.
 pub struct ParsedCharGenResult {
@@ -1021,6 +1102,47 @@ mod tests {
         assert_eq!(parse(b"\xFF\xFF\x02\0\0\0Hi\x03\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi\xFF\xFF\x03\0\0\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi"), None);
+    }
+
+    #[test]
+    fn channel_chat_is_encoded_like_ace() {
+        let header = |size: u32, kind: u32| {
+            [size + 32, kind, 1, 1, 0xB_00B5, 1, 0xB_00B5, 0, size]
+                .map(u32::to_le_bytes)
+                .concat()
+        };
+        let mut event = header(28, 1);
+        event.extend_from_slice(b"\x02\0\0\0\x01B\0\x02H\0i\0");
+        event.extend_from_slice(b"\x0C\0\0\0\x09\0\0\0\0\0\0\0\x02\0\0\0");
+        assert_eq!(encode_channel_chat(2, 9, "B", "Hi"), event[..]);
+
+        let mut done = header(16, 5);
+        done.extend_from_slice(b"\x07\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0");
+        assert_eq!(encode_channel_chat_done(7), done[..]);
+    }
+
+    #[test]
+    fn only_chat_requests_by_room_id_are_channel_chat() {
+        let request = |kind: u32, dispatch: u32| {
+            let mut data = [0, kind, dispatch, 1, 0, 1, 0, 0, 0, 7, 2, 2, 3]
+                .map(u32::to_le_bytes)
+                .concat();
+            data.extend_from_slice(b"\x02H\0i\0");
+            data.extend_from_slice(&[0; 16]); // Size, speaker, result and type
+            data
+        };
+        let chat = ChannelChat {
+            context: 7,
+            channel: 3,
+            text: "Hi".into(),
+        };
+        assert_eq!(parse_channel_chat(&request(3, 2)), Some(chat));
+        for (kind, dispatch) in [(1, 2), (3, 1), (3, 3), (5, 2)] {
+            assert_eq!(parse_channel_chat(&request(kind, dispatch)), None);
+        }
+        let mut lone_surrogate = request(3, 2);
+        lone_surrogate[53..55].copy_from_slice(&[0x00, 0xD8]);
+        assert_eq!(parse_channel_chat(&lone_surrogate), None);
     }
 
     #[test]

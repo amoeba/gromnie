@@ -1,17 +1,19 @@
-//! Integration tests for fellowships, local chat and tells: several `Connection`s, driven with
+//! Integration tests for fellowships and all kinds of chat: several `Connection`s, driven with
 //! datagrams, that share one world.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Cursor;
 use std::pin::pin;
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use asheron_rs::gameevents::FellowshipFullUpdate;
-use asheron_rs::readers::{ACDataType, read_string, read_u32};
+use asheron_rs::readers::{ACDataType, read_string, read_u32, read_wstring};
 use asheron_rs::types::{Fellowship, ObjectId};
+use asheron_rs::writers::write_wstring;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
@@ -29,6 +31,7 @@ const CHANNEL_BROADCAST: u32 = 0x147;
 
 const TALK: u32 = 0x15;
 const TELL: u32 = 0x5D;
+const TURBINE_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
 
@@ -105,6 +108,27 @@ fn game_action(opcode: u32, data: &[u8]) -> Vec<u8> {
     message(0xF7B1, &payload)
 }
 
+/// A line for a chat channel, as the retail client sends it.
+fn channel_chat(channel: u32, context: u32, text: &str, claimed_speaker: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    for value in [context, 2, 2, channel] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut wide = Cursor::new(Vec::new());
+    write_wstring(&mut wide, text).unwrap();
+    body.extend_from_slice(&wide.into_inner());
+    for value in [12, claimed_speaker, 0, channel] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    let size = body.len() as u32;
+    // Request, by room ID, and what the client's networking adds
+    let mut payload = Vec::new();
+    for value in [size + 32, 3, 2, 1, 0, 1, 0, 0, size] {
+        payload.extend_from_slice(&value.to_le_bytes());
+    }
+    message(TURBINE_CHAT, &[payload, body].concat())
+}
+
 // ---------- harness ----------
 
 /// What a client is told about fellowships, and what it hears.
@@ -126,6 +150,11 @@ enum Seen {
     /// A tell: the ID and name of who sent it, the ID of who it's for, and
     /// what it says.
     Tell(u32, String, u32, String),
+    /// A line in a chat channel: which one, the ID and name of who said it,
+    /// and what.
+    Channel(u32, u32, String, String),
+    /// The answer to a line that this player sent: its context.
+    ChannelDone(u32),
     /// What the client shows for a tell that this player sent.
     Told(String),
     Error(u32),
@@ -171,6 +200,35 @@ impl Inbox {
                     4 => Seen::Told(text),
                     _ => Seen::Text(text),
                 });
+            }
+            TURBINE_CHAT => {
+                let mut u32s = |count| -> Vec<u32> {
+                    let mut next = || read_u32(&mut reader).unwrap();
+                    (0..count).map(|_| next()).collect()
+                };
+                let header = u32s(9);
+                let rest = message.len() as u32 - 40;
+                assert_eq!((header[0], header[8]), (rest + 32, rest), "sizes");
+                assert_eq!(header[2], 1, "dispatch type");
+                let seen = match header[1] {
+                    1 => {
+                        let channel = u32s(1)[0];
+                        let name = read_wstring(&mut reader).unwrap();
+                        let text = read_wstring(&mut reader).unwrap();
+                        let [size, id, result, kind] =
+                            std::array::from_fn(|_| read_u32(&mut reader).unwrap());
+                        assert_eq!((size, result, kind), (12, 0, channel));
+                        Seen::Channel(channel, id, name, text)
+                    }
+                    5 => {
+                        let answer = u32s(4);
+                        assert_eq!(answer[1..], [2, 2, 0]);
+                        Seen::ChannelDone(answer[0])
+                    }
+                    other => panic!("unexpected blob type {other}"),
+                };
+                assert_eq!(reader.position(), message.len() as u64, "{seen:?}");
+                return Some(seen);
             }
             0x2BB => {
                 let text = read_string(&mut reader).unwrap();
@@ -1049,6 +1107,75 @@ async fn a_replaced_session_cannot_send_tells() {
     // Nor does it get them.
     friend.tell("twice", "Hi").await;
     let hi = Seen::Tell(friend.id, "friend".into(), new.id, "Hi".into());
-    assert_eq!(new.pushed(), std::slice::from_ref(&hi));
+    assert_eq!(new.pushed(), slice::from_ref(&hi));
     assert!(!old.pushed().contains(&hi));
+}
+
+#[tokio::test]
+async fn everyone_in_the_world_gets_channel_chat() {
+    let server = Server::new();
+    let mut speaker = server.enter("speaker").await;
+    let mut listener = server.enter("listener").await;
+    let mut early = server.log_in("early").await;
+    let long = "é日".repeat(500); // Takes several fragments
+    for (channel, text) in [(2, "Hello"), (3, "WTS"), (4, "LFG"), (5, &long)] {
+        // The speaker can't pretend to be someone else.
+        let line = channel_chat(channel, 7, text, listener.id);
+        let heard = Seen::Channel(channel, speaker.id, "speaker".into(), text.into());
+        assert_eq!(
+            speaker.send(line.clone()).await,
+            [heard.clone(), Seen::ChannelDone(7)]
+        );
+        assert_eq!(listener.pushed(), [heard]);
+        assert_eq!(early.pushed(), []);
+
+        // Someone who isn't in the world can't talk either.
+        assert_eq!(early.send(line).await, []);
+        assert_eq!(listener.pushed(), []);
+    }
+}
+
+#[tokio::test]
+async fn channel_chat_has_rules() {
+    let server = Server::new();
+    let mut speaker = server.enter("speaker").await;
+    let mut listener = server.enter("listener").await;
+    let long = "a".repeat(1001);
+    let text = |text: &str| Seen::Text(text.into());
+    let done = Seen::ChannelDone(1);
+
+    let mut say = async |channel, text| speaker.send(channel_chat(channel, 1, text, 0)).await;
+    assert_eq!(say(2, " ").await, slice::from_ref(&done));
+    assert_eq!(
+        say(2, &long).await,
+        [text("That message is too long."), done.clone()]
+    );
+    // An allegiance's, a society's, the Olthoi's, and none at all.
+    for channel in [1, 6, 7, 10, 0, 11, u32::MAX] {
+        assert_eq!(
+            say(channel, "Hello").await,
+            [text("You can't talk in that channel."), done.clone()],
+            "{channel}"
+        );
+    }
+    assert_eq!(listener.pushed(), []);
+
+    let _new = server.enter("speaker").await;
+    listener.pushed();
+    speaker.send(channel_chat(2, 1, "Boo", 0)).await;
+    assert_eq!(listener.pushed(), []);
+}
+
+#[tokio::test]
+async fn malformed_channel_chat_is_ignored() {
+    let server = Server::new();
+    let mut speaker = server.enter("speaker").await;
+    let mut listener = server.enter("listener").await;
+    let line = channel_chat(2, 1, "Hello", 0);
+    let payload = &line[20 + 16 + 4..]; // After the packet, fragment and opcode
+    for length in 0..payload.len() {
+        let truncated = message(TURBINE_CHAT, &payload[..length]);
+        assert_eq!(speaker.send(truncated).await, [], "{length}");
+    }
+    assert_eq!(listener.pushed(), []);
 }

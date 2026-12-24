@@ -42,7 +42,7 @@ pub(crate) enum News {
     Players,
 }
 
-/// Local chat, which everyone who sees the speaker gets.
+/// Chat that everyone here gets.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Speech {
     pub(crate) kind: SpeechKind,
@@ -56,6 +56,8 @@ pub(crate) enum SpeechKind {
     Talk,
     Emote,
     SoulEmote,
+    /// In a chat channel, by number.
+    Channel(u32),
 }
 
 /// A private message.

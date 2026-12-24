@@ -967,10 +967,17 @@ async fn unknown_vital_id_in_training_is_logged_and_rejected() {
 
 #[tokio::test]
 async fn world_entry_sends_character_info_chat_channels_and_player_object() {
+    use asheron_rs::messages::s2c::LoginLoginCharacterSet;
+    use asheron_rs::readers::ACDataType;
     let mut t = TestConn::new();
     log_in(&mut t, "flow-world").await;
     t.handle(&connect_response_datagram(1)).await;
-    t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    let login = t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    // After the packet, fragment and opcode, up to the next fragment.
+    let size = usize::from(u16::from_le_bytes([login[1][30], login[1][31]]));
+    let mut roster = std::io::Cursor::new(&login[1][40..20 + size]);
+    let roster = LoginLoginCharacterSet::read(&mut roster).unwrap();
+    assert!(roster.use_turbine_chat, "chat channels are on");
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
     let replies = t
         .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-world")))
@@ -1037,7 +1044,6 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
 
     // PlayerDescription parses through asheron-rs and carries the character.
     use asheron_rs::message::{GameEventMessage, S2CMessage};
-    use asheron_rs::readers::ACDataType;
     let desc_payload = &events[0].2;
     let mut wire = 0xF7B0u32.to_le_bytes().to_vec();
     wire.extend_from_slice(&1u32.to_le_bytes()); // object_id
@@ -1061,6 +1067,11 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
                 assert_eq!(attributes.flags, 0x1ff);
                 assert_eq!(attributes.strength.unwrap().innate_points, 10);
                 assert_eq!(attributes.health.unwrap().current, 50);
+                assert_eq!(
+                    desc.player_module.option_flags,
+                    Some(0xF00),
+                    "listens to General, Trade, LFG and Roleplay"
+                );
             }
             other => panic!("expected PlayerDescription, got {other:?}"),
         },

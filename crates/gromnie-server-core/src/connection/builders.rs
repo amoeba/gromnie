@@ -197,7 +197,7 @@ impl Connection {
             },
             num_allowed_characters: num_allowed,
             account: account_name.to_string(),
-            use_turbine_chat: false,
+            use_turbine_chat: true,
             has_throneof_destiny: false,
         };
         Ok(protocol::encode_message(&msg))
