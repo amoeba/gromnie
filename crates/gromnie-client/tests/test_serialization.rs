@@ -31,7 +31,7 @@ fn test_timesync_packet_checksum() {
         fragments: None,
     };
 
-    let buffer = packet.serialize(None).expect("Failed to serialize");
+    let buffer = packet.serialize().expect("Failed to serialize");
 
     verify_packet_structure(&buffer, PacketHeaderFlags::TIME_SYNC.bits(), Some(8));
 
@@ -42,9 +42,7 @@ fn test_timesync_packet_checksum() {
         "Checksum should be calculated, not placeholder"
     );
 
-    let buffer2 = packet
-        .serialize(None)
-        .expect("Failed to serialize second time");
+    let buffer2 = packet.serialize().expect("Failed to serialize second time");
     assert_eq!(buffer, buffer2, "Serialization should be deterministic");
 }
 
@@ -72,8 +70,8 @@ fn test_timesync_checksum_reproducible() {
         fragments: None,
     };
 
-    let buffer1 = make_packet(1234567890).serialize(None).unwrap();
-    let buffer2 = make_packet(1234567890).serialize(None).unwrap();
+    let buffer1 = make_packet(1234567890).serialize().unwrap();
+    let buffer2 = make_packet(1234567890).serialize().unwrap();
 
     let checksum1 = extract_checksum(&buffer1);
     let checksum2 = extract_checksum(&buffer2);
@@ -108,8 +106,8 @@ fn test_timesync_checksum_changes_with_different_timestamp() {
         fragments: None,
     };
 
-    let buffer1 = make_packet(1000).serialize(None).unwrap();
-    let buffer2 = make_packet(2000).serialize(None).unwrap();
+    let buffer1 = make_packet(1000).serialize().unwrap();
+    let buffer2 = make_packet(2000).serialize().unwrap();
 
     let checksum1 = extract_checksum(&buffer1);
     let checksum2 = extract_checksum(&buffer2);
@@ -152,8 +150,8 @@ fn test_packet_with_ack_sequence_checksum() {
         packet
     };
 
-    let buffer_without_ack = make_packet(None).serialize(None).unwrap();
-    let buffer_with_ack = make_packet(Some(42)).serialize(None).unwrap();
+    let buffer_without_ack = make_packet(None).serialize().unwrap();
+    let buffer_with_ack = make_packet(Some(42)).serialize().unwrap();
 
     let checksum_without = extract_checksum(&buffer_without_ack);
     let checksum_with = extract_checksum(&buffer_with_ack);
@@ -198,7 +196,7 @@ fn test_packet_with_multiple_optional_headers_checksum() {
     packet.flags |= PacketHeaderFlags::WORLD_LOGIN_REQUEST;
     packet.flags |= PacketHeaderFlags::TIME_SYNC;
 
-    let buffer = packet.serialize(None).expect("Failed to serialize");
+    let buffer = packet.serialize().expect("Failed to serialize");
 
     let expected_optional_size = 4 + 8 + 8;
     let size = extract_size(&buffer) as usize;
@@ -236,7 +234,7 @@ fn test_size_field_auto_calculation() {
         fragments: None,
     };
 
-    let buffer = packet.serialize(None).expect("Failed to serialize");
+    let buffer = packet.serialize().expect("Failed to serialize");
 
     let actual_size = extract_size(&buffer);
     assert_eq!(
@@ -274,7 +272,7 @@ fn test_checksum_never_placeholder() {
         fragments: None,
     };
 
-    let buffer = packet.serialize(None).expect("Serialize failed");
+    let buffer = packet.serialize().expect("Serialize failed");
     let checksum = extract_checksum(&buffer);
     assert_ne!(
         checksum, 0xbadd70dd,
@@ -306,9 +304,9 @@ fn test_serialization_determinism() {
         fragments: None,
     };
 
-    let buffer1 = packet.serialize(None).unwrap();
-    let buffer2 = packet.serialize(None).unwrap();
-    let buffer3 = packet.serialize(None).unwrap();
+    let buffer1 = packet.serialize().unwrap();
+    let buffer2 = packet.serialize().unwrap();
+    let buffer3 = packet.serialize().unwrap();
 
     assert_eq!(
         buffer1, buffer2,

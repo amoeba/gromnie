@@ -528,9 +528,6 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
-            send_generator: std::sync::Mutex::new(crate::crypto::crypto_system::CryptoSystem::new(
-                0,
-            )),
         });
         client.transition_to_char_select(Vec::new());
         let handle = spawn_client_loop(Arc::new(RwLock::new(client)), Duration::ZERO).await;
