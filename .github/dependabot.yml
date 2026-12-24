@@ -1,0 +1,63 @@
+version: 2
+
+# Cooldowns and groups only apply to version updates. Security updates are still
+# opened right away, one PR each.
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+      # Our own crate, so there's no need to wait.
+      exclude:
+        - asheron-rs
+    # A dependency goes in the first group it matches. Major updates that don't
+    # match a group get their own PR.
+    groups:
+      # ratatui re-exports crossterm types, so these need to move together.
+      tui:
+        patterns:
+          - ratatui
+          - crossterm
+      wasmtime:
+        patterns:
+          - "wasmtime*"
+      cargo:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - asheron-rs
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: "/crates/gromnie-web"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      npm:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
