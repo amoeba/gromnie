@@ -19,6 +19,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `WeenieError::YouMustBeLeaderOfFellowship`
 const MUST_BE_LEADER: u32 = 0x041D;
+/// `WeenieError::CharacterNotAvailable`
+const CHARACTER_NOT_AVAILABLE: u32 = 0x052B;
 
 struct Player {
     client: GromnieClient,
@@ -337,4 +339,19 @@ async fn players_hear_each_other_and_see_emotes() {
         player.reads(&format!("{name} waves")).await;
         player.reads(&format!("{name} bows")).await;
     }
+}
+
+#[tokio::test]
+async fn players_send_each_other_tells() {
+    let server = TestServer::spawn("tells", None);
+    let mut sender = Player::enter(&server, "tell-sender").await;
+    let mut friend = Player::enter(&server, "tell-friend").await;
+    let (from, to) = (sender.name.clone(), friend.name.clone());
+
+    sender.client.tell(&to, "Psst").await.unwrap();
+    sender.reads(&format!("You tell {to}, \"Psst\"")).await;
+    friend.reads(&format!("{from} tells you, \"Psst\"")).await;
+
+    sender.client.tell("Nobody", "Psst").await.unwrap();
+    sender.error(CHARACTER_NOT_AVAILABLE).await;
 }

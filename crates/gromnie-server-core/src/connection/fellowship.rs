@@ -112,6 +112,7 @@ impl Connection {
         match news {
             News::Fellowship(event) => self.build_fellowship_event(event),
             News::Heard(speech) => self.build_heard(&speech),
+            News::Told(tell) => self.build_told(&tell),
             News::Players => self.build_sightings(),
         }
     }

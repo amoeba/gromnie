@@ -1,4 +1,4 @@
-//! Integration tests for fellowships and local chat: several `Connection`s, driven with
+//! Integration tests for fellowships, local chat and tells: several `Connection`s, driven with
 //! datagrams, that share one world.
 
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ const CONFIRMATION_RESPONSE: u32 = 0x275;
 const CHANNEL_BROADCAST: u32 = 0x147;
 
 const TALK: u32 = 0x15;
+const TELL: u32 = 0x5D;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
 
@@ -47,6 +48,7 @@ const NOW_CLOSED: u32 = 0x50C;
 const NOW_LEADER: u32 = 0x50D;
 const PASSED_LEADERSHIP: u32 = 0x50E;
 const NOT_IN_A_FELLOWSHIP: u32 = 0x50F;
+const CHARACTER_NOT_AVAILABLE: u32 = 0x52B;
 
 // ---------- datagram constructors ----------
 
@@ -121,6 +123,11 @@ enum Seen {
     Speech(u32, String, String),
     Emote(u32, String, String),
     SoulEmote(u32, String, String),
+    /// A tell: the ID and name of who sent it, the ID of who it's for, and
+    /// what it says.
+    Tell(u32, String, u32, String),
+    /// What the client shows for a tell that this player sent.
+    Told(String),
     Error(u32),
     ErrorAbout(u32, String),
     Text(String),
@@ -158,7 +165,13 @@ impl Inbox {
         let mut reader = Cursor::new(message);
         match read_u32(&mut reader).unwrap() {
             0xF7B0 => {}
-            0xF7E0 => return Some(Seen::Text(read_string(&mut reader).unwrap())),
+            0xF7E0 => {
+                let text = read_string(&mut reader).unwrap();
+                return Some(match read_u32(&mut reader).unwrap() {
+                    4 => Seen::Told(text),
+                    _ => Seen::Text(text),
+                });
+            }
             0x2BB => {
                 let text = read_string(&mut reader).unwrap();
                 let name = read_string(&mut reader).unwrap();
@@ -199,6 +212,14 @@ impl Inbox {
                 assert_eq!(read_u32(&mut reader).unwrap(), FELLOW_CHANNEL);
                 let sender = read_string(&mut reader).unwrap();
                 Seen::Chat(sender, read_string(&mut reader).unwrap())
+            }
+            0x2BD => {
+                let text = read_string(&mut reader).unwrap();
+                let name = read_string(&mut reader).unwrap();
+                let [from, to, kind, secret_flags] =
+                    std::array::from_fn(|_| read_u32(&mut reader).unwrap());
+                assert_eq!((kind, secret_flags), (3, 0));
+                Seen::Tell(from, name, to, text)
             }
             0x28A => Seen::Error(read_u32(&mut reader).unwrap()),
             0x28B => {
@@ -341,6 +362,11 @@ impl Player {
         let mut data = channel.to_le_bytes().to_vec();
         data.extend_from_slice(&string_bytes(text));
         self.send(game_action(CHANNEL_BROADCAST, &data)).await
+    }
+
+    async fn tell(&mut self, target: &str, text: &str) -> Vec<Seen> {
+        let data = [string_bytes(text), string_bytes(target)].concat();
+        self.send(game_action(TELL, &data)).await
     }
 
     async fn create(&mut self, name: &str) -> Vec<Seen> {
@@ -939,4 +965,90 @@ async fn a_replaced_session_cannot_talk() {
     let _new = server.enter("twice").await;
     old.send(game_action(TALK, &string_bytes("Boo"))).await;
     assert_eq!(listener.pushed(), []);
+}
+
+#[tokio::test]
+async fn only_the_recipient_gets_a_tell() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let mut friend = server.enter("friend").await;
+    let mut bystander = server.enter("bystander").await;
+    // The retail client can leave spaces around the name.
+    for target in ["friend", " FRIEND "] {
+        assert_eq!(
+            sender.tell(target, "Psst").await,
+            [Seen::Told("You tell friend, \"Psst\"".into())]
+        );
+        assert_eq!(
+            friend.pushed(),
+            [Seen::Tell(
+                sender.id,
+                "sender".into(),
+                friend.id,
+                "Psst".into()
+            )]
+        );
+        assert_eq!(bystander.pushed(), []);
+    }
+
+    // To oneself, it's only shown once.
+    assert_eq!(
+        sender.tell("sender", "Note").await,
+        [Seen::Tell(
+            sender.id,
+            "sender".into(),
+            sender.id,
+            "Note".into()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_tell_to_someone_who_is_not_here_is_refused() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let mut early = server.log_in("early").await;
+    let gone = server.enter("gone").await;
+    drop(gone);
+    sender.pushed();
+    for target in ["early", "gone", "nobody", ""] {
+        assert_eq!(
+            sender.tell(target, "Psst").await,
+            [Seen::Error(CHARACTER_NOT_AVAILABLE)],
+            "{target:?}"
+        );
+    }
+
+    // Someone who isn't in the world can't send one either.
+    assert_eq!(early.tell("sender", "Psst").await, []);
+    assert_eq!(sender.pushed(), []);
+}
+
+#[tokio::test]
+async fn a_tell_has_to_say_something_and_be_short() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let mut friend = server.enter("friend").await;
+    assert_eq!(sender.tell("friend", " ").await, []);
+    assert_eq!(
+        sender.tell("friend", &"a".repeat(1001)).await,
+        [Seen::Text("That message is too long.".into())]
+    );
+    assert_eq!(friend.pushed(), []);
+}
+
+#[tokio::test]
+async fn a_replaced_session_cannot_send_tells() {
+    let server = Server::new();
+    let mut old = server.enter("twice").await;
+    let mut friend = server.enter("friend").await;
+    let mut new = server.enter("twice").await;
+    old.tell("friend", "Boo").await;
+    assert_eq!(friend.pushed(), []);
+
+    // Nor does it get them.
+    friend.tell("twice", "Hi").await;
+    let hi = Seen::Tell(friend.id, "friend".into(), new.id, "Hi".into());
+    assert_eq!(new.pushed(), std::slice::from_ref(&hi));
+    assert!(!old.pushed().contains(&hi));
 }
