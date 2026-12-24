@@ -34,6 +34,8 @@ const TELL: u32 = 0x5D;
 const TURBINE_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
+const SET_AFK_MODE: u32 = 0xF;
+const SET_AFK_MESSAGE: u32 = 0x10;
 const SQUELCH_CHARACTER: u32 = 0x58;
 const SQUELCH_ACCOUNT: u32 = 0x59;
 
@@ -55,6 +57,7 @@ const PASSED_LEADERSHIP: u32 = 0x50E;
 const NOT_IN_A_FELLOWSHIP: u32 = 0x50F;
 const CHARACTER_NOT_AVAILABLE: u32 = 0x52B;
 const MESSAGE_BLOCKED: u32 = 0x51F;
+const AFK: u32 = 0x55E;
 
 // Kinds of messages that can be squelched.
 const ALL_MESSAGES: u32 = 1;
@@ -167,6 +170,8 @@ enum Seen {
     Told(String),
     /// Everyone that this player squelched.
     Squelches(Vec<Squelched>),
+    /// Whether this player is away from the keyboard.
+    Afk(bool),
     Error(u32),
     ErrorAbout(u32, String),
     Text(String),
@@ -248,6 +253,13 @@ impl Inbox {
                 };
                 assert_eq!(reader.position(), message.len() as u64, "{seen:?}");
                 return Some(seen);
+            }
+            0x2D1 => {
+                reader.set_position(5); // opcode, sequence
+                assert_eq!(read_u32(&mut reader).unwrap(), 110, "property");
+                let value = read_u32(&mut reader).unwrap();
+                assert_eq!(reader.position(), message.len() as u64);
+                return Some(Seen::Afk(value == 1));
             }
             0x2BB => {
                 let text = read_string(&mut reader).unwrap();
@@ -435,6 +447,11 @@ impl Player {
         data.extend_from_slice(&string_bytes(name));
         data.extend_from_slice(&kind.to_le_bytes());
         self.send(game_action(SQUELCH_CHARACTER, &data)).await
+    }
+
+    async fn set_afk_message(&mut self, text: &str) -> Vec<Seen> {
+        self.send(game_action(SET_AFK_MESSAGE, &string_bytes(text)))
+            .await
     }
 
     async fn squelch_account(&mut self, add: bool, name: &str) -> Vec<Seen> {
@@ -1451,4 +1468,97 @@ async fn squelching_has_rules() {
         player.squelch(true, 0, "pest", 1).await,
         "pest is already squelched.",
     );
+}
+
+/// What someone who sent `target` a tell is told, apart from their own words.
+async fn reply_to_tell(sender: &mut Player, target: &str) -> Vec<Seen> {
+    let mut seen = sender.tell(target, "Hi").await;
+    assert!(matches!(seen.remove(0), Seen::Told(_)));
+    seen
+}
+
+fn is_away(message: &str) -> [Seen; 1] {
+    [Seen::ErrorAbout(AFK, format!("player is away: {message}"))]
+}
+
+const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
+
+#[tokio::test]
+async fn a_tell_to_someone_who_is_away_gets_a_reply() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut friend = server.enter("friend").await;
+    player.pushed();
+    assert_eq!(reply_to_tell(&mut friend, "player").await, []);
+
+    assert_eq!(player.act(SET_AFK_MODE, 1).await, [Seen::Afk(true)]);
+    player.pushed();
+    let reply = reply_to_tell(&mut friend, "player").await;
+    assert_eq!(reply, is_away(DEFAULT_AFK_MESSAGE));
+    // The tell still arrives.
+    assert!(matches!(player.pushed()[..], [Seen::Tell(..)]));
+
+    assert_eq!(player.set_afk_message("Lunch").await, []);
+    let reply = reply_to_tell(&mut friend, "player").await;
+    assert_eq!(reply, is_away("Lunch"));
+    player.set_afk_message(" ").await;
+    let reply = reply_to_tell(&mut friend, "player").await;
+    assert_eq!(reply, is_away(DEFAULT_AFK_MESSAGE));
+
+    let seen = player.act(SET_AFK_MODE, 0).await;
+    assert_eq!(seen.last(), Some(&Seen::Afk(false)));
+    assert_eq!(reply_to_tell(&mut friend, "player").await, []);
+}
+
+#[tokio::test]
+async fn an_afk_message_outlasts_a_session_but_being_away_does_not() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut friend = server.enter("friend").await;
+    player.act(SET_AFK_MODE, 1).await;
+    player.set_afk_message("Lunch").await;
+    drop(player);
+    friend.pushed();
+
+    let mut player = server.enter("player").await;
+    friend.pushed();
+    assert_eq!(reply_to_tell(&mut friend, "player").await, []);
+    player.act(SET_AFK_MODE, 1).await;
+    let reply = reply_to_tell(&mut friend, "player").await;
+    assert_eq!(reply, is_away("Lunch"));
+}
+
+#[tokio::test]
+async fn afk_has_rules() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    player.pushed();
+    player.act(SET_AFK_MODE, 1).await;
+    assert_eq!(
+        player.set_afk_message(&"a".repeat(1001)).await,
+        [text("That message is too long.")]
+    );
+    for opcode in [SET_AFK_MODE, SET_AFK_MESSAGE] {
+        assert_eq!(player.send(game_action(opcode, &[9])).await, []);
+    }
+    let reply = reply_to_tell(&mut pest, "player").await;
+    assert_eq!(reply, is_away(DEFAULT_AFK_MESSAGE));
+
+    // Someone who's squelched doesn't find out.
+    player.squelch(true, pest.id, "", ALL_MESSAGES).await;
+    assert_eq!(
+        reply_to_tell(&mut pest, "player").await,
+        [Seen::ErrorAbout(
+            MESSAGE_BLOCKED,
+            "player has you squelched.".into()
+        )]
+    );
+
+    // A session that was replaced can't change anything.
+    let mut new = server.enter("player").await;
+    player.act(SET_AFK_MODE, 1).await;
+    pest.pushed();
+    new.squelch(false, pest.id, "", ALL_MESSAGES).await;
+    assert_eq!(reply_to_tell(&mut pest, "player").await, []);
 }
