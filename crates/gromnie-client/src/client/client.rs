@@ -2646,6 +2646,56 @@ mod tests {
         (client, event_rx, action_tx)
     }
 
+    #[tokio::test]
+    async fn a_refused_character_creation_says_why() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let mut data = 0xF643u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&3u32.to_le_bytes()); // NameInUse, and nothing else
+        client.handle_message(raw_message(0xF643, data));
+
+        let event = event_rx.try_recv().unwrap();
+        assert!(
+            matches!(
+                event,
+                ClientEvent::Protocol(ProtocolEvent::S2C(
+                    gromnie_events::S2CEvent::CharacterCreationFailed { reason: 3 }
+                ))
+            ),
+            "{event:?}"
+        );
+    }
+
+    /// ACE doesn't send a new list, so the client has to add it.
+    #[tokio::test]
+    async fn a_created_character_joins_the_list() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        client.ui_delay = std::time::Duration::ZERO;
+        let mut data = 0xF643u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes()); // OK
+        data.extend_from_slice(&0x5000_0007u32.to_le_bytes());
+        push_ac_string(&mut data, "Shadow"); // 8 bytes, so it needs no padding
+        data.extend_from_slice(&0u32.to_le_bytes());
+        // Hearing about it twice doesn't add it twice.
+        client.handle_message(raw_message(0xF643, data.clone()));
+        client.handle_message(raw_message(0xF643, data));
+
+        for _ in 0..2 {
+            let listed = loop {
+                let event =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), event_rx.recv());
+                if let ClientEvent::Protocol(ProtocolEvent::S2C(
+                    gromnie_events::S2CEvent::LoginCharacterSet { characters, .. },
+                )) = event.await.expect("a character list").unwrap()
+                {
+                    break characters;
+                }
+            };
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].name, "Shadow");
+            assert_eq!(listed[0].character_id.0, 0x5000_0007);
+        }
+    }
+
     /// Observers such as the TUI rely on these to follow an auto-login, which
     /// they didn't start themselves.
     #[tokio::test]

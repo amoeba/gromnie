@@ -6,7 +6,7 @@
 //! and reads replies with asheron-rs readers.
 //!
 //! Environment variables: `SERVER`, `ACCOUNT`, `PASSWORD`, `CHARACTER`,
-//! `CREATE`, `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK`, and `AFK_MESSAGE`.
+//! `CREATE` (the name of a character to create first), `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK`, and `AFK_MESSAGE`.
 
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -403,6 +403,8 @@ async fn run() -> Result<(), String> {
                         .map_err(|err| format!("character creation: {err}"))?;
                     println!("Requested creation of character {name:?}");
                     sent_creation = true;
+                } else if characters.is_empty() {
+                    return Err("the account has no characters; use CREATE to add one".into());
                 }
             }
             ServerMessage::Message(S2CMessage::DDDInterrogationMessage(_)) => {

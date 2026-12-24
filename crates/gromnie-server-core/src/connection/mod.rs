@@ -111,7 +111,7 @@ impl Connection {
     }
 
     /// Auto-create an account on first login (any credentials accepted).
-    /// One sentinel character is created so the flow works out of the box.
+    /// It starts without characters, as players create and name their own.
     /// An existing account with a non-matching password is rejected — the
     /// login proceeds without a reply, which leaves the client hanging.
     async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
@@ -120,7 +120,6 @@ impl Connection {
         }
         let now = (self.now_fn)();
         self.store.create_account(name, password, now).await?;
-        self.store.add_character(name, "Hero", now).await?;
         Ok(true)
     }
 
@@ -447,11 +446,7 @@ impl Connection {
                             ));
                         }
 
-                        let name = self
-                            .flow
-                            .character_name
-                            .clone()
-                            .unwrap_or_else(|| "Hero".to_string());
+                        let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

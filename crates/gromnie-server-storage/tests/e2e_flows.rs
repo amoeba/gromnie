@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gromnie_server_core::store::Store;
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::store::{AddCharacter, Store};
 use gromnie_server_core::{Connection, protocol};
 use gromnie_server_storage::SqliteStore;
 
@@ -197,6 +198,11 @@ fn make_store(tag: &str, file: bool) -> (TestStore, std::path::PathBuf) {
     }
 }
 
+async fn add_character(store: &TestStore, account: &str) {
+    let added = store.add_character(account, "Hero", CharacterSetup::default(), 0.0);
+    assert_eq!(added.await.unwrap(), AddCharacter::Added(1));
+}
+
 // ---------- tests ----------
 
 #[tokio::test]
@@ -209,6 +215,7 @@ async fn full_flow_in_memory_and_file() {
 
         let replies = t.handle(&login_request_datagram(&account, "pw")).await;
         assert_eq!(replies.len(), 1, "connect request");
+        add_character(&store, &account).await;
 
         let replies = t.handle(&connect_response_datagram(1)).await;
         assert_eq!(
@@ -279,7 +286,7 @@ async fn character_creation_roster_and_persistence_across_connections() {
 
         // Character creation via the ACE fallback path.
         let replies = t
-            .handle(&c2s_fragment(0xF656, &chargen_payload(&account, "E2Eling")))
+            .handle(&c2s_fragment(0xF656, &chargen_payload(&account, "Newling")))
             .await;
         assert_eq!(
             t.codes(&replies),
@@ -296,7 +303,7 @@ async fn character_creation_roster_and_persistence_across_connections() {
         assert_eq!(replies.len(), 3);
         let payload = first_fragment_payload(&replies[1]);
         assert!(
-            payload.windows(7).any(|w| w == b"E2Eling"),
+            payload.windows(7).any(|w| w == b"Newling"),
             "persisted roster should contain the new character"
         );
 
@@ -355,6 +362,7 @@ async fn stats_persist_across_connections_and_restart() {
         // granted and persisted to the store.
         let mut t = TestConn::new(store.clone());
         t.handle(&login_request_datagram(&account, "pw")).await;
+        add_character(&store, &account).await;
         t.handle(&connect_response_datagram(1)).await;
         t.handle(&c2s_fragment(0xF7E6, &[])).await;
         t.handle(&c2s_fragment(0xF7C8, &[])).await;

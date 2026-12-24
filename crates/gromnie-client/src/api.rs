@@ -41,7 +41,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asheron_rs::enums::{Channel, ConfirmationType};
+use asheron_rs::enums::{Channel, CharGenResponseType, ConfirmationType};
 use asheron_rs::gameactions::{
     CharacterConfirmationResponse, CharacterTeleToLifestone, CharacterTeleToMarketplace,
     CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationChannelBroadcast,
@@ -57,6 +57,7 @@ use tokio::task::JoinHandle;
 
 use gromnie_events::{ProtocolEvent, S2CEvent};
 
+use crate::client::ace_protocol::{AceCharGenConfig, AceCharGenResult};
 use crate::client::{
     Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientSystemEvent, ErrorScene,
     InWorldScene, LoopExit, Scene, spawn_client_loop,
@@ -69,6 +70,11 @@ use crate::transport::ClientTransport;
 /// the channel is full. The runner always has `EventWrapper` draining it. This
 /// facade owns the receiver and republishes to a broadcast, so nothing is lost.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
+
+const CREATE_CHARACTER_TIMEOUT: Duration = Duration::from_secs(20);
+
+const NAME_IN_USE: u32 = CharGenResponseType::NameInUse as u32;
+const NAME_BANNED: u32 = CharGenResponseType::NameBanned as u32;
 
 /// Capacity of the broadcast handed to [`GromnieClient::subscribe`] callers.
 const BROADCAST_CAPACITY: usize = 1024;
@@ -104,6 +110,11 @@ pub enum ApiError {
     EnterWorldTimeout,
     /// No character matched the given name.
     NoSuchCharacter(String),
+    /// The server refused to create a character, with this
+    /// `CharGenResponseType`.
+    CharacterRejected(u32),
+    /// `create_character()` got no answer in time.
+    CreateCharacterTimeout,
     /// The driver loop stopped before the operation completed.
     LoopStopped(LoopExit),
     /// The connection dropped while entering the world and is reconnecting.
@@ -128,6 +139,22 @@ impl std::fmt::Display for ApiError {
                 write!(f, "timed out waiting to enter the world")
             }
             ApiError::NoSuchCharacter(name) => write!(f, "no character named {name:?}"),
+            ApiError::CharacterRejected(NAME_IN_USE) => {
+                write!(f, "that name is already taken")
+            }
+            ApiError::CharacterRejected(NAME_BANNED) => write!(
+                f,
+                "that name isn't allowed. Use up to 32 letters, spaces, hyphens and apostrophes"
+            ),
+            ApiError::CharacterRejected(reason) => {
+                write!(
+                    f,
+                    "the server couldn't create the character (reason {reason})"
+                )
+            }
+            ApiError::CreateCharacterTimeout => {
+                write!(f, "timed out waiting for the character to be created")
+            }
             ApiError::LoopStopped(reason) => write!(f, "client loop stopped: {reason:?}"),
             ApiError::Reconnecting => {
                 write!(f, "connection lost while entering the world; reconnecting")
@@ -413,6 +440,41 @@ impl GromnieClient {
     pub fn character(&self, name: &str) -> Option<CharacterIdentity> {
         let characters = self.characters.lock().expect("characters mutex");
         find_character(&characters, name).cloned()
+    }
+
+    /// Create a character with default looks and attributes, and wait for the
+    /// server to add it. Only valid at character select.
+    ///
+    /// The server decides which names are allowed, and can change their case.
+    pub async fn create_character(&self, name: &str) -> Result<CharacterIdentity, ApiError> {
+        let name = name.trim();
+        let mut events = self.subscribe();
+        let config = AceCharGenConfig::new(name.to_string());
+        self.create_character_ace(AceCharGenResult::from_generic(config))?;
+        let created = async {
+            loop {
+                match events.recv().await {
+                    Ok(ClientEvent::Protocol(ProtocolEvent::S2C(event))) => match event {
+                        S2CEvent::CharacterCreationFailed { reason } => {
+                            return Err(ApiError::CharacterRejected(reason));
+                        }
+                        S2CEvent::LoginCharacterSet { characters, .. } => {
+                            if let Some(character) = find_character(&characters, name) {
+                                return Ok(character.clone());
+                            }
+                        }
+                        _ => {}
+                    },
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(ApiError::ConnectionLost);
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                }
+            }
+        };
+        tokio::time::timeout(CREATE_CHARACTER_TIMEOUT, created)
+            .await
+            .unwrap_or(Err(ApiError::CreateCharacterTimeout))
     }
 
     /// Queue an ACE-format character creation request (only valid at character select).

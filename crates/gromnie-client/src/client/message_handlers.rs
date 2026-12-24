@@ -305,9 +305,25 @@ impl MessageHandler<asheron_rs::messages::s2c::CharacterCharGenVerificationRespo
         &mut self,
         response: asheron_rs::messages::s2c::CharacterCharGenVerificationResponse,
     ) {
+        use asheron_rs::messages::s2c::CharacterCharGenVerificationResponse;
+        use asheron_rs::types::CharacterIdentity;
         info!(target: "net", "Character creation verification response received");
 
         self.emit_protocol(response.to_protocol_event());
+
+        // Some servers, such as ACE, don't send a new list.
+        let CharacterCharGenVerificationResponse::Type1(created) = response;
+        if !self
+            .known_characters
+            .iter()
+            .any(|c| c.character_id == created.character_id)
+        {
+            self.known_characters.push(CharacterIdentity {
+                character_id: created.character_id,
+                name: created.name,
+                seconds_greyed_out: created.seconds_until_deletion,
+            });
+        }
 
         // The protocol event carries no character list, so re-publish the known
         // characters as a `LoginCharacterSet` after a short delay. This lets the

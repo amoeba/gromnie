@@ -6,12 +6,12 @@
 
 use std::io::Cursor;
 
-use asheron_rs::enums::{C2SMessage, GameEvent, S2CMessage};
+use asheron_rs::enums::{C2SMessage, CharGenResponseType, GameEvent, S2CMessage};
 use asheron_rs::message::{GameEventMessage, S2CMessage as S2CMessageData};
 use asheron_rs::network::RawMessage;
 use asheron_rs::readers::ACDataType;
 use gromnie_events::{
-    OrderedGameEvent, ParsedGameEventContext, ParsedProtocolMessage, ProtocolEvent,
+    OrderedGameEvent, ParsedGameEventContext, ParsedProtocolMessage, ProtocolEvent, S2CEvent,
 };
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -207,6 +207,16 @@ where
 }
 
 fn character_char_gen_verification_response_handler(client: &mut Client, message: RawMessage) {
+    // asheron-rs only reads the message for success. The others are just a
+    // reason.
+    if let Some(reason) = message.data.get(4..8) {
+        let reason = u32::from_le_bytes(reason.try_into().expect("four bytes"));
+        if reason != CharGenResponseType::OK as u32 {
+            tracing::info!(target: "net", "Character creation refused: {reason}");
+            client.emit_protocol(S2CEvent::CharacterCreationFailed { reason });
+            return;
+        }
+    }
     dispatch_s2c::<asheron_rs::messages::s2c::CharacterCharGenVerificationResponse>(
         client, message,
     );

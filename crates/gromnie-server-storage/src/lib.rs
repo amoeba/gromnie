@@ -25,13 +25,11 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
-use gromnie_server_core::appearance::{
-    CharacterSetup, DEFAULT_GENDER, DEFAULT_HERITAGE_GROUP, DEFAULT_SETUP_ID,
-};
+use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
-    world_schema,
+    AccountRecord, AddCharacter, CharacterRecord, Store, StoreError, WorldInfo, auth_schema,
+    shard_schema, world_schema,
 };
 use rusqlite::Connection;
 
@@ -203,32 +201,12 @@ impl Store for SqliteStore {
         &'a self,
         account: &'a str,
         name: &'a str,
-        created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
-        self.add_character_with_setup(
-            account,
-            name,
-            CharacterSetup {
-                setup_id: DEFAULT_SETUP_ID,
-                heritage_group: DEFAULT_HERITAGE_GROUP,
-                gender: DEFAULT_GENDER,
-            },
-            created_at,
-        )
-    }
-
-    fn add_character_with_setup<'a>(
-        &'a self,
-        account: &'a str,
-        name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
 
-            // Sentinel accounts are created alongside their Hero character by
-            // the core; here we only add to an existing account.
             let account_exists: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM auth.accounts WHERE name = ?1)",
@@ -237,7 +215,7 @@ impl Store for SqliteStore {
                 )
                 .map_err(err)?;
             if !account_exists {
-                return Ok(None);
+                return Ok(AddCharacter::NoAccount);
             }
 
             let next_id: u32 = conn
@@ -248,8 +226,10 @@ impl Store for SqliteStore {
                 )
                 .map_err(err)?;
 
-            conn.execute(
-                "INSERT INTO shard.characters (id, account, name, created_at, setup_id, heritage_group, gender) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            // Older databases can have the same name more than once, so this
+            // can't be a unique index.
+            let added = conn.execute(
+                "INSERT INTO shard.characters (id, account, name, created_at, setup_id, heritage_group, gender) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM shard.characters WHERE name = ?3 COLLATE NOCASE)",
                 (
                     next_id,
                     account,
@@ -262,7 +242,11 @@ impl Store for SqliteStore {
             )
             .map_err(err)?;
 
-            Ok(Some(next_id))
+            Ok(if added == 0 {
+                AddCharacter::NameInUse
+            } else {
+                AddCharacter::Added(next_id)
+            })
         })
     }
 

@@ -93,6 +93,15 @@ impl CharacterRecord {
     }
 }
 
+/// What came of adding a character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AddCharacter {
+    /// It was added with this ID.
+    Added(u32),
+    NameInUse,
+    NoAccount,
+}
+
 /// World metadata (world database).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldInfo {
@@ -130,28 +139,15 @@ pub trait Store: Send + Sync + 'static {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
-    /// Insert a character for `account`; returns the new id. Returns `None`
-    /// if the account does not exist. Uses the default player setup.
+    /// Add a character to `account`, unless any account has one with this name.
+    /// Case doesn't matter. The check and the insertion have to be atomic.
     fn add_character<'a>(
-        &'a self,
-        account: &'a str,
-        name: &'a str,
-        created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>>;
-
-    /// Insert a character with the appearance setup established at character
-    /// creation. Adapters that do not override this fall back to
-    /// `add_character` (default setup).
-    fn add_character_with_setup<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
-        let _ = setup;
-        self.add_character(account, name, created_at)
-    }
+    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>>;
 
     fn list_characters<'a>(
         &'a self,
@@ -274,36 +270,22 @@ impl Store for MemoryStore {
         &'a self,
         account: &'a str,
         name: &'a str,
-        created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
-        self.add_character_with_setup(
-            account,
-            name,
-            CharacterSetup {
-                setup_id: crate::appearance::DEFAULT_SETUP_ID,
-                heritage_group: crate::appearance::DEFAULT_HERITAGE_GROUP,
-                gender: crate::appearance::DEFAULT_GENDER,
-            },
-            created_at,
-        )
-    }
-
-    fn add_character_with_setup<'a>(
-        &'a self,
-        account: &'a str,
-        name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
             // Stats are stored by character ID alone, so IDs can't repeat
             // between accounts.
             let characters = guard.values().flat_map(|s| &s.characters);
-            let id = characters.map(|c| c.id).max().unwrap_or(0) + 1;
+            let id = characters.clone().map(|c| c.id).max().unwrap_or(0) + 1;
+            let name_in_use = { characters }.any(|c| c.name.eq_ignore_ascii_case(name));
             let Some(stored) = guard.get_mut(account) else {
-                return Ok(None);
+                return Ok(AddCharacter::NoAccount);
             };
+            if name_in_use {
+                return Ok(AddCharacter::NameInUse);
+            }
             stored.characters.push(CharacterRecord {
                 id,
                 account: account.to_string(),
@@ -313,7 +295,7 @@ impl Store for MemoryStore {
                 heritage_group: setup.heritage_group,
                 gender: setup.gender,
             });
-            Ok(Some(id))
+            Ok(AddCharacter::Added(id))
         })
     }
 

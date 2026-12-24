@@ -36,10 +36,10 @@
 //! training (attribute/vital ranks), and AFK/squelch acks. Players whose
 //! connections share a `world` can form fellowships.
 //!
-//! Accounts are auto-created on first login (any credentials accepted);
-//! durable accounts/characters live in the configured `Store` (SQLite
-//! locally, D1 on the Worker). The first character is a sentinel so the
-//! flow works out of the box.
+//! Accounts are auto-created on first login (any credentials accepted), without
+//! characters: players have to create one, with a name that follows the retail
+//! client's rules and that nobody else has. Durable accounts/characters live in
+//! the configured `Store` (SQLite locally, D1 on the Worker).
 //!
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `crypto` the outgoing-seed/ISAAC,
@@ -55,6 +55,7 @@ pub mod crypto;
 pub mod experience;
 mod fellowship;
 mod fragments;
+mod name;
 pub mod protocol;
 pub mod store;
 pub mod world;

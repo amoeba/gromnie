@@ -2,6 +2,7 @@
 //! teleports, AFK/squelch acks, training — and character creation.
 
 use super::Connection;
+use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::{
     GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
@@ -20,7 +21,8 @@ use crate::protocol::{
     name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
-use asheron_rs::enums::ChatFragmentType;
+use crate::store::AddCharacter;
+use asheron_rs::enums::{CharGenResponseType, ChatFragmentType};
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
 };
@@ -35,12 +37,8 @@ impl Connection {
         outputs.extend(self.build_effects_player_teleport());
     }
     pub(crate) fn actor_identity(&self) -> (u32, String) {
-        let id = self.flow.character_id.unwrap_or(1);
-        let name = self
-            .flow
-            .character_name
-            .clone()
-            .unwrap_or_else(|| "Hero".to_string());
+        let id = self.flow.character_id.unwrap_or_default();
+        let name = self.flow.character_name.clone().unwrap_or_default();
         (id, name)
     }
 
@@ -94,28 +92,32 @@ impl Connection {
             return;
         };
         if let Some(parsed) = ParsedCharGenResult::parse(payload) {
+            let Some(name) = format_character_name(&parsed.name) else {
+                self.log(&format!(
+                    "CHARGEN_REJECTED: {:?} breaks the rules",
+                    parsed.name
+                ));
+                outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameBanned));
+                return;
+            };
             let now = (self.now_fn)();
             let setup = crate::appearance::CharacterSetup {
                 setup_id: parsed.setup_id,
                 heritage_group: parsed.heritage_group,
                 gender: parsed.gender,
             };
-            match self
-                .store
-                .add_character_with_setup(&account, &parsed.name, setup, now)
-                .await
-            {
-                Ok(Some(id)) => {
+            match self.store.add_character(&account, &name, setup, now).await {
+                Ok(AddCharacter::Added(id)) => {
                     self.log(&format!(
                         "Created character {} (id {}) for account {} heritage={} gender={} setup=0x{:08X}",
-                        parsed.name,
+                        name,
                         id,
                         account,
                         parsed.heritage_group,
                         parsed.gender,
                         parsed.setup_id
                     ));
-                    outputs.extend(self.build_char_gen_verification_response(id, &parsed.name));
+                    outputs.extend(self.build_char_gen_verification_response(id, &name));
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
                         Err(err) => {
@@ -125,14 +127,20 @@ impl Connection {
                         }
                     }
                 }
-                Ok(None) => {
+                Ok(AddCharacter::NameInUse) => {
+                    self.log(&format!("CHARGEN_REJECTED: {name:?} is already in use"));
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameInUse));
+                }
+                Ok(AddCharacter::NoAccount) => {
                     self.log(&format!(
                         "Failed to add character {} to unknown account {}",
-                        parsed.name, account
+                        name, account
                     ));
                 }
                 Err(err) => {
                     self.log(&format!("STORE_ERROR add_character({account}): {err}"));
+                    // ACE's DatabaseDown
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt0x0006));
                 }
             }
         } else {
