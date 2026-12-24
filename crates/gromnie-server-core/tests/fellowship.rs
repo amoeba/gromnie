@@ -1,4 +1,4 @@
-//! Integration tests for fellowships: several `Connection`s, driven with
+//! Integration tests for fellowships and local chat: several `Connection`s, driven with
 //! datagrams, that share one world.
 
 use std::collections::HashMap;
@@ -26,6 +26,10 @@ const ASSIGN_NEW_LEADER: u32 = 0x290;
 const CHANGE_OPENNESS: u32 = 0x291;
 const CONFIRMATION_RESPONSE: u32 = 0x275;
 const CHANNEL_BROADCAST: u32 = 0x147;
+
+const TALK: u32 = 0x15;
+const EMOTE: u32 = 0x1DF;
+const SOUL_EMOTE: u32 = 0x1E1;
 
 const FELLOW_CHANNEL: u32 = 0x800;
 
@@ -76,14 +80,19 @@ fn login_request(account: &str) -> Vec<u8> {
 }
 
 fn message(opcode: u32, payload: &[u8]) -> Vec<u8> {
-    let mut body = 1u32.to_le_bytes().to_vec(); // fragment sequence
-    body.extend_from_slice(&0u32.to_le_bytes()); // id
-    body.extend_from_slice(&1u16.to_le_bytes()); // count
-    body.extend_from_slice(&((20 + payload.len()) as u16).to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes()); // index
-    body.extend_from_slice(&0xAu16.to_le_bytes()); // group
-    body.extend_from_slice(&opcode.to_le_bytes());
-    body.extend_from_slice(payload);
+    let data = [&opcode.to_le_bytes(), payload].concat();
+    let fragments = data.chunks(448); // The most that the server accepts
+    let count = fragments.len() as u16;
+    let mut body = Vec::new();
+    for (index, data) in fragments.enumerate() {
+        body.extend_from_slice(&1u32.to_le_bytes()); // fragment sequence
+        body.extend_from_slice(&0u32.to_le_bytes()); // id
+        body.extend_from_slice(&count.to_le_bytes());
+        body.extend_from_slice(&((16 + data.len()) as u16).to_le_bytes());
+        body.extend_from_slice(&(index as u16).to_le_bytes());
+        body.extend_from_slice(&0xAu16.to_le_bytes()); // group
+        body.extend_from_slice(data);
+    }
     packet(4, &body)
 }
 
@@ -96,7 +105,7 @@ fn game_action(opcode: u32, data: &[u8]) -> Vec<u8> {
 
 // ---------- harness ----------
 
-/// What a client is told about fellowships.
+/// What a client is told about fellowships, and what it hears.
 #[derive(Clone, Debug, PartialEq)]
 enum Seen {
     Full(Box<Fellowship>),
@@ -108,6 +117,10 @@ enum Seen {
     InviteDone(u32),
     /// Fellowship chat: who said it, and what.
     Chat(String, String),
+    /// Local chat: the ID and name of who said it, and what.
+    Speech(u32, String, String),
+    Emote(u32, String, String),
+    SoulEmote(u32, String, String),
     Error(u32),
     ErrorAbout(u32, String),
     Text(String),
@@ -146,6 +159,22 @@ impl Inbox {
         match read_u32(&mut reader).unwrap() {
             0xF7B0 => {}
             0xF7E0 => return Some(Seen::Text(read_string(&mut reader).unwrap())),
+            0x2BB => {
+                let text = read_string(&mut reader).unwrap();
+                let name = read_string(&mut reader).unwrap();
+                let id = read_u32(&mut reader).unwrap();
+                assert_eq!(read_u32(&mut reader).unwrap(), 2, "speech");
+                return Some(Seen::Speech(id, name, text));
+            }
+            opcode @ (0x1E0 | 0x1E2) => {
+                let id = read_u32(&mut reader).unwrap();
+                let name = read_string(&mut reader).unwrap();
+                let text = read_string(&mut reader).unwrap();
+                return Some(match opcode {
+                    0x1E0 => Seen::Emote(id, name, text),
+                    _ => Seen::SoulEmote(id, name, text),
+                });
+            }
             _ => return None,
         }
         reader.set_position(12); // recipient, sequence
@@ -860,4 +889,54 @@ async fn only_fellows_get_fellowship_chat() {
     // Other channels aren't the fellowship's.
     assert_eq!(leader.say(0x1000, "Hello").await, []);
     assert_eq!(second.pushed(), []);
+}
+
+#[tokio::test]
+async fn everyone_in_the_world_hears_local_chat() {
+    let server = Server::new();
+    let mut speaker = server.enter("speaker").await;
+    let mut listener = server.enter("listener").await;
+    let mut early = server.log_in("early").await;
+    type Heard = fn(u32, String, String) -> Seen;
+    let seen: [(u32, Heard); 3] = [
+        (TALK, Seen::Speech),
+        (EMOTE, Seen::Emote),
+        (SOUL_EMOTE, Seen::SoulEmote),
+    ];
+    for (opcode, seen) in seen {
+        let expected = [seen(speaker.id, "speaker".into(), "Hello".into())];
+        let hello = game_action(opcode, &string_bytes("Hello"));
+        assert_eq!(speaker.send(hello.clone()).await, expected);
+        assert_eq!(listener.pushed(), expected);
+        assert_eq!(early.pushed(), []);
+
+        // Someone who isn't in the world can't talk either.
+        assert_eq!(early.send(hello).await, []);
+        assert_eq!(listener.pushed(), []);
+    }
+}
+
+#[tokio::test]
+async fn local_chat_has_to_say_something_and_be_short() {
+    let server = Server::new();
+    let mut speaker = server.enter("speaker").await;
+    let mut listener = server.enter("listener").await;
+    let long = "a".repeat(1001);
+    let refused = [Seen::Text("That message is too long.".into())];
+    for opcode in [TALK, EMOTE, SOUL_EMOTE] {
+        let mut say = async |text| speaker.send(game_action(opcode, &string_bytes(text))).await;
+        assert_eq!(say(" ").await, []);
+        assert_eq!(say(&long).await, refused);
+        assert_eq!(listener.pushed(), []);
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_session_cannot_talk() {
+    let server = Server::new();
+    let mut old = server.enter("twice").await;
+    let mut listener = server.enter("listener").await;
+    let _new = server.enter("twice").await;
+    old.send(game_action(TALK, &string_bytes("Boo"))).await;
+    assert_eq!(listener.pushed(), []);
 }
