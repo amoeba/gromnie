@@ -14,7 +14,7 @@ use crate::protocol;
 const MAX_NAME_LENGTH: usize = 32;
 const MAX_MEMBERS: usize = 9;
 /// The longest chat message, in characters. Every fellow gets a copy.
-const MAX_MESSAGE_LENGTH: usize = 1000;
+pub(crate) const MAX_MESSAGE_LENGTH: usize = 1000;
 /// How many invitations one player can have pending.
 const MAX_INVITATIONS: usize = 3;
 /// How long an invitation is valid, in seconds.
