@@ -38,7 +38,7 @@ mod message_handlers;
 mod messages;
 mod pending_message;
 mod protocol;
-mod protocol_conversions;
+pub(crate) mod protocol_conversions;
 pub mod protocol_coverage;
 mod pump;
 mod scene;

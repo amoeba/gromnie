@@ -41,7 +41,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asheron_rs::enums::{Channel, CharGenResponseType, ConfirmationType};
+use asheron_rs::enums::{Channel, CharGenResponseType, ConfirmationType, ObjectDescriptionFlag};
 use asheron_rs::gameactions::{
     CharacterConfirmationResponse, CharacterTeleToLifestone, CharacterTeleToMarketplace,
     CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationChannelBroadcast,
@@ -59,8 +59,8 @@ use gromnie_events::{ProtocolEvent, S2CEvent};
 
 use crate::client::ace_protocol::{AceCharGenConfig, AceCharGenResult};
 use crate::client::{
-    Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientSystemEvent, ErrorScene,
-    InWorldScene, LoopExit, Scene, spawn_client_loop,
+    Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientStateEvent,
+    ClientSystemEvent, ErrorScene, InWorldScene, LoopExit, Scene, spawn_client_loop,
 };
 use crate::transport::ClientTransport;
 
@@ -359,17 +359,20 @@ impl GromnieClientBuilder {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (terminal_tx, terminal_rx) = watch::channel(None);
         let characters: Arc<Mutex<Vec<CharacterIdentity>>> = Arc::new(Mutex::new(Vec::new()));
+        let nearby = Arc::default();
         let pump = tokio::spawn(pump_events(
             raw_event_rx,
             broadcast_tx.clone(),
             terminal_tx.clone(),
             Arc::clone(&characters),
+            Arc::clone(&nearby),
         ));
 
         let mut client = GromnieClient {
             handle,
             account,
             characters,
+            nearby,
             enter_world_timeout: self.enter_world_timeout,
             broadcast_tx,
             _terminal_tx: terminal_tx,
@@ -410,6 +413,7 @@ pub struct GromnieClient {
     /// characters created after the initial snapshot. `Scene` does not carry
     /// the list once the client enters the world, so we keep our own copy.
     characters: Arc<Mutex<Vec<CharacterIdentity>>>,
+    nearby: Arc<Mutex<Nearby>>,
     enter_world_timeout: Duration,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     /// Held so the terminal-error channel never closes while the client lives,
@@ -440,6 +444,12 @@ impl GromnieClient {
     pub fn character(&self, name: &str) -> Option<CharacterIdentity> {
         let characters = self.characters.lock().expect("characters mutex");
         find_character(&characters, name).cloned()
+    }
+
+    /// The other players that the character can see, in order of appearance.
+    /// Empty outside of the world.
+    pub fn nearby_players(&self) -> Vec<NearbyPlayer> {
+        self.nearby.lock().expect("nearby mutex").players.clone()
     }
 
     /// Create a character with default looks and attributes, and wait for the
@@ -851,6 +861,58 @@ impl Drop for GromnieClient {
     }
 }
 
+/// Another player that the character can see.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NearbyPlayer {
+    pub id: u32,
+    pub name: String,
+}
+
+/// Keeps track of the players that the server shows to the client.
+#[derive(Default)]
+struct Nearby {
+    /// The client's own character, which isn't one of the `players`.
+    own_id: Option<u32>,
+    players: Vec<NearbyPlayer>,
+}
+
+impl Nearby {
+    fn update(&mut self, event: &ClientEvent) {
+        match event {
+            ClientEvent::Protocol(ProtocolEvent::S2C(event)) => match event {
+                S2CEvent::LoginCreatePlayer { character_id } => {
+                    self.own_id = Some(*character_id);
+                    self.players.clear();
+                }
+                S2CEvent::ItemCreateObject {
+                    object_id,
+                    name,
+                    weenie_desc: Some(description),
+                    ..
+                } if description.behavior.contains(ObjectDescriptionFlag::PLAYER)
+                    && self.own_id != Some(*object_id) =>
+                {
+                    let name = name.clone();
+                    match self.players.iter_mut().find(|p| p.id == *object_id) {
+                        Some(player) => player.name = name,
+                        None => self.players.push(NearbyPlayer {
+                            id: *object_id,
+                            name,
+                        }),
+                    }
+                }
+                S2CEvent::ItemDeleteObject { object_id } => {
+                    self.players.retain(|player| player.id != *object_id);
+                }
+                _ => {}
+            },
+            ClientEvent::State(ClientStateEvent::CharacterSelect)
+            | ClientEvent::System(ClientSystemEvent::Disconnected { .. }) => self.players.clear(),
+            _ => {}
+        }
+    }
+}
+
 /// The characters that are eligible to be logged into.
 ///
 /// A character with a non-zero `seconds_greyed_out` is pending deletion and
@@ -884,6 +946,7 @@ async fn pump_events(
     broadcast_tx: broadcast::Sender<ClientEvent>,
     terminal_tx: watch::Sender<Option<ApiError>>,
     characters: Arc<Mutex<Vec<CharacterIdentity>>>,
+    nearby: Arc<Mutex<Nearby>>,
 ) {
     while let Some(event) = rx.recv().await {
         if let ClientEvent::System(ClientSystemEvent::Disconnected {
@@ -902,6 +965,8 @@ async fn pump_events(
         {
             *characters.lock().expect("characters mutex") = listed.clone();
         }
+
+        nearby.lock().expect("nearby mutex").update(&event);
 
         // No subscribers yet is normal and not an error.
         let _ = broadcast_tx.send(event);
@@ -934,6 +999,7 @@ fn record_terminal(slot: &watch::Sender<Option<ApiError>>, error: ApiError) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::protocol_conversions::ToProtocolEvent;
     use asheron_rs::writers::ACWritable;
 
     fn character(id: u32, name: &str, greyed_out: u32) -> CharacterIdentity {
@@ -961,6 +1027,7 @@ mod tests {
             handle,
             account: String::new(),
             characters: Arc::default(),
+            nearby: Arc::default(),
             enter_world_timeout: Duration::ZERO,
             broadcast_tx: broadcast::channel(1).0,
             _terminal_tx: terminal_tx,
@@ -1027,6 +1094,74 @@ mod tests {
     fn with_server_addr_formats_host_port() {
         let builder = GromnieClientBuilder::new().with_server_addr("example.com", 9001);
         assert_eq!(builder.server.as_deref(), Some("example.com:9001"));
+    }
+
+    fn object(id: u32, name: &str, behavior: &str) -> ClientEvent {
+        let message: asheron_rs::messages::s2c::ItemCreateObject =
+            serde_json::from_value(serde_json::json!({
+                "ObjectId": id,
+                "ObjectDescription": {
+                    "Version": 17, "PaletteCount": 0, "TextureCount": 0, "ModelCount": 0,
+                    "Subpalettes": [], "TMChanges": [], "APChanges": []
+                },
+                "PhysicsDescription": {
+                    "Flags": 0, "State": "STATIC",
+                    "ObjectPositionSequence": 0, "ObjectMovementSequence": 0,
+                    "ObjectStateSequence": 0, "ObjectVectorSequence": 0,
+                    "ObjectTeleportSequence": 0, "ObjectServerControlSequence": 0,
+                    "ObjectForcePositionSequence": 0, "ObjectVisualDescSequence": 0,
+                    "ObjectInstanceSequence": 1
+                },
+                "WeenieDescription": {
+                    "Header": 0, "Name": name, "WeenieClassId": {}, "Icon": {},
+                    "Type": "CREATURE", "Behavior": behavior
+                }
+            }))
+            .unwrap();
+        s2c(message.to_protocol_event())
+    }
+
+    fn s2c(event: S2CEvent) -> ClientEvent {
+        ClientEvent::Protocol(ProtocolEvent::S2C(event))
+    }
+
+    #[test]
+    fn nearby_players_come_and_go() {
+        let mut nearby = Nearby::default();
+        let player = "STUCK | PLAYER | ATTACKABLE";
+        let names = |nearby: &Nearby| -> Vec<(u32, String)> {
+            let players = nearby.players.iter();
+            players.map(|p| (p.id, p.name.clone())).collect()
+        };
+        for event in [
+            s2c(S2CEvent::LoginCreatePlayer { character_id: 1 }),
+            object(1, "Me", player),
+            object(9, "Bo", player),
+            object(3, "Drudge", "STUCK | ATTACKABLE"),
+            object(2, "Ari", player),
+            object(9, "Bob", player), // An update
+        ] {
+            nearby.update(&event);
+        }
+        assert_eq!(names(&nearby), [(9, "Bob".into()), (2, "Ari".into())]);
+
+        nearby.update(&s2c(S2CEvent::ItemDeleteObject { object_id: 9 }));
+        assert_eq!(names(&nearby), [(2, "Ari".into())]);
+
+        // Nobody is nearby outside of the world, or on entering it again.
+        let select = ClientEvent::State(ClientStateEvent::CharacterSelect);
+        let lost = ClientEvent::System(ClientSystemEvent::Disconnected {
+            will_reconnect: true,
+            reconnect_attempt: 0,
+            delay_secs: 0,
+        });
+        let entered = s2c(S2CEvent::LoginCreatePlayer { character_id: 2 });
+        for event in [select, lost, entered] {
+            nearby.update(&object(5, "Cy", player));
+            assert!(!nearby.players.is_empty());
+            nearby.update(&event);
+            assert_eq!(names(&nearby), []);
+        }
     }
 
     #[test]

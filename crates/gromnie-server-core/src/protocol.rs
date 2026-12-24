@@ -46,6 +46,7 @@ pub const OPCODE_DDD_END_DDD: u32 = message_opcode!(DDDOnEndDDD);
 pub const OPCODE_LOGIN_LOGIN_CHARACTER_SET: u32 = message_opcode!(LoginLoginCharacterSet);
 pub const OPCODE_LOGIN_CREATE_PLAYER: u32 = message_opcode!(LoginCreatePlayer);
 pub const OPCODE_ITEM_CREATE_OBJECT: u32 = message_opcode!(ItemCreateObject);
+pub const OPCODE_ITEM_DELETE_OBJECT: u32 = message_opcode!(ItemDeleteObject);
 pub const OPCODE_CHARACTER_CHARACTER_ERROR: u32 = message_opcode!(CharacterCharacterError);
 pub const OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE: u32 =
     message_opcode!(CharacterCharGenVerificationResponse);

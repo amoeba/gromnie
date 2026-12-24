@@ -10,7 +10,7 @@ use std::{
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use gromnie_client::{
-    api::{ApiError, GromnieClient},
+    api::{ApiError, GromnieClient, NearbyPlayer},
     client::{ConnectingProgress, Scene},
     config::{AccountConfig, ConfigLoadError, GromnieConfig, ServerConfig},
 };
@@ -37,6 +37,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/say", "send local chat"),
     ("/tell", "send private chat: /tell Name, message"),
     ("/f", "send chat to your fellowship"),
+    ("/who", "list the players you see"),
     ("/fellow", "show or manage your fellowship"),
     ("/disconnect", "disconnect and stay here"),
     ("/exit", "leave the game world"),
@@ -129,6 +130,8 @@ struct App {
     fellowship: Option<FellowshipInfo>,
     /// The context ID of a fellowship invitation that awaits an answer.
     invitation: Option<u32>,
+    /// The other players that the character can see.
+    nearby: Vec<NearbyPlayer>,
 }
 
 impl App {
@@ -153,6 +156,7 @@ impl App {
             quit_confirmation: false,
             fellowship: None,
             invitation: None,
+            nearby: Vec::new(),
         }
     }
 
@@ -227,6 +231,10 @@ impl App {
             {
                 self.characters()
             }
+            "/fellow" if prefix.starts_with("invite ") => {
+                let names = self.nearby.iter().map(|p| &p.name);
+                names.map(|name| format!("invite {name}")).collect()
+            }
             _ => vec![],
         };
         values
@@ -241,6 +249,7 @@ impl App {
                         let s = &self.config.servers[&v];
                         format!("{}:{}", s.host, s.port)
                     }
+                    "/fellow" => "invite to your fellowship".into(),
                     _ => "enter world".into(),
                 };
                 (format!("{command} {v}"), description)
@@ -676,6 +685,13 @@ impl App {
                     Ok(Outcome::Done(echo))
                 }));
             }
+            "/who" if argument.is_empty() => {
+                let text = match self.in_world() {
+                    Some((client, _)) => describe_players(&client.nearby_players()),
+                    None => "Use /enter to see who is here.".into(),
+                };
+                self.push(text);
+            }
             "/fellow" => self.fellow_command(argument),
             "/f" => self.fellow_command(&format!("say {argument}")),
             _ => self.push("Unknown command or arguments. Type / for commands."),
@@ -700,7 +716,7 @@ impl App {
             self.push("Use /enter before using fellowships.");
             return;
         };
-        let command = match parse_fellow_command(argument, self.fellowship.as_ref()) {
+        let command = match parse_fellow_command(argument, self.fellowship.as_ref(), &self.nearby) {
             Ok(FellowCommand::Show) => {
                 self.push(describe_fellowship(self.fellowship.as_ref(), own_id));
                 return;
@@ -870,6 +886,10 @@ impl App {
                 Err(e) => self.push(format!("Operation stopped: {e}")),
             }
         }
+        match self.in_world() {
+            Some((client, _)) => self.players_changed(client.nearby_players()),
+            None => self.nearby.clear(),
+        }
         // Bound work per frame so a busy server cannot starve keyboard input.
         for _ in 0..256 {
             let Some(events) = self.events.as_mut() else {
@@ -914,6 +934,21 @@ impl App {
                     break;
                 }
             }
+        }
+    }
+
+    /// Say who came and went.
+    fn players_changed(&mut self, nearby: Vec<NearbyPlayer>) {
+        if self.nearby == nearby {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.nearby, nearby.clone());
+        let is_in = |players: &[NearbyPlayer], id| players.iter().any(|p| p.id == id);
+        for player in previous.iter().filter(|p| !is_in(&nearby, p.id)) {
+            self.push(format!("{} left.", player.name));
+        }
+        for player in nearby.iter().filter(|p| !is_in(&previous, p.id)) {
+            self.push(format!("{} is here.", player.name));
         }
     }
 
@@ -1127,17 +1162,15 @@ enum FellowCommand {
 fn parse_fellow_command(
     argument: &str,
     fellowship: Option<&FellowshipInfo>,
+    nearby: &[NearbyPlayer],
 ) -> Result<FellowCommand, String> {
     let (action, target) = argument.split_once(' ').unwrap_or((argument, ""));
     let target = target.trim();
     Ok(match (action, target) {
         ("", "") => FellowCommand::Show,
         ("create", name) if !name.is_empty() => FellowCommand::Create(name.into()),
-        ("invite", id) => {
-            FellowCommand::Invite(parse_character_id(id).ok_or(
-                "Use /fellow invite ID. Players can see their character's ID with /fellow.",
-            )?)
-        }
+        ("invite", "") => return Err("Use /fellow invite NAME or ID.".into()),
+        ("invite", player) => FellowCommand::Invite(find_player(player, nearby)?),
         ("say", "") => return Err("Use /f message.".into()),
         ("say", message) => FellowCommand::Say(message.into()),
         ("accept", "") => FellowCommand::Answer { accept: true },
@@ -1151,7 +1184,7 @@ fn parse_fellow_command(
         ("close", "") => FellowCommand::SetOpen(false),
         _ => {
             return Err(
-                "Use /fellow to list members, or /fellow with create NAME, invite ID, \
+                "Use /fellow to list members, or /fellow with create NAME, invite NAME or ID, \
                         accept, decline, leave, disband, kick NAME or ID, open, or close."
                     .into(),
             );
@@ -1185,10 +1218,39 @@ fn find_member(member: &str, fellowship: Option<&FellowshipInfo>) -> Result<u32,
     }
 }
 
+/// Find a nearby player by ID or name. An ID can also be someone else's.
+fn find_player(player: &str, nearby: &[NearbyPlayer]) -> Result<u32, String> {
+    if let Some(id) = parse_character_id(player) {
+        return Ok(id);
+    }
+    let name = player.to_lowercase();
+    let mut matches = nearby.iter().filter(|p| p.name.to_lowercase() == name);
+    match (matches.next(), matches.next()) {
+        (Some(found), None) => Ok(found.id),
+        (Some(_), Some(_)) => Err(format!(
+            "More than one player here is named {player}. Use an ID from /who."
+        )),
+        (None, _) => Err(format!(
+            "You see no player named {player}. Use /who to see who is here."
+        )),
+    }
+}
+
+fn describe_players(nearby: &[NearbyPlayer]) -> String {
+    if nearby.is_empty() {
+        return "You see no other players.".into();
+    }
+    let mut text = "Players here:".to_string();
+    for player in nearby {
+        text += &format!("\n  {} · 0x{:08X}", player.name, player.id);
+    }
+    text
+}
+
 fn describe_fellowship(fellowship: Option<&FellowshipInfo>, own_id: u32) -> String {
     let Some(fellowship) = fellowship else {
         return format!(
-            "You are not in a fellowship. Others can invite you by your ID, 0x{own_id:08X}."
+            "You are not in a fellowship. Others who see you can invite you by name, or by your ID, 0x{own_id:08X}."
         );
     };
     let count = fellowship.members.len();
@@ -1973,7 +2035,7 @@ mod tests {
             ("close", SetOpen(false)),
         ] {
             assert_eq!(
-                parse_fellow_command(input, Some(&roster)),
+                parse_fellow_command(input, Some(&roster), &[]),
                 Ok(expected),
                 "{input}"
             );
@@ -1982,17 +2044,17 @@ mod tests {
             ("create", "Use /fellow"),
             ("say", "Use /f"),
             ("invite", "Use /fellow invite"),
-            ("invite Bob", "Use /fellow invite"),
+            ("invite Bob", "Use /who"),
             ("leave now", "Use /fellow"),
             ("dance", "Use /fellow"),
             ("kick", "Use /fellow"),
             ("kick Dee", "No member"),
             ("kick Cy", "More than one"),
         ] {
-            let error = parse_fellow_command(input, Some(&roster)).unwrap_err();
+            let error = parse_fellow_command(input, Some(&roster), &[]).unwrap_err();
             assert!(error.contains(expected), "{input}: {error}");
         }
-        assert!(parse_fellow_command("kick Ari", None).is_err());
+        assert!(parse_fellow_command("kick Ari", None, &[]).is_err());
     }
 
     #[test]
@@ -2017,6 +2079,55 @@ mod tests {
             assert!(app.transcript.back().unwrap().contains("/enter"));
         }
         assert!(app.operation.is_none());
+    }
+
+    fn players(players: &[(u32, &str)]) -> Vec<NearbyPlayer> {
+        let players = players.iter().map(|(id, name)| NearbyPlayer {
+            id: *id,
+            name: name.to_string(),
+        });
+        players.collect()
+    }
+
+    #[test]
+    fn players_can_be_invited_by_name() {
+        let nearby = players(&[(7, "Bob the Bold"), (8, "Ari")]);
+        let invite = |target: &str| parse_fellow_command(target, None, &nearby);
+        assert_eq!(invite("invite bob the bold"), Ok(FellowCommand::Invite(7)));
+        assert_eq!(invite("invite 0x9"), Ok(FellowCommand::Invite(9)));
+        assert!(invite("invite Cy").unwrap_err().contains("/who"));
+        assert!(invite("invite").unwrap_err().contains("NAME"));
+    }
+
+    #[test]
+    fn nearby_players_are_announced_and_completed() {
+        let mut app = App::new(GromnieConfig::default());
+        app.players_changed(players(&[(7, "Bob the Bold"), (8, "Ari")]));
+        assert_eq!(app.transcript, ["Bob the Bold is here.", "Ari is here."]);
+
+        app.editor.set("/fellow invite b".into());
+        let suggestions = app.suggestions();
+        assert_eq!(suggestions.len(), 1, "{suggestions:?}");
+        assert_eq!(suggestions[0].0, "/fellow invite Bob the Bold");
+        app.editor.set("/fellow ".into());
+        assert!(app.suggestions().is_empty());
+
+        app.players_changed(players(&[(8, "Ari")]));
+        app.players_changed(players(&[(8, "Ari")]));
+        assert_eq!(app.transcript.len(), 3);
+        assert_eq!(app.transcript.back().unwrap(), "Bob the Bold left.");
+    }
+
+    #[test]
+    fn who_lists_nearby_players() {
+        assert_eq!(describe_players(&[]), "You see no other players.");
+        assert_eq!(
+            describe_players(&players(&[(7, "Ari")])),
+            "Players here:\n  Ari · 0x00000007"
+        );
+        let mut app = App::new(GromnieConfig::default());
+        submit(&mut app, "/who");
+        assert!(app.transcript.back().unwrap().contains("/enter"));
     }
 
     #[tokio::test]
