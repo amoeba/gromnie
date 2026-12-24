@@ -1117,6 +1117,7 @@ mod tests {
             _terminal_tx: terminal_tx,
             terminal_rx,
             pump: None,
+            handlers: Vec::new(),
         };
         let id = 0x5000_0002;
         client.create_fellowship("Road", true).await.unwrap();
