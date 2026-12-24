@@ -6,7 +6,8 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64, PropertyString,
+    CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
+    PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
@@ -166,7 +167,11 @@ pub(crate) fn encode_login_player_description(
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
     }
-    write_u32s(&mut out, &[0, 0]); // SpellbookFilters, CharacterOptions2
+    let options = CharacterOptions2::HEAR_GENERAL_CHAT
+        | CharacterOptions2::HEAR_TRADE_CHAT
+        | CharacterOptions2::HEAR_LFGCHAT
+        | CharacterOptions2::HEAR_ROLEPLAY_CHAT;
+    write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
     write_u32s(&mut out, &[0, 0]); // inventory count, equipped count
     debug_assert_eq!(stats.attributes.len(), ATTRIBUTES_COUNT);
     debug_assert_eq!(stats.vitals.len(), VITALS_COUNT);

@@ -32,7 +32,8 @@
 //! heritage/gender-based player setup persisted for world entry, local
 //! chat and emotes that everyone in the world gets (Communication_Talk,
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
-//! world (Communication_TalkDirectByName), teleports (empty-payload teleport game actions),
+//! world (Communication_TalkDirectByName), the General, Trade, LFG and
+//! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
 //! training (attribute/vital ranks), and AFK/squelch acks. Players whose
 //! connections share a `world` can form fellowships.
 //!
