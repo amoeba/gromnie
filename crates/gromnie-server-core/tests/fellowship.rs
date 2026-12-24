@@ -897,7 +897,8 @@ async fn everyone_in_the_world_hears_local_chat() {
     let mut speaker = server.enter("speaker").await;
     let mut listener = server.enter("listener").await;
     let mut early = server.log_in("early").await;
-    let seen: [(u32, fn(u32, String, String) -> Seen); 3] = [
+    type Heard = fn(u32, String, String) -> Seen;
+    let seen: [(u32, Heard); 3] = [
         (TALK, Seen::Speech),
         (EMOTE, Seen::Emote),
         (SOUL_EMOTE, Seen::SoulEmote),
