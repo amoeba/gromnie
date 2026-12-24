@@ -853,14 +853,11 @@ pub fn parse_communication_talk(action_data: &[u8]) -> Option<String> {
 
 /// Extract (message, target) from a Communication_TalkDirectByName payload.
 pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(String, String)> {
-    safe_parse(|| parse_communication_talk_direct_by_name_inner(action_data))
-}
-
-fn parse_communication_talk_direct_by_name_inner(action_data: &[u8]) -> Option<(String, String)> {
-    use asheron_rs::gameactions::CommunicationTalkDirectByName;
-    let mut cursor = Cursor::new(action_data);
-    let action = CommunicationTalkDirectByName::read(&mut cursor).ok()?;
-    Some((action.message, action.target_name))
+    safe_parse(|| {
+        let mut cursor = Cursor::new(action_data);
+        let message = read_short_string(&mut cursor)?;
+        Some((message, read_short_string(&mut cursor)?))
+    })
 }
 
 /// Parsed `Character_SendCharGenResult` (0xF656) — account, character name and
@@ -1014,6 +1011,16 @@ mod tests {
         let long_form = b"\xFF\xFF\x02\0\0\0Hi"; // Can ask for 2 GiB
         assert_eq!(parse_communication_talk(long_form), None);
         assert_eq!(parse_communication_talk(b"\x09\0Hi"), None);
+    }
+
+    #[test]
+    fn long_lengths_in_tells_are_not_trusted() {
+        let parse = parse_communication_talk_direct_by_name;
+        let tell = b"\x02\0Hi\x03\0Bob\0\0\0"; // Both are padded to 4 bytes
+        assert_eq!(parse(tell), Some(("Hi".into(), "Bob".into())));
+        assert_eq!(parse(b"\xFF\xFF\x02\0\0\0Hi\x03\0Bob\0\0\0"), None);
+        assert_eq!(parse(b"\x02\0Hi\xFF\xFF\x03\0\0\0Bob\0\0\0"), None);
+        assert_eq!(parse(b"\x02\0Hi"), None);
     }
 
     #[test]
