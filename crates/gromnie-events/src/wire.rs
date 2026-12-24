@@ -2,6 +2,7 @@
 //! gets wrong. Used by gromnie-client and gromnie-server-test-client so both
 //! decode the same server packets identically.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{GameEvent, PositionFlags};
@@ -9,7 +10,9 @@ use asheron_rs::messages::s2c::{MovementPositionAndMovementEvent, MovementPositi
 use asheron_rs::readers::{
     ACDataType, ACReader, read_f32, read_packable_list, read_string, read_u16, read_u32,
 };
-use asheron_rs::types::{MovementData, ObjectId, Origin, PackableList, PositionPack, Vector3};
+use asheron_rs::types::{
+    FellowshipLockData, MovementData, ObjectId, Origin, PackableList, PositionPack, Vector3,
+};
 
 use crate::protocol_events::{FellowInfo, FellowshipInfo, GameEventMsg};
 
@@ -156,35 +159,68 @@ fn read_fellowship(cursor: &mut Cursor<&[u8]>) -> Result<FellowshipInfo, String>
     let mut members = Vec::new();
     for _ in 0..count {
         let id = read_u32(cursor).map_err(parse_error)?;
-        // Cached XP and luminance
-        for _ in 0..2 {
-            read_u32(cursor).map_err(parse_error)?;
-        }
-        let level = read_u32(cursor).map_err(parse_error)?;
-        // Maximum and current vitals, and whether they share loot
-        for _ in 0..7 {
-            read_u32(cursor).map_err(parse_error)?;
-        }
-        let name = read_string_checked(cursor)?;
-        members.push(FellowInfo { id, name, level });
+        // Fields are read in the order they're written here.
+        members.push(FellowInfo {
+            id,
+            xp_cached: read_u32(cursor).map_err(parse_error)?,
+            lum_cached: read_u32(cursor).map_err(parse_error)?,
+            level: read_u32(cursor).map_err(parse_error)?,
+            max_health: read_u32(cursor).map_err(parse_error)?,
+            max_stamina: read_u32(cursor).map_err(parse_error)?,
+            max_mana: read_u32(cursor).map_err(parse_error)?,
+            current_health: read_u32(cursor).map_err(parse_error)?,
+            current_stamina: read_u32(cursor).map_err(parse_error)?,
+            current_mana: read_u32(cursor).map_err(parse_error)?,
+            share_loot: read_u32(cursor).map_err(parse_error)? != 0,
+            name: read_string_checked(cursor)?,
+        });
     }
     members.sort_by_key(|member| member.id);
 
     let name = read_string_checked(cursor)?;
     let leader_id = read_u32(cursor).map_err(parse_error)?;
     let share_xp = read_u32(cursor).map_err(parse_error)? != 0;
-    let _even_xp_split = read_u32(cursor).map_err(parse_error)?;
+    let even_xp_split = read_u32(cursor).map_err(parse_error)? != 0;
     let open = read_u32(cursor).map_err(parse_error)? != 0;
     let locked = read_u32(cursor).map_err(parse_error)? != 0;
-    // Tables of departed members and locks follow, which nothing uses.
+    // Only scripts use the last two tables, so don't lose the fellowship if
+    // they're malformed.
+    let (recently_departed, locks) = read_fellowship_tables(cursor).unwrap_or_default();
     Ok(FellowshipInfo {
         name,
         leader_id,
         open,
         locked,
         share_xp,
+        even_xp_split,
         members,
+        recently_departed,
+        locks,
     })
+}
+
+type FellowshipTables = (BTreeMap<u32, i32>, BTreeMap<String, FellowshipLockData>);
+
+/// Decode the tables of departed members and locks that end a `Fellowship`.
+fn read_fellowship_tables(cursor: &mut Cursor<&[u8]>) -> Result<FellowshipTables, String> {
+    let mut departed = BTreeMap::new();
+    let count = read_u16(cursor).map_err(parse_error)?;
+    let _buckets = read_u16(cursor).map_err(parse_error)?;
+    for _ in 0..count {
+        let id = read_u32(cursor).map_err(parse_error)?;
+        let value = read_u32(cursor).map_err(parse_error)? as i32;
+        departed.insert(id, value);
+    }
+
+    let mut locks = BTreeMap::new();
+    let count = read_u16(cursor).map_err(parse_error)?;
+    let _buckets = read_u16(cursor).map_err(parse_error)?;
+    for _ in 0..count {
+        let name = read_string_checked(cursor)?;
+        let lock = FellowshipLockData::read(cursor).map_err(parse_error)?;
+        locks.insert(name, lock);
+    }
+    Ok((departed, locks))
 }
 
 /// Decode the payload (after the event opcode) of a fellowship, confirmation,
@@ -363,7 +399,7 @@ mod tests {
     /// A payload like ACE's, with `share_loot` 0x10 and members out of order.
     fn fellowship_payload() -> Vec<u8> {
         let member = |id: u32, level: u32, name: &[u8]| {
-            let stats = words(&[id, 0, 0, level, 100, 100, 100, 90, 90, 90, 0x10]);
+            let stats = words(&[id, 1, 2, level, 103, 104, 105, 6, 7, 8, 0x10]);
             [stats, string(name)].concat()
         };
         [
@@ -396,6 +432,15 @@ mod tests {
             id,
             name: name.to_string(),
             level,
+            xp_cached: 1,
+            lum_cached: 2,
+            max_health: 103,
+            max_stamina: 104,
+            max_mana: 105,
+            current_health: 6,
+            current_stamina: 7,
+            current_mana: 8,
+            share_loot: true,
         };
         assert_eq!(
             fellowship,
@@ -405,10 +450,13 @@ mod tests {
                 open: true,
                 locked: false,
                 share_xp: true,
+                even_xp_split: false,
                 members: vec![
                     member(0x5000_0001, "Ari", 80),
                     member(0x5000_0002, "Zoë", 12)
                 ],
+                recently_departed: BTreeMap::from([(0x5000_0003, 7)]),
+                locks: BTreeMap::new(),
             }
         );
     }
@@ -416,10 +464,17 @@ mod tests {
     #[test]
     fn rejects_truncated_and_hostile_fellowships() {
         let payload = fellowship_payload();
-        let needed = payload.len() - 16; // The last two tables aren't used
+        let needed = payload.len() - 16; // The last two tables may be malformed
         for len in 0..needed {
             assert!(
                 parse(GameEvent::FellowshipFullUpdate, &payload[..len]).is_err(),
+                "{len} bytes"
+            );
+        }
+
+        for len in needed..payload.len() {
+            assert!(
+                parse(GameEvent::FellowshipFullUpdate, &payload[..len]).is_ok(),
                 "{len} bytes"
             );
         }
