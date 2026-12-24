@@ -1438,7 +1438,10 @@ async fn players_see_who_enters_and_leaves_the_world() {
         sightings(t, &replies)
     };
     let (mut first, mut second) = (connect(), connect());
-    assert_eq!(enter(&mut first, "flow-one", 1).await, [ari.clone()]);
+    assert_eq!(
+        enter(&mut first, "flow-one", 1).await,
+        std::slice::from_ref(&ari)
+    );
     // First oneself, and then the others.
     assert_eq!(enter(&mut second, "flow-two", 2).await, [bo.clone(), ari]);
     let pushed = first.conn.next_push().await;
