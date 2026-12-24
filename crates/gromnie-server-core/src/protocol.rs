@@ -18,6 +18,7 @@ use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
 use asheron_rs::writers::{ACWritable, write_string, write_wstring};
 
 use crate::fellowship::Action;
+use crate::squelch;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // Kept for the unchanged local binary API; all core parsing uses the typed
@@ -859,6 +860,33 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
         let mut cursor = Cursor::new(action_data);
         let message = read_short_string(&mut cursor)?;
         Some((message, read_short_string(&mut cursor)?))
+    })
+}
+
+/// Parse a game action that changes a character or account squelch.
+/// asheron-rs doesn't know the number that stands for all kinds of messages.
+pub(crate) fn parse_squelch(opcode: u32, action_data: &[u8]) -> Option<squelch::Change> {
+    safe_parse(|| {
+        let mut cursor = Cursor::new(action_data);
+        let add = read_u32(&mut cursor).ok()? != 0;
+        let of_character = opcode == GAME_ACTION_MODIFY_CHARACTER_SQUELCH;
+        let id = if of_character {
+            read_u32(&mut cursor).ok()?
+        } else {
+            0
+        };
+        let name = read_short_string(&mut cursor)?;
+        let scope = if of_character {
+            squelch::Scope::Character(read_u32(&mut cursor).ok()?)
+        } else {
+            squelch::Scope::Account
+        };
+        Some(squelch::Change {
+            add,
+            id,
+            name,
+            scope,
+        })
     })
 }
 

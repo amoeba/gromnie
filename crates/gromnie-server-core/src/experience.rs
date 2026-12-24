@@ -29,6 +29,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::squelch::Squelches;
+
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
 pub const MAX_LEVEL: u32 = 100;
@@ -105,6 +107,9 @@ pub struct CharacterStats {
     pub attributes: [AttributeStat; ATTRIBUTES_COUNT],
     /// Index 0..3: health, stamina, mana.
     pub vitals: [VitalStat; VITALS_COUNT],
+    /// Whom the player doesn't want to hear. Older characters don't have it.
+    #[serde(default)]
+    pub squelches: Squelches,
 }
 
 impl CharacterStats {
