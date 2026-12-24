@@ -45,7 +45,6 @@ use crate::client::protocol_coverage::{
     GameEventCoverage, S2cCoverage, game_event_coverage, s2c_coverage,
 };
 use crate::client::{ClientEvent, ClientSystemEvent};
-use crate::crypto::crypto_system::CryptoSystem;
 use crate::crypto::magic_number::get_magic_number;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::NativeUdpTransport;
@@ -372,8 +371,8 @@ impl Client {
         // When ClientId is 0, these should remain at their default values from packet construction
         // This affects checksum calculation!
 
-        // Serialize with checksum (pass session for encryption key if fragmented)
-        let buffer = packet.serialize(self.session.connection.as_ref())?;
+        // Serialize with checksum
+        let buffer = packet.serialize()?;
 
         // Determine destination channel
         let dest_channel = if packet.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE) {
@@ -1578,9 +1577,6 @@ impl Client {
                 cookie: connect_req_packet.cookie,
                 client_id: connect_req_packet.net_id as u16, // Use net_id from payload - this is our session index!
                 table: packet.iteration, // Use iteration from packet header as table value
-                send_generator: std::sync::Mutex::new(CryptoSystem::new(
-                    connect_req_packet.incoming_seed,
-                )), // Client->Server seed
             });
             self.session
                 .transition_to(SessionState::AuthConnectResponse);
@@ -3066,7 +3062,6 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
-            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
         });
         client.recv_count = 5; // Something to acknowledge
         let message: Vec<u8> = (0..1001u32).map(|i| i as u8).collect();
@@ -3083,6 +3078,9 @@ mod tests {
         let sent = transport.0.lock().unwrap().clone();
         assert!(sent.iter().all(|p| p.len() <= PACKET_HEADER_SIZE + 464));
         for packet in &sent {
+            // The checksum isn't encrypted, so the packet mustn't say it is.
+            let flags = C2SPacket::read(&mut Cursor::new(packet)).unwrap().flags;
+            assert!(!flags.contains(PacketHeaderFlags::ENCRYPTED_CHECKSUM));
             // ACE adds up separate checksums for the header, any ACK, and the
             // fragment's header and data.
             let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
@@ -3143,7 +3141,6 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
-            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
         });
 
         for (group, len) in [
@@ -3200,7 +3197,6 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
-            send_generator: std::sync::Mutex::new(CryptoSystem::new(0)),
         });
 
         MessageHandler::handle(

@@ -5,13 +5,12 @@ use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::writers::ACWritable;
 
 use crate::client::constants::*;
-use crate::client::session::ConnectionState;
 use crate::crypto::magic_number::get_magic_number;
 
 /// Extension trait for C2SPacket to add serialization with checksum
 /// TODO: Consider putting this in acprotocol
 pub trait C2SPacketExt {
-    fn serialize(&self, session: Option<&ConnectionState>) -> Result<Vec<u8>, std::io::Error>;
+    fn serialize(&self) -> Result<Vec<u8>, std::io::Error>;
     fn calculate_option_size(&self) -> usize;
 
     /// Safely set the ACK sequence, ensuring both the field and flag are set together.
@@ -224,7 +223,7 @@ impl C2SPacketExt for C2SPacket {
         Ok(())
     }
 
-    fn serialize(&self, session: Option<&ConnectionState>) -> Result<Vec<u8>, std::io::Error> {
+    fn serialize(&self) -> Result<Vec<u8>, std::io::Error> {
         // Validate packet before serialization (debug only - catches programming errors)
         debug_assert!(
             self.validate().is_ok(),
@@ -237,14 +236,6 @@ impl C2SPacketExt for C2SPacket {
             let mut cursor = Cursor::new(&mut buffer);
             self.write(&mut cursor)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
-        }
-
-        // If this is a fragmented packet with session established, set ENCRYPTED_CHECKSUM flag
-        if self.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS) && session.is_some() {
-            // Set the ENCRYPTED_CHECKSUM flag (0x2) in the flags field (bytes 4-7)
-            let mut flags = u32::from_le_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]);
-            flags |= 0x2; // ENCRYPTED_CHECKSUM flag
-            buffer[4..8].copy_from_slice(&flags.to_le_bytes());
         }
 
         // IMPORTANT: Automatically recalculate size field from actual buffer contents
@@ -283,27 +274,18 @@ impl C2SPacketExt for C2SPacket {
                 );
                 checksum_result = checksum_result.wrapping_add(payload_checksum);
             }
-
-            // Step 3: XOR with seed if this is a fragmented packet with session established
-            // Fragmented packets use encrypted checksums (ENCRYPTED_CHECKSUM flag 0x2)
-            if self.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
-                && let Some(sess) = session
-            {
-                let encryption_key = sess.send_generator.lock().unwrap().get_send_key();
-                checksum_result ^= encryption_key;
-            }
         }
 
-        // Step 4: Set header checksum to placeholder (0xbadd70dd)
+        // Step 3: Set header checksum to placeholder (0xbadd70dd)
         buffer[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
             .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
 
-        // Step 5: Checksum the entire packet header (with placeholder in checksum field)
+        // Step 4: Checksum the entire packet header (with placeholder in checksum field)
         let header_checksum =
             get_magic_number(&buffer[0..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE, true);
         checksum_result = checksum_result.wrapping_add(header_checksum);
 
-        // Step 6: Write final checksum back to the packet
+        // Step 5: Write final checksum back to the packet
         buffer[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
             .copy_from_slice(&checksum_result.to_le_bytes());
 
