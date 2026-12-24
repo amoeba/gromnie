@@ -34,6 +34,8 @@ const TELL: u32 = 0x5D;
 const TURBINE_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
+const SQUELCH_CHARACTER: u32 = 0x58;
+const SQUELCH_ACCOUNT: u32 = 0x59;
 
 const FELLOW_CHANNEL: u32 = 0x800;
 
@@ -52,6 +54,12 @@ const NOW_LEADER: u32 = 0x50D;
 const PASSED_LEADERSHIP: u32 = 0x50E;
 const NOT_IN_A_FELLOWSHIP: u32 = 0x50F;
 const CHARACTER_NOT_AVAILABLE: u32 = 0x52B;
+const MESSAGE_BLOCKED: u32 = 0x51F;
+
+// Kinds of messages that can be squelched.
+const ALL_MESSAGES: u32 = 1;
+const SPEECH: u32 = 2;
+const TELLS: u32 = 3;
 
 // ---------- datagram constructors ----------
 
@@ -157,9 +165,20 @@ enum Seen {
     ChannelDone(u32),
     /// What the client shows for a tell that this player sent.
     Told(String),
+    /// Everyone that this player squelched.
+    Squelches(Vec<Squelched>),
     Error(u32),
     ErrorAbout(u32, String),
     Text(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Squelched {
+    id: u32,
+    name: String,
+    /// One bit for each kind of message.
+    kinds: u32,
+    account: bool,
 }
 
 /// Reads the game events out of a client's datagrams.
@@ -279,6 +298,26 @@ impl Inbox {
                 assert_eq!((kind, secret_flags), (3, 0));
                 Seen::Tell(from, name, to, text)
             }
+            0x1F4 => {
+                assert_eq!(read_u32(&mut reader).unwrap(), 0, "squelched accounts");
+                let header = read_u32(&mut reader).unwrap();
+                assert_eq!(header >> 16, 32, "buckets");
+                let squelched = (0..header & 0xFFFF).map(|_| {
+                    let mut next = || read_u32(&mut reader).unwrap();
+                    let (id, count, kinds) = (next(), next(), next());
+                    assert_eq!((count, [next(), next(), next()]), (4, [kinds; 3]));
+                    Squelched {
+                        id,
+                        name: read_string(&mut reader).unwrap(),
+                        kinds,
+                        account: read_u32(&mut reader).unwrap() == 1,
+                    }
+                });
+                let squelched = squelched.collect();
+                // Nothing is squelched for everyone.
+                assert_eq!([(); 3].map(|()| read_u32(&mut reader).unwrap()), [0; 3]);
+                Seen::Squelches(squelched)
+            }
             0x28A => Seen::Error(read_u32(&mut reader).unwrap()),
             0x28B => {
                 let code = read_u32(&mut reader).unwrap();
@@ -324,9 +363,21 @@ impl Server {
     /// Log in and enter the world as the account's first character.
     async fn enter(&self, account: &str) -> Player {
         let mut player = self.log_in(account).await;
-        let mut enter = player.id.to_le_bytes().to_vec();
-        enter.extend_from_slice(&string_bytes(account));
-        player.send(message(0xF657, &enter)).await;
+        player.enter(account).await;
+        player
+    }
+
+    /// Enter the world as another character of an account that has one.
+    async fn enter_as(&self, account: &str, name: &str) -> Player {
+        let mut player = self.log_in(account).await;
+        let setup = CharacterSetup::default();
+        let added = self.store.add_character(account, name, setup, 0.0).await;
+        let Ok(AddCharacter::Added(id)) = added else {
+            panic!("{added:?}");
+        };
+        player.id = id;
+        player.name = name.to_string();
+        player.enter(account).await;
         player
     }
 
@@ -370,6 +421,25 @@ impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
         let replies = self.conn.handle_datagram(&datagram).await;
         self.inbox.read(replies)
+    }
+
+    /// Enter the world, once logged in.
+    async fn enter(&mut self, account: &str) -> Vec<Seen> {
+        let data = [&self.id.to_le_bytes()[..], &string_bytes(account)].concat();
+        self.send(message(0xF657, &data)).await
+    }
+
+    /// Squelch one kind of message from a character, or stop doing so.
+    async fn squelch(&mut self, add: bool, id: u32, name: &str, kind: u32) -> Vec<Seen> {
+        let mut data = [u32::from(add), id].map(u32::to_le_bytes).concat();
+        data.extend_from_slice(&string_bytes(name));
+        data.extend_from_slice(&kind.to_le_bytes());
+        self.send(game_action(SQUELCH_CHARACTER, &data)).await
+    }
+
+    async fn squelch_account(&mut self, add: bool, name: &str) -> Vec<Seen> {
+        let data = [&u32::from(add).to_le_bytes()[..], &string_bytes(name)].concat();
+        self.send(game_action(SQUELCH_ACCOUNT, &data)).await
     }
 
     /// What the server sends without being asked. Polls once and gives up.
@@ -1178,4 +1248,207 @@ async fn malformed_channel_chat_is_ignored() {
         assert_eq!(speaker.send(truncated).await, [], "{length}");
     }
     assert_eq!(listener.pushed(), []);
+}
+
+/// How many of these messages reach `listener`: speech, an emote, a line in a
+/// chat channel, and a tell.
+async fn heard(speaker: &mut Player, listener: &mut Player) -> [usize; 4] {
+    listener.pushed();
+    let mut heard = [0; 4];
+    let tell = [string_bytes("Hi"), string_bytes(&listener.name)].concat();
+    let messages = [
+        game_action(TALK, &string_bytes("Hi")),
+        game_action(EMOTE, &string_bytes("waves")),
+        channel_chat(2, 1, "Hi", speaker.id),
+        game_action(TELL, &tell),
+    ];
+    for (heard, message) in heard.iter_mut().zip(messages) {
+        assert_ne!(speaker.send(message).await, [], "the speaker gets a copy");
+        *heard = listener.pushed().len();
+    }
+    heard
+}
+
+fn text(text: &str) -> Seen {
+    Seen::Text(text.into())
+}
+
+#[tokio::test]
+async fn a_squelched_character_is_not_heard() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    let mut friend = server.enter("friend").await;
+    player.pushed();
+    assert_eq!(heard(&mut pest, &mut player).await, [1; 4]);
+
+    // Whatever the case of the name. The list has it as it is.
+    let entry = Squelched {
+        id: pest.id,
+        name: "pest".into(),
+        kinds: u32::MAX,
+        account: false,
+    };
+    assert_eq!(
+        player.squelch(true, 0, "PEST", ALL_MESSAGES).await,
+        [
+            text("pest has been squelched."),
+            Seen::Squelches(vec![entry])
+        ]
+    );
+    assert_eq!(heard(&mut pest, &mut player).await, [0; 4]);
+    assert_eq!(
+        pest.tell("player", "Hey").await,
+        [
+            Seen::Told("You tell player, \"Hey\"".into()),
+            Seen::ErrorAbout(MESSAGE_BLOCKED, "player has you squelched.".into())
+        ]
+    );
+    // It's only between those two, and in one direction.
+    assert_eq!(heard(&mut pest, &mut friend).await, [1; 4]);
+    assert_eq!(heard(&mut friend, &mut player).await, [1; 4]);
+    assert_eq!(heard(&mut player, &mut pest).await, [1; 4]);
+
+    assert_eq!(
+        player.squelch(false, 0, "pest", ALL_MESSAGES).await,
+        [text("pest has been unsquelched."), Seen::Squelches(vec![])]
+    );
+    assert_eq!(heard(&mut pest, &mut player).await, [1; 4]);
+}
+
+#[tokio::test]
+async fn one_kind_of_message_can_be_squelched() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    let seen = player.squelch(true, pest.id, "", TELLS).await;
+    assert!(
+        seen.contains(&text("pest has been squelched on the Tell channel.")),
+        "{seen:?}"
+    );
+    assert_eq!(heard(&mut pest, &mut player).await, [1, 1, 1, 0]);
+    player.squelch(true, pest.id, "", SPEECH).await;
+    assert_eq!(heard(&mut pest, &mut player).await, [0, 1, 1, 0]);
+    player.squelch(false, pest.id, "", TELLS).await;
+    assert_eq!(heard(&mut pest, &mut player).await, [0, 1, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_squelched_fellow_is_not_heard() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+    third.squelch(true, second.id, "", ALL_MESSAGES).await;
+    second.say(FELLOW_CHANNEL, "Hi").await;
+    let hi = Seen::Chat("second".into(), "Hi".into());
+    assert_eq!(leader.pushed(), [hi]);
+    assert_eq!(third.pushed(), []);
+
+    // The rest of the fellowship still works.
+    second.act(QUIT, 0).await;
+    assert_ne!(third.pushed(), []);
+}
+
+#[tokio::test]
+async fn squelching_an_account_covers_all_of_its_characters() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let pest = server.enter("pest").await;
+    let mut friend = server.enter("friend").await;
+    player.pushed();
+    let entry = Squelched {
+        id: pest.id,
+        name: "pest".into(),
+        kinds: u32::MAX,
+        account: true,
+    };
+    assert_eq!(
+        player.squelch_account(true, "pest").await,
+        [
+            text("pest's account has been squelched."),
+            Seen::Squelches(vec![entry])
+        ]
+    );
+    drop(pest);
+    let mut other = server.enter_as("pest", "Innocent").await;
+    assert_eq!(heard(&mut other, &mut player).await, [0; 4]);
+    assert_eq!(heard(&mut friend, &mut player).await, [1; 4]);
+
+    // The one who was squelched doesn't have to be here for this.
+    assert_eq!(
+        player.squelch_account(false, "pest").await,
+        [
+            text("pest's account has been unsquelched."),
+            Seen::Squelches(vec![])
+        ]
+    );
+    assert_eq!(heard(&mut other, &mut player).await, [1; 4]);
+}
+
+#[tokio::test]
+async fn squelches_outlast_a_session() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    let seen = player.squelch(true, 0, "pest", ALL_MESSAGES).await;
+    let squelches = seen.last().unwrap().clone();
+    assert!(matches!(squelches, Seen::Squelches(_)), "{seen:?}");
+    drop(player);
+
+    let mut player = server.log_in("player").await;
+    let seen = player.enter("player").await;
+    assert!(seen.contains(&squelches), "{seen:?}");
+    assert_eq!(heard(&mut pest, &mut player).await, [0; 4]);
+
+    // Someone without any isn't told.
+    let mut friend = server.log_in("friend").await;
+    let seen = friend.enter("friend").await;
+    let told = seen.iter().any(|seen| matches!(seen, Seen::Squelches(_)));
+    assert!(!told, "{seen:?}");
+}
+
+#[tokio::test]
+async fn squelching_has_rules() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    player.pushed();
+    let refused = |seen: Vec<Seen>, why: &str| assert_eq!(seen, [text(why)]);
+
+    let yourself = "You can't squelch yourself!";
+    refused(player.squelch(true, 0, "player", 1).await, yourself);
+    refused(player.squelch_account(true, "player").await, yourself);
+    refused(
+        player.squelch(true, 0, "nobody", 1).await,
+        "nobody not found.",
+    );
+    refused(
+        player.squelch(true, 999, "", 1).await,
+        "Couldn't find player to squelch.",
+    );
+    refused(
+        player.squelch_account(true, "nobody").await,
+        "nobody not found.",
+    );
+    refused(
+        player.squelch(true, 0, "pest", 5).await,
+        "That kind of message can't be squelched.",
+    );
+    refused(
+        player.squelch(false, 0, "pest", 1).await,
+        "pest is not squelched.",
+    );
+    refused(
+        player.squelch_account(false, "pest").await,
+        "pest's account is not squelched.",
+    );
+    assert_eq!(player.squelch(true, 0, " ", 1).await, []);
+    assert_eq!(player.send(game_action(SQUELCH_CHARACTER, &[1])).await, []);
+    assert_eq!(player.send(game_action(SQUELCH_ACCOUNT, &[1])).await, []);
+    assert_eq!(heard(&mut pest, &mut player).await, [1; 4]);
+
+    player.squelch(true, 0, "pest", 1).await;
+    refused(
+        player.squelch(true, 0, "pest", 1).await,
+        "pest is already squelched.",
+    );
 }

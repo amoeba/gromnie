@@ -34,7 +34,7 @@
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
-//! training (attribute/vital ranks), and AFK/squelch acks. Players whose
+//! training (attribute/vital ranks), squelches, and AFK acks. Players whose
 //! connections share a `world` can form fellowships.
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without
@@ -45,6 +45,7 @@
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `crypto` the outgoing-seed/ISAAC,
 //! `experience` the leveling/training math, `fellowship` the fellowship rules,
+//! `squelch` whom players don't want to hear,
 //! `world` what connections share, and `store` the persistence
 //! contract.
 
@@ -58,6 +59,7 @@ mod fellowship;
 mod fragments;
 mod name;
 pub mod protocol;
+pub mod squelch;
 pub mod store;
 pub mod world;
 

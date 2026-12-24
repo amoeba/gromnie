@@ -1,8 +1,11 @@
 //! Game actions carried by the ordered-game-action envelope: chat,
-//! teleports, AFK/squelch acks, training — and character creation.
+//! squelches, teleports, AFK acks, training — and character creation.
 
 use super::Connection;
-use super::world_entry::{EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error};
+use super::world_entry::{
+    EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+    encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
+};
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::{
@@ -22,6 +25,7 @@ use crate::protocol::{
     OPCODE_COMMUNICATION_TURBINE_CHAT, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
+use crate::squelch::Squelches;
 use crate::store::AddCharacter;
 use crate::world::{MessageTooLong, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{CharGenResponseType, ChatFragmentType, GameMessageGroup};
@@ -36,8 +40,36 @@ const OPEN_CHANNELS: std::ops::RangeInclusive<u32> = 2..=5;
 
 const EVENT_COMMUNICATION_HEAR_DIRECT_SPEECH: u32 = 0x02BD;
 
+const EVENT_COMMUNICATION_SET_SQUELCH_DB: u32 = 0x01F4;
+
 /// WeenieError value from ACE.
 const CHARACTER_NOT_AVAILABLE: u32 = 0x052B;
+/// WeenieErrorWithString value from ACE.
+const MESSAGE_BLOCKED: u32 = 0x051F;
+
+/// The payload of Communication_SetSquelchDB. asheron-rs can't write it: it
+/// expects one kind of message where there's a set of them.
+fn encode_squelches(squelches: &Squelches) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Accounts by name. Like in retail, those go below by character.
+    write_u32s(&mut out, &[0]);
+    // Hash tables go out bucket by bucket, like ACE's.
+    const BUCKETS: u32 = 32;
+    let mut entries = squelches.entries();
+    entries.sort_by_key(|entry| (entry.id % BUCKETS, entry.id));
+    push_u16(&mut out, entries.len() as u16);
+    push_u16(&mut out, BUCKETS as u16);
+    for entry in entries {
+        // According to ACE, the client needs the kinds four times.
+        let kinds = entry.kinds.0;
+        write_u32s(&mut out, &[entry.id, 4, kinds, kinds, kinds, kinds]);
+        write_string16l(&mut out, entry.name);
+        write_u32s(&mut out, &[entry.account.into()]);
+    }
+    // What's squelched for everyone: no kinds, an empty name, not an account
+    write_u32s(&mut out, &[0, 0, 0]);
+    out
+}
 
 impl Connection {
     /// Handle a teleport game action: relocate the actor to the sentinel origin.
@@ -143,6 +175,46 @@ impl Connection {
         self.build_s2c_message(opcode, &payload)
     }
 
+    /// Squelch another player, or stop doing so. Returns what the client is
+    /// told.
+    async fn handle_squelch(&mut self, opcode: u32, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let (id, name) = self.actor_identity();
+        let Some(change) = protocol::parse_squelch(opcode, action_data) else {
+            self.log(&format!(
+                "UNPARSEABLE_SQUELCH opcode=0x{opcode:04x} size={}",
+                action_data.len()
+            ));
+            return Vec::new();
+        };
+        if change.id == 0 && change.name.trim().is_empty() {
+            return Vec::new();
+        }
+        self.log(&format!("Squelch by {name} ({id}): {change:?}"));
+        let result = self.presence.as_ref().and_then(|p| p.squelch(&change));
+        let Some((text, changed)) = result else {
+            return Vec::new();
+        };
+        let mut outputs = self.build_textbox_string(&text);
+        if let Some(squelches) = changed {
+            outputs.extend(self.build_squelches(&squelches));
+            // If this fails, they last until the player leaves.
+            if let Some(mut stats) = self.load_stats(id).await {
+                stats.squelches = squelches;
+                if let Err(err) = self.store.save_stats(id, &stats).await {
+                    self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
+                }
+            }
+        }
+        outputs
+    }
+
+    /// Give the client the list of everyone that its player squelched.
+    pub(super) fn build_squelches(&mut self, squelches: &Squelches) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = encode_squelches(squelches);
+        self.build_ordered_game_event(id, EVENT_COMMUNICATION_SET_SQUELCH_DB, &payload)
+    }
+
     /// Send a tell to another player. Returns what the client is told.
     fn handle_tell(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((text, target)) = protocol::parse_communication_talk_direct_by_name(action_data)
@@ -160,15 +232,25 @@ impl Connection {
             sent.as_ref().map(|_| ())
         ));
         let mut outputs = self.drain_mailbox();
+        // Someone who tells themselves something already got it.
+        if let Ok(Some(recipient)) | Err(TellError::Blocked(recipient)) = &sent
+            && *recipient != name
+        {
+            outputs.extend(self.build_typed_textbox_string(
+                &format!("You tell {recipient}, \"{text}\""),
+                ChatFragmentType::OutgoingTell,
+            ));
+        }
         match sent {
-            // Someone who tells themselves something already got it.
-            Ok(Some(recipient)) if recipient != name => {
-                outputs.extend(self.build_typed_textbox_string(
-                    &format!("You tell {recipient}, \"{text}\""),
-                    ChatFragmentType::OutgoingTell,
-                ));
-            }
             Ok(_) => {}
+            Err(TellError::Blocked(recipient)) => outputs.extend(self.build_ordered_game_event(
+                id,
+                EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+                &encode_weenie_error_with_string(
+                    MESSAGE_BLOCKED,
+                    &format!("{recipient} has you squelched."),
+                ),
+            )),
             Err(TellError::TooLong) => {
                 outputs.extend(self.build_textbox_string("That message is too long."));
             }
@@ -267,8 +349,8 @@ impl Connection {
         }
     }
 
-    /// Handle an Ordered_GameAction: chat, emotes, training, fellowships, and
-    /// acks for teleports/AFK.
+    /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
+    /// squelches, and acks for teleports/AFK.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
@@ -299,13 +381,14 @@ impl Connection {
                         &name_of_game_action_opcode(action.action_opcode),
                     );
                 }
-                // AFK + squelch notifications carry no server action for us: we
+                opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
+                | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
+                    outputs.extend(self.handle_squelch(opcode, &action.action_data).await);
+                }
+                // AFK notifications carry no server action for us: we
                 // accept them and move on (the character itself is not AFK until
                 // the server says otherwise, which it never does in this prototype).
-                GAME_ACTION_SET_AFK_MODE
-                | GAME_ACTION_SET_AFK_MESSAGE
-                | GAME_ACTION_MODIFY_CHARACTER_SQUELCH
-                | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH => {
+                GAME_ACTION_SET_AFK_MODE | GAME_ACTION_SET_AFK_MESSAGE => {
                     let (id, name) = self.actor_identity();
                     self.log(&format!(
                         "Acking {} for {} ({})",
