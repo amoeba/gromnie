@@ -55,7 +55,10 @@ impl App {
         }
     }
 
-    pub fn run(&mut self, terminal: &mut Terminal<impl Backend>) -> Result<(), Box<dyn Error>> {
+    pub fn run(
+        &mut self,
+        terminal: &mut Terminal<impl Backend<Error: 'static>>,
+    ) -> Result<(), Box<dyn Error>> {
         loop {
             terminal.draw(|frame| self.draw(frame))?;
 
