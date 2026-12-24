@@ -31,9 +31,10 @@ use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
-    OPCODE_LOGIN_SEND_ENTER_WORLD, OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST,
-    OPCODE_ORDERED_GAME_ACTION, hex_preview, name_of_c2s_opcode,
+    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
+    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION, hex_preview,
+    name_of_c2s_opcode,
 };
 use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
@@ -505,6 +506,9 @@ impl Connection {
             Phase::Ready => match &parsed {
                 Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
                     self.handle_ordered_game_action(payload, &mut outputs).await;
+                }
+                Some((_id, opcode, payload)) if *opcode == OPCODE_COMMUNICATION_TURBINE_CHAT => {
+                    outputs.extend(self.handle_channel_chat(payload));
                 }
                 Some((_id, opcode, payload)) => {
                     self.log_unhandled(

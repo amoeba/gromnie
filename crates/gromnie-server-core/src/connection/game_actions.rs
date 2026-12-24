@@ -18,18 +18,21 @@ use crate::protocol::{
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
     GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH, hex_preview,
-    name_of_game_action_opcode,
+    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::store::AddCharacter;
 use crate::world::{MessageTooLong, Speech, SpeechKind, Tell, TellError};
-use asheron_rs::enums::{CharGenResponseType, ChatFragmentType};
+use asheron_rs::enums::{CharGenResponseType, ChatFragmentType, GameMessageGroup};
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
 };
 use asheron_rs::types::ObjectId;
+
+/// The chat channels that everyone is in: General, Trade, LFG and Roleplay.
+const OPEN_CHANNELS: std::ops::RangeInclusive<u32> = 2..=5;
 
 const EVENT_COMMUNICATION_HEAR_DIRECT_SPEECH: u32 = 0x02BD;
 
@@ -55,6 +58,10 @@ impl Connection {
         let Some(text) = protocol::parse_communication_talk(action_data) else {
             return Vec::new();
         };
+        self.say(kind, text)
+    }
+
+    fn say(&mut self, kind: SpeechKind, text: String) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         self.log(&format!("{kind:?} from {name} ({id}): {text}"));
         let said = self.presence.as_ref().map(|p| p.speak(kind, text));
@@ -65,12 +72,48 @@ impl Connection {
         outputs
     }
 
+    /// Say something in a chat channel. Returns what the client is told.
+    pub(super) fn handle_channel_chat(&mut self, payload: &[u8]) -> Vec<Vec<u8>> {
+        let Some(chat) = protocol::parse_channel_chat(payload) else {
+            self.log(&format!(
+                "UNPARSEABLE_CHANNEL_CHAT size={} payload={}",
+                payload.len(),
+                hex_preview(payload)
+            ));
+            return Vec::new();
+        };
+        let mut outputs = if OPEN_CHANNELS.contains(&chat.channel) {
+            self.say(SpeechKind::Channel(chat.channel), chat.text)
+        } else {
+            self.build_textbox_string("You can't talk in that channel.")
+        };
+        let done = protocol::encode_channel_chat_done(chat.context);
+        outputs.extend(self.build_turbine_chat(&done));
+        outputs
+    }
+
+    fn build_turbine_chat(&mut self, payload: &[u8]) -> Vec<Vec<u8>> {
+        self.build_s2c_message_in_group(
+            OPCODE_COMMUNICATION_TURBINE_CHAT,
+            payload,
+            GameMessageGroup::Logon,
+        )
+    }
+
     /// Tell the client what someone said, or how they emoted.
     pub(super) fn build_heard(&mut self, speech: &Speech) -> Vec<Vec<u8>> {
         let sender_id = ObjectId(speech.speaker_id);
         let sender_name = speech.speaker.clone();
         let text = speech.text.clone();
         let (opcode, payload) = match speech.kind {
+            SpeechKind::Channel(channel) => {
+                return self.build_turbine_chat(&protocol::encode_channel_chat(
+                    channel,
+                    speech.speaker_id,
+                    &sender_name,
+                    &text,
+                ));
+            }
             SpeechKind::Talk => (
                 OPCODE_COMMUNICATION_HEAR_SPEECH,
                 protocol::encode_message(&CommunicationHearSpeech {
