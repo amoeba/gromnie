@@ -14,7 +14,7 @@ use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, 
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
-/// How much of a mailbox is only for other events than local chat, so that
+/// How much of a mailbox is only for other events than chat, so that
 /// strangers who flood it can't keep those out.
 const RESERVED: usize = MAILBOX_SIZE / 2;
 
@@ -36,6 +36,8 @@ pub(crate) enum News {
     Fellowship(Event),
     /// Someone here spoke. It may have been this player.
     Heard(Arc<Speech>),
+    /// Someone sent this player a tell. It may have been this player.
+    Told(Tell),
     /// Players came or went. Use `Presence::look` to find out who.
     Players,
 }
@@ -56,8 +58,23 @@ pub(crate) enum SpeechKind {
     SoulEmote,
 }
 
+/// A private message.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tell {
+    pub(crate) sender_id: u32,
+    pub(crate) sender: String,
+    pub(crate) text: String,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct MessageTooLong;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum TellError {
+    TooLong,
+    /// There's nobody here by that name, or they have too much waiting.
+    Unavailable,
+}
 
 /// A change in whom a player sees.
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +173,12 @@ impl World {
 }
 
 impl Session {
+    /// Pass chat on, unless a lot of events are waiting already. Returns
+    /// whether it did.
+    fn chat(&self, news: News) -> bool {
+        self.mailbox.capacity() > RESERVED && self.mailbox.try_send(news).is_ok()
+    }
+
     fn tell_about_players(&mut self) {
         if !self.has_players_news {
             self.has_players_news = self.mailbox.try_send(News::Players).is_ok();
@@ -240,12 +263,42 @@ impl Presence {
                 text,
             });
             for session in state.sessions.values() {
-                if session.mailbox.capacity() > RESERVED {
-                    let _ = session.mailbox.try_send(News::Heard(speech.clone()));
-                }
+                session.chat(News::Heard(speech.clone()));
             }
         }
         Ok(())
+    }
+
+    /// Send a private message to the character called `target`, in any case.
+    /// Returns the name of who got it, or `None` if there was nothing to send.
+    pub(crate) fn tell(&self, target: &str, text: String) -> Result<Option<String>, TellError> {
+        if text.chars().count() > MAX_MESSAGE_LENGTH {
+            return Err(TellError::TooLong);
+        }
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let Some(state) = self.world() else {
+            return Ok(None);
+        };
+        let Some(sender) = state.sessions.get(&self.character) else {
+            return Ok(None);
+        };
+        let target = target.trim();
+        let recipient = state
+            .sessions
+            .values()
+            .find(|session| session.avatar.name.eq_ignore_ascii_case(target))
+            .ok_or(TellError::Unavailable)?;
+        let tell = News::Told(Tell {
+            sender_id: self.character,
+            sender: sender.avatar.name.clone(),
+            text,
+        });
+        if !recipient.chat(tell) {
+            return Err(TellError::Unavailable);
+        }
+        Ok(Some(recipient.avatar.name.clone()))
     }
 
     /// Change what others see of this character.
@@ -391,6 +444,22 @@ mod tests {
         }
         assert!(news.contains(&News::Players), "{news:?}");
         assert_eq!(names(&watcher.look()), ["+2"]);
+    }
+
+    #[test]
+    fn a_tell_that_does_not_arrive_is_reported() {
+        let world = Arc::new(World::new());
+        let mut listener = world.enter(fellow(1), 0);
+        let sender = world.enter(fellow(2), 0);
+        let tell = || sender.tell("player 1", "Psst".into());
+        assert_eq!(listener.try_next(), Some(News::Players));
+        for _ in 0..RESERVED {
+            assert_eq!(tell(), Ok(Some("Player 1".into())));
+        }
+        assert_eq!(tell(), Err(TellError::Unavailable));
+        let told = std::iter::from_fn(|| listener.try_next()).count();
+        assert_eq!(told, RESERVED);
+        assert!(tell().is_ok(), "there's room again");
     }
 
     #[test]
