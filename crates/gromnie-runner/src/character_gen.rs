@@ -15,12 +15,6 @@ impl CharacterBuilder {
         }
     }
 
-    /// Create a character with a timestamped name for testing
-    pub fn new_test_character() -> Self {
-        let char_name = format!("TestChar{}", chrono::Utc::now().timestamp() % 10000);
-        Self::new(char_name)
-    }
-
     /// Set the character's heritage
     pub fn heritage(mut self, heritage: HeritageGroup) -> Self {
         self.config.heritage = heritage;

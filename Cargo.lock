@@ -1384,7 +1384,6 @@ name = "gromnie-runner"
 version = "0.3.0"
 dependencies = [
  "asheron-rs",
- "chrono",
  "gromnie-client",
  "gromnie-events",
  "gromnie-scripting-host",

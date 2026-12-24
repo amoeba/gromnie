@@ -262,6 +262,37 @@ player object in the 3D world:
   the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
   provides shared retro-compatible decoders for gromnie-client and the test client.
 
+## Character creation
+
+The server never creates a character by itself. A new account gets an empty
+`LoginLoginCharacterSet` (0xF658), and the player has to create a character with
+C2S `Character_SendCharGenResult` (0xF656). The server answers with S2C
+`Character_CharGenVerificationResponse` (0xF643):
+
+- Success: `u32` 1 (OK), then the character's id, name and seconds until
+  deletion. A new `LoginLoginCharacterSet` follows.
+- Refusal: only the `u32` reason. No character set follows. asheron-rs can't
+  read refusals, so gromnie-client decodes them itself.
+
+| Reason | Name | When gromnie-server sends it |
+| --- | --- | --- |
+| 3 | NameInUse | Any account has a character with that name, whatever its case |
+| 4 | NameBanned | The name breaks the rules below |
+| 5 | Corrupt | Never |
+| 6 | Corrupt_0x0006 (ACE's DatabaseDown) | The character couldn't be stored |
+| 7 | AdminPrivilegeDenied | Never |
+
+The rules are those that the retail client applies while the player types:
+
+- At most 32 characters: ASCII letters, spaces, hyphens and apostrophes.
+- No two spaces in a row, and a letter on both sides of each hyphen.
+- A letter next to each apostrophe, which can't come first or be doubled.
+
+The server drops spaces around the name and fixes its case instead of refusing
+it: `bob` becomes `Bob`. Players choose the case of the first letter of later
+words, and of the letter after prefixes such as `Mc`. Roman numerals stay as
+they are. The response has the name that was stored.
+
 ## Basic player appearance / setup
 
 Character creation establishes the player's appearance setup:
