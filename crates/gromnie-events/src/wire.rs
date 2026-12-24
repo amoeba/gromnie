@@ -4,10 +4,14 @@
 
 use std::io::Cursor;
 
-use asheron_rs::enums::PositionFlags;
+use asheron_rs::enums::{GameEvent, PositionFlags};
 use asheron_rs::messages::s2c::{MovementPositionAndMovementEvent, MovementPositionEvent};
-use asheron_rs::readers::{ACDataType, ACReader, read_f32, read_packable_list, read_u16, read_u32};
+use asheron_rs::readers::{
+    ACDataType, ACReader, read_f32, read_packable_list, read_string, read_u16, read_u32,
+};
 use asheron_rs::types::{MovementData, ObjectId, Origin, PackableList, PositionPack, Vector3};
+
+use crate::protocol_events::{FellowInfo, FellowshipInfo, GameEventMsg};
 
 const POSITION_ORIENTATION_XOR: u32 = 0x0000_0078;
 const FLAG_HAS_VELOCITY: u32 = 0x0000_0001;
@@ -127,6 +131,102 @@ pub fn parse_social_character_title_table(
     })
 }
 
+/// Read a string whose length is untrusted. asheron-rs allocates the claimed
+/// length, up to 2 GiB, before it reads, and panics if it's negative.
+fn read_string_checked(cursor: &mut Cursor<&[u8]>) -> Result<String, String> {
+    let start = cursor.position() as usize;
+    let rest = cursor.get_ref().get(start..).unwrap_or_default();
+    let len = match *rest {
+        [0xFF, 0xFF, a, b, c, d, ..] => u32::from_le_bytes([a, b, c, d]) as usize,
+        [a, b, ..] => u16::from_le_bytes([a, b]) as usize,
+        _ => return Err("string is truncated".to_string()),
+    };
+    if len > rest.len() {
+        return Err(format!("string claims {len} bytes of {}", rest.len()));
+    }
+    read_string(cursor).map_err(parse_error)
+}
+
+/// Decode a `Fellowship`. ACE sends 0x10 for `share_loot`, which asheron-rs
+/// rejects as a boolean, so any nonzero value is true here.
+fn read_fellowship(cursor: &mut Cursor<&[u8]>) -> Result<FellowshipInfo, String> {
+    let count = read_u16(cursor).map_err(parse_error)?;
+    let _buckets = read_u16(cursor).map_err(parse_error)?;
+    // The count is untrusted, so don't reserve space for it.
+    let mut members = Vec::new();
+    for _ in 0..count {
+        let id = read_u32(cursor).map_err(parse_error)?;
+        // Cached XP and luminance
+        for _ in 0..2 {
+            read_u32(cursor).map_err(parse_error)?;
+        }
+        let level = read_u32(cursor).map_err(parse_error)?;
+        // Maximum and current vitals, and whether they share loot
+        for _ in 0..7 {
+            read_u32(cursor).map_err(parse_error)?;
+        }
+        let name = read_string_checked(cursor)?;
+        members.push(FellowInfo { id, name, level });
+    }
+    members.sort_by_key(|member| member.id);
+
+    let name = read_string_checked(cursor)?;
+    let leader_id = read_u32(cursor).map_err(parse_error)?;
+    let share_xp = read_u32(cursor).map_err(parse_error)? != 0;
+    let _even_xp_split = read_u32(cursor).map_err(parse_error)?;
+    let open = read_u32(cursor).map_err(parse_error)? != 0;
+    let locked = read_u32(cursor).map_err(parse_error)? != 0;
+    // Tables of departed members and locks follow, which nothing uses.
+    Ok(FellowshipInfo {
+        name,
+        leader_id,
+        open,
+        locked,
+        share_xp,
+        members,
+    })
+}
+
+/// Decode the payload (after the event opcode) of a fellowship, confirmation,
+/// or status code event.
+///
+/// Types and codes stay plain integers, so values that asheron-rs doesn't know
+/// still decode.
+pub fn parse_game_event_msg(event: GameEvent, payload: &[u8]) -> Result<GameEventMsg, String> {
+    let mut cursor = Cursor::new(payload);
+    let cursor = &mut cursor;
+    Ok(match event {
+        GameEvent::FellowshipFullUpdate => GameEventMsg::FellowshipUpdated {
+            fellowship: read_fellowship(cursor)?,
+        },
+        // asheron-rs reads a boolean, but it's the ID of the member who quit.
+        GameEvent::FellowshipQuit => GameEventMsg::FellowshipMemberQuit {
+            member_id: read_u32(cursor).map_err(parse_error)?,
+        },
+        GameEvent::FellowshipDismiss => GameEventMsg::FellowshipMemberDismissed {
+            member_id: read_u32(cursor).map_err(parse_error)?,
+        },
+        GameEvent::FellowshipDisband => GameEventMsg::FellowshipDisbanded,
+        GameEvent::CharacterConfirmationRequest => GameEventMsg::ConfirmationRequested {
+            confirmation_type: read_u32(cursor).map_err(parse_error)?,
+            context_id: read_u32(cursor).map_err(parse_error)?,
+            text: read_string_checked(cursor)?,
+        },
+        GameEvent::CharacterConfirmationDone => GameEventMsg::ConfirmationDone {
+            confirmation_type: read_u32(cursor).map_err(parse_error)?,
+            context_id: read_u32(cursor).map_err(parse_error)?,
+        },
+        GameEvent::CommunicationWeenieError => GameEventMsg::WeenieError {
+            code: read_u32(cursor).map_err(parse_error)?,
+        },
+        GameEvent::CommunicationWeenieErrorWithString => GameEventMsg::WeenieErrorWithString {
+            code: read_u32(cursor).map_err(parse_error)?,
+            text: read_string_checked(cursor)?,
+        },
+        other => return Err(format!("no decoder for {other:?}")),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +341,165 @@ mod tests {
         assert_eq!(table.display_title, 0);
         assert_eq!(table.titles.count, 0);
         assert!(table.titles.list.is_empty());
+    }
+
+    fn words(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    fn string(text: &[u8]) -> Vec<u8> {
+        let mut out = (text.len() as u16).to_le_bytes().to_vec();
+        out.extend_from_slice(text);
+        out.resize(out.len().next_multiple_of(4), 0);
+        out
+    }
+
+    /// A payload like ACE's, with `share_loot` 0x10 and members out of order.
+    fn fellowship_payload() -> Vec<u8> {
+        let member = |id: u32, level: u32, name: &[u8]| {
+            let stats = words(&[id, 0, 0, level, 100, 100, 100, 90, 90, 90, 0x10]);
+            [stats, string(name)].concat()
+        };
+        [
+            words(&[2 | 16 << 16]),
+            member(0x5000_0002, 12, b"Zo\xEB"),
+            member(0x5000_0001, 80, b"Ari"),
+            string(b"Roadhouse"),
+            words(&[0x5000_0002, 1, 0, 1, 0]),
+            words(&[1 | 16 << 16, 0x5000_0003, 7]),
+            words(&[16 << 16]),
+        ]
+        .concat()
+    }
+
+    fn parse(event: GameEvent, payload: &[u8]) -> Result<String, String> {
+        parse_game_event_msg(event, payload).map(|event| format!("{event:?}"))
+    }
+
+    fn debug(event: GameEventMsg) -> Result<String, String> {
+        Ok(format!("{event:?}"))
+    }
+
+    #[test]
+    fn decodes_a_fellowship_with_nonstandard_booleans() {
+        let event = parse_game_event_msg(GameEvent::FellowshipFullUpdate, &fellowship_payload());
+        let Ok(GameEventMsg::FellowshipUpdated { fellowship }) = event else {
+            panic!("expected a fellowship, got {event:?}");
+        };
+        let member = |id, name: &str, level| FellowInfo {
+            id,
+            name: name.to_string(),
+            level,
+        };
+        assert_eq!(
+            fellowship,
+            FellowshipInfo {
+                name: "Roadhouse".to_string(),
+                leader_id: 0x5000_0002,
+                open: true,
+                locked: false,
+                share_xp: true,
+                members: vec![
+                    member(0x5000_0001, "Ari", 80),
+                    member(0x5000_0002, "Zoë", 12)
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_truncated_and_hostile_fellowships() {
+        let payload = fellowship_payload();
+        let needed = payload.len() - 16; // The last two tables aren't used
+        for len in 0..needed {
+            assert!(
+                parse(GameEvent::FellowshipFullUpdate, &payload[..len]).is_err(),
+                "{len} bytes"
+            );
+        }
+
+        // Counts and lengths that are far larger than the payload.
+        let stats = words(&[1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0]);
+        for tail in [
+            words(&[0x7FFF]),
+            words(&[0x8000]),
+            [words(&[0xFFFF]), words(&[0x7FFF_FFFF])].concat(),
+            // A 32-bit length of -1 and of i32::MAX
+            vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+            vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F],
+        ] {
+            let payload = [words(&[0xFFFF]), stats.clone(), tail].concat();
+            assert!(parse(GameEvent::FellowshipFullUpdate, &payload).is_err());
+        }
+    }
+
+    #[test]
+    fn decodes_fellowship_departures() {
+        let member_id = 0x5000_0001;
+        let payload = words(&[member_id]);
+        assert_eq!(
+            parse(GameEvent::FellowshipQuit, &payload),
+            debug(GameEventMsg::FellowshipMemberQuit { member_id })
+        );
+        assert_eq!(
+            parse(GameEvent::FellowshipDismiss, &payload),
+            debug(GameEventMsg::FellowshipMemberDismissed { member_id })
+        );
+        assert_eq!(
+            parse(GameEvent::FellowshipDisband, &[]),
+            debug(GameEventMsg::FellowshipDisbanded)
+        );
+        assert!(parse(GameEvent::FellowshipQuit, &payload[..3]).is_err());
+        assert!(parse(GameEvent::FellowshipDismiss, &[]).is_err());
+    }
+
+    #[test]
+    fn decodes_confirmations() {
+        let payload = [words(&[4, 77]), string(b"Bob")].concat();
+        assert_eq!(
+            parse(GameEvent::CharacterConfirmationRequest, &payload),
+            debug(GameEventMsg::ConfirmationRequested {
+                confirmation_type: 4,
+                context_id: 77,
+                text: "Bob".to_string(),
+            })
+        );
+        assert_eq!(
+            parse(GameEvent::CharacterConfirmationDone, &words(&[4, 77])),
+            debug(GameEventMsg::ConfirmationDone {
+                confirmation_type: 4,
+                context_id: 77,
+            })
+        );
+        for len in 0..payload.len() {
+            assert!(parse(GameEvent::CharacterConfirmationRequest, &payload[..len]).is_err());
+        }
+        assert!(parse(GameEvent::CharacterConfirmationDone, &words(&[4])).is_err());
+    }
+
+    #[test]
+    fn decodes_known_and_unknown_status_codes() {
+        for code in [0x41D, 0xDEAD_BEEF] {
+            assert_eq!(
+                parse(GameEvent::CommunicationWeenieError, &words(&[code])),
+                debug(GameEventMsg::WeenieError { code })
+            );
+            let payload = [words(&[code]), string(b"Bob")].concat();
+            assert_eq!(
+                parse(GameEvent::CommunicationWeenieErrorWithString, &payload),
+                debug(GameEventMsg::WeenieErrorWithString {
+                    code,
+                    text: "Bob".to_string(),
+                })
+            );
+        }
+        assert!(parse(GameEvent::CommunicationWeenieError, &[0x1D, 4]).is_err());
+        assert!(
+            parse(
+                GameEvent::CommunicationWeenieErrorWithString,
+                &words(&[0x41D])
+            )
+            .is_err()
+        );
     }
 }

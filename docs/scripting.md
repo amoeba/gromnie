@@ -316,6 +316,10 @@ events, `game_event` carries the `object_id` and `sequence` from the
 `OrderedGameEvent` wrapper. Subscribe with `EVENT_PROTOCOL_PARSED` (ID `4`) or
 `EVENT_ALL`.
 
+Fellowship, confirmation, and `WeenieError` events also arrive this way.
+`FellowshipFullUpdate` only includes the fellowship's name, leader, flags, and
+each member's name and level.
+
 fn handle_state_event(state_event: host::StateEvent) {
     match state_event {
         host::StateEvent::InWorld => {

@@ -10,7 +10,9 @@ use asheron_rs::enums::{C2SMessage, GameEvent, S2CMessage};
 use asheron_rs::message::{GameEventMessage, S2CMessage as S2CMessageData};
 use asheron_rs::network::RawMessage;
 use asheron_rs::readers::ACDataType;
-use gromnie_events::{ParsedGameEventContext, ParsedProtocolMessage};
+use gromnie_events::{
+    OrderedGameEvent, ParsedGameEventContext, ParsedProtocolMessage, ProtocolEvent,
+};
 use serde::Serialize;
 use tokio::sync::mpsc;
 
@@ -538,6 +540,34 @@ fn trade_trade_failure_game_handler(
     );
 }
 
+/// Decode a game event with gromnie's own decoder, because asheron-rs rejects
+/// payloads that real servers send, and emit it as a typed event.
+fn wire_decoded_game_handler(
+    client: &mut Client,
+    message: &RawMessage,
+    object_id: u32,
+    sequence: u32,
+    tx: &mpsc::Sender<ClientEvent>,
+) {
+    let mut cursor = Cursor::new(&message.data[12..]);
+    let decoded = GameEvent::read(&mut cursor)
+        .map_err(|e| e.to_string())
+        .and_then(|event| gromnie_events::wire::parse_game_event_msg(event, &message.data[16..]));
+    match decoded {
+        Ok(event) => {
+            debug!(target: "net", "Game event: {:?}", event);
+            let _ = tx.try_send(ClientEvent::Protocol(ProtocolEvent::GameEvent(
+                OrderedGameEvent {
+                    object_id,
+                    sequence,
+                    event,
+                },
+            )));
+        }
+        Err(e) => emit_parse_failure(client, message, format!("game event parse error: {}", e)),
+    }
+}
+
 fn handle_ordered_game_event(client: &mut Client, message: RawMessage) {
     if message.data.len() < 16 {
         emit_parse_failure(
@@ -1016,9 +1046,9 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::CharacterStartBarber => GameEventCoverage::Parsed(parse_game_event_message),
 
-        GameEvent::FellowshipQuit => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::FellowshipQuit => GameEventCoverage::Typed(wire_decoded_game_handler),
 
-        GameEvent::FellowshipDismiss => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::FellowshipDismiss => GameEventCoverage::Typed(wire_decoded_game_handler),
 
         GameEvent::WritingBookOpen => GameEventCoverage::Parsed(parse_game_event_message),
 
@@ -1153,10 +1183,10 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
         GameEvent::HouseAvailableHouses => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CharacterConfirmationRequest => {
-            GameEventCoverage::Parsed(parse_game_event_message)
+            GameEventCoverage::Typed(wire_decoded_game_handler)
         }
 
-        GameEvent::CharacterConfirmationDone => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::CharacterConfirmationDone => GameEventCoverage::Typed(wire_decoded_game_handler),
 
         GameEvent::AllegianceAllegianceLoginNotificationEvent => {
             GameEventCoverage::Parsed(parse_game_event_message)
@@ -1178,10 +1208,10 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
             GameEventCoverage::Parsed(parse_game_event_message)
         }
 
-        GameEvent::CommunicationWeenieError => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::CommunicationWeenieError => GameEventCoverage::Typed(wire_decoded_game_handler),
 
         GameEvent::CommunicationWeenieErrorWithString => {
-            GameEventCoverage::Parsed(parse_game_event_message)
+            GameEventCoverage::Typed(wire_decoded_game_handler)
         }
 
         GameEvent::GameGameOver => GameEventCoverage::Parsed(parse_game_event_message),
@@ -1204,9 +1234,9 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
             GameEventCoverage::Typed(communication_hear_direct_speech_game_handler)
         }
 
-        GameEvent::FellowshipFullUpdate => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::FellowshipFullUpdate => GameEventCoverage::Typed(wire_decoded_game_handler),
 
-        GameEvent::FellowshipDisband => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::FellowshipDisband => GameEventCoverage::Typed(wire_decoded_game_handler),
 
         GameEvent::FellowshipUpdateFellow => GameEventCoverage::Parsed(parse_game_event_message),
 
@@ -1412,7 +1442,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!((game_typed, game_parsed, game_ignored), (14, 86, 0));
+        assert_eq!((game_typed, game_parsed, game_ignored), (22, 78, 0));
 
         let c2s_typed = ALL_C2S_OPCODES
             .iter()

@@ -315,6 +315,71 @@ pub enum GameEventMsg {
     PopUpString {
         message: String,
     },
+
+    // ===== Fellowship events =====
+    /// The complete, current state of the fellowship this character is in.
+    FellowshipUpdated {
+        fellowship: FellowshipInfo,
+    },
+    /// A member left the fellowship. It may be this character.
+    FellowshipMemberQuit {
+        member_id: u32,
+    },
+    /// The leader removed a member. It may be this character.
+    FellowshipMemberDismissed {
+        member_id: u32,
+    },
+    /// The fellowship that this character was in no longer exists.
+    FellowshipDisbanded,
+
+    // ===== Confirmation events =====
+    /// The server asks the player to accept or decline something. For
+    /// [`CONFIRMATION_TYPE_FELLOWSHIP`], `text` is the inviter's name.
+    ConfirmationRequested {
+        confirmation_type: u32,
+        context_id: u32,
+        text: String,
+    },
+    /// A confirmation is no longer pending.
+    ConfirmationDone {
+        confirmation_type: u32,
+        context_id: u32,
+    },
+
+    // ===== Status codes =====
+    /// Communication_WeenieError - a status or error code.
+    WeenieError {
+        code: u32,
+    },
+    /// Communication_WeenieErrorWithString - a code and the name it's about.
+    WeenieErrorWithString {
+        code: u32,
+        text: String,
+    },
+}
+
+/// `ConfirmationType::Fellowship` on the wire.
+pub const CONFIRMATION_TYPE_FELLOWSHIP: u32 = 4;
+
+/// A fellowship as the server last described it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FellowshipInfo {
+    pub name: String,
+    pub leader_id: u32,
+    /// Whether every member can recruit, rather than only the leader.
+    pub open: bool,
+    pub locked: bool,
+    pub share_xp: bool,
+    /// Sorted by ID.
+    pub members: Vec<FellowInfo>,
+}
+
+/// One member of a [`FellowshipInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FellowInfo {
+    pub id: u32,
+    pub name: String,
+    pub level: u32,
 }
 
 // ============================================================================
@@ -451,9 +516,59 @@ impl GameEventMsg {
                 text: message.clone(),
                 message_type: TRANSIENT_STRING_TYPE,
             }),
+            GameEventMsg::ConfirmationRequested {
+                confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
+                text,
+                ..
+            } => Some(ChatMessage {
+                text: format!("{text} invites you to join a fellowship."),
+                message_type: TRANSIENT_STRING_TYPE,
+            }),
+            GameEventMsg::FellowshipDisbanded => Some(ChatMessage {
+                text: "Your fellowship has been disbanded.".to_string(),
+                message_type: TRANSIENT_STRING_TYPE,
+            }),
+            GameEventMsg::WeenieError { code } => {
+                fellowship_error_text(*code).map(|text| ChatMessage {
+                    text: text.to_string(),
+                    message_type: TRANSIENT_STRING_TYPE,
+                })
+            }
+            GameEventMsg::WeenieErrorWithString { code, text } => {
+                fellowship_status_text(*code, text).map(|text| ChatMessage {
+                    text,
+                    message_type: TRANSIENT_STRING_TYPE,
+                })
+            }
             _ => None,
         }
     }
+}
+
+/// Text for the `WeenieError` codes about fellowships.
+fn fellowship_error_text(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0x41A => "Already a member of a fellowship.",
+        0x41C => "That character is busy.",
+        0x41D => "You must be the leader of the fellowship to do that.",
+        0x41E => "The fellowship is full.",
+        0x41F => "That fellowship name is not permitted.",
+        0x4DB => "The fellowship invitation was declined.",
+        0x4DC => "The fellowship invitation expired.",
+        0x50F => "You do not belong to a fellowship.",
+        _ => return None,
+    })
+}
+
+/// Text for the `WeenieErrorWithString` codes about fellowships.
+fn fellowship_status_text(code: u32, name: &str) -> Option<String> {
+    Some(match code {
+        0x50B => format!("{name} is now an open fellowship."),
+        0x50C => format!("{name} is now a closed fellowship."),
+        0x50D => format!("{name} is now the leader of the fellowship."),
+        0x50E => format!("You have passed fellowship leadership to {name}."),
+        _ => return None,
+    })
 }
 
 // ============================================================================
@@ -470,3 +585,59 @@ pub trait IntoGameEventMsg {
 // Note: The actual From implementations for acprotocol types are in
 // gromnie-client/src/client/protocol_conversions.rs to avoid circular
 // dependencies, since gromnie-events doesn't depend on acprotocol.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(event: GameEventMsg) -> Option<String> {
+        event.as_chat_message().map(|chat| chat.text)
+    }
+
+    #[test]
+    fn fellowship_invitations_and_disbanding_are_shown() {
+        let request = |confirmation_type| GameEventMsg::ConfirmationRequested {
+            confirmation_type,
+            context_id: 1,
+            text: "Bob".to_string(),
+        };
+        assert_eq!(
+            text(request(CONFIRMATION_TYPE_FELLOWSHIP)).as_deref(),
+            Some("Bob invites you to join a fellowship.")
+        );
+        assert_eq!(text(request(1)), None);
+        assert_eq!(
+            text(GameEventMsg::FellowshipDisbanded).as_deref(),
+            Some("Your fellowship has been disbanded.")
+        );
+    }
+
+    #[test]
+    fn fellowship_status_codes_are_shown() {
+        for code in [0x41A, 0x41C, 0x41D, 0x41E, 0x41F, 0x4DB, 0x4DC, 0x50F] {
+            assert!(
+                text(GameEventMsg::WeenieError { code }).is_some(),
+                "0x{code:X}"
+            );
+        }
+        assert_eq!(
+            text(GameEventMsg::WeenieError { code: 0x41D }).as_deref(),
+            Some("You must be the leader of the fellowship to do that.")
+        );
+        assert_eq!(text(GameEventMsg::WeenieError { code: 0x1D }), None);
+
+        for (code, expected) in [
+            (0x50B, Some("Bob is now an open fellowship.")),
+            (0x50C, Some("Bob is now a closed fellowship.")),
+            (0x50D, Some("Bob is now the leader of the fellowship.")),
+            (0x50E, Some("You have passed fellowship leadership to Bob.")),
+            (0x1E, None),
+        ] {
+            let event = GameEventMsg::WeenieErrorWithString {
+                code,
+                text: "Bob".to_string(),
+            };
+            assert_eq!(text(event).as_deref(), expected);
+        }
+    }
+}
