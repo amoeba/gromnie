@@ -1,8 +1,8 @@
 # ── Build WASM artifacts ──────────────────────────────────────────────
 # Uses the same Rust base as the proxy Dockerfile for consistency.
-FROM rust:1.91.1 AS base
+FROM rust:1.100.1-bookworm AS base
 
-RUN cargo install cargo-chef
+RUN cargo install cargo-chef --locked
 ENV CARGO_HOME=/usr/local/cargo
 RUN apt-get update && \
     apt-get install -y ca-certificates && \
