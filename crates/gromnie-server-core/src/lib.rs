@@ -34,7 +34,7 @@
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
-//! training (attribute/vital ranks), squelches, and AFK mode. Players whose
+//! training (attribute/vital ranks), squelches, AFK mode, and which channels a player listens to. Players whose
 //! connections share a `world` can form fellowships.
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without

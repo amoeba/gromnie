@@ -191,7 +191,7 @@ async fn character_names_are_unique_across_accounts() {
 #[tokio::test]
 async fn chat_settings_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
-    for field in ["squelches", "afk_message"] {
+    for field in ["squelches", "afk_message", "muted_channels"] {
         assert!(old.as_object_mut().unwrap().remove(field).is_some());
     }
     let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
@@ -203,6 +203,7 @@ async fn chat_settings_are_stored_and_older_characters_have_none() {
     ]);
     stats.squelches = serde_json::from_value(squelches.clone()).unwrap();
     stats.afk_message = Some("Lunch".into());
+    stats.muted_channels = [2, 5].into();
     let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();
     store.save_stats(1, &stats).await.unwrap();
     let loaded = store.get_stats(1).await.unwrap().unwrap();
