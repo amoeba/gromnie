@@ -4,7 +4,8 @@
 //! real `gromnie-client` over UDP. Tests are gated behind
 //! `GROMNIE_E2E_WORKER=1` — they need `wrangler` on PATH, a built worker
 //! (`build/index.js`; run `worker-build --release --panic-unwind` first) and
-//! take ~30-60s each.
+//! take ~30-60s each. `GROMNIE_E2E_WORKER=workerd` uses workerd with
+//! `workerd.capnp` instead, which is how to self-host it.
 
 use std::io::{Cursor, Read, Write};
 use std::net::UdpSocket;
@@ -16,7 +17,9 @@ use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::GromnieClient;
 use gromnie_client::client::Scene;
-use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
+use gromnie_events::{
+    CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
+};
 use gromnie_server_core::protocol::build_c2s_packet;
 
 fn gate() -> bool {
@@ -79,6 +82,14 @@ compatibility_flags = ["udp_ingress"]
 protocol = "udp"
 port = {port_udp}
 
+[[durable_objects.bindings]]
+name = "WORLD_OBJECT"
+class_name = "WorldObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorldObject"]
+
 [[d1_databases]]
 binding = "AUTH"
 database_name = "gromnie-auth"
@@ -101,23 +112,32 @@ database_id = "00000000-0000-0000-0000-000000000003"
         let log = std::fs::File::create(temp_dir.join("wrangler.log")).unwrap();
         let log2 = log.try_clone().unwrap();
         let mut cmd = Command::new("npx");
-        cmd.arg("wrangler@latest")
-            .arg("dev")
-            .arg("--config")
-            .arg(&config)
-            .arg("--ip")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port_http.to_string())
-            .arg("--persist-to")
-            .arg(persist)
-            .current_dir(&worker_dir)
+        if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime == "workerd") {
+            std::fs::create_dir_all(persist).unwrap();
+            cmd.args(["--yes", "workerd@latest", "serve", "--experimental"])
+                .args(["--verbose", "workerd.capnp"])
+                .args(["--socket-addr", &format!("udp=127.0.0.1:{port_udp}")])
+                .args(["--socket-addr", &format!("http=127.0.0.1:{port_http}")])
+                .arg(format!("--directory-path=data={}", persist.display()));
+        } else {
+            cmd.arg("wrangler@latest")
+                .arg("dev")
+                .arg("--config")
+                .arg(&config)
+                .arg("--ip")
+                .arg("127.0.0.1")
+                .arg("--port")
+                .arg(port_http.to_string())
+                .arg("--persist-to")
+                .arg(persist);
+        }
+        cmd.current_dir(&worker_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log2));
         #[cfg(unix)]
         cmd.process_group(0);
-        let child = cmd.spawn().expect("spawn wrangler dev");
+        let child = cmd.spawn().expect("spawn the worker");
 
         WorkerGuard {
             child,
@@ -153,7 +173,7 @@ database_id = "00000000-0000-0000-0000-000000000003"
             }
             if let Ok(Some(status)) = self.child.try_wait() {
                 eprintln!(
-                    "wrangler exited early: {status}\n{}",
+                    "the worker exited early: {status}\n{}",
                     std::fs::read_to_string(self.temp_dir.join("wrangler.log")).unwrap_or_default()
                 );
                 return false;
@@ -412,4 +432,126 @@ async fn worker_d1_accepts_several_new_accounts() {
     let _ = std::fs::remove_dir_all(&persist);
     assert!(ready, "worker did not become ready");
     assert_eq!(replied, [true, true], "both logins should get a reply");
+}
+
+type Events = tokio::sync::broadcast::Receiver<ClientEvent>;
+
+/// Log in to a new account and enter the world as a new character.
+async fn enter(port: u16, account: &str, name: &str) -> (GromnieClient, Events, u32) {
+    let client = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{port}"))
+        .with_account(account, "pw")
+        .with_connect_timeout(Duration::from_secs(20))
+        .connect()
+        .await
+        .expect("login should succeed");
+    let events = client.subscribe();
+    let character = client.create_character(name).await.expect("create");
+    client.enter_world(name).await.expect("enter the world");
+    (client, events, character.character_id.0)
+}
+
+/// Wait for the first game event that `pick` returns something for.
+async fn game_event<T>(
+    events: &mut Events,
+    what: &str,
+    pick: impl Fn(GameEventMsg) -> Option<T>,
+) -> T {
+    let found = async {
+        loop {
+            if let ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) =
+                events.recv().await.expect("event stream")
+                && let Some(found) = pick(event.event)
+            {
+                return found;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), found)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
+/// Wait until `client` sees exactly the players with these names.
+async fn sees(client: &GromnieClient, expected: &[&str], timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let players = client.nearby_players();
+        let names: Vec<&str> = players.iter().map(|p| p.name.as_str()).collect();
+        if names == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nearby should be {expected:?}, not {names:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Each player has their own UDP flow, and so their own worker invocation.
+#[tokio::test]
+async fn players_meet_across_worker_invocations() {
+    if !gate() {
+        return;
+    }
+
+    let port_udp = free_udp_port();
+    let port_http = free_http_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-meet",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("meet", port_udp, port_http, &persist, "meet");
+    assert!(
+        worker.wait_ready(Duration::from_secs(120)),
+        "worker did not become ready"
+    );
+
+    let (leader, mut leader_events, _) = enter(port_udp, "meet-leader", "Ari").await;
+    let (friend, mut friend_events, friend_id) = enter(port_udp, "meet-friend", "Bo").await;
+    let soon = Duration::from_secs(10);
+    sees(&friend, &["Ari"], soon).await;
+    // Nothing that this client does brings it this news, so it's pushed.
+    sees(&leader, &["Bo"], soon).await;
+
+    leader.create_fellowship("Cloud", true).await.unwrap();
+    leader.recruit_fellow(friend_id).await.unwrap();
+    let context = game_event(&mut friend_events, "an invitation", |event| match event {
+        GameEventMsg::ConfirmationRequested {
+            confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
+            context_id,
+            ..
+        } => Some(context_id),
+        _ => None,
+    });
+    let context = context.await;
+    let answer = friend.respond_to_fellowship_invite(context, true);
+    answer.await.unwrap();
+    for events in [&mut leader_events, &mut friend_events] {
+        game_event(events, "both members", |event| match event {
+            GameEventMsg::FellowshipUpdated { fellowship } => {
+                (fellowship.members.len() == 2).then_some(())
+            }
+            _ => None,
+        })
+        .await;
+    }
+    leader.say_to_fellowship("Ready?").await.unwrap();
+    let sender = game_event(&mut friend_events, "chat", |event| match event {
+        GameEventMsg::ChannelBroadcast {
+            sender_name,
+            message,
+            ..
+        } if message == "Ready?" => Some(sender_name),
+        _ => None,
+    });
+    assert_eq!(sender.await, "Ari");
+
+    // Whoever disconnects is gone.
+    friend.disconnect().await.unwrap();
+    sees(&leader, &[], soon).await;
+
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
 }
