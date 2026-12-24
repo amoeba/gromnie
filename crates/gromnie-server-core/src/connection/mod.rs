@@ -94,7 +94,7 @@ impl Connection {
     }
 
     /// Wait for something that this client didn't ask for, like a fellowship
-    /// invitation. Returns the datagrams to send to it.
+    /// invitation or another player who enters the world. Returns the datagrams to send to it.
     ///
     /// It's safe to cancel this. It never finishes outside of the world.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
@@ -103,9 +103,7 @@ impl Connection {
         };
         let event = presence.next().await;
         // No more awaiting from here on, or cancelling would lose the event.
-        let mut outputs = event
-            .map(|event| self.build_fellowship_event(event))
-            .unwrap_or_default();
+        let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
         outputs.extend(self.drain_mailbox());
         outputs
     }
@@ -484,7 +482,8 @@ impl Connection {
                         ));
 
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
-                        self.presence = Some(self.world.enter(fellow));
+                        self.presence = Some(self.world.enter(fellow, setup.setup_id));
+                        outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {
                         self.log_unhandled(

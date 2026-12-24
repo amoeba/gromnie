@@ -1,9 +1,10 @@
 //! The world that connections share: who is in it, and their fellowships.
+//! Everyone in it is in the same place, so they all see each other.
 //!
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -18,6 +19,29 @@ pub struct World {
     state: Mutex<State>,
 }
 
+/// What others see of a character.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Avatar {
+    pub(crate) id: u32,
+    pub(crate) name: String,
+    pub(crate) setup_id: u32,
+}
+
+/// Something that happened to a player.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum News {
+    Fellowship(Event),
+    /// Players came or went. Use `Presence::look` to find out who.
+    Players,
+}
+
+/// A change in whom a player sees.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Sighting {
+    Appeared(Avatar),
+    Left(u32),
+}
+
 struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
@@ -27,7 +51,11 @@ struct State {
 /// A character that's in the world, and the connection that plays it.
 struct Session {
     token: u64,
-    mailbox: mpsc::Sender<Event>,
+    avatar: Avatar,
+    mailbox: mpsc::Sender<News>,
+    /// Whether `News::Players` already waits in the mailbox. One is enough,
+    /// however many players come and go.
+    has_players_news: bool,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -69,7 +97,7 @@ impl World {
 
     /// Bring a character into the world, until the returned guard is dropped.
     /// If it already is in the world, that session ends.
-    pub(crate) fn enter(self: &Arc<Self>, fellow: Fellow) -> Presence {
+    pub(crate) fn enter(self: &Arc<Self>, fellow: Fellow, setup_id: u32) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
@@ -80,17 +108,34 @@ impl World {
             character,
             Session {
                 token,
+                avatar: Avatar {
+                    id: character,
+                    name: fellow.name.clone(),
+                    setup_id,
+                },
                 mailbox: sender,
+                has_players_news: false,
                 behind: false,
             },
         );
         state.fellowships.enter(fellow);
+        state.tell_others(character);
         drop(state);
         Presence {
             world: self.clone(),
             character,
             token,
             mailbox,
+            seen: BTreeMap::new(),
+        }
+    }
+}
+
+impl Session {
+    fn tell_about_players(&mut self) {
+        if !self.has_players_news {
+            self.has_players_news = self.mailbox.try_send(News::Players).is_ok();
+            self.behind |= !self.has_players_news;
         }
     }
 }
@@ -99,9 +144,18 @@ impl State {
     fn deliver(&mut self, outbox: Outbox) {
         for (character, event) in outbox {
             if let Some(session) = self.sessions.get_mut(&character)
-                && session.mailbox.try_send(event).is_err()
+                && session.mailbox.try_send(News::Fellowship(event)).is_err()
             {
                 session.behind = true;
+            }
+        }
+    }
+
+    /// Tell everyone but `character` that players came or went.
+    fn tell_others(&mut self, character: u32) {
+        for (id, session) in &mut self.sessions {
+            if *id != character {
+                session.tell_about_players();
             }
         }
     }
@@ -110,6 +164,7 @@ impl State {
         if self.sessions.remove(&character).is_some() {
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
+            self.tell_others(character);
         }
     }
 }
@@ -120,7 +175,9 @@ pub(crate) struct Presence {
     character: u32,
     /// Proves that this is still the connection that plays the character.
     token: u64,
-    mailbox: mpsc::Receiver<Event>,
+    mailbox: mpsc::Receiver<News>,
+    /// The tokens of the characters that the client was told about.
+    seen: BTreeMap<u32, u64>,
 }
 
 impl Presence {
@@ -147,14 +204,48 @@ impl Presence {
         }
     }
 
+    /// What changed since the last time in whom this character sees.
+    pub(crate) fn look(&mut self) -> Vec<Sighting> {
+        let mut state = self.world.lock();
+        let Some(session) = state
+            .sessions
+            .get_mut(&self.character)
+            .filter(|session| session.token == self.token)
+        else {
+            return Vec::new();
+        };
+        session.has_players_news = false;
+        let mut sightings = Vec::new();
+        // Someone who came back has another token, and is a new object.
+        self.seen.retain(|id, token| {
+            let stayed = state.sessions.get(id).is_some_and(|s| s.token == *token);
+            if !stayed {
+                sightings.push(Sighting::Left(*id));
+            }
+            stayed
+        });
+        let mut arrivals: Vec<&Session> = state
+            .sessions
+            .iter()
+            .filter(|(id, _)| **id != self.character && !self.seen.contains_key(id))
+            .map(|(_, session)| session)
+            .collect();
+        arrivals.sort_by_key(|session| session.token);
+        for session in arrivals {
+            self.seen.insert(session.avatar.id, session.token);
+            sightings.push(Sighting::Appeared(session.avatar.clone()));
+        }
+        sightings
+    }
+
     /// Wait for the next event. It's safe to cancel this. Returns `None` if
     /// another connection plays this character now.
-    pub(crate) async fn next(&mut self) -> Option<Event> {
+    pub(crate) async fn next(&mut self) -> Option<News> {
         self.mailbox.recv().await
     }
 
     /// The next event, if there already is one.
-    pub(crate) fn try_next(&mut self) -> Option<Event> {
+    pub(crate) fn try_next(&mut self) -> Option<News> {
         if let Ok(event) = self.mailbox.try_recv() {
             return Some(event);
         }
@@ -162,6 +253,7 @@ impl Presence {
             && let Some(session) = state.sessions.get_mut(&self.character)
             && std::mem::take(&mut session.behind)
         {
+            session.tell_about_players();
             let outbox = state.fellowships.resend(self.character);
             state.deliver(outbox);
         }
@@ -199,12 +291,67 @@ mod tests {
     #[test]
     fn dropping_a_replaced_presence_changes_nothing() {
         let world = Arc::new(World::new());
-        let old = world.enter(fellow(1));
-        let new = world.enter(fellow(1));
+        let old = world.enter(fellow(1), 0);
+        let new = world.enter(fellow(1), 0);
         drop(old);
         assert_eq!(online(&world), 1);
         drop(new);
         assert_eq!(online(&world), 0);
+    }
+
+    fn names(sightings: &[Sighting]) -> Vec<String> {
+        let name = |sighting: &Sighting| match sighting {
+            Sighting::Appeared(avatar) => format!("+{}", avatar.id),
+            Sighting::Left(id) => format!("-{id}"),
+        };
+        sightings.iter().map(name).collect()
+    }
+
+    #[test]
+    fn a_crowd_takes_one_event_and_nobody_is_missed() {
+        let world = Arc::new(World::new());
+        let mut watcher = world.enter(fellow(1), 0);
+        assert_eq!(watcher.try_next(), None);
+        let crowd = MAILBOX_SIZE as u32 * 2;
+        let mut others: Vec<Presence> = (2..2 + crowd)
+            .map(|id| world.enter(fellow(id), 0))
+            .collect();
+        others.truncate(3); // The others leave before anyone looks
+        assert_eq!(watcher.try_next(), Some(News::Players));
+        assert_eq!(names(&watcher.look()), ["+2", "+3", "+4"]);
+        assert_eq!(watcher.try_next(), None);
+
+        others.remove(1);
+        assert_eq!(watcher.try_next(), Some(News::Players));
+        assert_eq!(names(&watcher.look()), ["-3"]);
+    }
+
+    #[test]
+    fn a_full_mailbox_does_not_hide_players() {
+        let world = Arc::new(World::new());
+        let mut watcher = world.enter(fellow(1), 0);
+        for _ in 0..MAILBOX_SIZE {
+            watcher.act(0.0, Action::SetOpen(true)); // An error, without a fellowship
+        }
+        let _other = world.enter(fellow(2), 0);
+        let mut news = Vec::new();
+        while let Some(event) = watcher.try_next() {
+            news.push(event);
+        }
+        assert!(news.contains(&News::Players), "{news:?}");
+        assert_eq!(names(&watcher.look()), ["+2"]);
+    }
+
+    #[test]
+    fn a_replaced_character_is_a_new_object() {
+        let world = Arc::new(World::new());
+        let mut watcher = world.enter(fellow(1), 0);
+        let mut old = world.enter(fellow(2), 0);
+        assert_eq!(names(&watcher.look()), ["+2"]);
+        let mut new = world.enter(fellow(2), 0);
+        assert_eq!(names(&watcher.look()), ["-2", "+2"]);
+        assert_eq!(names(&old.look()), [""; 0]);
+        assert_eq!(names(&new.look()), ["+1"]);
     }
 
     #[test]
@@ -218,7 +365,7 @@ mod tests {
             scope.spawn(panicking).join()
         });
         assert!(result.is_err());
-        let _presence = world.enter(fellow(1));
+        let _presence = world.enter(fellow(1), 0);
         assert_eq!(online(&world), 1);
     }
 
@@ -235,12 +382,12 @@ mod tests {
                     .wrapping_add(1442695);
                 ((random >> 33) % u64::from(sides)) as u32
             };
-            let mut presence = world.enter(fellow(id));
+            let mut presence = world.enter(fellow(id), 0);
             let mut joined = 0;
             for step in 0..3000 {
                 let now = f64::from(step);
                 while let Some(event) = presence.try_next() {
-                    if let Event::Invite { context, .. } = event {
+                    if let News::Fellowship(Event::Invite { context, .. }) = event {
                         let accept = roll(8) > 0;
                         presence.act(now, Action::Answer { context, accept });
                         joined += u32::from(accept);
@@ -260,7 +407,7 @@ mod tests {
                     96 => Action::Quit { disband: true },
                     97 => {
                         // Replaces the old presence before that's dropped.
-                        presence = world.enter(fellow(id));
+                        presence = world.enter(fellow(id), 0);
                         continue;
                     }
                     _ => {
