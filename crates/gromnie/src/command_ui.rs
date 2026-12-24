@@ -1996,8 +1996,10 @@ mod tests {
                     id: *id,
                     name: name.to_string(),
                     level: 80,
+                    ..Default::default()
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -2152,6 +2154,7 @@ mod tests {
                 gromnie_events::OrderedGameEvent {
                     object_id: 1,
                     sequence: 1,
+                    message_sequence: 1,
                     event,
                 },
             )))

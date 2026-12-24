@@ -3,6 +3,9 @@
 //! This module defines Rust types that mirror the WIT protocol event types,
 //! providing full access to the acprotocol event stream with type safety.
 
+use std::collections::BTreeMap;
+
+use asheron_rs::types::FellowshipLockData;
 use serde::{Deserialize, Serialize};
 
 /// Protocol event - mirrors WIT structure
@@ -248,6 +251,8 @@ pub enum S2CEvent {
 pub struct OrderedGameEvent {
     pub object_id: u32,
     pub sequence: u32,
+    /// Network sequence of the wire message that contained the event.
+    pub message_sequence: u32,
     pub event: GameEventMsg,
 }
 
@@ -379,7 +384,7 @@ pub const CONFIRMATION_TYPE_FELLOWSHIP: u32 = 4;
 pub const CHANNEL_FELLOW: u32 = 0x800;
 
 /// A fellowship as the server last described it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FellowshipInfo {
     pub name: String,
     pub leader_id: u32,
@@ -387,16 +392,30 @@ pub struct FellowshipInfo {
     pub open: bool,
     pub locked: bool,
     pub share_xp: bool,
+    pub even_xp_split: bool,
     /// Sorted by ID.
     pub members: Vec<FellowInfo>,
+    /// By the ID of the member who left. Empty if it couldn't be decoded.
+    pub recently_departed: BTreeMap<u32, i32>,
+    /// By name. Empty if it couldn't be decoded.
+    pub locks: BTreeMap<String, FellowshipLockData>,
 }
 
 /// One member of a [`FellowshipInfo`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FellowInfo {
     pub id: u32,
     pub name: String,
     pub level: u32,
+    pub xp_cached: u32,
+    pub lum_cached: u32,
+    pub max_health: u32,
+    pub max_stamina: u32,
+    pub max_mana: u32,
+    pub current_health: u32,
+    pub current_stamina: u32,
+    pub current_mana: u32,
+    pub share_loot: bool,
 }
 
 // ============================================================================

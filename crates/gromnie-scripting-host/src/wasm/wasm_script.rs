@@ -1301,6 +1301,7 @@ mod tests {
         let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
             object_id: 0x5000_0001,
             sequence: 0x1234_5678,
+            message_sequence: 1,
             event: GameEventMsg::PopUpString {
                 message: "You have 3 new items".to_string(),
             },
@@ -1326,6 +1327,7 @@ mod tests {
         let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
             object_id: 0x5000_0001,
             sequence: 9,
+            message_sequence: 1,
             event: GameEventMsg::FellowshipDisbanded,
         }));
 
@@ -1467,6 +1469,7 @@ mod tests {
             let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
                 object_id: 0x5000_0001,
                 sequence: 7,
+                message_sequence: 1,
                 event,
             }));
             match client_event_to_wasm(&event).expect("expected a script event") {
