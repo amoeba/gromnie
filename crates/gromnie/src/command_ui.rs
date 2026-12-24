@@ -32,6 +32,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/account", "select an account or add credentials"),
     ("/server", "select a server or add one"),
     ("/connect", "connect using the active server and account"),
+    ("/create", "create a character: /create Name"),
     ("/enter", "pick a character to enter the world"),
     ("/say", "send local chat"),
     ("/tell", "send private chat: /tell Name, message"),
@@ -40,6 +41,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/disconnect", "disconnect and stay here"),
     ("/exit", "leave the game world"),
 ];
+
+const NO_CHARACTERS: &str = "This account has no characters. Use /create NAME to make one.";
 
 #[derive(Default)]
 struct Editor {
@@ -176,7 +179,7 @@ impl App {
     fn print_characters(&mut self) {
         let characters = self.characters();
         if characters.is_empty() {
-            self.push("No enterable characters on this account.");
+            self.push(NO_CHARACTERS);
         } else {
             self.push(format!(
                 "Characters:\n  {}\nUse /enter to pick a character.",
@@ -587,7 +590,7 @@ impl App {
             "/connect" => {
                 self.push("/connect takes no arguments. Select /server and /account first.")
             }
-            "/enter" => {
+            "/enter" | "/create" => {
                 if self.operation.is_some() {
                     self.push("Wait for the current operation, or /disconnect.");
                     return;
@@ -598,10 +601,23 @@ impl App {
                 };
                 if !matches!(client.scene(), Scene::CharacterSelect(_)) {
                     self.push("Not at character select.");
+                } else if command == "/create" {
+                    if argument.is_empty() {
+                        self.push("Use /create NAME.");
+                        return;
+                    }
+                    let name = argument.to_string();
+                    self.push(format!("Creating {name}…"));
+                    self.busy = "creating character";
+                    self.operation = Some(tokio::spawn(async move {
+                        // The server can change the case of the name.
+                        let name = client.create_character(&name).await?.name;
+                        Ok(Outcome::Done(format!("Created {name}.")))
+                    }));
                 } else if argument.is_empty() {
                     self.editor.set("/enter ".into());
                     self.push(if self.characters().is_empty() {
-                        "This account has no enterable characters."
+                        NO_CHARACTERS
                     } else {
                         "Choose a character with ↑/↓, then Enter."
                     });
@@ -1829,6 +1845,14 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_character_needs_character_select() {
+        let mut app = App::new(GromnieConfig::default());
+        submit(&mut app, "/create Bob the Bold");
+        assert!(app.operation.is_none());
+        assert_eq!(app.transcript.back().unwrap(), "Use /connect first.");
+    }
+
+    #[test]
     fn ctrl_c_requires_confirmation_and_other_keys_cancel() {
         let mut app = App::new(GromnieConfig::default());
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -1860,7 +1884,7 @@ mod tests {
         app.tick().await;
         assert_eq!(
             app.transcript.back().unwrap(),
-            "No enterable characters on this account."
+            "This account has no characters. Use /create NAME to make one."
         );
         assert!(!app.quit);
     }

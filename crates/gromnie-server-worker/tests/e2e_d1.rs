@@ -228,11 +228,12 @@ async fn worker_d1_flow_and_durability() {
     let client = GromnieClient::builder()
         .with_server(format!("127.0.0.1:{port_udp}"))
         .with_account("worker-e2e", "pw")
-        .with_character("Hero")
         .with_connect_timeout(Duration::from_secs(20))
         .connect()
         .await
         .expect("login should succeed");
+    client.create_character("Hero").await.expect("create Hero");
+    client.enter_world("Hero").await.expect("enter the world");
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -315,11 +316,12 @@ async fn worker_d1_chat_echo() {
     let client = GromnieClient::builder()
         .with_server(format!("127.0.0.1:{port_udp}"))
         .with_account("worker-chat", "pw")
-        .with_character("Hero")
         .with_connect_timeout(Duration::from_secs(20))
         .connect()
         .await
         .expect("login should succeed");
+    client.create_character("Hero").await.expect("create Hero");
+    client.enter_world("Hero").await.expect("enter the world");
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -380,8 +382,6 @@ fn login_request(account: &str) -> Vec<u8> {
     build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
 }
 
-/// Each new account gets a character, and character IDs can't repeat between
-/// accounts, so this used to fail for every account but the first.
 #[tokio::test]
 async fn worker_d1_accepts_several_new_accounts() {
     if !gate() {

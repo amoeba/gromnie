@@ -13,7 +13,8 @@ use asheron_rs::gameevents::FellowshipFullUpdate;
 use asheron_rs::readers::{ACDataType, read_string, read_u32};
 use asheron_rs::types::{Fellowship, ObjectId};
 use gromnie_server_core::Connection;
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_core::world::World;
 
 const CREATE: u32 = 0xA2;
@@ -226,9 +227,22 @@ impl Server {
         let mut player = Player {
             conn: self.connect(),
             id: 0,
+            name: account.to_string(),
             inbox: Inbox::default(),
         };
         player.send(login_request(account)).await;
+        if self
+            .store
+            .list_characters(account)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            // It has the same name as the account.
+            let setup = CharacterSetup::default();
+            let added = self.store.add_character(account, account, setup, 0.0);
+            assert!(matches!(added.await, Ok(AddCharacter::Added(_))));
+        }
         player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
         player.send(message(0xF7E6, &[])).await;
         player.send(message(0xF7C8, &[])).await;
@@ -240,6 +254,7 @@ impl Server {
 struct Player {
     conn: Connection,
     id: u32,
+    name: String,
     inbox: Inbox,
 }
 
@@ -288,7 +303,7 @@ impl Player {
     async fn invited_by(&mut self, inviter: &mut Player) -> u32 {
         assert_eq!(inviter.recruit(self.id).await, []);
         match &self.pushed()[..] {
-            [Seen::Invite(context, name)] if name == "Hero" => *context,
+            [Seen::Invite(context, name)] if *name == inviter.name => *context,
             other => panic!("expected an invitation: {other:?}"),
         }
     }
@@ -354,7 +369,7 @@ async fn creating_a_fellowship_makes_you_its_leader() {
     assert!(!fellowship.locked);
     assert_eq!(fellowship.members.table.len(), 1);
     let fellow = &fellowship.members.table[&ObjectId(leader.id)];
-    assert_eq!(fellow.name, "Hero");
+    assert_eq!(fellow.name, "leader");
     assert_eq!(fellow.level, 2, "after the welcome experience");
     assert_eq!((fellow.current_health, fellow.max_health), (50, 50));
     assert_eq!((fellow.current_mana, fellow.max_mana), (50, 50));
@@ -520,7 +535,7 @@ async fn the_longest_standing_member_succeeds_a_leader_who_quits() {
         seen[..2],
         [
             Seen::Quit(leader.id),
-            Seen::ErrorAbout(NOW_LEADER, "Hero".into())
+            Seen::ErrorAbout(NOW_LEADER, "second".into())
         ]
     );
     let left = only_update(&seen);
@@ -622,11 +637,11 @@ async fn a_leader_can_pass_leadership_on() {
         [Seen::Error(MUST_BE_LEADER)]
     );
     let seen = leader.act(ASSIGN_NEW_LEADER, third.id).await;
-    assert_eq!(seen[0], Seen::ErrorAbout(PASSED_LEADERSHIP, "Hero".into()));
+    assert_eq!(seen[0], Seen::ErrorAbout(PASSED_LEADERSHIP, "third".into()));
     assert_eq!(only_update(&seen).leader_id, ObjectId(third.id));
     for member in [&mut second, &mut third] {
         let told = member.pushed();
-        assert_eq!(told[0], Seen::ErrorAbout(NOW_LEADER, "Hero".into()));
+        assert_eq!(told[0], Seen::ErrorAbout(NOW_LEADER, "third".into()));
         assert_eq!(told[1..], seen[1..]);
     }
     assert_eq!(leader.act(QUIT, 1).await, [Seen::Error(MUST_BE_LEADER)]);
@@ -826,8 +841,8 @@ async fn only_fellows_get_fellowship_chat() {
     let chat = |sender: &str| [Seen::Chat(sender.into(), "Hello".into())];
 
     assert_eq!(second.say(FELLOW_CHANNEL, "Hello").await, chat(""));
-    assert_eq!(leader.pushed(), chat("Hero"));
-    assert_eq!(third.pushed(), chat("Hero"));
+    assert_eq!(leader.pushed(), chat("second"));
+    assert_eq!(third.pushed(), chat("second"));
     assert_eq!(outsider.pushed(), []);
 
     // Neither an outsider nor someone who left can talk or listen.
@@ -839,7 +854,7 @@ async fn only_fellows_get_fellowship_chat() {
         assert_eq!(player.say(FELLOW_CHANNEL, "Hello").await, refused);
     }
     leader.say(FELLOW_CHANNEL, "Hello").await;
-    assert_eq!(second.pushed(), chat("Hero"));
+    assert_eq!(second.pushed(), chat("leader"));
     assert_eq!(third.pushed(), []);
 
     // Other channels aren't the fellowship's.

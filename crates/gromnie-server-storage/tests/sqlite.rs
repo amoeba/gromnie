@@ -1,7 +1,10 @@
 //! Storage-adapter tests: the SQLite adapter must produce the same observable
 //! behavior as the in-memory adapter over the shared `Store` trait.
 
-use gromnie_server_core::store::{AccountRecord, CharacterRecord, MemoryStore, Store, WorldInfo};
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::store::{
+    AccountRecord, AddCharacter, CharacterRecord, MemoryStore, Store, WorldInfo,
+};
 
 #[tokio::test]
 async fn accounts_are_created_once_and_remembered() {
@@ -33,16 +36,14 @@ async fn characters_are_listed_in_id_order() {
     ] {
         store.create_account("bob", "pw", 1.0).await.unwrap();
         let id1 = store
-            .add_character("bob", "Hero", 1.0)
+            .add_character("bob", "Hero", CharacterSetup::default(), 1.0)
             .await
-            .unwrap()
             .unwrap();
         let id2 = store
-            .add_character("bob", "Hero-2", 2.0)
+            .add_character("bob", "Hero-2", CharacterSetup::default(), 2.0)
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!((id1, id2), (1, 2));
+        assert_eq!((id1, id2), (AddCharacter::Added(1), AddCharacter::Added(2)));
 
         let chars = store.list_characters("bob").await.unwrap();
         assert_eq!(chars.len(), 2);
@@ -53,8 +54,11 @@ async fn characters_are_listed_in_id_order() {
         assert!(store.list_characters("nobody").await.unwrap().is_empty());
         // Characters cannot be added to an unknown account.
         assert_eq!(
-            store.add_character("nobody", "Ghost", 1.0).await.unwrap(),
-            None
+            store
+                .add_character("nobody", "Ghost", CharacterSetup::default(), 1.0)
+                .await
+                .unwrap(),
+            AddCharacter::NoAccount
         );
     }
 }
@@ -85,7 +89,10 @@ async fn sqlite_file_mode_round_trips() {
         let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
         store.migrate().unwrap();
         store.create_account("files", "pw", 10.0).await.unwrap();
-        store.add_character("files", "Hero", 10.0).await.unwrap();
+        store
+            .add_character("files", "Hero", CharacterSetup::default(), 10.0)
+            .await
+            .unwrap();
     }
 
     // Re-open the same directory and read back what was written.
@@ -101,22 +108,24 @@ async fn sqlite_file_mode_round_trips() {
 }
 
 #[tokio::test]
-async fn character_setup_round_trips_and_defaults_for_sentinel_characters() {
-    use gromnie_server_core::appearance::{CharacterSetup, DEFAULT_SETUP_ID};
+async fn character_setup_round_trips() {
+    use gromnie_server_core::appearance::DEFAULT_SETUP_ID;
 
     for store in [
         Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
         Box::new(MemoryStore::new()) as Box<dyn Store>,
     ] {
         store.create_account("setup", "pw", 1.0).await.unwrap();
-        store.add_character("setup", "Hero", 1.0).await.unwrap();
+        store
+            .add_character("setup", "Hero", CharacterSetup::default(), 1.0)
+            .await
+            .unwrap();
         let custom = CharacterSetup::from_raw(3, 2);
         let id = store
-            .add_character_with_setup("setup", "Shade", custom, 2.0)
+            .add_character("setup", "Shade", custom, 2.0)
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(id, 2);
+        assert_eq!(id, AddCharacter::Added(2));
 
         let chars = store.list_characters("setup").await.unwrap();
         assert_eq!(chars[0].setup_id, DEFAULT_SETUP_ID);
@@ -136,8 +145,44 @@ async fn character_ids_are_unique_across_accounts() {
     ] {
         store.create_account("alice", "pw", 1.0).await.unwrap();
         store.create_account("bob", "pw", 1.0).await.unwrap();
-        let alice = store.add_character("alice", "Hero", 1.0).await.unwrap();
-        let bob = store.add_character("bob", "Hero", 1.0).await.unwrap();
-        assert_eq!((alice, bob), (Some(1), Some(2)));
+        let alice = store
+            .add_character("alice", "Hero", CharacterSetup::default(), 1.0)
+            .await
+            .unwrap();
+        let bob = store
+            .add_character("bob", "Heroine", CharacterSetup::default(), 1.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            (alice, bob),
+            (AddCharacter::Added(1), AddCharacter::Added(2))
+        );
+    }
+}
+
+#[tokio::test]
+async fn character_names_are_unique_across_accounts() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        store.create_account("alice", "pw", 1.0).await.unwrap();
+        store.create_account("bob", "pw", 1.0).await.unwrap();
+        let add =
+            |account, name| store.add_character(account, name, CharacterSetup::default(), 1.0);
+        assert_eq!(
+            add("alice", "Mary-Ann").await.unwrap(),
+            AddCharacter::Added(1)
+        );
+        for account in ["alice", "bob"] {
+            let again = add(account, "MARY-ann").await.unwrap();
+            assert_eq!(again, AddCharacter::NameInUse, "{account}");
+        }
+        assert_eq!(store.list_characters("alice").await.unwrap().len(), 1);
+        assert!(store.list_characters("bob").await.unwrap().is_empty());
+        assert_eq!(
+            add("bob", "Mary Ann").await.unwrap(),
+            AddCharacter::Added(2)
+        );
     }
 }

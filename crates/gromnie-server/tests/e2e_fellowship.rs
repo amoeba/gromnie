@@ -24,10 +24,12 @@ struct Player {
     client: GromnieClient,
     events: Receiver<ClientEvent>,
     id: u32,
+    name: String,
 }
 
 impl Player {
-    /// Log in as a new account's first character.
+    /// Log in to a new account and enter the world as a new character, which
+    /// is named after the account.
     async fn enter(server: &TestServer, account: &str) -> Self {
         let client = GromnieClient::builder()
             .with_server(format!("127.0.0.1:{}", server.port))
@@ -37,10 +39,17 @@ impl Player {
             .await
             .expect("login should succeed");
         let events = client.subscribe();
-        client.enter_world("Hero").await.expect("enter the world");
+        let character = client.create_character(account).await.expect("create");
+        let name = character.name;
+        client.enter_world(&name).await.expect("enter the world");
         assert!(matches!(client.scene(), Scene::InWorld(_)));
-        let id = client.character("Hero").unwrap().character_id.0;
-        Self { client, events, id }
+        let id = character.character_id.0;
+        Self {
+            client,
+            events,
+            id,
+            name,
+        }
     }
 
     /// Wait for the first game event that `pick` returns something for.
@@ -73,15 +82,15 @@ impl Player {
         .await
     }
 
-    /// Wait for an invitation and return its context ID.
-    async fn invitation(&mut self) -> u32 {
+    /// Wait for an invitation from `inviter` and return its context ID.
+    async fn invitation(&mut self, inviter: &str) -> u32 {
         self.wait_for("a fellowship invitation", |event| match event {
             GameEventMsg::ConfirmationRequested {
                 confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
                 context_id,
                 text,
             } => {
-                assert_eq!(text, "Hero", "the invitation should name the inviter");
+                assert_eq!(text, inviter, "the invitation should name the inviter");
                 Some(*context_id)
             }
             _ => None,
@@ -112,7 +121,7 @@ impl Player {
 
     async fn join(&mut self, inviter: &mut Player) {
         inviter.client.recruit_fellow(self.id).await.unwrap();
-        let context = self.invitation().await;
+        let context = self.invitation(&inviter.name).await;
         self.client
             .respond_to_fellowship_invite(context, true)
             .await
@@ -147,7 +156,7 @@ async fn players_can_form_open_and_disband_a_fellowship() {
 
     // Invite and join. Both see both members.
     leader.client.recruit_fellow(friend.id).await.unwrap();
-    let context = friend.invitation().await;
+    let context = friend.invitation(&leader.name).await;
     friend
         .client
         .respond_to_fellowship_invite(context, true)
@@ -168,7 +177,7 @@ async fn players_can_form_open_and_disband_a_fellowship() {
     leader.client.set_fellowship_open(true).await.unwrap();
     friend.fellowship("an open fellowship", |f| f.open).await;
     friend.client.recruit_fellow(third.id).await.unwrap();
-    let context = third.invitation().await;
+    let context = third.invitation(&friend.name).await;
     third
         .client
         .respond_to_fellowship_invite(context, true)
@@ -225,7 +234,7 @@ async fn two_players_share_a_fellowship_and_its_chat() {
         .await
         .unwrap();
     leader.client.recruit_fellow(friend.id).await.unwrap();
-    let context = friend.invitation().await;
+    let context = friend.invitation(&leader.name).await;
     friend
         .client
         .respond_to_fellowship_invite(context, true)
@@ -243,9 +252,9 @@ async fn two_players_share_a_fellowship_and_its_chat() {
 
     // They can talk both ways. The sender's own copy has no name.
     leader.client.say_to_fellowship("Ready?").await.unwrap();
-    assert_eq!(friend.hears("Ready?").await, "Hero");
+    assert_eq!(friend.hears("Ready?").await, leader.name);
     assert_eq!(leader.hears("Ready?").await, "");
     friend.client.say_to_fellowship("Ready!").await.unwrap();
-    assert_eq!(leader.hears("Ready!").await, "Hero");
+    assert_eq!(leader.hears("Ready!").await, friend.name);
     assert_eq!(friend.hears("Ready!").await, "");
 }
