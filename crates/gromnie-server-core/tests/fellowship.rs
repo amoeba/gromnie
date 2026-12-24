@@ -1049,6 +1049,6 @@ async fn a_replaced_session_cannot_send_tells() {
     // Nor does it get them.
     friend.tell("twice", "Hi").await;
     let hi = Seen::Tell(friend.id, "friend".into(), new.id, "Hi".into());
-    assert_eq!(new.pushed(), [hi.clone()]);
+    assert_eq!(new.pushed(), std::slice::from_ref(&hi));
     assert!(!old.pushed().contains(&hi));
 }
