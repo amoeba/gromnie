@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::mpsc;
 
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::squelch::{self, Change, Kinds, Person, Squelches};
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -60,6 +61,17 @@ pub(crate) enum SpeechKind {
     Channel(u32),
 }
 
+impl SpeechKind {
+    /// What someone has to squelch in order not to hear it.
+    fn squelched_as(self) -> Kinds {
+        match self {
+            Self::Talk => squelch::SPEECH,
+            Self::Emote | Self::SoulEmote => squelch::EMOTE,
+            Self::Channel(_) => squelch::EVERYTHING,
+        }
+    }
+}
+
 /// A private message.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tell {
@@ -76,6 +88,8 @@ pub(crate) enum TellError {
     TooLong,
     /// There's nobody here by that name, or they have too much waiting.
     Unavailable,
+    /// The character with this name squelched the sender.
+    Blocked(String),
 }
 
 /// A change in whom a player sees.
@@ -95,6 +109,8 @@ struct State {
 struct Session {
     token: u64,
     avatar: Avatar,
+    account: String,
+    squelches: Squelches,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
@@ -140,7 +156,13 @@ impl World {
 
     /// Bring a character into the world, until the returned guard is dropped.
     /// If it already is in the world, that session ends.
-    pub(crate) fn enter(self: &Arc<Self>, fellow: Fellow, setup_id: u32) -> Presence {
+    pub(crate) fn enter(
+        self: &Arc<Self>,
+        fellow: Fellow,
+        setup_id: u32,
+        account: String,
+        squelches: Squelches,
+    ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
@@ -156,6 +178,8 @@ impl World {
                     name: fellow.name.clone(),
                     setup_id,
                 },
+                account,
+                squelches,
                 mailbox: sender,
                 has_players_news: false,
                 behind: false,
@@ -175,6 +199,14 @@ impl World {
 }
 
 impl Session {
+    fn person(&self) -> Person<'_> {
+        Person {
+            id: self.avatar.id,
+            name: &self.avatar.name,
+            account: &self.account,
+        }
+    }
+
     /// Pass chat on, unless a lot of events are waiting already. Returns
     /// whether it did.
     fn chat(&self, news: News) -> bool {
@@ -241,13 +273,45 @@ impl Presence {
     /// Do something as this character.
     pub(crate) fn act(&self, now: f64, action: Action) {
         if let Some(mut state) = self.world() {
-            let outbox = state.fellowships.act(now, self.character, action);
+            let mut outbox = state.fellowships.act(now, self.character, action);
+            // Any chat in there is from this character.
+            if let Some(speaker) = state.sessions.get(&self.character) {
+                let blocks = |id: &u32| {
+                    let session = state.sessions.get(id);
+                    session.is_some_and(|session| {
+                        let squelches = &session.squelches;
+                        squelches.block(speaker.person(), squelch::FELLOWSHIP)
+                    })
+                };
+                outbox.retain(|(id, event)| !matches!(event, Event::Chat { .. }) || !blocks(id));
+            }
             state.deliver(outbox);
         }
     }
 
+    /// Change whom this character squelches. Returns what to tell the player,
+    /// and the squelches if they changed.
+    pub(crate) fn squelch(&self, change: &Change) -> Option<(String, Option<Squelches>)> {
+        let mut state = self.world()?;
+        let mut squelches = state.sessions.get(&self.character)?.squelches.clone();
+        let target = state
+            .sessions
+            .values()
+            .map(Session::person)
+            .find(|person| change.is_about(person.id, person.name));
+        let owner = state.sessions.get(&self.character)?.person();
+        match squelches.change(change, owner, target) {
+            Ok(text) => {
+                state.sessions.get_mut(&self.character)?.squelches = squelches.clone();
+                Some((text, Some(squelches)))
+            }
+            Err(text) => Some((text, None)),
+        }
+    }
+
     /// Say something to everyone here, this character included. Someone with a
-    /// lot of events waiting misses it.
+    /// lot of events waiting misses it, and so does anyone who squelched this
+    /// character.
     pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
         if text.chars().count() > MAX_MESSAGE_LENGTH {
             return Err(MessageTooLong);
@@ -256,16 +320,21 @@ impl Presence {
             return Ok(());
         }
         if let Some(state) = self.world()
-            && let Some(session) = state.sessions.get(&self.character)
+            && let Some(speaker) = state.sessions.get(&self.character)
         {
             let speech = Arc::new(Speech {
                 kind,
                 speaker_id: self.character,
-                speaker: session.avatar.name.clone(),
+                speaker: speaker.avatar.name.clone(),
                 text,
             });
             for session in state.sessions.values() {
-                session.chat(News::Heard(speech.clone()));
+                if !session
+                    .squelches
+                    .block(speaker.person(), kind.squelched_as())
+                {
+                    session.chat(News::Heard(speech.clone()));
+                }
             }
         }
         Ok(())
@@ -292,6 +361,9 @@ impl Presence {
             .values()
             .find(|session| session.avatar.name.eq_ignore_ascii_case(target))
             .ok_or(TellError::Unavailable)?;
+        if recipient.squelches.block(sender.person(), squelch::TELL) {
+            return Err(TellError::Blocked(recipient.avatar.name.clone()));
+        }
         let tell = News::Told(Tell {
             sender_id: self.character,
             sender: sender.avatar.name.clone(),
@@ -390,6 +462,10 @@ mod tests {
         Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
     }
 
+    fn enter(world: &Arc<World>, fellow: Fellow, setup_id: u32) -> Presence {
+        world.enter(fellow, setup_id, String::new(), Squelches::default())
+    }
+
     fn online(world: &World) -> usize {
         world.lock().sessions.len()
     }
@@ -397,8 +473,8 @@ mod tests {
     #[test]
     fn dropping_a_replaced_presence_changes_nothing() {
         let world = Arc::new(World::new());
-        let old = world.enter(fellow(1), 0);
-        let new = world.enter(fellow(1), 0);
+        let old = enter(&world, fellow(1), 0);
+        let new = enter(&world, fellow(1), 0);
         drop(old);
         assert_eq!(online(&world), 1);
         drop(new);
@@ -416,11 +492,11 @@ mod tests {
     #[test]
     fn a_crowd_takes_one_event_and_nobody_is_missed() {
         let world = Arc::new(World::new());
-        let mut watcher = world.enter(fellow(1), 0);
+        let mut watcher = enter(&world, fellow(1), 0);
         assert_eq!(watcher.try_next(), None);
         let crowd = MAILBOX_SIZE as u32 * 2;
         let mut others: Vec<Presence> = (2..2 + crowd)
-            .map(|id| world.enter(fellow(id), 0))
+            .map(|id| enter(&world, fellow(id), 0))
             .collect();
         others.truncate(3); // The others leave before anyone looks
         assert_eq!(watcher.try_next(), Some(News::Players));
@@ -435,11 +511,11 @@ mod tests {
     #[test]
     fn a_full_mailbox_does_not_hide_players() {
         let world = Arc::new(World::new());
-        let mut watcher = world.enter(fellow(1), 0);
+        let mut watcher = enter(&world, fellow(1), 0);
         for _ in 0..MAILBOX_SIZE {
             watcher.act(0.0, Action::SetOpen(true)); // An error, without a fellowship
         }
-        let _other = world.enter(fellow(2), 0);
+        let _other = enter(&world, fellow(2), 0);
         let mut news = Vec::new();
         while let Some(event) = watcher.try_next() {
             news.push(event);
@@ -451,8 +527,8 @@ mod tests {
     #[test]
     fn a_tell_that_does_not_arrive_is_reported() {
         let world = Arc::new(World::new());
-        let mut listener = world.enter(fellow(1), 0);
-        let sender = world.enter(fellow(2), 0);
+        let mut listener = enter(&world, fellow(1), 0);
+        let sender = enter(&world, fellow(2), 0);
         let tell = || sender.tell("player 1", "Psst".into());
         assert_eq!(listener.try_next(), Some(News::Players));
         for _ in 0..RESERVED {
@@ -467,8 +543,8 @@ mod tests {
     #[test]
     fn a_flood_of_chat_leaves_room_for_other_events() {
         let world = Arc::new(World::new());
-        let mut listener = world.enter(fellow(1), 0);
-        let speaker = world.enter(fellow(2), 0);
+        let mut listener = enter(&world, fellow(1), 0);
+        let speaker = enter(&world, fellow(2), 0);
         for _ in 0..MAILBOX_SIZE * 2 {
             speaker.speak(SpeechKind::Talk, "Spam".into()).unwrap();
         }
@@ -493,10 +569,10 @@ mod tests {
     #[test]
     fn a_replaced_character_is_a_new_object() {
         let world = Arc::new(World::new());
-        let mut watcher = world.enter(fellow(1), 0);
-        let mut old = world.enter(fellow(2), 0);
+        let mut watcher = enter(&world, fellow(1), 0);
+        let mut old = enter(&world, fellow(2), 0);
         assert_eq!(names(&watcher.look()), ["+2"]);
-        let mut new = world.enter(fellow(2), 0);
+        let mut new = enter(&world, fellow(2), 0);
         assert_eq!(names(&watcher.look()), ["-2", "+2"]);
         assert_eq!(names(&old.look()), [""; 0]);
         assert_eq!(names(&new.look()), ["+1"]);
@@ -513,7 +589,7 @@ mod tests {
             scope.spawn(panicking).join()
         });
         assert!(result.is_err());
-        let _presence = world.enter(fellow(1), 0);
+        let _presence = enter(&world, fellow(1), 0);
         assert_eq!(online(&world), 1);
     }
 
@@ -530,7 +606,7 @@ mod tests {
                     .wrapping_add(1442695);
                 ((random >> 33) % u64::from(sides)) as u32
             };
-            let mut presence = world.enter(fellow(id), 0);
+            let mut presence = enter(&world, fellow(id), 0);
             let mut joined = 0;
             for step in 0..3000 {
                 let now = f64::from(step);
@@ -555,7 +631,7 @@ mod tests {
                     96 => Action::Quit { disband: true },
                     97 => {
                         // Replaces the old presence before that's dropped.
-                        presence = world.enter(fellow(id), 0);
+                        presence = enter(&world, fellow(id), 0);
                         continue;
                     }
                     _ => {

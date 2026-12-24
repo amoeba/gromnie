@@ -483,7 +483,16 @@ impl Connection {
                         ));
 
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
-                        self.presence = Some(self.world.enter(fellow, setup.setup_id));
+                        if !stats.squelches.is_empty() {
+                            outputs.extend(self.build_squelches(&stats.squelches));
+                        }
+                        let account = self.flow.account.clone().unwrap_or_default();
+                        self.presence = Some(self.world.enter(
+                            fellow,
+                            setup.setup_id,
+                            account,
+                            stats.squelches,
+                        ));
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {

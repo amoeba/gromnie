@@ -517,18 +517,18 @@ async fn teleport_ack() {
 }
 
 #[tokio::test]
-async fn afk_and_squelch_are_acked_silently() {
+async fn afk_is_acked_silently() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-afk", 1).await;
 
-    for opcode in [0xF, 0x10, 0x58, 0x59] {
+    for opcode in [0xF, 0x10] {
         let replies = t
             .handle(&c2s_fragment(
                 0xF7B1,
                 &ordered_game_action_payload(opcode, string_bytes("x")),
             ))
             .await;
-        assert!(replies.is_empty(), "AFK/squelch sends no replies");
+        assert!(replies.is_empty(), "AFK sends no replies");
     }
     assert!(t.log_contains("Acking"));
 }

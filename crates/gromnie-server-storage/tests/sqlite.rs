@@ -2,6 +2,7 @@
 //! behavior as the in-memory adapter over the shared `Store` trait.
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterRecord, MemoryStore, Store, WorldInfo,
 };
@@ -185,4 +186,23 @@ async fn character_names_are_unique_across_accounts() {
             AddCharacter::Added(2)
         );
     }
+}
+
+#[tokio::test]
+async fn squelches_are_stored_and_older_characters_have_none() {
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    old.as_object_mut().unwrap().remove("squelches");
+    let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
+    assert_eq!(stats, CharacterStats::new());
+
+    let squelches = serde_json::json!([
+        {"character": 2, "name": "Pest", "kinds": 8, "account": null},
+        {"character": 3, "name": "Bully", "kinds": u32::MAX, "account": "them"},
+    ]);
+    stats.squelches = serde_json::from_value(squelches.clone()).unwrap();
+    let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();
+    store.save_stats(1, &stats).await.unwrap();
+    let loaded = store.get_stats(1).await.unwrap().unwrap();
+    assert_eq!(loaded, stats);
+    assert_eq!(serde_json::to_value(loaded.squelches).unwrap(), squelches);
 }
