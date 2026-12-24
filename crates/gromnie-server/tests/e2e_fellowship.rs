@@ -1,0 +1,201 @@
+//! End-to-end fellowship tests: several real `gromnie-client`s that play
+//! together on a real `gromnie-server` over UDP.
+
+mod common;
+
+use std::time::Duration;
+
+use common::TestServer;
+use gromnie_client::api::GromnieClient;
+use gromnie_client::client::Scene;
+use gromnie_events::{
+    CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, FellowshipInfo, GameEventMsg, ProtocolEvent,
+};
+use tokio::sync::broadcast::Receiver;
+use tokio::time::Instant;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `WeenieError::YouMustBeLeaderOfFellowship`
+const MUST_BE_LEADER: u32 = 0x041D;
+
+struct Player {
+    client: GromnieClient,
+    events: Receiver<ClientEvent>,
+    id: u32,
+}
+
+impl Player {
+    /// Log in as a new account's first character.
+    async fn enter(server: &TestServer, account: &str) -> Self {
+        let client = GromnieClient::builder()
+            .with_server(format!("127.0.0.1:{}", server.port))
+            .with_account(account, "pw")
+            .with_connect_timeout(Duration::from_secs(45))
+            .connect()
+            .await
+            .expect("login should succeed");
+        let events = client.subscribe();
+        client.enter_world("Hero").await.expect("enter the world");
+        assert!(matches!(client.scene(), Scene::InWorld(_)));
+        let id = client.character("Hero").unwrap().character_id.0;
+        Self { client, events, id }
+    }
+
+    /// Wait for the first game event that `pick` returns something for.
+    async fn wait_for<T>(&mut self, what: &str, pick: impl Fn(&GameEventMsg) -> Option<T>) -> T {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let event = tokio::time::timeout_at(deadline, self.events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .expect("event stream");
+            if let ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) = event
+                && let Some(found) = pick(&event.event)
+            {
+                return found;
+            }
+        }
+    }
+
+    async fn fellowship(
+        &mut self,
+        what: &str,
+        matches: impl Fn(&FellowshipInfo) -> bool,
+    ) -> FellowshipInfo {
+        self.wait_for(what, |event| match event {
+            GameEventMsg::FellowshipUpdated { fellowship } if matches(fellowship) => {
+                Some(fellowship.clone())
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for an invitation and return its context ID.
+    async fn invitation(&mut self) -> u32 {
+        self.wait_for("a fellowship invitation", |event| match event {
+            GameEventMsg::ConfirmationRequested {
+                confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
+                context_id,
+                text,
+            } => {
+                assert_eq!(text, "Hero", "the invitation should name the inviter");
+                Some(*context_id)
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    async fn error(&mut self, code: u32) {
+        self.wait_for(&format!("error 0x{code:04x}"), |event| match event {
+            GameEventMsg::WeenieError { code: got } if *got == code => Some(()),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn join(&mut self, inviter: &mut Player) {
+        inviter.client.recruit_fellow(self.id).await.unwrap();
+        let context = self.invitation().await;
+        self.client
+            .respond_to_fellowship_invite(context, true)
+            .await
+            .unwrap();
+        let id = self.id;
+        for player in [self, inviter] {
+            player
+                .fellowship("the new member", |f| f.members.iter().any(|m| m.id == id))
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn players_can_form_open_and_disband_a_fellowship() {
+    let server = TestServer::spawn("fellowship", None);
+    let mut leader = Player::enter(&server, "fellow-leader").await;
+    let mut friend = Player::enter(&server, "fellow-friend").await;
+    let mut third = Player::enter(&server, "fellow-third").await;
+
+    // Create.
+    leader
+        .client
+        .create_fellowship("Roadhouse", true)
+        .await
+        .unwrap();
+    let fellowship = leader.fellowship("the new fellowship", |_| true).await;
+    assert_eq!(fellowship.name, "Roadhouse");
+    assert_eq!(fellowship.leader_id, leader.id);
+    assert!(!fellowship.open, "fellowships should start closed");
+    assert_eq!(fellowship.members.len(), 1);
+
+    // Invite and join. Both see both members.
+    leader.client.recruit_fellow(friend.id).await.unwrap();
+    let context = friend.invitation().await;
+    friend
+        .client
+        .respond_to_fellowship_invite(context, true)
+        .await
+        .unwrap();
+    for player in [&mut leader, &mut friend] {
+        let two = player.fellowship("two members", |f| f.members.len() == 2);
+        assert_eq!(two.await.name, "Roadhouse");
+    }
+
+    // Only the leader can recruit for a closed fellowship, or open it.
+    friend.client.recruit_fellow(third.id).await.unwrap();
+    friend.error(MUST_BE_LEADER).await;
+    friend.client.set_fellowship_open(true).await.unwrap();
+    friend.error(MUST_BE_LEADER).await;
+
+    // Once it's open, any member can recruit.
+    leader.client.set_fellowship_open(true).await.unwrap();
+    friend.fellowship("an open fellowship", |f| f.open).await;
+    friend.client.recruit_fellow(third.id).await.unwrap();
+    let context = third.invitation().await;
+    third
+        .client
+        .respond_to_fellowship_invite(context, true)
+        .await
+        .unwrap();
+    for player in [&mut leader, &mut friend, &mut third] {
+        player
+            .fellowship("three members", |f| f.members.len() == 3)
+            .await;
+    }
+
+    // Only the leader can disband.
+    third.client.disband_fellowship().await.unwrap();
+    third.error(MUST_BE_LEADER).await;
+    leader.client.disband_fellowship().await.unwrap();
+    for player in [&mut leader, &mut friend, &mut third] {
+        player
+            .wait_for("the fellowship to disband", |event| {
+                matches!(event, GameEventMsg::FellowshipDisbanded).then_some(())
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_new_leader_takes_over_when_the_leader_disconnects() {
+    let server = TestServer::spawn("fellowship-succession", None);
+    let mut leader = Player::enter(&server, "succession-leader").await;
+    let mut friend = Player::enter(&server, "succession-friend").await;
+    leader
+        .client
+        .create_fellowship("Heirs", false)
+        .await
+        .unwrap();
+    friend.join(&mut leader).await;
+
+    leader.client.disconnect().await.unwrap();
+
+    let friend_id = friend.id;
+    let left = friend
+        .fellowship("the friend to lead", |f| f.leader_id == friend_id)
+        .await;
+    assert_eq!(left.members.len(), 1);
+}

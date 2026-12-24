@@ -20,8 +20,8 @@ use crate::protocol::{
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 const EVENT_SOCIAL_FRIENDS_UPDATE: u32 = 0x0021;
 const EVENT_SOCIAL_CHARACTER_TITLE_TABLE: u32 = 0x0029;
-const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
-const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
+pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
+pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
 const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
 
 // WeenieError / WeenieErrorWithString / TurbineChatChannel values from ACE.
@@ -54,14 +54,14 @@ fn align4(buf: &mut Vec<u8>) {
     }
 }
 
-fn write_u32s(out: &mut Vec<u8>, values: &[u32]) {
+pub(super) fn write_u32s(out: &mut Vec<u8>, values: &[u32]) {
     for value in values {
         out.extend_from_slice(&value.to_le_bytes());
     }
 }
 
 #[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
-fn write_string16l(out: &mut Vec<u8>, value: &str) {
+pub(super) fn write_string16l(out: &mut Vec<u8>, value: &str) {
     let mut cursor = Cursor::new(Vec::new());
     write_string(&mut cursor, value).expect("writing a string to Vec cannot fail");
     out.extend_from_slice(&cursor.into_inner());
@@ -74,7 +74,7 @@ fn write_packed(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&cursor.into_inner());
 }
 
-fn push_u16(out: &mut Vec<u8>, value: u16) {
+pub(super) fn push_u16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 

@@ -50,6 +50,9 @@ async fn connect(mut socket: UdpSocket, env: Env, _ctx: Context) -> Result<()> {
         |msg| worker::console_log!("{}", msg),
         store,
     )
+    // Each connection also has a world to itself, so players can't meet: sharing
+    // one between invocations would take a Durable Object.
+    //
     // Cloudflare only gives most plans one UDP port, and a second one would be
     // a separate flow that can't share this connection.
     .without_world_port();

@@ -1,0 +1,803 @@
+//! Integration tests for fellowships: several `Connection`s, driven with
+//! datagrams, that share one world.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io::Cursor;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use asheron_rs::gameevents::FellowshipFullUpdate;
+use asheron_rs::readers::{ACDataType, read_string, read_u32};
+use asheron_rs::types::{Fellowship, ObjectId};
+use gromnie_server_core::Connection;
+use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::world::World;
+
+const CREATE: u32 = 0xA2;
+const QUIT: u32 = 0xA3;
+const DISMISS: u32 = 0xA4;
+const RECRUIT: u32 = 0xA5;
+const UPDATE_REQUEST: u32 = 0xA6;
+const ASSIGN_NEW_LEADER: u32 = 0x290;
+const CHANGE_OPENNESS: u32 = 0x291;
+const CONFIRMATION_RESPONSE: u32 = 0x275;
+
+const FELLOWSHIP_CONFIRMATION: u32 = 4;
+
+const TARGET_IS_A_MEMBER: u32 = 0x41A;
+const RECRUIT_BUSY: u32 = 0x41C;
+const MUST_BE_LEADER: u32 = 0x41D;
+const FULL: u32 = 0x41E;
+const NAME_NOT_PERMITTED: u32 = 0x41F;
+const DECLINED: u32 = 0x4DB;
+const TIMED_OUT: u32 = 0x4DC;
+const NOW_OPEN: u32 = 0x50B;
+const NOW_CLOSED: u32 = 0x50C;
+const NOW_LEADER: u32 = 0x50D;
+const PASSED_LEADERSHIP: u32 = 0x50E;
+const NOT_IN_A_FELLOWSHIP: u32 = 0x50F;
+
+// ---------- datagram constructors ----------
+
+fn string_bytes(s: &str) -> Vec<u8> {
+    let mut v = (s.len() as i16).to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v.resize(v.len().next_multiple_of(4), 0);
+    v
+}
+
+fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut v = 2u32.to_le_bytes().to_vec(); // sequence
+    v.extend_from_slice(&flags.to_le_bytes());
+    v.extend_from_slice(&[0; 8]); // checksum, id, time
+    v.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    v.extend_from_slice(body);
+    v
+}
+
+fn login_request(account: &str) -> Vec<u8> {
+    let mut body = string_bytes("1.0");
+    for value in [100u32, 2, 0, 0] {
+        body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
+    }
+    body.extend_from_slice(&string_bytes(account));
+    body.extend_from_slice(&0u32.to_le_bytes()); // account to log in as
+    body.extend_from_slice(&3u32.to_le_bytes());
+    body.extend_from_slice(b"\x02pw\0"); // packed length + password + padding
+    packet(0x0001_0000, &body)
+}
+
+fn message(opcode: u32, payload: &[u8]) -> Vec<u8> {
+    let mut body = 1u32.to_le_bytes().to_vec(); // fragment sequence
+    body.extend_from_slice(&0u32.to_le_bytes()); // id
+    body.extend_from_slice(&1u16.to_le_bytes()); // count
+    body.extend_from_slice(&((20 + payload.len()) as u16).to_le_bytes());
+    body.extend_from_slice(&0u16.to_le_bytes()); // index
+    body.extend_from_slice(&0xAu16.to_le_bytes()); // group
+    body.extend_from_slice(&opcode.to_le_bytes());
+    body.extend_from_slice(payload);
+    packet(4, &body)
+}
+
+fn game_action(opcode: u32, data: &[u8]) -> Vec<u8> {
+    let mut payload = 0u32.to_le_bytes().to_vec(); // sequence
+    payload.extend_from_slice(&opcode.to_le_bytes());
+    payload.extend_from_slice(data);
+    message(0xF7B1, &payload)
+}
+
+// ---------- harness ----------
+
+/// What a client is told about fellowships.
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    Full(Box<Fellowship>),
+    UpdateDone,
+    Quit(u32),
+    Dismiss(u32),
+    Disband,
+    Invite(u32, String),
+    InviteDone(u32),
+    Error(u32),
+    ErrorAbout(u32, String),
+    Text(String),
+}
+
+/// Reads the game events out of a client's datagrams.
+#[derive(Default)]
+struct Inbox {
+    partial: HashMap<u32, Vec<u8>>,
+}
+
+impl Inbox {
+    fn read(&mut self, datagrams: Vec<Vec<u8>>) -> Vec<Seen> {
+        let mut seen = Vec::new();
+        for datagram in datagrams {
+            let flags = u32::from_le_bytes(datagram[4..8].try_into().unwrap());
+            let mut rest = if flags & 4 == 0 { &[] } else { &datagram[20..] };
+            while !rest.is_empty() {
+                let u16_at = |at: usize| u16::from_le_bytes([rest[at], rest[at + 1]]);
+                let sequence = u32::from_le_bytes(rest[..4].try_into().unwrap());
+                let (count, size, index) = (u16_at(8), u16_at(10) as usize, u16_at(12));
+                let data = self.partial.entry(sequence).or_default();
+                data.extend_from_slice(&rest[16..size]); // The server sends them in order
+                if index + 1 == count {
+                    let data = self.partial.remove(&sequence).unwrap();
+                    seen.extend(Self::event(&data));
+                }
+                rest = &rest[size..];
+            }
+        }
+        seen
+    }
+
+    fn event(message: &[u8]) -> Option<Seen> {
+        let mut reader = Cursor::new(message);
+        match read_u32(&mut reader).unwrap() {
+            0xF7B0 => {}
+            0xF7E0 => return Some(Seen::Text(read_string(&mut reader).unwrap())),
+            _ => return None,
+        }
+        reader.set_position(12); // recipient, sequence
+        let opcode = read_u32(&mut reader).unwrap();
+        let seen = match opcode {
+            0x2BE => Seen::Full(Box::new(
+                FellowshipFullUpdate::read(&mut reader).unwrap().fellowship,
+            )),
+            0x1C9 => Seen::UpdateDone,
+            0xA3 => Seen::Quit(read_u32(&mut reader).unwrap()),
+            0xA4 => Seen::Dismiss(read_u32(&mut reader).unwrap()),
+            0x2BF => Seen::Disband,
+            0x274 | 0x276 => {
+                assert_eq!(read_u32(&mut reader).unwrap(), FELLOWSHIP_CONFIRMATION);
+                let context = read_u32(&mut reader).unwrap();
+                match opcode {
+                    0x274 => Seen::Invite(context, read_string(&mut reader).unwrap()),
+                    _ => Seen::InviteDone(context),
+                }
+            }
+            0x28A => Seen::Error(read_u32(&mut reader).unwrap()),
+            0x28B => {
+                let code = read_u32(&mut reader).unwrap();
+                Seen::ErrorAbout(code, read_string(&mut reader).unwrap())
+            }
+            _ => return None,
+        };
+        assert_eq!(reader.position(), message.len() as u64, "{seen:?}");
+        Some(seen)
+    }
+}
+
+/// A server that several players can connect to.
+struct Server {
+    store: Arc<dyn Store>,
+    now: Arc<AtomicU64>,
+    world: Arc<World>,
+}
+
+impl Server {
+    fn new() -> Self {
+        Self {
+            store: Arc::new(MemoryStore::new()),
+            now: Arc::new(AtomicU64::new(1_700_000_000)),
+            world: Arc::new(World::new()),
+        }
+    }
+
+    fn wait(&self, seconds: u64) {
+        self.now.fetch_add(seconds, Ordering::Relaxed);
+    }
+
+    fn connect(&self) -> Connection {
+        let now = self.now.clone();
+        Connection::new(
+            move || now.load(Ordering::Relaxed) as f64,
+            |_| {},
+            self.store.clone(),
+        )
+        .with_world(self.world.clone())
+    }
+
+    /// Log in and enter the world as the account's first character.
+    async fn enter(&self, account: &str) -> Player {
+        let mut player = self.log_in(account).await;
+        let mut enter = player.id.to_le_bytes().to_vec();
+        enter.extend_from_slice(&string_bytes(account));
+        player.send(message(0xF657, &enter)).await;
+        player
+    }
+
+    /// Log in without entering the world.
+    async fn log_in(&self, account: &str) -> Player {
+        let mut player = Player {
+            conn: self.connect(),
+            id: 0,
+            inbox: Inbox::default(),
+        };
+        player.send(login_request(account)).await;
+        player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
+        player.send(message(0xF7E6, &[])).await;
+        player.send(message(0xF7C8, &[])).await;
+        player.id = self.store.list_characters(account).await.unwrap()[0].id;
+        player
+    }
+}
+
+struct Player {
+    conn: Connection,
+    id: u32,
+    inbox: Inbox,
+}
+
+impl Player {
+    async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
+        let replies = self.conn.handle_datagram(&datagram).await;
+        self.inbox.read(replies)
+    }
+
+    /// What the server sends without being asked. Polls once and gives up.
+    fn pushed(&mut self) -> Vec<Seen> {
+        let next = pin!(self.conn.next_push());
+        match next.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(datagrams) => self.inbox.read(datagrams),
+            Poll::Pending => Vec::new(),
+        }
+    }
+
+    /// A game action whose data is one number.
+    async fn act(&mut self, opcode: u32, value: u32) -> Vec<Seen> {
+        self.send(game_action(opcode, &value.to_le_bytes())).await
+    }
+
+    async fn recruit(&mut self, target: u32) -> Vec<Seen> {
+        self.act(RECRUIT, target).await
+    }
+
+    async fn confirm(&mut self, kind: u32, context: u32, accept: bool) -> Vec<Seen> {
+        let data = [kind, context, accept.into()]
+            .map(u32::to_le_bytes)
+            .concat();
+        self.send(game_action(CONFIRMATION_RESPONSE, &data)).await
+    }
+
+    async fn answer(&mut self, context: u32, accept: bool) -> Vec<Seen> {
+        self.confirm(FELLOWSHIP_CONFIRMATION, context, accept).await
+    }
+
+    /// Get this player into `inviter`'s fellowship.
+    async fn join(&mut self, inviter: &mut Player) {
+        let context = self.invited_by(inviter).await;
+        only_update(&self.answer(context, true).await);
+        only_update(&inviter.pushed());
+    }
+
+    async fn invited_by(&mut self, inviter: &mut Player) -> u32 {
+        assert_eq!(inviter.recruit(self.id).await, []);
+        match &self.pushed()[..] {
+            [Seen::Invite(context, name)] if name == "Hero" => *context,
+            other => panic!("expected an invitation: {other:?}"),
+        }
+    }
+
+    async fn create(&mut self, name: &str) -> Vec<Seen> {
+        let mut data = string_bytes(name);
+        data.extend_from_slice(&1u32.to_le_bytes()); // share XP
+        self.send(game_action(CREATE, &data)).await
+    }
+}
+
+/// A fellowship of three, whose leader is the first one.
+async fn fellowship_of_three(server: &Server) -> [Player; 3] {
+    let mut leader = server.enter("leader").await;
+    let mut second = server.enter("second").await;
+    let mut third = server.enter("third").await;
+    leader.create("Roadhouse").await;
+    second.join(&mut leader).await;
+    third.join(&mut leader).await;
+    only_update(&second.pushed());
+    [leader, second, third]
+}
+
+fn member_ids(fellowship: &Fellowship) -> Vec<u32> {
+    let mut ids: Vec<u32> = fellowship.members.table.keys().map(|id| id.0).collect();
+    ids.sort();
+    ids
+}
+
+fn only_update(seen: &[Seen]) -> &Fellowship {
+    let mut updates = seen.iter().filter_map(|seen| match seen {
+        Seen::Full(fellowship) => Some(fellowship),
+        _ => None,
+    });
+    let update = updates
+        .next()
+        .unwrap_or_else(|| panic!("no update: {seen:?}"));
+    assert!(updates.next().is_none(), "several updates: {seen:?}");
+    update
+}
+
+// ---------- tests ----------
+
+#[tokio::test]
+async fn creating_a_fellowship_makes_you_its_leader() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+
+    let seen = leader.create(" Roadhouse ").await;
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[1], Seen::UpdateDone);
+    let fellowship = only_update(&seen);
+    assert_eq!(fellowship.name, "Roadhouse");
+    assert_eq!(fellowship.leader_id, ObjectId(leader.id));
+    assert!(fellowship.share_xp);
+    assert!(!fellowship.open);
+    assert!(!fellowship.locked);
+    assert_eq!(fellowship.members.table.len(), 1);
+    let fellow = &fellowship.members.table[&ObjectId(leader.id)];
+    assert_eq!(fellow.name, "Hero");
+    assert_eq!(fellow.level, 2, "after the welcome experience");
+    assert_eq!((fellow.current_health, fellow.max_health), (50, 50));
+    assert_eq!((fellow.current_mana, fellow.max_mana), (50, 50));
+}
+
+#[tokio::test]
+async fn hostile_names_are_refused() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    for name in ["", "   ", "tab\there", &"x".repeat(33)] {
+        assert_eq!(
+            player.create(name).await,
+            [Seen::Error(NAME_NOT_PERMITTED)],
+            "{name:?}"
+        );
+    }
+
+    // Lengths that don't match the data, and truncated actions.
+    let long_form = [&(-1i16).to_le_bytes()[..], &i32::MAX.to_le_bytes()].concat();
+    let lying = [&i16::MAX.to_le_bytes()[..], b"ab"].concat();
+    let no_flag = string_bytes("Fine");
+    for data in [&[][..], &[5], &long_form, &lying, &no_flag] {
+        assert_eq!(player.send(game_action(CREATE, data)).await, []);
+    }
+    assert_eq!(only_update(&player.create("Fine").await).name, "Fine");
+}
+
+#[tokio::test]
+async fn players_join_by_accepting_an_invitation() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    leader.create("Roadhouse").await;
+
+    let context = friend.invited_by(&mut leader).await;
+    assert_eq!(leader.pushed(), [], "nothing happens without consent");
+    // Answers to other questions aren't answers to this one.
+    assert_eq!(friend.confirm(1, context, true).await, []);
+
+    let seen = friend.answer(context, true).await;
+    assert_eq!(member_ids(only_update(&seen)), [leader.id, friend.id]);
+    assert_eq!(only_update(&seen).leader_id, ObjectId(leader.id));
+    assert_eq!(leader.pushed(), seen);
+
+    // An invitation works once.
+    assert_eq!(friend.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
+    assert_eq!(leader.pushed(), []);
+}
+
+#[tokio::test]
+async fn declining_tells_the_inviter() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    leader.create("Roadhouse").await;
+
+    let context = friend.invited_by(&mut leader).await;
+    assert_eq!(friend.answer(context, false).await, []);
+    assert_eq!(leader.pushed(), [Seen::Error(DECLINED)]);
+
+    // They get some peace before the next one.
+    assert_eq!(leader.recruit(friend.id).await, [Seen::Error(RECRUIT_BUSY)]);
+    assert_eq!(friend.pushed(), []);
+    server.wait(31);
+    friend.join(&mut leader).await;
+}
+
+#[tokio::test]
+async fn invitations_expire() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    leader.create("Roadhouse").await;
+
+    let context = friend.invited_by(&mut leader).await;
+    server.wait(31);
+    assert_eq!(
+        friend.answer(context, true).await,
+        [Seen::InviteDone(context), Seen::Error(TIMED_OUT)]
+    );
+    assert_eq!(leader.pushed(), [Seen::Error(TIMED_OUT)]);
+    // The host can also expire them without anyone doing anything.
+    let context = friend.invited_by(&mut leader).await;
+    server.wait(31);
+    server
+        .world
+        .expire(server.now.load(Ordering::Relaxed) as f64);
+    assert_eq!(friend.pushed(), [Seen::InviteDone(context)]);
+    assert_eq!(leader.pushed(), [Seen::Error(TIMED_OUT)]);
+}
+
+#[tokio::test]
+async fn recruiting_has_rules() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    let mut other = server.enter("other").await;
+    assert_eq!(
+        leader.recruit(friend.id).await,
+        [Seen::Error(NOT_IN_A_FELLOWSHIP)]
+    );
+    leader.create("Roadhouse").await;
+    other.create("Rivals").await;
+
+    let unavailable = [Seen::Text("That player isn't available.".into())];
+    assert_eq!(leader.recruit(0xDEAD).await, unavailable);
+    assert_eq!(
+        leader.recruit(other.id).await,
+        [Seen::Error(TARGET_IS_A_MEMBER)]
+    );
+    assert_eq!(leader.recruit(leader.id).await.len(), 1);
+
+    let context = friend.invited_by(&mut leader).await;
+    assert_eq!(other.recruit(friend.id).await, [Seen::Error(RECRUIT_BUSY)]);
+    // Someone else's invitation is no use.
+    let mut thief = server.enter("thief").await;
+    assert_eq!(thief.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
+    only_update(&friend.answer(context, true).await);
+
+    // The fellowship is closed, so only its leader can recruit.
+    assert_eq!(
+        friend.recruit(thief.id).await,
+        [Seen::Error(MUST_BE_LEADER)]
+    );
+    assert_eq!(thief.pushed(), []);
+}
+
+#[tokio::test]
+async fn two_players_cannot_both_take_the_last_place() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut members = Vec::new();
+    for i in 0..7 {
+        let mut member = server.enter(&format!("member-{i}")).await;
+        member.join(&mut leader).await;
+        members.push(member);
+    }
+    let mut first = server.enter("first").await;
+    let mut second = server.enter("second").await;
+    let first_context = first.invited_by(&mut leader).await;
+    let second_context = second.invited_by(&mut leader).await;
+
+    let seen = first.answer(first_context, true).await;
+    assert_eq!(only_update(&seen).members.table.len(), 9);
+    assert_eq!(
+        second.answer(second_context, true).await,
+        [Seen::Error(FULL)]
+    );
+    assert_eq!(leader.pushed(), seen);
+    assert_eq!(leader.recruit(second.id).await, [Seen::Error(FULL)]);
+}
+
+#[tokio::test]
+async fn the_longest_standing_member_succeeds_a_leader_who_quits() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+
+    assert_eq!(leader.act(QUIT, 0).await, [Seen::Quit(leader.id)]);
+    let seen = second.pushed();
+    assert_eq!(third.pushed(), seen);
+    assert_eq!(
+        seen[..2],
+        [
+            Seen::Quit(leader.id),
+            Seen::ErrorAbout(NOW_LEADER, "Hero".into())
+        ]
+    );
+    let left = only_update(&seen);
+    assert_eq!(left.leader_id, ObjectId(second.id));
+    assert_eq!(member_ids(left), [second.id, third.id]);
+
+    // Nobody else takes over when an ordinary member leaves.
+    third.act(QUIT, 0).await;
+    let seen = second.pushed();
+    assert_eq!(seen[0], Seen::Quit(third.id));
+    assert_eq!(seen.len(), 2);
+    assert_eq!(second.act(QUIT, 0).await, [Seen::Quit(second.id)]);
+    assert_eq!(
+        second.act(QUIT, 0).await,
+        [Seen::Error(NOT_IN_A_FELLOWSHIP)]
+    );
+    // They can all start over.
+    leader.create("Again").await;
+    second.join(&mut leader).await;
+}
+
+#[tokio::test]
+async fn only_the_leader_can_disband() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+
+    assert_eq!(second.act(QUIT, 1).await, [Seen::Error(MUST_BE_LEADER)]);
+    assert_eq!(leader.act(QUIT, 1).await, [Seen::Disband]);
+    assert_eq!(second.pushed(), [Seen::Disband]);
+    assert_eq!(third.pushed(), [Seen::Disband]);
+    assert_eq!(
+        leader.act(QUIT, 1).await,
+        [Seen::Error(NOT_IN_A_FELLOWSHIP)]
+    );
+}
+
+#[tokio::test]
+async fn only_the_leader_can_dismiss_and_only_members() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+    let mut rival = server.enter("rival").await;
+    rival.create("Rivals").await;
+
+    assert_eq!(
+        second.act(DISMISS, third.id).await,
+        [Seen::Error(MUST_BE_LEADER)]
+    );
+    assert_eq!(
+        rival.act(DISMISS, third.id).await,
+        [Seen::Text("That player isn't in your fellowship.".into())]
+    );
+    for target in [rival.id, leader.id, 0xDEAD] {
+        let seen = leader.act(DISMISS, target).await;
+        assert!(matches!(seen[..], [Seen::Text(_)]), "{seen:?}");
+    }
+
+    let seen = leader.act(DISMISS, third.id).await;
+    assert_eq!(seen[0], Seen::Dismiss(third.id));
+    assert_eq!(member_ids(only_update(&seen)), [leader.id, second.id]);
+    assert_eq!(second.pushed(), seen);
+    assert_eq!(third.pushed(), [Seen::Dismiss(third.id)]);
+    assert_eq!(rival.pushed(), []);
+}
+
+#[tokio::test]
+async fn any_member_of_an_open_fellowship_can_recruit() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+    let mut fourth = server.enter("fourth").await;
+
+    assert_eq!(
+        second.act(CHANGE_OPENNESS, 1).await,
+        [Seen::Error(MUST_BE_LEADER)]
+    );
+    let seen = leader.act(CHANGE_OPENNESS, 1).await;
+    assert_eq!(seen[0], Seen::ErrorAbout(NOW_OPEN, "Roadhouse".into()));
+    assert!(only_update(&seen).open);
+    assert_eq!(second.pushed(), seen);
+    assert_eq!(third.pushed(), seen);
+
+    fourth.join(&mut second).await;
+    assert_eq!(leader.pushed().len(), 1);
+
+    // Closing it also stops an invitation that's still pending.
+    let mut fifth = server.enter("fifth").await;
+    let context = fifth.invited_by(&mut fourth).await;
+    let seen = leader.act(CHANGE_OPENNESS, 0).await;
+    assert_eq!(seen[0], Seen::ErrorAbout(NOW_CLOSED, "Roadhouse".into()));
+    assert_eq!(fifth.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
+}
+
+#[tokio::test]
+async fn a_leader_can_pass_leadership_on() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+
+    assert_eq!(
+        second.act(ASSIGN_NEW_LEADER, second.id).await,
+        [Seen::Error(MUST_BE_LEADER)]
+    );
+    let seen = leader.act(ASSIGN_NEW_LEADER, third.id).await;
+    assert_eq!(seen[0], Seen::ErrorAbout(PASSED_LEADERSHIP, "Hero".into()));
+    assert_eq!(only_update(&seen).leader_id, ObjectId(third.id));
+    for member in [&mut second, &mut third] {
+        let told = member.pushed();
+        assert_eq!(told[0], Seen::ErrorAbout(NOW_LEADER, "Hero".into()));
+        assert_eq!(told[1..], seen[1..]);
+    }
+    assert_eq!(leader.act(QUIT, 1).await, [Seen::Error(MUST_BE_LEADER)]);
+}
+
+#[tokio::test]
+async fn members_can_ask_for_an_update() {
+    let server = Server::new();
+    let [mut leader, mut second, _third] = fellowship_of_three(&server).await;
+    let mut outsider = server.enter("outsider").await;
+
+    let seen = second.act(UPDATE_REQUEST, 1).await;
+    assert_eq!(only_update(&seen).members.table.len(), 3);
+    assert_eq!(second.act(UPDATE_REQUEST, 0).await, []);
+    assert_eq!(leader.pushed(), []);
+    assert_eq!(outsider.act(UPDATE_REQUEST, 1).await, []);
+}
+
+#[tokio::test]
+async fn an_invitation_is_only_for_the_fellowship_it_was_sent_for() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    leader.create("Bait").await;
+    let context = friend.invited_by(&mut leader).await;
+    leader.act(QUIT, 1).await;
+    leader.create("Switch").await;
+
+    assert_eq!(friend.pushed(), [Seen::InviteDone(context)]);
+    assert_eq!(friend.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
+    assert_eq!(leader.pushed(), []);
+}
+
+#[tokio::test]
+async fn a_dismissed_member_cannot_bring_anyone_in() {
+    let server = Server::new();
+    let [mut leader, mut second, _third] = fellowship_of_three(&server).await;
+    let mut friend = server.enter("friend").await;
+    leader.act(CHANGE_OPENNESS, 1).await;
+    second.pushed();
+    let context = friend.invited_by(&mut second).await;
+    leader.act(DISMISS, second.id).await;
+
+    assert_eq!(friend.pushed(), [Seen::InviteDone(context)]);
+    assert_eq!(friend.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
+}
+
+#[tokio::test]
+async fn disconnecting_leaves_the_fellowship() {
+    let server = Server::new();
+    let [mut leader, mut second, third] = fellowship_of_three(&server).await;
+    let mut friend = server.enter("friend").await;
+    let context = friend.invited_by(&mut leader).await;
+
+    assert_eq!(leader.send(packet(0x8000, &[])).await, []);
+    let seen = second.pushed();
+    assert_eq!(seen[0], Seen::Quit(leader.id));
+    assert_eq!(only_update(&seen).leader_id, ObjectId(second.id));
+    assert_eq!(friend.pushed(), [Seen::InviteDone(context)]);
+    assert_eq!(
+        second.recruit(leader.id).await,
+        [Seen::Text("That player isn't available.".into())]
+    );
+    // Nothing that still arrives afterwards counts.
+    assert_eq!(leader.create("Ghosts").await, []);
+    assert_eq!(leader.pushed(), []);
+
+    // Losing the connection some other way has the same result.
+    let id = third.id;
+    drop(third);
+    assert_eq!(second.pushed()[0], Seen::Quit(id));
+}
+
+/// Clients acknowledge the server's last packet in the same datagram.
+#[tokio::test]
+async fn disconnecting_can_come_with_an_ack() {
+    let server = Server::new();
+    let [mut leader, mut second, _third] = fellowship_of_three(&server).await;
+    leader.send(packet(0x8000 | 0x4000, &[0; 4])).await;
+    assert_eq!(second.pushed().first(), Some(&Seen::Quit(leader.id)));
+}
+
+#[tokio::test]
+async fn entering_again_replaces_the_old_session() {
+    let server = Server::new();
+    let [mut old, mut second, _third] = fellowship_of_three(&server).await;
+
+    let mut new = server.enter("leader").await;
+    assert_eq!(new.id, old.id);
+    assert_eq!(
+        new.pushed(),
+        [],
+        "it isn't told what happened to the old one"
+    );
+    assert_eq!(second.pushed()[0], Seen::Quit(old.id));
+    new.join(&mut second).await;
+
+    // The old session can't do anything in the new one's name.
+    let seen = old.act(QUIT, 0).await;
+    assert!(matches!(seen[..], [Seen::Text(_)]), "{seen:?}");
+    assert_eq!(old.act(QUIT, 0).await, []);
+    drop(old);
+    assert_eq!(second.pushed(), []);
+    assert_eq!(
+        only_update(&new.act(UPDATE_REQUEST, 1).await).name,
+        "Roadhouse"
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_session_is_told() {
+    let server = Server::new();
+    let mut old = server.enter("player").await;
+    let _new = server.enter("player").await;
+    let seen = old.pushed();
+    assert!(matches!(seen[..], [Seen::Text(_)]), "{seen:?}");
+    assert_eq!(old.pushed(), []);
+}
+
+#[tokio::test]
+async fn a_client_that_falls_behind_still_ends_up_with_the_latest_state() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+    for i in 0..201 {
+        leader.act(CHANGE_OPENNESS, (i + 1) % 2).await;
+    }
+    let mut latest = only_update(&leader.act(UPDATE_REQUEST, 1).await).clone();
+    assert!(latest.open);
+
+    let seen = second.pushed();
+    assert!(seen.len() < 100, "{} events were kept", seen.len());
+    assert_eq!(seen.last(), Some(&Seen::Full(Box::new(latest.clone()))));
+    assert_eq!(second.pushed(), []);
+
+    // The same goes for having been thrown out in the meantime.
+    leader.act(DISMISS, third.id).await;
+    assert_eq!(third.pushed().last(), Some(&Seen::Disband));
+    latest.members.table.remove(&ObjectId(third.id));
+    latest.members.count = 2;
+    assert_eq!(only_update(&second.pushed()), &latest);
+}
+
+#[tokio::test]
+async fn an_invitation_survives_falling_behind() {
+    let server = Server::new();
+    let [mut leader, mut second, third] = fellowship_of_three(&server).await;
+    let mut inviter = server.enter("inviter").await;
+    inviter.create("Rivals").await;
+    for i in 0..200 {
+        leader.act(CHANGE_OPENNESS, (i + 1) % 2).await;
+    }
+    leader.act(DISMISS, second.id).await;
+    assert_eq!(inviter.recruit(second.id).await, []);
+
+    let seen = second.pushed();
+    let [.., Seen::Disband, Seen::Invite(context, _)] = seen[..] else {
+        panic!("{:?}", seen.last());
+    };
+    assert_eq!(
+        only_update(&second.answer(context, true).await).name,
+        "Rivals"
+    );
+    drop(third);
+}
+
+#[tokio::test]
+async fn updates_have_current_vitals() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    player.create("Solo").await;
+    let train_health = [1u32, 100].map(u32::to_le_bytes).concat();
+    player.send(game_action(0x44, &train_health)).await;
+    let seen = player.act(UPDATE_REQUEST, 1).await;
+    let fellow = &only_update(&seen).members.table[&ObjectId(player.id)];
+    assert_eq!((fellow.current_health, fellow.max_health), (60, 60));
+}
+
+#[tokio::test]
+async fn nothing_works_before_entering_the_world() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut early = server.log_in("early").await;
+    assert_eq!(early.create("Too soon").await, []);
+    assert_eq!(early.pushed(), []);
+    leader.create("Roadhouse").await;
+    assert_eq!(
+        leader.recruit(early.id).await,
+        [Seen::Text("That player isn't available.".into())]
+    );
+}

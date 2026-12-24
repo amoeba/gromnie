@@ -8,10 +8,14 @@ use crate::protocol::{
     GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
     GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_COMMUNICATION_EMOTE,
     GAME_ACTION_COMMUNICATION_SOUL_EMOTE, GAME_ACTION_COMMUNICATION_TALK,
-    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
-    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
-    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
-    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_CONFIRMATION_RESPONSE,
+    GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
+    GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
+    GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
+    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
+    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
+    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_TRAIN_ATTRIBUTE,
+    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH, hex_preview,
     name_of_game_action_opcode,
 };
@@ -234,6 +238,26 @@ impl Connection {
                         },
                         None => self.log(&format!(
                             "UNPARSEABLE_TRAIN_VITAL size={}",
+                            action.action_data.len()
+                        )),
+                    }
+                }
+                GAME_ACTION_FELLOWSHIP_CREATE
+                | GAME_ACTION_FELLOWSHIP_QUIT
+                | GAME_ACTION_FELLOWSHIP_DISMISS
+                | GAME_ACTION_FELLOWSHIP_RECRUIT
+                | GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST
+                | GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER
+                | GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS
+                | GAME_ACTION_CONFIRMATION_RESPONSE => {
+                    match protocol::parse_fellowship_action(
+                        action.action_opcode,
+                        &action.action_data,
+                    ) {
+                        Some(action) => outputs.extend(self.handle_fellowship_action(action)),
+                        None => self.log(&format!(
+                            "IGNORED_FELLOWSHIP_ACTION opcode=0x{:04x} size={}",
+                            action.action_opcode,
                             action.action_data.len()
                         )),
                     }

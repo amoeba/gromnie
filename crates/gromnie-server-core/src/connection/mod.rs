@@ -5,9 +5,11 @@
 //! the experience/attribute/vital state machine in `training`, and the
 //! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
 //!
-//! Public surface: [`Connection::new`] and [`Connection::handle_datagram`].
+//! Public surface: [`Connection::new`], [`Connection::handle_datagram`] and
+//! [`Connection::next_push`].
 
 mod builders;
+mod fellowship;
 mod game_actions;
 mod state;
 mod training;
@@ -25,6 +27,7 @@ use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::readers::ACDataType;
 
 use crate::experience::WELCOME_EXPERIENCE;
+use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::protocol;
 use crate::protocol::{
@@ -34,6 +37,7 @@ use crate::protocol::{
 };
 use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
+use crate::world::{Presence, World};
 
 /// A single inbound connection. Owns all per-connection state; drive it with
 /// `handle_datagram`.
@@ -43,6 +47,9 @@ pub struct Connection {
     store: Arc<dyn Store>,
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
+    world: Arc<World>,
+    /// The character's place in the world, once it has entered.
+    presence: Option<Presence>,
 }
 
 impl Connection {
@@ -60,6 +67,8 @@ impl Connection {
             store,
             log_fn: Arc::new(log),
             now_fn: Arc::new(now),
+            world: Arc::default(),
+            presence: None,
         }
     }
 
@@ -75,6 +84,30 @@ impl Connection {
     pub fn without_world_port(mut self) -> Self {
         self.flow.has_world_port = false;
         self
+    }
+
+    /// Share `world` with other connections. Without this, the connection has
+    /// a world to itself.
+    pub fn with_world(mut self, world: Arc<World>) -> Self {
+        self.world = world;
+        self
+    }
+
+    /// Wait for something that this client didn't ask for, like a fellowship
+    /// invitation. Returns the datagrams to send to it.
+    ///
+    /// It's safe to cancel this. It never finishes outside of the world.
+    pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
+        let Some(presence) = &mut self.presence else {
+            return std::future::pending().await;
+        };
+        let event = presence.next().await;
+        // No more awaiting from here on, or cancelling would lose the event.
+        let mut outputs = event
+            .map(|event| self.build_fellowship_event(event))
+            .unwrap_or_default();
+        outputs.extend(self.drain_mailbox());
+        outputs
     }
 
     /// Auto-create an account on first login (any credentials accepted).
@@ -126,6 +159,16 @@ impl Connection {
             datagram.len()
         ));
 
+        // DISCONNECT: the client is leaving the session, and so the world.
+        // This comes first because clients can also ACK in the same datagram.
+        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
+            && header.flags.contains(PacketHeaderFlags::DISCONNECT)
+        {
+            self.log("DISCONNECT received");
+            self.presence = None;
+            return outputs;
+        }
+
         // Client-sent TIME_SYNC pings: ignore silently.
         if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
             && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
@@ -141,14 +184,6 @@ impl Connection {
             && !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
         {
             self.log("ACK received (client keep-alive)");
-            return outputs;
-        }
-
-        // DISCONNECT: the client is leaving the session. Log it and stop.
-        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
-            && header.flags.contains(PacketHeaderFlags::DISCONNECT)
-        {
-            self.log("DISCONNECT received");
             return outputs;
         }
 
@@ -453,6 +488,8 @@ impl Connection {
                             stats.available_experience as i64,
                         ));
 
+                        let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
+                        self.presence = Some(self.world.enter(fellow));
                         self.flow.phase = Phase::Ready;
                     } else {
                         self.log_unhandled(

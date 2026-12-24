@@ -5,12 +5,18 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use asheron_rs::enums::{C2SMessage, GameAction, GameMessageGroup, PacketHeaderFlags, S2CMessage};
+use asheron_rs::enums::{
+    C2SMessage, ConfirmationType, GameAction, GameMessageGroup, PacketHeaderFlags, S2CMessage,
+};
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
-use asheron_rs::readers::{ACDataType, read_i32, read_string, read_string32l, read_u32, read_u64};
+use asheron_rs::readers::{
+    ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64,
+};
 use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
-use asheron_rs::writers::ACWritable;
+use asheron_rs::writers::{ACWritable, write_string};
+
+use crate::fellowship::Action;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // Kept for the unchanged local binary API; all core parsing uses the typed
@@ -97,6 +103,18 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
     action_opcode!(CharacterTeleToMarketplace);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
+
+pub const GAME_ACTION_FELLOWSHIP_CREATE: u32 = action_opcode!(FellowshipCreate);
+pub const GAME_ACTION_FELLOWSHIP_QUIT: u32 = action_opcode!(FellowshipQuit);
+pub const GAME_ACTION_FELLOWSHIP_DISMISS: u32 = action_opcode!(FellowshipDismiss);
+pub const GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST: u32 = action_opcode!(FellowshipUpdateRequest);
+pub const GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER: u32 = action_opcode!(FellowshipAssignNewLeader);
+pub const GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS: u32 =
+    action_opcode!(FellowshipChangeFellowOpeness);
+pub const GAME_ACTION_FELLOWSHIP_RECRUIT: u32 = action_opcode!(FellowshipRecruit);
+pub const GAME_ACTION_CONFIRMATION_RESPONSE: u32 = action_opcode!(CharacterConfirmationResponse);
+
+pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 pub fn name_of_c2s_opcode(opcode: u32) -> String {
     C2SMessage::try_from(opcode)
@@ -917,5 +935,172 @@ impl ParsedCharGenResult {
             gender,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
         })
+    }
+}
+
+/// Parse a fellowship game action. `None` if it isn't one or is malformed.
+pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action> {
+    let mut cursor = Cursor::new(data);
+    Some(match opcode {
+        GAME_ACTION_FELLOWSHIP_CREATE => Action::Create {
+            name: read_short_string(&mut cursor)?,
+            share_xp: read_bool(&mut cursor).ok()?,
+        },
+        GAME_ACTION_FELLOWSHIP_QUIT => Action::Quit {
+            disband: read_bool(&mut cursor).ok()?,
+        },
+        GAME_ACTION_FELLOWSHIP_DISMISS => Action::Dismiss {
+            target: read_u32(&mut cursor).ok()?,
+        },
+        GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST => {
+            Action::RequestUpdate(read_bool(&mut cursor).ok()?)
+        }
+        GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER => Action::SetLeader {
+            target: read_u32(&mut cursor).ok()?,
+        },
+        GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS => Action::SetOpen(read_bool(&mut cursor).ok()?),
+        GAME_ACTION_FELLOWSHIP_RECRUIT => Action::Recruit {
+            target: read_u32(&mut cursor).ok()?,
+        },
+        GAME_ACTION_CONFIRMATION_RESPONSE
+            if read_u32(&mut cursor).ok()? == CONFIRMATION_TYPE_FELLOWSHIP =>
+        {
+            Action::Answer {
+                context: read_u32(&mut cursor).ok()?,
+                accept: read_bool(&mut cursor).ok()?,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// `read_string`, but safe for untrusted input: it trusts the string's length,
+/// which can be 32-bit and negative, when it allocates.
+fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
+    let rest = cursor.get_ref().get(cursor.position() as usize..)?;
+    let (length, text) = rest.split_first_chunk()?;
+    let length = usize::try_from(i16::from_le_bytes(*length)).ok()?;
+    if length > text.len() {
+        return None;
+    }
+    read_string(cursor).ok()
+}
+
+/// Whether the client can show every character of `text`. Strings are
+/// Windows-1252 on the wire, and other characters turn into escapes.
+#[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
+pub(crate) fn is_encodable(text: &str) -> bool {
+    let mut cursor = Cursor::new(Vec::new());
+    write_string(&mut cursor, text).expect("writing to a Vec cannot fail");
+    cursor.set_position(0);
+    read_string(&mut cursor).is_ok_and(|read| read == text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name_bytes(name: &str) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        write_string(&mut cursor, name).unwrap();
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn parses_fellowship_creation() {
+        let data = [name_bytes("Café"), 1u32.to_le_bytes().to_vec()].concat();
+        assert_eq!(
+            parse_fellowship_action(GAME_ACTION_FELLOWSHIP_CREATE, &data),
+            Some(Action::Create {
+                name: "Café".into(),
+                share_xp: true
+            })
+        );
+        // Every truncation of it is refused, without panicking.
+        for end in 0..data.len() {
+            assert_eq!(
+                parse_fellowship_action(GAME_ACTION_FELLOWSHIP_CREATE, &data[..end]),
+                None,
+                "{end} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_other_fellowship_actions() {
+        let actions = [
+            (
+                GAME_ACTION_FELLOWSHIP_QUIT,
+                vec![1],
+                Action::Quit { disband: true },
+            ),
+            (
+                GAME_ACTION_FELLOWSHIP_DISMISS,
+                vec![7],
+                Action::Dismiss { target: 7 },
+            ),
+            (
+                GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
+                vec![1],
+                Action::RequestUpdate(true),
+            ),
+            (
+                GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
+                vec![7],
+                Action::SetLeader { target: 7 },
+            ),
+            (
+                GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
+                vec![0],
+                Action::SetOpen(false),
+            ),
+            (
+                GAME_ACTION_FELLOWSHIP_RECRUIT,
+                vec![7],
+                Action::Recruit { target: 7 },
+            ),
+            (
+                GAME_ACTION_CONFIRMATION_RESPONSE,
+                vec![4, 9, 1],
+                Action::Answer {
+                    context: 9,
+                    accept: true,
+                },
+            ),
+        ];
+        for (opcode, values, action) in actions {
+            let data: Vec<u8> = values.iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+            assert_eq!(parse_fellowship_action(opcode, &data), Some(action));
+            for end in 0..data.len() {
+                assert_eq!(parse_fellowship_action(opcode, &data[..end]), None);
+            }
+        }
+        // An answer to some other question.
+        let data = [1u32, 9, 1].map(u32::to_le_bytes).concat();
+        assert_eq!(
+            parse_fellowship_action(GAME_ACTION_CONFIRMATION_RESPONSE, &data),
+            None
+        );
+    }
+
+    #[test]
+    fn string_lengths_are_not_trusted() {
+        for length in [-1i16, -2, i16::MIN, i16::MAX, 100] {
+            for long in [i32::MAX, -1, i32::MIN, 4] {
+                let data = [&length.to_le_bytes()[..], &long.to_le_bytes(), &[0; 16]].concat();
+                assert_eq!(
+                    read_short_string(&mut Cursor::new(&data[..])),
+                    None,
+                    "{length}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_windows_1252_is_encodable() {
+        assert!(is_encodable("Café €5"));
+        assert!(!is_encodable("日本"));
+        assert!(!is_encodable("&#26085;日"));
     }
 }
