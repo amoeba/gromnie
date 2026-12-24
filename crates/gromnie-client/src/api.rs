@@ -661,8 +661,8 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
-    /// Mark the character AFK (or clear the AFK state). The server accepts
-    /// and acknowledges the message without any state change.
+    /// Mark the character AFK (or clear the AFK state). While it's AFK,
+    /// whoever sends it a tell gets its AFK message.
     pub async fn set_afk_mode(&self, afk: bool) -> Result<(), ApiError> {
         self.handle
             .send_game_action(GameActionMessage::CommunicationSetAFKMode(
@@ -671,8 +671,8 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
-    /// Set the AFK message shown while AFK. The server accepts and
-    /// acknowledges the message without any state change.
+    /// Set the AFK message, which the server saves. A blank one stands for the
+    /// default.
     pub async fn set_afk_message(&self, message: impl Into<String>) -> Result<(), ApiError> {
         self.handle
             .send_game_action(GameActionMessage::CommunicationSetAFKMessage(

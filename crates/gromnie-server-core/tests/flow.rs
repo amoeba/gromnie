@@ -517,23 +517,6 @@ async fn teleport_ack() {
 }
 
 #[tokio::test]
-async fn afk_is_acked_silently() {
-    let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-afk", 1).await;
-
-    for opcode in [0xF, 0x10] {
-        let replies = t
-            .handle(&c2s_fragment(
-                0xF7B1,
-                &ordered_game_action_payload(opcode, string_bytes("x")),
-            ))
-            .await;
-        assert!(replies.is_empty(), "AFK sends no replies");
-    }
-    assert!(t.log_contains("Acking"));
-}
-
-#[tokio::test]
 async fn unknown_game_action_is_logged() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-unknown", 1).await;
