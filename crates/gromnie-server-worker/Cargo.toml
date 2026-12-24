@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 worker = { version = "0.9.0", features = ["d1"] }
 serde.workspace = true
 serde_json.workspace = true
+futures-util = { version = "0.3", default-features = false }
+tokio = { workspace = true, features = ["macros", "sync"] }
 gromnie-server-core = { path = "../gromnie-server-core" }
 
 [dev-dependencies]

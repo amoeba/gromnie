@@ -1474,6 +1474,7 @@ name = "gromnie-server-worker"
 version = "0.1.0"
 dependencies = [
  "asheron-rs",
+ "futures-util",
  "gromnie-client",
  "gromnie-events",
  "gromnie-server-core",
