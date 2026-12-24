@@ -137,6 +137,24 @@ impl Player {
         .await
     }
 
+    /// Wait for a line of local chat or an emote, as a player would read it.
+    async fn reads(&mut self, line: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let event = tokio::time::timeout_at(deadline, self.events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{} never read {line:?}", self.name))
+                .expect("event stream");
+            if let ClientEvent::Protocol(event) = event
+                && event
+                    .as_chat_message()
+                    .is_some_and(|chat| chat.text == line)
+            {
+                return;
+            }
+        }
+    }
+
     async fn join(&mut self, inviter: &mut Player) {
         inviter.client.recruit_fellow(self.id).await.unwrap();
         let context = self.invitation(&inviter.name).await;
@@ -302,4 +320,21 @@ async fn players_see_each_other_and_can_invite_whom_they_see() {
     let name = friend.name.clone();
     friend.client.disconnect().await.unwrap();
     leader.sees(&name, false).await;
+}
+
+#[tokio::test]
+async fn players_hear_each_other_and_see_emotes() {
+    let server = TestServer::spawn("local-chat", None);
+    let mut speaker = Player::enter(&server, "local-speaker").await;
+    let mut listener = Player::enter(&server, "local-listener").await;
+    let name = speaker.name.clone();
+
+    speaker.client.say("Hello").await.unwrap();
+    speaker.client.emote("waves").await.unwrap();
+    speaker.client.soul_emote("bows").await.unwrap();
+    for player in [&mut speaker, &mut listener] {
+        player.reads(&format!("{name} says, \"Hello\"")).await;
+        player.reads(&format!("{name} waves")).await;
+        player.reads(&format!("{name} bows")).await;
+    }
 }

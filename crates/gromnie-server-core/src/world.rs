@@ -10,10 +10,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc;
 
-use crate::fellowship::{Action, Event, Fellow, Fellowships, Outbox};
+use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
+/// How much of a mailbox is only for other events than local chat, so that
+/// strangers who flood it can't keep those out.
+const RESERVED: usize = MAILBOX_SIZE / 2;
 
 pub struct World {
     state: Mutex<State>,
@@ -31,9 +34,30 @@ pub(crate) struct Avatar {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum News {
     Fellowship(Event),
+    /// Someone here spoke. It may have been this player.
+    Heard(Arc<Speech>),
     /// Players came or went. Use `Presence::look` to find out who.
     Players,
 }
+
+/// Local chat, which everyone who sees the speaker gets.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Speech {
+    pub(crate) kind: SpeechKind,
+    pub(crate) speaker_id: u32,
+    pub(crate) speaker: String,
+    pub(crate) text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpeechKind {
+    Talk,
+    Emote,
+    SoulEmote,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct MessageTooLong;
 
 /// A change in whom a player sees.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,6 +221,33 @@ impl Presence {
         }
     }
 
+    /// Say something to everyone here, this character included. Someone with a
+    /// lot of events waiting misses it.
+    pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
+        if text.chars().count() > MAX_MESSAGE_LENGTH {
+            return Err(MessageTooLong);
+        }
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        if let Some(state) = self.world()
+            && let Some(session) = state.sessions.get(&self.character)
+        {
+            let speech = Arc::new(Speech {
+                kind,
+                speaker_id: self.character,
+                speaker: session.avatar.name.clone(),
+                text,
+            });
+            for session in state.sessions.values() {
+                if session.mailbox.capacity() > RESERVED {
+                    let _ = session.mailbox.try_send(News::Heard(speech.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Change what others see of this character.
     pub(crate) fn update(&self, fellow: Fellow) {
         if let Some(mut state) = self.world() {
@@ -340,6 +391,32 @@ mod tests {
         }
         assert!(news.contains(&News::Players), "{news:?}");
         assert_eq!(names(&watcher.look()), ["+2"]);
+    }
+
+    #[test]
+    fn a_flood_of_chat_leaves_room_for_other_events() {
+        let world = Arc::new(World::new());
+        let mut listener = world.enter(fellow(1), 0);
+        let speaker = world.enter(fellow(2), 0);
+        for _ in 0..MAILBOX_SIZE * 2 {
+            speaker.speak(SpeechKind::Talk, "Spam".into()).unwrap();
+        }
+        speaker.act(
+            0.0,
+            Action::Create {
+                name: "F".into(),
+                share_xp: true,
+            },
+        );
+        speaker.act(0.0, Action::Recruit { target: 1 });
+        let news: Vec<News> = std::iter::from_fn(|| listener.try_next()).collect();
+        let heard = news.iter().filter(|news| matches!(news, News::Heard(_)));
+        assert!((1..=RESERVED).contains(&heard.count()));
+        assert!(
+            matches!(news.last(), Some(News::Fellowship(Event::Invite { .. }))),
+            "{news:?}"
+        );
+        assert!(!world.lock().sessions[&1].behind);
     }
 
     #[test]

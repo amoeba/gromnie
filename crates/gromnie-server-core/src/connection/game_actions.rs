@@ -1,4 +1,4 @@
-//! Game actions carried by the ordered-game-action envelope: chat echoes,
+//! Game actions carried by the ordered-game-action envelope: chat,
 //! teleports, AFK/squelch acks, training — and character creation.
 
 use super::Connection;
@@ -22,6 +22,7 @@ use crate::protocol::{
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::store::AddCharacter;
+use crate::world::{MessageTooLong, Speech, SpeechKind};
 use asheron_rs::enums::{CharGenResponseType, ChatFragmentType};
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
@@ -42,26 +43,54 @@ impl Connection {
         (id, name)
     }
 
-    pub(crate) fn build_hear_emote(&mut self, text: &str) -> Vec<Vec<u8>> {
-        let (id, name) = self.actor_identity();
-        let msg = CommunicationHearEmote {
-            sender_id: ObjectId(id),
-            sender_name: name,
-            text: text.to_string(),
+    /// Say something to everyone here. Returns what the client is told.
+    fn handle_speech(&mut self, kind: SpeechKind, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(text) = protocol::parse_communication_talk(action_data) else {
+            return Vec::new();
         };
-        let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_EMOTE, &payload)
+        let (id, name) = self.actor_identity();
+        self.log(&format!("{kind:?} from {name} ({id}): {text}"));
+        let said = self.presence.as_ref().map(|p| p.speak(kind, text));
+        let mut outputs = self.drain_mailbox();
+        if said == Some(Err(MessageTooLong)) {
+            outputs.extend(self.build_textbox_string("That message is too long."));
+        }
+        outputs
     }
 
-    pub(crate) fn build_hear_soul_emote(&mut self, text: &str) -> Vec<Vec<u8>> {
-        let (id, name) = self.actor_identity();
-        let msg = CommunicationHearSoulEmote {
-            sender_id: ObjectId(id),
-            sender_name: name,
-            text: text.to_string(),
+    /// Tell the client what someone said, or how they emoted.
+    pub(super) fn build_heard(&mut self, speech: &Speech) -> Vec<Vec<u8>> {
+        let sender_id = ObjectId(speech.speaker_id);
+        let sender_name = speech.speaker.clone();
+        let text = speech.text.clone();
+        let (opcode, payload) = match speech.kind {
+            SpeechKind::Talk => (
+                OPCODE_COMMUNICATION_HEAR_SPEECH,
+                protocol::encode_message(&CommunicationHearSpeech {
+                    message: text,
+                    sender_name,
+                    sender_id,
+                    type_: ChatFragmentType::Speech,
+                }),
+            ),
+            SpeechKind::Emote => (
+                OPCODE_COMMUNICATION_HEAR_EMOTE,
+                protocol::encode_message(&CommunicationHearEmote {
+                    sender_id,
+                    sender_name,
+                    text,
+                }),
+            ),
+            SpeechKind::SoulEmote => (
+                OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+                protocol::encode_message(&CommunicationHearSoulEmote {
+                    sender_id,
+                    sender_name,
+                    text,
+                }),
+            ),
         };
-        let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, &payload)
+        self.build_s2c_message(opcode, &payload)
     }
 
     pub(crate) fn build_hear_speech(
@@ -152,8 +181,8 @@ impl Connection {
         }
     }
 
-    /// Handle an Ordered_GameAction: echo chat/emotes, handle training, ack
-    /// teleports/AFK.
+    /// Handle an Ordered_GameAction: chat, emotes, training, fellowships, and
+    /// acks for teleports/AFK.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
@@ -161,24 +190,14 @@ impl Connection {
     ) {
         if let Some(action) = ParsedOrderedGameAction::parse(payload) {
             match action.action_opcode {
+                GAME_ACTION_COMMUNICATION_TALK => {
+                    outputs.extend(self.handle_speech(SpeechKind::Talk, &action.action_data));
+                }
                 GAME_ACTION_COMMUNICATION_EMOTE => {
-                    if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
-                        let (id, name) = self.actor_identity();
-                        self.log(&format!("Emote from {} ({}): {}", name, id, text));
-                        outputs.extend(self.build_hear_emote(&text));
-                    }
+                    outputs.extend(self.handle_speech(SpeechKind::Emote, &action.action_data));
                 }
                 GAME_ACTION_COMMUNICATION_SOUL_EMOTE => {
-                    if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
-                        let (id, name) = self.actor_identity();
-                        self.log(&format!("Soul emote from {} ({}): {}", name, id, text));
-                        outputs.extend(self.build_hear_soul_emote(&text));
-                    }
-                }
-                GAME_ACTION_COMMUNICATION_TALK => {
-                    if let Some(text) = protocol::parse_communication_talk(&action.action_data) {
-                        outputs.extend(self.build_hear_speech(&text, ChatFragmentType::Speech));
-                    }
+                    outputs.extend(self.handle_speech(SpeechKind::SoulEmote, &action.action_data));
                 }
                 GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
                     if let Some((message, target)) =

@@ -29,10 +29,10 @@
 //!      LoginCreatePlayer + ItemCreateObject + MovementPositionEvent + XP updates
 //!
 //! Also supports character creation (Character_SendCharGenResult) including
-//! heritage/gender-based player setup persisted for world entry, chat
-//! (Communication_Talk / Communication_TalkDirectByName echoed as
-//! Communication_HearSpeech), emotes (Communication_Emote /
-//! Communication_SoulEmote), teleports (empty-payload teleport game actions),
+//! heritage/gender-based player setup persisted for world entry, local
+//! chat and emotes that everyone in the world gets (Communication_Talk,
+//! Communication_Emote and Communication_SoulEmote), tells that are only echoed
+//! to the sender (Communication_TalkDirectByName), teleports (empty-payload teleport game actions),
 //! training (attribute/vital ranks), and AFK/squelch acks. Players whose
 //! connections share a `world` can form fellowships.
 //!
