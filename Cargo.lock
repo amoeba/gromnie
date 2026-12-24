@@ -1351,7 +1351,7 @@ dependencies = [
  "gromnie-events",
  "js-sys",
  "quick-xml",
- "rand 0.8.6",
+ "rand_core 0.10.1",
  "rand_isaac",
  "ratatui",
  "reqwest",

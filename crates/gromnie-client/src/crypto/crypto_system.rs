@@ -1,4 +1,9 @@
-use rand::SeedableRng;
+#![allow(
+    deprecated,
+    reason = "rand_isaac is unmaintained, but AC's checksums require ISAAC"
+)]
+
+use rand_core::{Rng, SeedableRng};
 use rand_isaac::IsaacRng;
 
 /// Wrapper around ISAAC random number generator for checksum encryption
@@ -31,8 +36,7 @@ impl CryptoSystem {
     /// Get the next encryption key from the ISAAC sequence
     /// This advances the RNG state, so each call produces a different value
     pub fn get_send_key(&mut self) -> u32 {
-        use rand::Rng;
-        self.rng.r#gen::<u32>()
+        self.rng.next_u32()
     }
 }
 
@@ -63,5 +67,29 @@ mod tests {
         assert_eq!(crypto1.get_send_key(), crypto2.get_send_key());
         assert_eq!(crypto1.get_send_key(), crypto2.get_send_key());
         assert_eq!(crypto1.get_send_key(), crypto2.get_send_key());
+    }
+
+    /// The server generates the same keys, so any other sequence would make it
+    /// reject the client's packets.
+    #[test]
+    fn keys_match_the_known_sequence() {
+        // ISAAC makes 256 keys at a time, so this checks two batches.
+        for (seed, first, second) in [
+            (
+                0,
+                [0x182600f3, 0x300b4a8d, 0x301b6622, 0xb08acd21],
+                [0x7a68710f, 0x6554abda, 0x90c10757, 0x0b5e435f],
+            ),
+            (
+                0x12345678,
+                [0x7e9e3857, 0xb04a321e, 0x68e4a86b, 0x5ab11836],
+                [0x96eaa24e, 0x70e10a85, 0xad2611f5, 0xc352d1a1],
+            ),
+        ] {
+            let mut crypto = CryptoSystem::new(seed);
+            let keys: Vec<u32> = (0..260).map(|_| crypto.get_send_key()).collect();
+            assert_eq!(keys[..4], first);
+            assert_eq!(keys[256..], second);
+        }
     }
 }
