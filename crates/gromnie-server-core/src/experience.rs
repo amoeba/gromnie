@@ -110,6 +110,9 @@ pub struct CharacterStats {
     /// Whom the player doesn't want to hear. Older characters don't have it.
     #[serde(default)]
     pub squelches: Squelches,
+    /// What others are told while the player is away, if they chose something.
+    #[serde(default)]
+    pub afk_message: Option<String>,
 }
 
 impl CharacterStats {

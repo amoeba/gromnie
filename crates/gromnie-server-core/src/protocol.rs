@@ -67,6 +67,7 @@ pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute2nd);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL: u32 = message_opcode!(QualitiesPrivateUpdateBool);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = message_opcode!(QualitiesPrivateUpdateInt64);
 
 pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
@@ -861,6 +862,14 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
         let message = read_short_string(&mut cursor)?;
         Some((message, read_short_string(&mut cursor)?))
     })
+}
+
+pub(crate) fn parse_set_afk_mode(action_data: &[u8]) -> Option<bool> {
+    safe_parse(|| Some(read_u32(&mut Cursor::new(action_data)).ok()? != 0))
+}
+
+pub(crate) fn parse_set_afk_message(action_data: &[u8]) -> Option<String> {
+    safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
 }
 
 /// Parse a game action that changes a character or account squelch.

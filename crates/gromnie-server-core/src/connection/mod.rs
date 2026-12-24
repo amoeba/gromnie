@@ -492,6 +492,7 @@ impl Connection {
                             setup.setup_id,
                             account,
                             stats.squelches,
+                            stats.afk_message,
                         ));
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;

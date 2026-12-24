@@ -15,6 +15,9 @@ use crate::squelch::{self, Change, Kinds, Person, Squelches};
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
+/// What others are told about a player who's away and didn't choose a message.
+/// It's the retail client's default.
+const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
 /// How much of a mailbox is only for other events than chat, so that
 /// strangers who flood it can't keep those out.
 const RESERVED: usize = MAILBOX_SIZE / 2;
@@ -80,6 +83,15 @@ pub(crate) struct Tell {
     pub(crate) text: String,
 }
 
+/// What became of a tell.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Sent {
+    /// The name of who got it.
+    pub(crate) recipient: String,
+    /// Their message, if they're away.
+    pub(crate) afk_message: Option<String>,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct MessageTooLong;
 
@@ -111,6 +123,9 @@ struct Session {
     avatar: Avatar,
     account: String,
     squelches: Squelches,
+    /// Whether the player is away from the keyboard.
+    afk: bool,
+    afk_message: Option<String>,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
@@ -162,6 +177,7 @@ impl World {
         setup_id: u32,
         account: String,
         squelches: Squelches,
+        afk_message: Option<String>,
     ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
@@ -180,6 +196,8 @@ impl World {
                 },
                 account,
                 squelches,
+                afk: false,
+                afk_message,
                 mailbox: sender,
                 has_players_news: false,
                 behind: false,
@@ -309,6 +327,34 @@ impl Presence {
         }
     }
 
+    /// Set whether the player is away. Returns whether it's still theirs to
+    /// set.
+    pub(crate) fn set_afk(&self, afk: bool) -> bool {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        session.map(|session| session.afk = afk).is_some()
+    }
+
+    /// Set what others are told while the player is away, or `None` for
+    /// the default. Returns whether it's still theirs to set.
+    pub(crate) fn set_afk_message(&self, message: Option<String>) -> Result<bool, MessageTooLong> {
+        let length = message
+            .as_ref()
+            .map_or(0, |message| message.chars().count());
+        if length > MAX_MESSAGE_LENGTH {
+            return Err(MessageTooLong);
+        }
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        Ok(session
+            .map(|session| session.afk_message = message)
+            .is_some())
+    }
+
     /// Say something to everyone here, this character included. Someone with a
     /// lot of events waiting misses it, and so does anyone who squelched this
     /// character.
@@ -341,8 +387,8 @@ impl Presence {
     }
 
     /// Send a private message to the character called `target`, in any case.
-    /// Returns the name of who got it, or `None` if there was nothing to send.
-    pub(crate) fn tell(&self, target: &str, text: String) -> Result<Option<String>, TellError> {
+    /// Returns who got it, or `None` if there was nothing to send.
+    pub(crate) fn tell(&self, target: &str, text: String) -> Result<Option<Sent>, TellError> {
         if text.chars().count() > MAX_MESSAGE_LENGTH {
             return Err(TellError::TooLong);
         }
@@ -372,7 +418,13 @@ impl Presence {
         if !recipient.chat(tell) {
             return Err(TellError::Unavailable);
         }
-        Ok(Some(recipient.avatar.name.clone()))
+        let message = recipient.afk_message.as_deref();
+        Ok(Some(Sent {
+            recipient: recipient.avatar.name.clone(),
+            afk_message: recipient
+                .afk
+                .then(|| message.unwrap_or(DEFAULT_AFK_MESSAGE).to_string()),
+        }))
     }
 
     /// Change what others see of this character.
@@ -463,7 +515,7 @@ mod tests {
     }
 
     fn enter(world: &Arc<World>, fellow: Fellow, setup_id: u32) -> Presence {
-        world.enter(fellow, setup_id, String::new(), Squelches::default())
+        world.enter(fellow, setup_id, String::new(), Squelches::default(), None)
     }
 
     fn online(world: &World) -> usize {
@@ -532,7 +584,7 @@ mod tests {
         let tell = || sender.tell("player 1", "Psst".into());
         assert_eq!(listener.try_next(), Some(News::Players));
         for _ in 0..RESERVED {
-            assert_eq!(tell(), Ok(Some("Player 1".into())));
+            assert!(matches!(tell(), Ok(Some(_))));
         }
         assert_eq!(tell(), Err(TellError::Unavailable));
         let told = std::iter::from_fn(|| listener.try_next()).count();

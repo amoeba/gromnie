@@ -1,11 +1,12 @@
 //! Game actions carried by the ordered-game-action envelope: chat,
-//! squelches, teleports, AFK acks, training — and character creation.
+//! squelches, AFK mode, teleports, training — and character creation.
 
 use super::Connection;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
+use crate::experience::CharacterStats;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::{
@@ -22,16 +23,18 @@ use crate::protocol::{
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
     GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
-    OPCODE_COMMUNICATION_TURBINE_CHAT, hex_preview, name_of_game_action_opcode,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
+    name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::squelch::Squelches;
 use crate::store::AddCharacter;
-use crate::world::{MessageTooLong, Speech, SpeechKind, Tell, TellError};
-use asheron_rs::enums::{CharGenResponseType, ChatFragmentType, GameMessageGroup};
+use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
+use asheron_rs::enums::{CharGenResponseType, ChatFragmentType, GameMessageGroup, PropertyBool};
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
+    QualitiesPrivateUpdateBool,
 };
 use asheron_rs::types::ObjectId;
 
@@ -44,8 +47,9 @@ const EVENT_COMMUNICATION_SET_SQUELCH_DB: u32 = 0x01F4;
 
 /// WeenieError value from ACE.
 const CHARACTER_NOT_AVAILABLE: u32 = 0x052B;
-/// WeenieErrorWithString value from ACE.
+// WeenieErrorWithString values from ACE.
 const MESSAGE_BLOCKED: u32 = 0x051F;
+const AFK: u32 = 0x055E;
 
 /// The payload of Communication_SetSquelchDB. asheron-rs can't write it: it
 /// expects one kind of message where there's a set of them.
@@ -197,15 +201,67 @@ impl Connection {
         let mut outputs = self.build_textbox_string(&text);
         if let Some(squelches) = changed {
             outputs.extend(self.build_squelches(&squelches));
-            // If this fails, they last until the player leaves.
-            if let Some(mut stats) = self.load_stats(id).await {
-                stats.squelches = squelches;
-                if let Err(err) = self.store.save_stats(id, &stats).await {
-                    self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
-                }
-            }
+            self.save(|stats| stats.squelches = squelches).await;
         }
         outputs
+    }
+
+    /// Change what's stored about this character. If that fails, the change
+    /// still lasts until the player leaves.
+    async fn save(&self, change: impl FnOnce(&mut CharacterStats)) {
+        let (id, _) = self.actor_identity();
+        if let Some(mut stats) = self.load_stats(id).await {
+            change(&mut stats);
+            if let Err(err) = self.store.save_stats(id, &stats).await {
+                self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
+            }
+        }
+    }
+
+    /// Set whether the player is away. Returns what the client is told.
+    fn handle_set_afk_mode(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(afk) = protocol::parse_set_afk_mode(action_data) else {
+            self.log(&format!("UNPARSEABLE_AFK_MODE size={}", action_data.len()));
+            return Vec::new();
+        };
+        let (id, name) = self.actor_identity();
+        self.log(&format!("AFK mode of {name} ({id}): {afk}"));
+        if !self.presence.as_ref().is_some_and(|p| p.set_afk(afk)) {
+            return Vec::new();
+        }
+        self.flow.afk_sequence = self.flow.afk_sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&QualitiesPrivateUpdateBool {
+            sequence: self.flow.afk_sequence,
+            key: PropertyBool::Afk,
+            value: afk,
+        });
+        self.build_s2c_message_in_group(
+            OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL,
+            &payload,
+            GameMessageGroup::UIQueue,
+        )
+    }
+
+    /// Set what others are told while the player is away. Returns what the
+    /// client is told.
+    async fn handle_set_afk_message(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(message) = protocol::parse_set_afk_message(action_data) else {
+            self.log(&format!(
+                "UNPARSEABLE_AFK_MESSAGE size={}",
+                action_data.len()
+            ));
+            return Vec::new();
+        };
+        let message = Some(message).filter(|message| !message.trim().is_empty());
+        let Some(presence) = &self.presence else {
+            return Vec::new();
+        };
+        match presence.set_afk_message(message.clone()) {
+            Ok(true) => self.save(|stats| stats.afk_message = message).await,
+            Ok(false) => {}
+            Err(MessageTooLong) => return self.build_textbox_string("That message is too long."),
+        }
+        Vec::new()
     }
 
     /// Give the client the list of everyone that its player squelched.
@@ -233,7 +289,7 @@ impl Connection {
         ));
         let mut outputs = self.drain_mailbox();
         // Someone who tells themselves something already got it.
-        if let Ok(Some(recipient)) | Err(TellError::Blocked(recipient)) = &sent
+        if let Ok(Some(Sent { recipient, .. })) | Err(TellError::Blocked(recipient)) = &sent
             && *recipient != name
         {
             outputs.extend(self.build_typed_textbox_string(
@@ -242,6 +298,14 @@ impl Connection {
             ));
         }
         match sent {
+            Ok(Some(Sent {
+                recipient,
+                afk_message: Some(message),
+            })) => outputs.extend(self.build_ordered_game_event(
+                id,
+                EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+                &encode_weenie_error_with_string(AFK, &format!("{recipient} is away: {message}")),
+            )),
             Ok(_) => {}
             Err(TellError::Blocked(recipient)) => outputs.extend(self.build_ordered_game_event(
                 id,
@@ -350,7 +414,7 @@ impl Connection {
     }
 
     /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
-    /// squelches, and acks for teleports/AFK.
+    /// squelches, AFK mode, and teleports.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
@@ -385,17 +449,11 @@ impl Connection {
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
                     outputs.extend(self.handle_squelch(opcode, &action.action_data).await);
                 }
-                // AFK notifications carry no server action for us: we
-                // accept them and move on (the character itself is not AFK until
-                // the server says otherwise, which it never does in this prototype).
-                GAME_ACTION_SET_AFK_MODE | GAME_ACTION_SET_AFK_MESSAGE => {
-                    let (id, name) = self.actor_identity();
-                    self.log(&format!(
-                        "Acking {} for {} ({})",
-                        name_of_game_action_opcode(action.action_opcode),
-                        name,
-                        id
-                    ));
+                GAME_ACTION_SET_AFK_MODE => {
+                    outputs.extend(self.handle_set_afk_mode(&action.action_data));
+                }
+                GAME_ACTION_SET_AFK_MESSAGE => {
+                    outputs.extend(self.handle_set_afk_message(&action.action_data).await);
                 }
                 GAME_ACTION_TRAIN_ATTRIBUTE => {
                     match protocol::parse_train_attribute(&action.action_data) {

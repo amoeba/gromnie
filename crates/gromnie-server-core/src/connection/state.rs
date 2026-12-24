@@ -57,6 +57,8 @@ pub(crate) struct FlowState {
     pub(crate) vital_sequence: [u8; 3],
     /// Per-property-int64 update sequence numbers: [TotalExperience, AvailableExperience].
     pub(crate) int64_sequence: [u8; 2],
+    /// Update sequence number of the property that says the player is away.
+    pub(crate) afk_sequence: u8,
 }
 
 impl FlowState {
@@ -82,6 +84,7 @@ impl FlowState {
             attribute_sequence: [0; 6],
             vital_sequence: [0; 3],
             int64_sequence: [0; 2],
+            afk_sequence: 0,
         }
     }
 }
