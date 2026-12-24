@@ -848,13 +848,7 @@ impl ParsedOrderedGameAction {
 
 /// Extract the character name from a Communication_Talk payload.
 pub fn parse_communication_talk(action_data: &[u8]) -> Option<String> {
-    safe_parse(|| parse_communication_talk_inner(action_data))
-}
-
-fn parse_communication_talk_inner(action_data: &[u8]) -> Option<String> {
-    use asheron_rs::gameactions::CommunicationTalk;
-    let mut cursor = Cursor::new(action_data);
-    Some(CommunicationTalk::read(&mut cursor).ok()?.message)
+    safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
 }
 
 /// Extract (message, target) from a Communication_TalkDirectByName payload.
@@ -1012,6 +1006,14 @@ mod tests {
         let mut cursor = Cursor::new(Vec::new());
         write_string(&mut cursor, name).unwrap();
         cursor.into_inner()
+    }
+
+    #[test]
+    fn a_long_length_in_chat_is_not_trusted() {
+        assert_eq!(parse_communication_talk(b"\x02\0Hi"), Some("Hi".into()));
+        let long_form = b"\xFF\xFF\x02\0\0\0Hi"; // Can ask for 2 GiB
+        assert_eq!(parse_communication_talk(long_form), None);
+        assert_eq!(parse_communication_talk(b"\x09\0Hi"), None);
     }
 
     #[test]

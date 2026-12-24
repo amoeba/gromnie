@@ -615,7 +615,8 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
-    /// Perform an emote, which is echoed back by the server to the character.
+    /// Perform an emote. The server shows it to everyone nearby, including this
+    /// character.
     pub async fn emote(&self, message: impl Into<String>) -> Result<(), ApiError> {
         self.handle
             .send_game_action(GameActionMessage::CommunicationEmote(CommunicationEmote {
@@ -624,7 +625,8 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
-    /// Perform a soul emote, echoed back by the server to the character.
+    /// Perform a soul emote. The server shows it to everyone nearby, including
+    /// this character.
     pub async fn soul_emote(&self, message: impl Into<String>) -> Result<(), ApiError> {
         self.handle
             .send_game_action(GameActionMessage::CommunicationSoulEmote(
