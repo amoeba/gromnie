@@ -325,10 +325,11 @@ mod tests {
     use super::*;
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
+    use gromnie_server_core::appearance::CharacterSetup;
     use gromnie_server_core::protocol::{
         build_c2s_fragment_packet, build_c2s_packet, parse_fragment,
     };
-    use gromnie_server_core::store::MemoryStore;
+    use gromnie_server_core::store::{AddCharacter, MemoryStore};
 
     fn login_request(account: &str) -> Vec<u8> {
         let mut payload = Vec::new();
@@ -392,7 +393,12 @@ mod tests {
             client.message(0xF7E6, &[]).await; // DDD_InterrogationResponse
             client.message(0xF7C8, &[]).await; // Login_SendEnterWorldRequest
             client.receive(0xF7DF).await; // Login_EnterGameServerReady
-            client.id = ctx.store.list_characters(account).await.unwrap()[0].id;
+            let setup = CharacterSetup::default();
+            let added = ctx.store.add_character(account, account, setup, 0.0).await;
+            let Ok(AddCharacter::Added(id)) = added else {
+                panic!("adding a character: {added:?}");
+            };
+            client.id = id;
             let mut enter = client.id.to_le_bytes().to_vec();
             enter.extend_from_slice(&[0; 4]); // No account name
             client.message(0xF657, &enter).await; // Login_SendEnterWorld

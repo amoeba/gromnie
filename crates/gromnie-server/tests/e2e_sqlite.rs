@@ -20,47 +20,39 @@ use std::time::{Duration, Instant};
 use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use common::{TestServer, temp_data_dir};
-use gromnie_client::api::GromnieClient;
+use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
-use gromnie_client::client::ace_protocol::{
-    AceCharGenConfig, AceCharGenResult, RawSkillAdvancementClass,
-};
 use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
 use gromnie_server_core::protocol::{
-    OPCODE_DDD_RESPONSE_UP_TO_DATE, build_c2s_fragment_packet, build_c2s_packet,
+    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_LOGIN_CHARACTER_SET, build_c2s_fragment_packet,
+    build_c2s_packet,
 };
 
-#[tokio::test]
-async fn login_roster_enter_world_and_chat() {
-    let server = TestServer::spawn("login", None);
+/// Log in to a new account, create a character called Hero and enter the world.
+async fn enter_as_new_hero(server: &TestServer, account: &str) -> GromnieClient {
     let client = GromnieClient::builder()
         .with_server(format!("127.0.0.1:{}", server.port))
-        .with_account("e2e-login", "pw")
-        .with_character("Hero")
+        .with_account(account, "pw")
         .with_connect_timeout(Duration::from_secs(45))
         .connect()
         .await
         .expect("login should succeed");
+    client.create_character("Hero").await.expect("create Hero");
+    client.enter_world("Hero").await.expect("enter the world");
+    client
+}
 
-    // Auto-login enters the world as Hero.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if matches!(client.scene(), Scene::InWorld(_)) {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out entering the world: {:?}",
-            client.scene()
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+#[tokio::test]
+async fn login_roster_enter_world_and_chat() {
+    let server = TestServer::spawn("login", None);
+    let client = enter_as_new_hero(&server, "e2e-login").await;
+    assert!(matches!(client.scene(), Scene::InWorld(_)));
 
-    // Roster lists the sentinel character.
+    // Roster lists the character.
     let characters = client.list_characters();
     assert!(
         characters.iter().any(|c| c.name == "Hero"),
-        "roster should contain the Hero sentinel, got {:?}",
+        "roster should contain Hero, got {:?}",
         characters
     );
 
@@ -92,14 +84,7 @@ async fn login_failure_rejected() {
     let server = TestServer::spawn("login-failure", None);
 
     // Create the account first.
-    let client = GromnieClient::builder()
-        .with_server(format!("127.0.0.1:{}", server.port))
-        .with_account("e2e-failure", "pw")
-        .with_character("Hero")
-        .with_connect_timeout(Duration::from_secs(45))
-        .connect()
-        .await
-        .expect("account creation login should succeed");
+    let client = enter_as_new_hero(&server, "e2e-failure").await;
     drop(client);
 
     // Wrong password: the server rejects, the client's connect fails.
@@ -117,94 +102,45 @@ async fn login_failure_rejected() {
 }
 
 #[tokio::test]
-async fn character_creation_and_world_entry() {
+async fn players_create_and_name_their_own_characters() {
     let server = TestServer::spawn("char-create", None);
-    let client = GromnieClient::builder()
-        .with_server(format!("127.0.0.1:{}", server.port))
-        .with_account("e2e-charcreate", "pw")
-        .with_connect_timeout(Duration::from_secs(45))
-        .connect()
-        .await
-        .expect("login should succeed");
-
-    // No character auto-selected: the roster arrives on connect.
-    let characters = client.list_characters();
-    assert!(characters.iter().any(|c| c.name == "Hero"));
-
-    // Create a new character via the ACE fallback path.
-    let name = "E2Eling";
-    let config = AceCharGenConfig {
-        heritage: asheron_rs::enums::HeritageGroup::Aluvian,
-        gender: asheron_rs::enums::Gender::Male,
-        eyes_strip: 0,
-        nose_strip: 0,
-        mouth_strip: 0,
-        hair_color: 0,
-        eye_color: 0,
-        hair_style: 0,
-        headgear_style: 0,
-        headgear_color: 0,
-        shirt_style: 0,
-        shirt_color: 0,
-        trousers_style: 0,
-        trousers_color: 0,
-        footwear_style: 0,
-        footwear_color: 0,
-        skin_shade: 0,
-        hair_shade: 0,
-        headgear_shade: 0,
-        shirt_shade: 0,
-        trousers_shade: 0,
-        tootwear_shade: 0,
-        template_num: 1,
-        strength: 10,
-        endurance: 0,
-        coordination: 0,
-        quickness: 0,
-        focus: 0,
-        self_: 0,
-        slot: 0,
-        class_id: 0x14,
-        skills: asheron_rs::types::PackableList {
-            count: 1,
-            list: vec![RawSkillAdvancementClass(2)],
-        },
-        name: name.to_string(),
-        start_area: 0,
-        is_admin: 0,
-        is_envoy: 0,
-        validation: 0,
+    let connect = |account: &'static str| {
+        GromnieClient::builder()
+            .with_server(format!("127.0.0.1:{}", server.port))
+            .with_account(account, "pw")
+            .with_connect_timeout(Duration::from_secs(45))
+            .connect()
     };
-    let char_gen = AceCharGenResult::from_generic(config);
-    let mut events = client.subscribe();
-    client
-        .create_character_ace(char_gen)
-        .expect("create request should queue");
+    let client = connect("e2e-charcreate").await.expect("login");
+    assert_eq!(client.list_characters(), [], "new accounts start empty");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut found = false;
-    while Instant::now() < deadline {
-        if let Ok(Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
-            characters,
-            ..
-        })))) = tokio::time::timeout(Duration::from_secs(5), events.recv()).await
-            && characters.iter().any(|c| c.name.eq_ignore_ascii_case(name))
-        {
-            found = true;
-            break;
-        }
-    }
-    assert!(found, "new character should appear in the roster");
-
-    // Enter the world as the new character.
-    client
-        .enter_world(name)
-        .await
-        .expect("enter world should succeed");
+    // Names have to follow the rules.
+    let refused = client.create_character("R2-D2").await;
     assert!(
-        matches!(client.scene(), Scene::InWorld(_)),
-        "should be in the world as {name:?}"
+        matches!(refused, Err(ApiError::CharacterRejected(4))),
+        "{refused:?}"
     );
+    assert_eq!(client.list_characters(), []);
+
+    let created = client.create_character("bob the Bold").await.unwrap();
+    assert_eq!(created.name, "Bob the Bold");
+    let names = |client: &GromnieClient| -> Vec<String> {
+        let characters = client.list_characters();
+        characters.into_iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(&client), ["Bob the Bold"]);
+
+    // Nobody else can have the same one.
+    let other = connect("e2e-other").await.expect("login");
+    let refused = other.create_character("BOB THE BOLD").await;
+    assert!(
+        matches!(refused, Err(ApiError::CharacterRejected(3))),
+        "{refused:?}"
+    );
+    assert!(names(&other).is_empty());
+
+    client.enter_world("Bob the Bold").await.expect("enter");
+    assert!(matches!(client.scene(), Scene::InWorld(_)));
 }
 
 #[tokio::test]
@@ -214,20 +150,7 @@ async fn account_persists_across_restart() {
     // Start the server, log in, and create the account.
     {
         let server = TestServer::spawn("restart", Some(dir.clone()));
-        let port = server.port;
-        let client = GromnieClient::builder()
-            .with_server(format!("127.0.0.1:{}", port))
-            .with_account("e2e-restart", "pw")
-            .with_character("Hero")
-            .with_connect_timeout(Duration::from_secs(45))
-            .connect()
-            .await
-            .expect("initial login should succeed");
-        // Let the roster arrive, then drop the client and kill the server.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(client.scene(), Scene::InWorld(_)) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let client = enter_as_new_hero(&server, "e2e-restart").await;
         drop(client);
         // Stop the server — this simulates a restart boundary.
         server.kill();
@@ -281,16 +204,7 @@ async fn idle_connection_is_reaped_by_the_timer_child_task() {
         None,
         vec!["--idle-timeout-secs".to_string(), "1".to_string()],
     );
-    let port = server.port;
-
-    let client = GromnieClient::builder()
-        .with_server(format!("127.0.0.1:{}", port))
-        .with_account("e2e-idle", "pw")
-        .with_character("Hero")
-        .with_connect_timeout(Duration::from_secs(45))
-        .connect()
-        .await
-        .expect("login should succeed");
+    let client = enter_as_new_hero(&server, "e2e-idle").await;
 
     // Wait for the client to go quiet (past the 1s idle timeout), then
     // poll the server log for the shutdown line.
@@ -319,10 +233,8 @@ struct TwoSocketClient {
     world: tokio::net::UdpSocket,
 }
 
-fn contains(datagram: &[u8], text: &str) -> bool {
-    datagram
-        .windows(text.len())
-        .any(|bytes| bytes == text.as_bytes())
+fn contains(datagram: &[u8], part: &[u8]) -> bool {
+    datagram.windows(part.len()).any(|bytes| bytes == part)
 }
 
 async fn recv(socket: &tokio::net::UdpSocket) -> Vec<u8> {
@@ -394,7 +306,7 @@ impl TwoSocketClient {
         self.login.send(&ddd).await.unwrap();
         loop {
             let packet = recv(&self.login).await;
-            if contains(&packet, "Hero") {
+            if contains(&packet, &OPCODE_LOGIN_LOGIN_CHARACTER_SET.to_le_bytes()) {
                 return packet;
             }
         }
@@ -415,7 +327,7 @@ async fn clients_can_use_a_socket_per_port() {
     for client in [&a, &b] {
         let roster = client.roster().await;
         assert!(
-            contains(&roster, client.account),
+            contains(&roster, client.account.as_bytes()),
             "{} should get its own character list",
             client.account
         );

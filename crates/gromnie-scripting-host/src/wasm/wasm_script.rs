@@ -745,7 +745,10 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             product: product.clone(),
             supported_languages: supported_languages.clone(),
         }),
-        S2CEvent::CharGenVerificationResponse => WitS2cEvent::ChargenVerificationResponse,
+        // Scripts aren't told how it went.
+        S2CEvent::CharGenVerificationResponse | S2CEvent::CharacterCreationFailed { .. } => {
+            WitS2cEvent::ChargenVerificationResponse
+        }
         S2CEvent::MovementPositionEvent {
             object_id,
             landcell,

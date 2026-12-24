@@ -135,6 +135,11 @@ pub enum S2CEvent {
         supported_languages: Vec<u32>,
     },
     CharGenVerificationResponse,
+    /// The server refused to create a character. `reason` is a
+    /// `CharGenResponseType`.
+    CharacterCreationFailed {
+        reason: u32,
+    },
     ItemSetState {
         object_id: u32,
         state: String,

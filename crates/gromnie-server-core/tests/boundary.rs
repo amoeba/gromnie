@@ -7,7 +7,8 @@ use asheron_rs::network::{Message, packet::PacketHeader};
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 
 fn string_bytes(value: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -106,7 +107,8 @@ fn assert_asheron_s2c(packet: &[u8]) {
 
 #[tokio::test]
 async fn connection_replies_are_asheron_packets() {
-    let mut connection = Connection::new(|| 1_700_000_000.0, |_| {}, Arc::new(MemoryStore::new()));
+    let store = Arc::new(MemoryStore::new());
+    let mut connection = Connection::new(|| 1_700_000_000.0, |_| {}, store.clone());
     let mut replies = Vec::new();
 
     replies.extend(
@@ -114,6 +116,8 @@ async fn connection_replies_are_asheron_packets() {
             .handle_datagram(&login_request("boundary", "pw"))
             .await,
     );
+    let added = store.add_character("boundary", "Hero", CharacterSetup::default(), 0.0);
+    assert_eq!(added.await.unwrap(), AddCharacter::Added(1));
     replies.extend(connection.handle_datagram(&connect_response(1)).await);
     replies.extend(connection.handle_datagram(&fragment(0xF7E6, &[])).await);
     replies.extend(connection.handle_datagram(&fragment(0xF7C8, &[])).await);

@@ -113,6 +113,64 @@ pub struct AceCharGenConfig {
     pub validation: u32,
 }
 
+impl AceCharGenConfig {
+    /// An Aluvian man with even attributes and no trained skills, which ACE
+    /// accepts.
+    pub fn new(name: String) -> Self {
+        Self {
+            heritage: HeritageGroup::Aluvian,
+            gender: Gender::Male,
+            eyes_strip: 0,
+            nose_strip: 0,
+            mouth_strip: 0,
+            hair_color: 0,
+            eye_color: 0,
+            hair_style: 0,
+            headgear_style: 0,
+            headgear_color: 0,
+            shirt_style: 0,
+            shirt_color: 0,
+            trousers_style: 0,
+            trousers_color: 0,
+            footwear_style: 0,
+            footwear_color: 0,
+            skin_shade: 0,
+            hair_shade: 0,
+            headgear_shade: 0,
+            shirt_shade: 0,
+            trousers_shade: 0,
+            tootwear_shade: 0,
+            template_num: 0,
+            strength: 10,
+            endurance: 10,
+            coordination: 10,
+            quickness: 10,
+            focus: 10,
+            self_: 10,
+            slot: 0,
+            class_id: 0,
+            skills: {
+                // Create a list of 55 skill entries, all set to Inactive (0)
+                // The server expects exactly 55 skills in SkillAdvancementClass format
+                // ACE defines Inactive = 0, but acprotocol doesn't have it, so we use RawSkillAdvancementClass
+                let mut skills = vec![];
+                for _ in 0..55 {
+                    skills.push(RawSkillAdvancementClass(0));
+                }
+                PackableList {
+                    count: 55,
+                    list: skills,
+                }
+            },
+            name,
+            start_area: 0,
+            is_admin: 0,
+            is_envoy: 0,
+            validation: 0,
+        }
+    }
+}
+
 impl AceCharGenResult {
     pub fn from_generic(config: AceCharGenConfig) -> Self {
         let AceCharGenConfig {

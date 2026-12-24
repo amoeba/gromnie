@@ -10,7 +10,7 @@ use crate::protocol::{
     OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_WORLD_INFO,
 };
 use crate::store::{StoreError, WorldInfo};
-use asheron_rs::enums::{CharacterErrorType, GameMessageGroup};
+use asheron_rs::enums::{CharGenResponseType, CharacterErrorType, GameMessageGroup};
 use asheron_rs::messages::s2c::{
     CharacterCharGenVerificationResponse, CharacterCharGenVerificationResponseType1,
     CharacterCharacterError, DDDInterrogationMessage, DDDOnEndDDD, EffectsPlayerTeleport,
@@ -296,6 +296,16 @@ impl Connection {
         self.build_s2c_message_in_group(
             OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE,
             &payload,
+            GameMessageGroup::UIQueue,
+        )
+    }
+
+    /// Tell the client why it didn't get a character.
+    pub(crate) fn build_char_gen_refusal(&mut self, reason: CharGenResponseType) -> Vec<Vec<u8>> {
+        // asheron-rs only has the message for success. This is all of it.
+        self.build_s2c_message_in_group(
+            OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE,
+            &(reason as u32).to_le_bytes(),
             GameMessageGroup::UIQueue,
         )
     }

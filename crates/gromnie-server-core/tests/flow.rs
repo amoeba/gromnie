@@ -7,9 +7,10 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, CharacterRecord, MemoryStore, Store, StoreError, WorldInfo,
+    AccountRecord, AddCharacter, CharacterRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
@@ -187,6 +188,7 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
 
 struct TestConn {
     conn: Connection,
+    store: Arc<dyn Store>,
     logs: Arc<Mutex<Vec<String>>>,
 }
 
@@ -202,8 +204,9 @@ impl TestConn {
             conn: Connection::new(
                 || 1_700_000_000.0,
                 move |msg| logs2.lock().unwrap().push(msg.to_string()),
-                store,
+                store.clone(),
             ),
+            store,
             logs,
         }
     }
@@ -254,10 +257,30 @@ fn fragment_summaries(datagram: &[u8]) -> Vec<(u32, u32, u16, u16, u16)> {
     out
 }
 
+/// Add a character to an account that exists, and return its ID.
+async fn add_character(store: &dyn Store, account: &str, name: &str) -> u32 {
+    let setup = CharacterSetup::default();
+    match store.add_character(account, name, setup, 0.0).await {
+        Ok(AddCharacter::Added(id)) => id,
+        other => panic!("couldn't add {name}: {other:?}"),
+    }
+}
+
+/// Log in to an account that has a character.
+async fn log_in(conn: &mut TestConn, account: &str) -> Vec<Vec<u8>> {
+    let replies = conn.handle(&login_request_datagram(account, "pw")).await;
+    let characters = conn.store.list_characters(account).await.unwrap();
+    if characters.is_empty() {
+        add_character(&*conn.store, account, "Hero").await;
+    }
+    replies
+}
+
 /// Perform the full handshake: login request -> connect request ->
 /// connect response -> initial TimeSync + DDD interrogation -> DDD response.
+/// The account has a character called Hero, unless it already had others.
 async fn complete_handshake(conn: &mut TestConn, account: &str) {
-    conn.handle(&login_request_datagram(account, "pw")).await;
+    log_in(conn, account).await;
     conn.handle(&connect_response_datagram(1)).await; // cookie 1
     conn.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD_InterrogationResponse (up to date)
 }
@@ -283,7 +306,7 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
 #[tokio::test]
 async fn full_login_flow() {
     let mut t = TestConn::new();
-    let replies = t.handle(&login_request_datagram("flow-alice", "pw")).await;
+    let replies = log_in(&mut t, "flow-alice").await;
     assert_eq!(replies.len(), 1, "connect request");
 
     let replies = t.handle(&connect_response_datagram(1)).await;
@@ -352,7 +375,7 @@ async fn full_login_flow() {
 #[tokio::test]
 async fn login_messages_keep_their_group_wire_values() {
     let mut t = TestConn::new();
-    t.handle(&login_request_datagram("flow-groups", "pw")).await;
+    log_in(&mut t, "flow-groups").await;
     let mut replies = t.handle(&connect_response_datagram(1)).await.split_off(1); // skip TimeSync
     replies.extend(t.handle(&c2s_fragment(0xF7E6, &[])).await.split_off(1)); // skip ACK
     replies.extend(t.handle(&c2s_fragment(0xF7C8, &[])).await);
@@ -529,7 +552,7 @@ async fn unknown_game_action_is_logged() {
 async fn character_creation_sends_roster() {
     let mut t = TestConn::new();
     t.handle(&login_request_datagram("flow-created", "pw"))
-        .await; // creates account + sentinel Hero
+        .await; // creates account
     t.handle(&connect_response_datagram(1)).await; // -> roster + DDD interrogation
     t.handle(&c2s_fragment(0xF7E6, &[])).await; // DDD response
 
@@ -551,7 +574,7 @@ async fn character_creation_sends_roster() {
     let replies = t
         .handle(&c2s_fragment(
             0xF657,
-            &enter_world_payload(2, "flow-created"),
+            &enter_world_payload(1, "flow-created"),
         ))
         .await;
     assert_eq!(
@@ -587,7 +610,7 @@ async fn character_creation_setup_reaches_world_entry() {
 
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
     let replies = t
-        .handle(&c2s_fragment(0xF657, &enter_world_payload(2, account)))
+        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, account)))
         .await;
 
     use asheron_rs::readers::ACDataType;
@@ -600,7 +623,7 @@ async fn character_creation_setup_reaches_world_entry() {
         .expect("player ItemCreateObject at world entry");
     let mut cursor = std::io::Cursor::new(create_obj);
     let obj = asheron_rs::messages::s2c::ItemCreateObject::read(&mut cursor).unwrap();
-    assert_eq!(obj.object_id.0, 2);
+    assert_eq!(obj.object_id.0, 1);
     assert_eq!(obj.weenie_description.name, "Shade");
     assert_eq!(
         obj.physics_description.setup_id,
@@ -672,7 +695,7 @@ async fn ddd_on_end_echo_is_acked() {
 #[tokio::test]
 async fn early_enter_world_request_still_sends_world_info() {
     let mut t = TestConn::new();
-    t.handle(&login_request_datagram("flow-early", "pw")).await;
+    log_in(&mut t, "flow-early").await;
     let replies = t.handle(&connect_response_datagram(1)).await;
     assert_eq!(t.codes(&replies), vec![0, 0xF7E5]);
 
@@ -945,7 +968,7 @@ async fn unknown_vital_id_in_training_is_logged_and_rejected() {
 #[tokio::test]
 async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     let mut t = TestConn::new();
-    t.handle(&login_request_datagram("flow-world", "pw")).await;
+    log_in(&mut t, "flow-world").await;
     t.handle(&connect_response_datagram(1)).await;
     t.handle(&c2s_fragment(0xF7E6, &[])).await;
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
@@ -1169,9 +1192,7 @@ async fn message_in_a_time_sync_packet_is_handled() {
 async fn cannot_enter_the_world_as_another_accounts_character() {
     let store = Arc::new(MemoryStore::new());
     store.create_account("flow-owner", "pw", 0.0).await.unwrap();
-    store.add_character("flow-owner", "One", 0.0).await.unwrap();
-    let theirs = store.add_character("flow-owner", "Two", 0.0).await;
-    let theirs = theirs.unwrap().unwrap();
+    let theirs = add_character(&*store, "flow-owner", "Theirs").await;
 
     let mut t = TestConn::with_store(store.clone());
     complete_handshake(&mut t, "flow-thief").await;
@@ -1258,9 +1279,10 @@ impl Store for FlakyStore {
         &'a self,
         account: &'a str,
         name: &'a str,
+        setup: CharacterSetup,
         created_at: f64,
-    ) -> StoreFuture<'a, Option<u32>> {
-        self.inner.add_character(account, name, created_at)
+    ) -> StoreFuture<'a, AddCharacter> {
+        self.inner.add_character(account, name, setup, created_at)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -1320,4 +1342,53 @@ async fn host_with_one_port_does_not_wait_for_the_connect_response() {
     );
     let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
     assert_eq!(replies.len(), 3, "ACK + roster/world + DDD_EndDDD");
+}
+
+/// Ask for a character and return the code that answers it.
+async fn create_character(t: &mut TestConn, account: &str, name: &str) -> u32 {
+    let create = c2s_fragment(0xF656, &chargen_payload(account, name));
+    let replies = t.handle(&create).await;
+    assert_eq!(t.codes(&replies)[0], 0xF643);
+    let payload = t.payload_of(&replies[0]);
+    u32::from_le_bytes(payload[..4].try_into().unwrap())
+}
+
+#[tokio::test]
+async fn new_accounts_have_no_characters() {
+    let store = Arc::new(MemoryStore::new());
+    let mut t = TestConn::with_store(store.clone());
+    t.handle(&login_request_datagram("flow-new", "pw")).await;
+    assert!(store.get_account("flow-new").await.unwrap().is_some());
+    assert_eq!(store.list_characters("flow-new").await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn characters_need_a_permitted_name_that_nobody_has() {
+    const OK: u32 = 1;
+    const NAME_IN_USE: u32 = 3;
+    const NAME_BANNED: u32 = 4;
+    let store = Arc::new(MemoryStore::new());
+    let mut t = TestConn::with_store(store.clone());
+    t.handle(&login_request_datagram("flow-names", "pw")).await;
+    let mut other = TestConn::with_store(store.clone());
+    other
+        .handle(&login_request_datagram("flow-rival", "pw"))
+        .await;
+
+    for name in ["", "R2-D2", "+Admin", "Bob  Bold"] {
+        assert_eq!(
+            create_character(&mut t, "flow-names", name).await,
+            NAME_BANNED,
+            "{name:?}"
+        );
+    }
+    assert_eq!(create_character(&mut t, "flow-names", "bob").await, OK);
+    for (conn, account) in [(&mut t, "flow-names"), (&mut other, "flow-rival")] {
+        assert_eq!(create_character(conn, account, "BOB").await, NAME_IN_USE);
+    }
+
+    let characters = store.list_characters("flow-names").await.unwrap();
+    assert_eq!(characters.len(), 1);
+    assert_eq!(characters[0].name, "Bob");
+    assert_eq!(store.list_characters("flow-rival").await.unwrap(), []);
 }

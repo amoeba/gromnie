@@ -10,13 +10,11 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use gromnie_server_core::appearance::{
-    CharacterSetup, DEFAULT_GENDER, DEFAULT_HERITAGE_GROUP, DEFAULT_SETUP_ID,
-};
+use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, CharacterRecord, Store, StoreError, WorldInfo, auth_schema, shard_schema,
-    world_schema,
+    AccountRecord, AddCharacter, CharacterRecord, Store, StoreError, WorldInfo, auth_schema,
+    shard_schema, world_schema,
 };
 use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
@@ -144,39 +142,23 @@ impl Store for D1Store {
         &'a self,
         account: &'a str,
         name: &'a str,
-        created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
-        self.add_character_with_setup(
-            account,
-            name,
-            CharacterSetup {
-                setup_id: DEFAULT_SETUP_ID,
-                heritage_group: DEFAULT_HERITAGE_GROUP,
-                gender: DEFAULT_GENDER,
-            },
-            created_at,
-        )
-    }
-
-    fn add_character_with_setup<'a>(
-        &'a self,
-        account: &'a str,
-        name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             // Account must exist (the core creates it before adding characters).
             let exists = SendFuture::new(self.get_account(account)).await?.is_some();
             if !exists {
-                return Ok(None);
+                return Ok(AddCharacter::NoAccount);
             }
 
             // Without an ID, SQLite assigns one that's unique across accounts.
+            // Checking the name in the same statement makes this atomic. Older
+            // databases can have duplicates, so it can't be a unique index.
             let stmt = self
                 .shard
                 .prepare(
-                    "INSERT INTO characters (account, name, created_at, setup_id, heritage_group, gender) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                    "INSERT INTO characters (account, name, created_at, setup_id, heritage_group, gender) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM characters WHERE name = ?2 COLLATE NOCASE) RETURNING id",
                 )
                 .bind(&[
                     JsValue::from_str(account),
@@ -188,8 +170,7 @@ impl Store for D1Store {
                 ])
                 .map_err(err)?;
             let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
-            id.map(Some)
-                .ok_or_else(|| StoreError::new("adding a character returned no ID"))
+            Ok(id.map_or(AddCharacter::NameInUse, AddCharacter::Added))
         })
     }
 
