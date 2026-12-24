@@ -13,6 +13,8 @@ use crate::protocol;
 
 const MAX_NAME_LENGTH: usize = 32;
 const MAX_MEMBERS: usize = 9;
+/// The longest chat message, in characters. Every fellow gets a copy.
+const MAX_MESSAGE_LENGTH: usize = 1000;
 /// How many invitations one player can have pending.
 const MAX_INVITATIONS: usize = 3;
 /// How long an invitation is valid, in seconds.
@@ -75,6 +77,8 @@ pub(crate) enum Action {
         context: u32,
         accept: bool,
     },
+    /// Chat with the fellowship.
+    Say(String),
 }
 
 /// Something a player is told.
@@ -102,6 +106,12 @@ pub(crate) enum Event {
     /// The invitation isn't pending anymore.
     InviteDone {
         context: u32,
+    },
+    /// Someone said something to the fellowship. The speaker's own copy has no
+    /// `sender`, which clients show as "You say".
+    Chat {
+        sender: String,
+        message: Arc<str>,
     },
     Error(Error),
 }
@@ -133,6 +143,7 @@ pub(crate) enum Error {
     TooManyInvitations,
     Declined,
     TimedOut,
+    MessageTooLong,
 }
 
 /// The events of an operation, in order, and who gets them.
@@ -214,6 +225,7 @@ impl Fellowships {
             Action::SetLeader { target } => self.set_leader(actor, target),
             Action::RequestUpdate(wanted) => Ok(self.request_update(actor, wanted)),
             Action::Answer { context, accept } => self.answer(now, actor, context, accept),
+            Action::Say(message) => self.say(actor, &message),
         };
         outbox.extend(result.unwrap_or_else(|error| vec![(actor, Event::Error(error))]));
         outbox
@@ -423,6 +435,29 @@ impl Fellowships {
         let mut outbox: Outbox = fellowship.members.iter().map(tell).collect();
         outbox.extend(self.update(id));
         Ok(outbox)
+    }
+
+    fn say(&self, actor: u32, message: &str) -> Result<Outbox, Error> {
+        let id = self.fellowship_of(actor)?;
+        if message.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        if message.chars().count() > MAX_MESSAGE_LENGTH {
+            return Err(Error::MessageTooLong);
+        }
+        let fellowship = self.fellowships.get(&id).ok_or(Error::NotInFellowship)?;
+        let name = self.name_of(actor);
+        let message: Arc<str> = message.into();
+        let tell = |member: &u32| {
+            let sender = if *member == actor {
+                String::new()
+            } else {
+                name.clone()
+            };
+            let message = message.clone();
+            (*member, Event::Chat { sender, message })
+        };
+        Ok(fellowship.members.iter().map(tell).collect())
     }
 
     fn request_update(&self, actor: u32, wanted: bool) -> Outbox {
@@ -1056,5 +1091,43 @@ mod tests {
         f.leave(3);
         assert!(f.online.is_empty() && f.fellowships.is_empty() && f.membership.is_empty());
         expect(f.leave(3), &[]);
+    }
+
+    #[test]
+    fn chat_reaches_everyone_and_the_speaker_has_no_name() {
+        let mut f = online([1, 2, 3]);
+        f.act(NOW, 1, create("Roadhouse"));
+        let context = match &f.act(NOW, 1, Action::Recruit { target: 2 })[..] {
+            [(2, Event::Invite { context, .. })] => *context,
+            other => panic!("{other:?}"),
+        };
+        let accept = true;
+        f.act(NOW, 2, Action::Answer { context, accept });
+
+        let chat = |sender: &str| Event::Chat {
+            sender: sender.into(),
+            message: "Hi".into(),
+        };
+        assert_eq!(
+            f.act(NOW, 2, Action::Say("Hi".into())),
+            [(1, chat("Player 2")), (2, chat(""))]
+        );
+        assert_eq!(
+            f.act(NOW, 3, Action::Say("Hi".into())),
+            [(3, Event::Error(Error::NotInFellowship))]
+        );
+    }
+
+    #[test]
+    fn chat_has_to_say_something_and_be_short() {
+        let mut f = online([1]);
+        f.act(NOW, 1, create("Roadhouse"));
+        assert_eq!(f.act(NOW, 1, Action::Say(" ".into())), []);
+        let longest = "é".repeat(MAX_MESSAGE_LENGTH);
+        assert_eq!(f.act(NOW, 1, Action::Say(longest.clone())).len(), 1);
+        assert_eq!(
+            f.act(NOW, 1, Action::Say(longest + "!")),
+            [(1, Event::Error(Error::MessageTooLong))]
+        );
     }
 }

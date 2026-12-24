@@ -24,6 +24,9 @@ const UPDATE_REQUEST: u32 = 0xA6;
 const ASSIGN_NEW_LEADER: u32 = 0x290;
 const CHANGE_OPENNESS: u32 = 0x291;
 const CONFIRMATION_RESPONSE: u32 = 0x275;
+const CHANNEL_BROADCAST: u32 = 0x147;
+
+const FELLOW_CHANNEL: u32 = 0x800;
 
 const FELLOWSHIP_CONFIRMATION: u32 = 4;
 
@@ -102,6 +105,8 @@ enum Seen {
     Disband,
     Invite(u32, String),
     InviteDone(u32),
+    /// Fellowship chat: who said it, and what.
+    Chat(String, String),
     Error(u32),
     ErrorAbout(u32, String),
     Text(String),
@@ -159,6 +164,11 @@ impl Inbox {
                     0x274 => Seen::Invite(context, read_string(&mut reader).unwrap()),
                     _ => Seen::InviteDone(context),
                 }
+            }
+            CHANNEL_BROADCAST => {
+                assert_eq!(read_u32(&mut reader).unwrap(), FELLOW_CHANNEL);
+                let sender = read_string(&mut reader).unwrap();
+                Seen::Chat(sender, read_string(&mut reader).unwrap())
             }
             0x28A => Seen::Error(read_u32(&mut reader).unwrap()),
             0x28B => {
@@ -281,6 +291,12 @@ impl Player {
             [Seen::Invite(context, name)] if name == "Hero" => *context,
             other => panic!("expected an invitation: {other:?}"),
         }
+    }
+
+    async fn say(&mut self, channel: u32, text: &str) -> Vec<Seen> {
+        let mut data = channel.to_le_bytes().to_vec();
+        data.extend_from_slice(&string_bytes(text));
+        self.send(game_action(CHANNEL_BROADCAST, &data)).await
     }
 
     async fn create(&mut self, name: &str) -> Vec<Seen> {
@@ -800,4 +816,33 @@ async fn nothing_works_before_entering_the_world() {
         leader.recruit(early.id).await,
         [Seen::Text("That player isn't available.".into())]
     );
+}
+
+#[tokio::test]
+async fn only_fellows_get_fellowship_chat() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+    let mut outsider = server.enter("outsider").await;
+    let chat = |sender: &str| [Seen::Chat(sender.into(), "Hello".into())];
+
+    assert_eq!(second.say(FELLOW_CHANNEL, "Hello").await, chat(""));
+    assert_eq!(leader.pushed(), chat("Hero"));
+    assert_eq!(third.pushed(), chat("Hero"));
+    assert_eq!(outsider.pushed(), []);
+
+    // Neither an outsider nor someone who left can talk or listen.
+    third.act(QUIT, 0).await;
+    leader.pushed();
+    second.pushed();
+    for player in [&mut outsider, &mut third] {
+        let refused = [Seen::Error(NOT_IN_A_FELLOWSHIP)];
+        assert_eq!(player.say(FELLOW_CHANNEL, "Hello").await, refused);
+    }
+    leader.say(FELLOW_CHANNEL, "Hello").await;
+    assert_eq!(second.pushed(), chat("Hero"));
+    assert_eq!(third.pushed(), []);
+
+    // Other channels aren't the fellowship's.
+    assert_eq!(leader.say(0x1000, "Hello").await, []);
+    assert_eq!(second.pushed(), []);
 }

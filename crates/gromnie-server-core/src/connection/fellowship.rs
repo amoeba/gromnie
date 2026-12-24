@@ -6,7 +6,7 @@ use super::world_entry::{
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
 use crate::fellowship::{Action, Error, Event, Fellow, Snapshot};
-use crate::protocol::CONFIRMATION_TYPE_FELLOWSHIP;
+use crate::protocol::{CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP};
 use crate::world::Presence;
 
 // asheron-rs expects more than the ID of whoever left in the first of these.
@@ -16,6 +16,7 @@ const EVENT_FELLOWSHIP_UPDATE_DONE: u32 = 0x01C9;
 const EVENT_FELLOWSHIP_FULL_UPDATE: u32 = 0x02BE;
 
 const EVENT_FELLOWSHIP_DISBAND: u32 = 0x02BF;
+const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_CHARACTER_CONFIRMATION_REQUEST: u32 = 0x0274;
 const EVENT_CHARACTER_CONFIRMATION_DONE: u32 = 0x0276;
 
@@ -40,6 +41,7 @@ fn error_code(error: Error) -> Result<u32, &'static str> {
         Error::TargetIsSelf => return Err("You can't do that to yourself."),
         Error::TargetUnavailable => return Err("That player isn't available."),
         Error::TargetNotFellow => return Err("That player isn't in your fellowship."),
+        Error::MessageTooLong => return Err("That message is too long."),
         Error::TooManyInvitations => {
             return Err("You have too many fellowship invitations pending.");
         }
@@ -136,6 +138,13 @@ impl Connection {
                 let mut payload = Vec::new();
                 write_u32s(&mut payload, &[CONFIRMATION_TYPE_FELLOWSHIP, context]);
                 (EVENT_CHARACTER_CONFIRMATION_DONE, payload)
+            }
+            Event::Chat { sender, message } => {
+                let mut payload = Vec::new();
+                write_u32s(&mut payload, &[CHANNEL_FELLOW]);
+                write_string16l(&mut payload, &sender);
+                write_string16l(&mut payload, &message);
+                (EVENT_COMMUNICATION_CHANNEL_BROADCAST, payload)
             }
             Event::Error(error) => match error_code(error) {
                 Ok(code) => (EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error(code)),

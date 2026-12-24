@@ -332,6 +332,15 @@ pub enum GameEventMsg {
     /// The fellowship that this character was in no longer exists.
     FellowshipDisbanded,
 
+    // ===== Channel chat =====
+    /// Communication_ChannelBroadcast - chat on a channel such as
+    /// [`CHANNEL_FELLOW`]. The sender gets it too, with no `sender_name`.
+    ChannelBroadcast {
+        channel: u32,
+        sender_name: String,
+        message: String,
+    },
+
     // ===== Confirmation events =====
     /// The server asks the player to accept or decline something. For
     /// [`CONFIRMATION_TYPE_FELLOWSHIP`], `text` is the inviter's name.
@@ -360,6 +369,9 @@ pub enum GameEventMsg {
 
 /// `ConfirmationType::Fellowship` on the wire.
 pub const CONFIRMATION_TYPE_FELLOWSHIP: u32 = 4;
+
+/// `Channel::FELLOW` on the wire.
+pub const CHANNEL_FELLOW: u32 = 0x800;
 
 /// A fellowship as the server last described it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -402,6 +414,9 @@ pub struct ChatMessage {
 
 /// Message type used for `TransientString` (system/error notices).
 const TRANSIENT_STRING_TYPE: u32 = 0x05;
+
+/// `ChatFragmentType::Fellowship`, for the fellowship channel.
+const FELLOWSHIP_MESSAGE_TYPE: u32 = 0x13;
 
 /// Message type used for emote text, which has no server `ChatFragmentType`.
 const EMOTE_MESSAGE_TYPE: u32 = 0x06;
@@ -528,6 +543,18 @@ impl GameEventMsg {
                 text: "Your fellowship has been disbanded.".to_string(),
                 message_type: TRANSIENT_STRING_TYPE,
             }),
+            GameEventMsg::ChannelBroadcast {
+                channel: CHANNEL_FELLOW,
+                sender_name,
+                message,
+            } => Some(ChatMessage {
+                text: if sender_name.is_empty() {
+                    format!("[Fellowship] You say, \"{message}\"")
+                } else {
+                    format!("[Fellowship] {sender_name} says, \"{message}\"")
+                },
+                message_type: FELLOWSHIP_MESSAGE_TYPE,
+            }),
             GameEventMsg::WeenieError { code } => {
                 fellowship_error_text(*code).map(|text| ChatMessage {
                     text: text.to_string(),
@@ -610,6 +637,26 @@ mod tests {
             text(GameEventMsg::FellowshipDisbanded).as_deref(),
             Some("Your fellowship has been disbanded.")
         );
+    }
+
+    #[test]
+    fn fellowship_chat_is_shown() {
+        let said = |channel, sender: &str| {
+            text(GameEventMsg::ChannelBroadcast {
+                channel,
+                sender_name: sender.to_string(),
+                message: "Hi".to_string(),
+            })
+        };
+        assert_eq!(
+            said(CHANNEL_FELLOW, "Bob").as_deref(),
+            Some("[Fellowship] Bob says, \"Hi\"")
+        );
+        assert_eq!(
+            said(CHANNEL_FELLOW, "").as_deref(),
+            Some("[Fellowship] You say, \"Hi\"")
+        );
+        assert_eq!(said(0x1000, "Bob"), None);
     }
 
     #[test]

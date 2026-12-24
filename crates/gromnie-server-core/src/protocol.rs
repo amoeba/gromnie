@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    C2SMessage, ConfirmationType, GameAction, GameMessageGroup, PacketHeaderFlags, S2CMessage,
+    C2SMessage, Channel, ConfirmationType, GameAction, GameMessageGroup, PacketHeaderFlags,
+    S2CMessage,
 };
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -114,6 +115,9 @@ pub const GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS: u32 =
 pub const GAME_ACTION_FELLOWSHIP_RECRUIT: u32 = action_opcode!(FellowshipRecruit);
 pub const GAME_ACTION_CONFIRMATION_RESPONSE: u32 = action_opcode!(CharacterConfirmationResponse);
 
+pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
+
+pub(crate) const CHANNEL_FELLOW: u32 = Channel::FELLOW.bits();
 pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 pub fn name_of_c2s_opcode(opcode: u32) -> String {
@@ -970,6 +974,9 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
                 accept: read_bool(&mut cursor).ok()?,
             }
         }
+        GAME_ACTION_CHANNEL_BROADCAST if read_u32(&mut cursor).ok()? == CHANNEL_FELLOW => {
+            Action::Say(read_short_string(&mut cursor)?)
+        }
         _ => return None,
     })
 }
@@ -1081,6 +1088,17 @@ mod tests {
             parse_fellowship_action(GAME_ACTION_CONFIRMATION_RESPONSE, &data),
             None
         );
+    }
+
+    #[test]
+    fn parses_fellowship_chat() {
+        let data = |channel: u32| [channel.to_le_bytes().to_vec(), name_bytes("Hello")].concat();
+        let parse = |data: &[u8]| parse_fellowship_action(GAME_ACTION_CHANNEL_BROADCAST, data);
+        assert_eq!(parse(&data(0x800)), Some(Action::Say("Hello".into())));
+        for end in 0..data(0x800).len() {
+            assert_eq!(parse(&data(0x800)[..end]), None);
+        }
+        assert_eq!(parse(&data(0x1000)), None);
     }
 
     #[test]

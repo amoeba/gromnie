@@ -223,6 +223,12 @@ pub fn parse_game_event_msg(event: GameEvent, payload: &[u8]) -> Result<GameEven
             code: read_u32(cursor).map_err(parse_error)?,
             text: read_string_checked(cursor)?,
         },
+        // asheron-rs's type for this lacks the sender.
+        GameEvent::CommunicationChannelBroadcast => GameEventMsg::ChannelBroadcast {
+            channel: read_u32(cursor).map_err(parse_error)?,
+            sender_name: read_string_checked(cursor)?,
+            message: read_string_checked(cursor)?,
+        },
         other => return Err(format!("no decoder for {other:?}")),
     })
 }
@@ -430,6 +436,26 @@ mod tests {
         ] {
             let payload = [words(&[0xFFFF]), stats.clone(), tail].concat();
             assert!(parse(GameEvent::FellowshipFullUpdate, &payload).is_err());
+        }
+    }
+
+    #[test]
+    fn decodes_channel_chat() {
+        let payload = [words(&[0x800]), string(b"Bob"), string(b"Hi")].concat();
+        let event = GameEvent::CommunicationChannelBroadcast;
+        assert_eq!(
+            parse(event.clone(), &payload),
+            debug(GameEventMsg::ChannelBroadcast {
+                channel: 0x800,
+                sender_name: "Bob".to_string(),
+                message: "Hi".to_string(),
+            })
+        );
+        for len in 0..payload.len() {
+            assert!(
+                parse(event.clone(), &payload[..len]).is_err(),
+                "{len} bytes"
+            );
         }
     }
 

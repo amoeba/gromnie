@@ -41,13 +41,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asheron_rs::enums::ConfirmationType;
+use asheron_rs::enums::{Channel, ConfirmationType};
 use asheron_rs::gameactions::{
     CharacterConfirmationResponse, CharacterTeleToLifestone, CharacterTeleToMarketplace,
-    CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationEmote,
-    CommunicationSetAFKMessage, CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
-    CommunicationTalkDirectByName, FellowshipChangeFellowOpeness, FellowshipCreate,
-    FellowshipDismiss, FellowshipQuit, FellowshipRecruit, HouseTeleToHouse, HouseTeleToMansion,
+    CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationChannelBroadcast,
+    CommunicationEmote, CommunicationSetAFKMessage, CommunicationSetAFKMode,
+    CommunicationSoulEmote, CommunicationTalk, CommunicationTalkDirectByName,
+    FellowshipChangeFellowOpeness, FellowshipCreate, FellowshipDismiss, FellowshipQuit,
+    FellowshipRecruit, HouseTeleToHouse, HouseTeleToMansion,
 };
 use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::{CharacterIdentity, ObjectId};
@@ -606,6 +607,20 @@ impl GromnieClient {
         ))
     }
 
+    /// Say something to the fellowship. Everyone in it gets a
+    /// `GameEventMsg::ChannelBroadcast`, including this character.
+    pub async fn say_to_fellowship(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::CommunicationChannelBroadcast(
+            CommunicationChannelBroadcast {
+                channel: Channel::FELLOW,
+                // asheron-rs has this action's fields and the event's mixed up.
+                // Servers read one string, the message, and ignore the rest.
+                sender_name: message.into(),
+                message: String::new(),
+            },
+        ))
+    }
+
     fn send_fellowship_action(&self, action: GameActionMessage) -> Result<(), ApiError> {
         self.handle
             .send_game_action(action)
@@ -899,6 +914,7 @@ mod tests {
         client.disband_fellowship().await.unwrap();
         client.dismiss_fellow(id).await.unwrap();
         client.set_fellowship_open(true).await.unwrap();
+        client.say_to_fellowship("Road").await.unwrap();
 
         // The name's length and bytes, padded to a multiple of 4
         let name = [
@@ -914,6 +930,7 @@ mod tests {
             &[0xA3, 1],
             &[0xA4, id],
             &[0x291, 1],
+            &[0x147, 0x800, name[0], name[1], 0],
         ] {
             let mut bytes = Vec::new();
             sent.try_recv()

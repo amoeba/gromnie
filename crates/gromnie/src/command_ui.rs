@@ -35,6 +35,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/enter", "pick a character to enter the world"),
     ("/say", "send local chat"),
     ("/tell", "send private chat: /tell Name, message"),
+    ("/f", "send chat to your fellowship"),
     ("/fellow", "show or manage your fellowship"),
     ("/disconnect", "disconnect and stay here"),
     ("/exit", "leave the game world"),
@@ -97,6 +98,8 @@ enum Prompt {
 enum Outcome {
     Connected(Arc<GromnieClient>),
     Done(String),
+    /// Done, and the server's answer is all there is to show.
+    Sent,
 }
 
 type Operation = JoinHandle<Result<Outcome, ApiError>>;
@@ -658,6 +661,7 @@ impl App {
                 }));
             }
             "/fellow" => self.fellow_command(argument),
+            "/f" => self.fellow_command(&format!("say {argument}")),
             _ => self.push("Unknown command or arguments. Type / for commands."),
         }
     }
@@ -677,7 +681,7 @@ impl App {
             return;
         }
         let Some((client, own_id)) = self.in_world() else {
-            self.push("Use /enter before using /fellow.");
+            self.push("Use /enter before using fellowships.");
             return;
         };
         let command = match parse_fellow_command(argument, self.fellowship.as_ref()) {
@@ -699,6 +703,10 @@ impl App {
         self.operation = Some(tokio::spawn(async move {
             // The server's answer arrives as an event.
             let message = match command {
+                FellowCommand::Say(message) => {
+                    client.say_to_fellowship(&message).await?;
+                    return Ok(Outcome::Sent);
+                }
                 FellowCommand::Show => unreachable!("handled above"),
                 FellowCommand::Create(name) => {
                     client.create_fellowship(&name, true).await?;
@@ -841,6 +849,7 @@ impl App {
                     self.print_characters();
                 }
                 Ok(Ok(Outcome::Done(message))) => self.push(message),
+                Ok(Ok(Outcome::Sent)) => {}
                 Ok(Err(e)) => self.push(format!("Error: {e}")),
                 Err(e) => self.push(format!("Operation stopped: {e}")),
             }
@@ -1096,6 +1105,7 @@ enum FellowCommand {
     Disband,
     Kick(u32),
     SetOpen(bool),
+    Say(String),
 }
 
 fn parse_fellow_command(
@@ -1112,6 +1122,8 @@ fn parse_fellow_command(
                 "Use /fellow invite ID. Players can see their character's ID with /fellow.",
             )?)
         }
+        ("say", "") => return Err("Use /f message.".into()),
+        ("say", message) => FellowCommand::Say(message.into()),
         ("accept", "") => FellowCommand::Answer { accept: true },
         ("decline", "") => FellowCommand::Answer { accept: false },
         ("leave", "") => FellowCommand::Leave,
@@ -1923,6 +1935,7 @@ mod tests {
         let roster = fellowship(&[(1, "Ari"), (2, "Bob the Bold"), (3, "Cy"), (4, "cy")]);
         for (input, expected) in [
             ("", Show),
+            ("say Hello, all", Say("Hello, all".into())),
             ("create The Road House", Create("The Road House".into())),
             ("invite 0x50000002", Invite(0x5000_0002)),
             ("invite 1342177282", Invite(0x5000_0002)),
@@ -1943,6 +1956,7 @@ mod tests {
         }
         for (input, expected) in [
             ("create", "Use /fellow"),
+            ("say", "Use /f"),
             ("invite", "Use /fellow invite"),
             ("invite Bob", "Use /fellow invite"),
             ("leave now", "Use /fellow"),
@@ -1974,7 +1988,7 @@ mod tests {
     #[test]
     fn fellow_commands_need_the_game_world() {
         let mut app = App::new(GromnieConfig::default());
-        for command in ["/fellow", "/fellow accept"] {
+        for command in ["/fellow", "/fellow accept", "/f Hello"] {
             submit(&mut app, command);
             assert!(app.transcript.back().unwrap().contains("/enter"));
         }

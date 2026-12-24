@@ -9,7 +9,8 @@ use common::TestServer;
 use gromnie_client::api::GromnieClient;
 use gromnie_client::client::Scene;
 use gromnie_events::{
-    CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, FellowshipInfo, GameEventMsg, ProtocolEvent,
+    CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, FellowshipInfo, GameEventMsg,
+    ProtocolEvent,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::time::Instant;
@@ -91,6 +92,19 @@ impl Player {
     async fn error(&mut self, code: u32) {
         self.wait_for(&format!("error 0x{code:04x}"), |event| match event {
             GameEventMsg::WeenieError { code: got } if *got == code => Some(()),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Wait for a line of fellowship chat and return who said it.
+    async fn hears(&mut self, text: &str) -> String {
+        self.wait_for(text, |event| match event {
+            GameEventMsg::ChannelBroadcast {
+                channel: CHANNEL_FELLOW,
+                sender_name,
+                message,
+            } if message == text => Some(sender_name.clone()),
             _ => None,
         })
         .await
@@ -198,4 +212,40 @@ async fn a_new_leader_takes_over_when_the_leader_disconnects() {
         .fellowship("the friend to lead", |f| f.leader_id == friend_id)
         .await;
     assert_eq!(left.members.len(), 1);
+}
+
+#[tokio::test]
+async fn two_players_share_a_fellowship_and_its_chat() {
+    let server = TestServer::spawn("fellowship-chat", None);
+    let mut leader = Player::enter(&server, "chat-leader").await;
+    let mut friend = Player::enter(&server, "chat-friend").await;
+    leader
+        .client
+        .create_fellowship("Talkers", true)
+        .await
+        .unwrap();
+    leader.client.recruit_fellow(friend.id).await.unwrap();
+    let context = friend.invitation().await;
+    friend
+        .client
+        .respond_to_fellowship_invite(context, true)
+        .await
+        .unwrap();
+
+    // Each is in the other's list.
+    let mut both = [leader.id, friend.id];
+    both.sort();
+    for player in [&mut leader, &mut friend] {
+        let list = player.fellowship("both members", |f| f.members.len() == 2);
+        let ids: Vec<u32> = list.await.members.iter().map(|m| m.id).collect();
+        assert_eq!(ids, both);
+    }
+
+    // They can talk both ways. The sender's own copy has no name.
+    leader.client.say_to_fellowship("Ready?").await.unwrap();
+    assert_eq!(friend.hears("Ready?").await, "Hero");
+    assert_eq!(leader.hears("Ready?").await, "");
+    friend.client.say_to_fellowship("Ready!").await.unwrap();
+    assert_eq!(leader.hears("Ready!").await, "Hero");
+    assert_eq!(friend.hears("Ready!").await, "");
 }

@@ -3,7 +3,9 @@
 //! Scripts received these as generic parsed messages before the client decoded
 //! them itself, and still do, with the same JSON.
 
-use asheron_rs::enums::{ConfirmationType, S2CMessage, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{
+    Channel, ConfirmationType, S2CMessage, WeenieError, WeenieErrorWithString,
+};
 use gromnie_events::{
     FellowInfo, FellowshipInfo, GameEventMsg, OrderedGameEvent, ParsedGameEventContext,
     ParsedProtocolMessage,
@@ -30,6 +32,18 @@ pub(crate) fn game_event_as_parsed(event: &OrderedGameEvent) -> Option<ParsedPro
             ("FellowshipDismiss", json!({"ObjectId": member_id}))
         }
         GameEventMsg::FellowshipDisbanded => ("FellowshipDisband", json!({})),
+        GameEventMsg::ChannelBroadcast {
+            channel,
+            sender_name,
+            message,
+        } => (
+            "CommunicationChannelBroadcast",
+            json!({
+                "Channel": Channel::from_bits_retain(*channel),
+                "SenderName": sender_name,
+                "Message": message,
+            }),
+        ),
         GameEventMsg::ConfirmationRequested {
             confirmation_type,
             context_id,
@@ -115,6 +129,25 @@ mod tests {
             event,
         })
         .expect("scripts should receive this event")
+    }
+
+    #[test]
+    fn channel_chat_has_its_sender() {
+        // asheron-rs's own type for this lacks the sender.
+        let parsed = parsed(GameEventMsg::ChannelBroadcast {
+            channel: 0x800,
+            sender_name: "Bob".to_string(),
+            message: "Hi".to_string(),
+        });
+        assert_eq!(parsed.message_type, "CommunicationChannelBroadcast");
+        assert_eq!(
+            parsed.fields,
+            json!({"CommunicationChannelBroadcast": {
+                "Channel": serde_json::to_value(Channel::FELLOW).unwrap(),
+                "SenderName": "Bob",
+                "Message": "Hi",
+            }})
+        );
     }
 
     #[test]
