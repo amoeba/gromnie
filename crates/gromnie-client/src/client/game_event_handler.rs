@@ -44,6 +44,7 @@ pub trait GameEventHandler<T: ACDataType> {
 /// - `event_tx`: Channel to send events to
 /// - `object_id`: The object ID from the OrderedGameEvent wrapper
 /// - `sequence`: The sequence number from the OrderedGameEvent wrapper
+/// - `message_sequence`: The network sequence of the containing message
 /// - `to_game_event_msg`: Function to convert T into GameEventMsg
 ///
 /// # Returns
@@ -55,6 +56,7 @@ pub fn dispatch_game_event<T, H, F>(
     event_tx: &mpsc::Sender<ClientEvent>,
     object_id: u32,
     sequence: u32,
+    message_sequence: u32,
     to_game_event_msg: F,
 ) -> Result<(), String>
 where
@@ -75,6 +77,7 @@ where
     let protocol_event = ProtocolEvent::GameEvent(OrderedGameEvent {
         object_id,
         sequence,
+        message_sequence,
         event: to_game_event_msg(parsed.clone()),
     });
     let _ = event_tx.try_send(ClientEvent::Protocol(protocol_event));

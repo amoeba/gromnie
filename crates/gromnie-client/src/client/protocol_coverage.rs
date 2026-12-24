@@ -295,9 +295,15 @@ fn dispatch_game<T, F>(
     F: FnOnce(T) -> gromnie_events::GameEventMsg,
 {
     let mut cursor = Cursor::new(&message.data[16..]);
-    if let Err(e) =
-        dispatch_game_event::<T, Client, F>(client, &mut cursor, tx, object_id, sequence, convert)
-    {
+    if let Err(e) = dispatch_game_event::<T, Client, F>(
+        client,
+        &mut cursor,
+        tx,
+        object_id,
+        sequence,
+        message.sequence,
+        convert,
+    ) {
         emit_parse_failure(client, message, format!("game event parse error: {}", e));
     }
 }
@@ -560,6 +566,7 @@ fn wire_decoded_game_handler(
                 OrderedGameEvent {
                     object_id,
                     sequence,
+                    message_sequence: message.sequence,
                     event,
                 },
             )));

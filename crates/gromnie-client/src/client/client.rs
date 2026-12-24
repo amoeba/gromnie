@@ -2428,6 +2428,7 @@ mod tests {
             if let ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) = event {
                 assert_eq!(event.object_id, 0x5000_0001);
                 assert_eq!(event.sequence, 0x1234_5678);
+                assert_eq!(event.message_sequence, 2);
                 match event.event {
                     gromnie_events::GameEventMsg::TradeOpened { object_id } => {
                         assert_eq!(object_id, 0x5000_0002);
@@ -2776,6 +2777,7 @@ mod tests {
                 ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) => {
                     assert_eq!(event.object_id, 0x5000_0001);
                     assert_eq!(event.sequence, 0x1234_5678);
+                    assert_eq!(event.message_sequence, 7);
                     assert_eq!(format!("{:?}", event.event), expected);
                 }
                 other => panic!("expected {expected}, got {:?}", other),
