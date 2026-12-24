@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use gromnie_client::client::{Client, ClientEvent};
+use gromnie_client::client::{Client, ClientEvent, Pump, PumpError, Step};
 use gromnie_client::transport::{ClientTransport, NativeUdpTransport};
 use gromnie_events::{ClientSystemEvent, ProtocolEvent, S2CEvent, SimpleClientAction};
 use tokio::sync::mpsc::{Receiver as CommandReceiver, Sender as CommandSender};
@@ -187,32 +187,25 @@ async fn run_client(
     }
 
     let mut character_names = HashMap::new();
-    let mut last_keepalive = tokio::time::Instant::now();
     let mut entering_world_since: Option<tokio::time::Instant> = None;
-    let mut buffer = [0_u8; 65_536];
+    let mut pump = Pump::new();
     let mut user_initiated = false;
     let terminal_reason = 'session: loop {
-        match tokio::time::timeout(Duration::from_millis(50), client.recv_packet(&mut buffer)).await
-        {
-            Ok(Ok((size, peer))) => {
-                client.process_packet(&buffer[..size], size, &peer).await;
-                if client.has_messages() {
-                    client.process_messages();
-                }
-                client.process_actions();
-                client.process_game_actions();
-                if client.has_pending_outgoing_messages()
-                    && let Err(error) = client.send_pending_messages().await
-                {
-                    emitter.error("network", error.to_string(), "form");
-                    break 'session "failed to send game data".to_string();
-                }
-            }
-            Ok(Err(error)) => {
+        let tick = tokio::time::sleep(Duration::from_millis(50));
+        match pump.step(&mut client, tick, |_| {}).await {
+            Ok(Step::Continue) => {}
+            // The client has emitted an AuthenticationFailed event. The final
+            // drain below forwards it before the terminal event, so the UI
+            // isn't left on a spinner.
+            Ok(Step::TimedOut) => break 'session "connection timed out".to_string(),
+            Err(PumpError::Recv(error)) => {
                 emitter.error("network", error.to_string(), "form");
                 break 'session "UDP receive failed".to_string();
             }
-            Err(_) => {}
+            Err(PumpError::Send(error)) => {
+                emitter.error("network", error.to_string(), "form");
+                break 'session "failed to send game data".to_string();
+            }
         }
 
         loop {
@@ -241,9 +234,7 @@ async fn run_client(
                         );
                         break 'session "client action channel closed".to_string();
                     }
-                    client.process_actions();
-                    client.process_game_actions();
-                    if let Err(error) = client.send_pending_messages().await {
+                    if let Err(error) = client.send_queued().await {
                         emitter.error("network", error.to_string(), "characters");
                     } else {
                         entering_world_since = Some(tokio::time::Instant::now());
@@ -262,9 +253,7 @@ async fn run_client(
                         );
                         break 'session "client action channel closed".to_string();
                     }
-                    client.process_actions();
-                    client.process_game_actions();
-                    if let Err(error) = client.send_pending_messages().await {
+                    if let Err(error) = client.send_queued().await {
                         emitter.error("network", error.to_string(), "form");
                         break 'session "failed to send chat".to_string();
                     }
@@ -290,7 +279,7 @@ async fn run_client(
             }
             // An authentication failure ends the session. Servers accept any
             // LoginRequest at the transport handshake and reject the
-            // credentials afterwards with `LoginAccountBooted`; `check_state_timeout`
+            // credentials afterwards with `LoginAccountBooted`; the login timeout
             // covers the silent-host case. Either way, forward the failure
             // before the terminal event so Swift returns to the server form
             // with the real reason instead of pinning "Connecting…".
@@ -304,13 +293,6 @@ async fn run_client(
             forward_event(emitter, event, &mut character_names);
         }
 
-        // Give up on a stalled handshake instead of leaving the UI stuck on a
-        // spinner. `check_state_timeout` emits an AuthenticationFailed event;
-        // the final drain below forwards it before the terminal event.
-        if client.check_state_timeout() {
-            break 'session "connection timed out".to_string();
-        }
-
         // A dropped `EnterWorldRequest`/`LoginCreatePlayer` would otherwise
         // leave the UI on "Entering world…" forever.
         if let Some(since) = entering_world_since
@@ -322,25 +304,6 @@ async fn run_client(
                 "characters",
             );
             break 'session "entering world timed out".to_string();
-        }
-
-        // Login retries are opt-in and off by default, so this only fires when
-        // a caller explicitly enabled them (see `Client::set_login_retry`).
-        // Otherwise a stalled handshake times out via `check_state_timeout`.
-        if client.should_retry() {
-            if let Err(error) = client.do_login().await {
-                emitter.error("connect", error.to_string(), "form");
-                break 'session "could not send login retry".to_string();
-            }
-            client.update_retry_time();
-        }
-
-        if last_keepalive.elapsed() >= Duration::from_secs(5) {
-            if let Err(error) = client.send_keepalive().await {
-                emitter.error("network", error.to_string(), "form");
-                break 'session "failed to send keepalive".to_string();
-            }
-            last_keepalive = tokio::time::Instant::now();
         }
     };
 

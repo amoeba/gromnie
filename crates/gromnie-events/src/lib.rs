@@ -11,13 +11,15 @@ pub mod protocol_events;
 pub mod script_events;
 pub mod simple_client_actions;
 pub mod system_events;
+pub mod wire;
 
 use instant::Instant;
 
 // Re-export key types for convenience
 pub use client_events::{ClientEvent, ClientStateEvent, ClientSystemEvent};
 pub use protocol_events::{
-    ChatMessage, GameEventMsg, IntoGameEventMsg, OrderedGameEvent, ParsedGameEventContext,
+    CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP, ChatMessage, FellowInfo, FellowshipInfo,
+    GameEventMsg, IntoGameEventMsg, OrderedGameEvent, ParsedGameEventContext,
     ParsedProtocolMessage, ProtocolEvent, S2CEvent, UnhandledMessage,
 };
 pub use script_events::ScriptEventType;

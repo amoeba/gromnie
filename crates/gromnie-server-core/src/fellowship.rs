@@ -1,0 +1,1133 @@
+//! Fellowship rules: who can create, join, leave and run a fellowship.
+//!
+//! This is only the rules. Nothing here does I/O or reads the clock: every
+//! operation says which character gets which [`Event`], and `crate::world`
+//! delivers them.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
+use crate::experience::{CharacterStats, VITAL_POINTS_PER_RANK, VITALS_COUNT};
+use crate::protocol;
+
+const MAX_NAME_LENGTH: usize = 32;
+const MAX_MEMBERS: usize = 9;
+/// The longest chat message, in characters. Every fellow gets a copy.
+const MAX_MESSAGE_LENGTH: usize = 1000;
+/// How many invitations one player can have pending.
+const MAX_INVITATIONS: usize = 3;
+/// How long an invitation is valid, in seconds.
+const INVITATION_LIFETIME: f64 = 30.0;
+/// How long a player who declines is safe from the same inviter, in seconds.
+const DECLINE_COOLDOWN: f64 = 30.0;
+
+/// What a member's fellows can see about them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fellow {
+    pub(crate) id: u32,
+    pub(crate) name: String,
+    pub(crate) level: u32,
+    pub(crate) max_vitals: [u32; VITALS_COUNT],
+    pub(crate) vitals: [u32; VITALS_COUNT],
+}
+
+impl Fellow {
+    pub(crate) fn new(id: u32, name: &str, stats: &CharacterStats) -> Self {
+        Self {
+            id,
+            // Nothing limits the names of new characters, and every fellow gets
+            // this one again and again.
+            name: name.chars().take(MAX_NAME_LENGTH).collect(),
+            level: stats.level.max(1),
+            max_vitals: stats
+                .vitals
+                .each_ref()
+                .map(|vital| vital.innate + vital.ranks * VITAL_POINTS_PER_RANK),
+            vitals: stats.vitals.each_ref().map(|vital| vital.current),
+        }
+    }
+}
+
+/// Something a player asks for. Everything in it comes from the client.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Action {
+    Create {
+        name: String,
+        share_xp: bool,
+    },
+    Recruit {
+        target: u32,
+    },
+    /// Leave the fellowship, or end it for everyone.
+    Quit {
+        disband: bool,
+    },
+    Dismiss {
+        target: u32,
+    },
+    SetOpen(bool),
+    SetLeader {
+        target: u32,
+    },
+    /// Ask for the state of the fellowship, if `true`.
+    RequestUpdate(bool),
+    /// Accept or decline an invitation.
+    Answer {
+        context: u32,
+        accept: bool,
+    },
+    /// Chat with the fellowship.
+    Say(String),
+}
+
+/// Something a player is told.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Event {
+    /// The complete state of the player's fellowship.
+    Update(Arc<Snapshot>),
+    UpdateDone,
+    /// A member left. It can be the player.
+    Quit(u32),
+    /// The leader removed a member. It can be the player.
+    Dismiss(u32),
+    Disband,
+    /// The fellowship with this name is open or closed now.
+    SetOpen(bool, String),
+    /// The member with this name leads the fellowship now.
+    NewLeader(String),
+    /// Like `NewLeader`, but for the member who led it before.
+    PassedLeadership(String),
+    /// Asks the player whether to join `inviter`.
+    Invite {
+        context: u32,
+        inviter: String,
+    },
+    /// The invitation isn't pending anymore.
+    InviteDone {
+        context: u32,
+    },
+    /// Someone said something to the fellowship. The speaker's own copy has no
+    /// `sender`, which clients show as "You say".
+    Chat {
+        sender: String,
+        message: Arc<str>,
+    },
+    Error(Error),
+}
+
+/// A fellowship as its members see it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Snapshot {
+    pub(crate) name: String,
+    pub(crate) leader: u32,
+    pub(crate) share_xp: bool,
+    pub(crate) open: bool,
+    pub(crate) members: Vec<Fellow>,
+}
+
+/// Why an action was refused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Error {
+    NameNotPermitted,
+    AlreadyInFellowship,
+    NotInFellowship,
+    MustBeLeader,
+    Full,
+    TargetIsSelf,
+    TargetUnavailable,
+    TargetInFellowship,
+    TargetNotFellow,
+    /// The target has an invitation already, or doesn't want this one.
+    TargetBusy,
+    TooManyInvitations,
+    Declined,
+    TimedOut,
+    MessageTooLong,
+}
+
+/// The events of an operation, in order, and who gets them.
+pub(crate) type Outbox = Vec<(u32, Event)>;
+
+struct Fellowship {
+    name: String,
+    share_xp: bool,
+    open: bool,
+    leader: u32,
+    /// Longest-standing first.
+    members: Vec<u32>,
+}
+
+/// A question that a player hasn't answered yet.
+struct Invitation {
+    context: u32,
+    fellowship: u64,
+    inviter: u32,
+    expires: f64,
+}
+
+/// Every fellowship, and the characters that could be in one.
+#[derive(Default)]
+pub(crate) struct Fellowships {
+    online: HashMap<u32, Fellow>,
+    fellowships: HashMap<u64, Fellowship>,
+    /// The fellowship that each member is in.
+    membership: HashMap<u32, u64>,
+    last_id: u64,
+    /// By invitee, so that a player has one at a time.
+    invitations: HashMap<u32, Invitation>,
+    next_context: u32,
+    /// When an inviter can ask an invitee again.
+    cooldowns: HashMap<(u32, u32), f64>,
+}
+
+impl Fellowships {
+    /// The first invitation's context is `context`. They repeat once all of
+    /// the others have been used, so start somewhere that's hard to guess.
+    pub(crate) fn with_first_context(context: u32) -> Self {
+        Self {
+            next_context: context,
+            ..Self::default()
+        }
+    }
+
+    /// Drop the invitations and cooldowns that are out of date at `now`.
+    pub(crate) fn expire(&mut self, now: f64) -> Outbox {
+        self.cooldowns.retain(|_, until| now < *until);
+        let mut outbox = Vec::new();
+        self.invitations.retain(|invitee, invitation| {
+            if now < invitation.expires {
+                return true;
+            }
+            let context = invitation.context;
+            outbox.push((*invitee, Event::InviteDone { context }));
+            outbox.push((invitation.inviter, Event::Error(Error::TimedOut)));
+            false
+        });
+        outbox
+    }
+
+    /// Bring a character into the world, or change what others see of it.
+    pub(crate) fn enter(&mut self, fellow: Fellow) {
+        self.online.insert(fellow.id, fellow);
+    }
+
+    /// Do what a character asks for, or tell them why not.
+    pub(crate) fn act(&mut self, now: f64, actor: u32, action: Action) -> Outbox {
+        let mut outbox = self.expire(now);
+        let result = match action {
+            Action::Create { name, share_xp } => self.create(actor, &name, share_xp),
+            Action::Recruit { target } => self.recruit(now, actor, target),
+            Action::Quit { disband: false } => self.quit(actor),
+            Action::Quit { disband: true } => self.disband(actor),
+            Action::Dismiss { target } => self.dismiss(actor, target),
+            Action::SetOpen(open) => self.set_open(actor, open),
+            Action::SetLeader { target } => self.set_leader(actor, target),
+            Action::RequestUpdate(wanted) => Ok(self.request_update(actor, wanted)),
+            Action::Answer { context, accept } => self.answer(now, actor, context, accept),
+            Action::Say(message) => self.say(actor, &message),
+        };
+        outbox.extend(result.unwrap_or_else(|error| vec![(actor, Event::Error(error))]));
+        outbox
+    }
+
+    /// Everything that a client which missed some events has to know.
+    pub(crate) fn resend(&self, character: u32) -> Outbox {
+        let mut outbox = self.request_update(character, true);
+        if outbox.is_empty() {
+            outbox.push((character, Event::Disband));
+        }
+        if let Some(invitation) = self.invitations.get(&character) {
+            let context = invitation.context;
+            let inviter = self.name_of(invitation.inviter);
+            outbox.push((character, Event::Invite { context, inviter }));
+        }
+        outbox
+    }
+
+    /// Take a character out of the world. They quit their fellowship.
+    pub(crate) fn leave(&mut self, character: u32) -> Outbox {
+        self.invitations.remove(&character);
+        let outbox = self.quit(character).unwrap_or_default();
+        self.online.remove(&character);
+        outbox
+    }
+
+    fn create(&mut self, actor: u32, name: &str, share_xp: bool) -> Result<Outbox, Error> {
+        if self.membership.contains_key(&actor) {
+            return Err(Error::AlreadyInFellowship);
+        }
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_NAME_LENGTH
+            || name.chars().any(char::is_control)
+            || !protocol::is_encodable(name)
+        {
+            return Err(Error::NameNotPermitted);
+        }
+        self.last_id += 1;
+        let id = self.last_id;
+        self.fellowships.insert(
+            id,
+            Fellowship {
+                name: name.to_string(),
+                share_xp,
+                open: false,
+                leader: actor,
+                members: vec![actor],
+            },
+        );
+        self.membership.insert(actor, id);
+        let mut outbox = Vec::new();
+        if let Some(Invitation { context, .. }) = self.invitations.remove(&actor) {
+            outbox.push((actor, Event::InviteDone { context }));
+        }
+        outbox.extend(self.update(id));
+        outbox.push((actor, Event::UpdateDone));
+        Ok(outbox)
+    }
+
+    fn recruit(&mut self, now: f64, actor: u32, target: u32) -> Result<Outbox, Error> {
+        let id = self.fellowship_of(actor)?;
+        if target == actor {
+            return Err(Error::TargetIsSelf);
+        }
+        self.check_can_add_member(id, actor)?;
+        if !self.online.contains_key(&target) {
+            return Err(Error::TargetUnavailable);
+        }
+        if self.membership.contains_key(&target) {
+            return Err(Error::TargetInFellowship);
+        }
+        if self.invitations.contains_key(&target) || self.cooldowns.contains_key(&(actor, target)) {
+            return Err(Error::TargetBusy);
+        }
+        let pending = self.invitations.values().filter(|i| i.inviter == actor);
+        if pending.count() >= MAX_INVITATIONS {
+            return Err(Error::TooManyInvitations);
+        }
+        let context = self.next_context;
+        self.next_context = context.wrapping_add(1);
+        self.invitations.insert(
+            target,
+            Invitation {
+                context,
+                fellowship: id,
+                inviter: actor,
+                expires: now + INVITATION_LIFETIME,
+            },
+        );
+        let inviter = self.name_of(actor);
+        Ok(vec![(target, Event::Invite { context, inviter })])
+    }
+
+    /// Whether `inviter` can currently add someone to a fellowship.
+    fn check_can_add_member(&self, id: u64, inviter: u32) -> Result<(), Error> {
+        if self.membership.get(&inviter) != Some(&id) {
+            return Err(Error::NotInFellowship);
+        }
+        let fellowship = self.fellowships.get(&id).ok_or(Error::NotInFellowship)?;
+        if !fellowship.open && fellowship.leader != inviter {
+            return Err(Error::MustBeLeader);
+        }
+        if fellowship.members.len() >= MAX_MEMBERS {
+            return Err(Error::Full);
+        }
+        Ok(())
+    }
+
+    fn answer(
+        &mut self,
+        now: f64,
+        actor: u32,
+        context: u32,
+        accept: bool,
+    ) -> Result<Outbox, Error> {
+        let Entry::Occupied(entry) = self.invitations.entry(actor) else {
+            return Err(Error::TimedOut);
+        };
+        if entry.get().context != context {
+            return Err(Error::TimedOut);
+        }
+        let invitation = entry.remove();
+        let (id, inviter) = (invitation.fellowship, invitation.inviter);
+        if !accept {
+            let until = now + DECLINE_COOLDOWN;
+            self.cooldowns.insert((inviter, actor), until);
+            return Ok(vec![(inviter, Event::Error(Error::Declined))]);
+        }
+        // A lot can have changed since the invitation.
+        if self.membership.contains_key(&actor) {
+            return Err(Error::AlreadyInFellowship);
+        }
+        self.check_can_add_member(id, inviter)
+            .map_err(|error| match error {
+                Error::Full => Error::Full,
+                // The rest is about the inviter, which isn't this player's
+                // business.
+                _ => Error::TimedOut,
+            })?;
+        let fellowship = self.fellowships.get_mut(&id).ok_or(Error::TimedOut)?;
+        fellowship.members.push(actor);
+        self.membership.insert(actor, id);
+        Ok(self.update(id))
+    }
+
+    fn quit(&mut self, actor: u32) -> Result<Outbox, Error> {
+        let id = self.fellowship_of(actor)?;
+        Ok(self.remove_member(id, actor, Event::Quit(actor)))
+    }
+
+    fn disband(&mut self, actor: u32) -> Result<Outbox, Error> {
+        let id = self.fellowship_led_by(actor)?;
+        let mut outbox = self.cancel_invitations(|invitation| invitation.fellowship == id);
+        let members = self.fellowships.remove(&id).map(|f| f.members);
+        for member in members.unwrap_or_default() {
+            self.membership.remove(&member);
+            outbox.push((member, Event::Disband));
+        }
+        Ok(outbox)
+    }
+
+    fn dismiss(&mut self, actor: u32, target: u32) -> Result<Outbox, Error> {
+        let id = self.fellowship_led_by(actor)?;
+        self.check_other_member(id, actor, target)?;
+        Ok(self.remove_member(id, target, Event::Dismiss(target)))
+    }
+
+    fn set_open(&mut self, actor: u32, open: bool) -> Result<Outbox, Error> {
+        let id = self.fellowship_led_by(actor)?;
+        let fellowship = self
+            .fellowships
+            .get_mut(&id)
+            .ok_or(Error::NotInFellowship)?;
+        let event = Event::SetOpen(open, fellowship.name.clone());
+        if fellowship.open == open {
+            // Only the leader needs an answer.
+            let mut outbox = vec![(actor, event)];
+            outbox.extend(self.request_update(actor, true));
+            return Ok(outbox);
+        }
+        fellowship.open = open;
+        let tell = |member: &u32| (*member, event.clone());
+        let mut outbox: Outbox = fellowship.members.iter().map(tell).collect();
+        outbox.extend(self.update(id));
+        Ok(outbox)
+    }
+
+    fn set_leader(&mut self, actor: u32, target: u32) -> Result<Outbox, Error> {
+        let id = self.fellowship_led_by(actor)?;
+        self.check_other_member(id, actor, target)?;
+        let name = self.name_of(target);
+        let fellowship = self
+            .fellowships
+            .get_mut(&id)
+            .ok_or(Error::NotInFellowship)?;
+        fellowship.leader = target;
+        let tell = |member: &u32| {
+            let event = if *member == actor {
+                Event::PassedLeadership(name.clone())
+            } else {
+                Event::NewLeader(name.clone())
+            };
+            (*member, event)
+        };
+        let mut outbox: Outbox = fellowship.members.iter().map(tell).collect();
+        outbox.extend(self.update(id));
+        Ok(outbox)
+    }
+
+    fn say(&self, actor: u32, message: &str) -> Result<Outbox, Error> {
+        let id = self.fellowship_of(actor)?;
+        if message.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        if message.chars().count() > MAX_MESSAGE_LENGTH {
+            return Err(Error::MessageTooLong);
+        }
+        let fellowship = self.fellowships.get(&id).ok_or(Error::NotInFellowship)?;
+        let name = self.name_of(actor);
+        let message: Arc<str> = message.into();
+        let tell = |member: &u32| {
+            let sender = if *member == actor {
+                String::new()
+            } else {
+                name.clone()
+            };
+            let message = message.clone();
+            (*member, Event::Chat { sender, message })
+        };
+        Ok(fellowship.members.iter().map(tell).collect())
+    }
+
+    fn request_update(&self, actor: u32, wanted: bool) -> Outbox {
+        let id = self.membership.get(&actor).filter(|_| wanted);
+        let snapshot = id.and_then(|id| self.snapshot(*id));
+        snapshot
+            .map(|snapshot| (actor, Event::Update(Arc::new(snapshot))))
+            .into_iter()
+            .collect()
+    }
+
+    fn fellowship_of(&self, character: u32) -> Result<u64, Error> {
+        let id = self.membership.get(&character);
+        id.copied().ok_or(Error::NotInFellowship)
+    }
+
+    fn fellowship_led_by(&self, character: u32) -> Result<u64, Error> {
+        let id = self.fellowship_of(character)?;
+        match self.fellowships.get(&id) {
+            Some(fellowship) if fellowship.leader == character => Ok(id),
+            _ => Err(Error::MustBeLeader),
+        }
+    }
+
+    fn check_other_member(&self, id: u64, actor: u32, target: u32) -> Result<(), Error> {
+        if target == actor {
+            return Err(Error::TargetIsSelf);
+        }
+        if self.membership.get(&target) != Some(&id) {
+            return Err(Error::TargetNotFellow);
+        }
+        Ok(())
+    }
+
+    fn name_of(&self, character: u32) -> String {
+        let fellow = self.online.get(&character);
+        fellow.map(|fellow| fellow.name.clone()).unwrap_or_default()
+    }
+
+    /// Take a member out of a fellowship, and send everyone `event`.
+    fn remove_member(&mut self, id: u64, character: u32, event: Event) -> Outbox {
+        let mut outbox = self.cancel_invitations(|invitation| invitation.inviter == character);
+        self.membership.remove(&character);
+        outbox.push((character, event.clone()));
+        let Some(fellowship) = self.fellowships.get_mut(&id) else {
+            return outbox;
+        };
+        fellowship.members.retain(|member| *member != character);
+        let Some(&longest_standing) = fellowship.members.first() else {
+            self.fellowships.remove(&id);
+            return outbox;
+        };
+        let everyone = fellowship.members.clone();
+        outbox.extend(everyone.iter().map(|member| (*member, event.clone())));
+        if fellowship.leader == character {
+            fellowship.leader = longest_standing;
+            let event = Event::NewLeader(self.name_of(longest_standing));
+            outbox.extend(everyone.iter().map(|member| (*member, event.clone())));
+        }
+        outbox.extend(self.update(id));
+        outbox
+    }
+
+    /// Take back the invitations that `cancelled` picks. Their inviters still
+    /// have to wait until those would have expired before they can ask again,
+    /// or they could annoy someone by doing this over and over.
+    fn cancel_invitations(&mut self, cancelled: impl Fn(&Invitation) -> bool) -> Outbox {
+        let mut outbox = Vec::new();
+        self.invitations.retain(|invitee, invitation| {
+            if !cancelled(invitation) {
+                return true;
+            }
+            let pair = (invitation.inviter, *invitee);
+            self.cooldowns.insert(pair, invitation.expires);
+            let context = invitation.context;
+            outbox.push((*invitee, Event::InviteDone { context }));
+            false
+        });
+        outbox
+    }
+
+    fn snapshot(&self, id: u64) -> Option<Snapshot> {
+        let fellowship = self.fellowships.get(&id)?;
+        Some(Snapshot {
+            name: fellowship.name.clone(),
+            leader: fellowship.leader,
+            share_xp: fellowship.share_xp,
+            open: fellowship.open,
+            members: fellowship
+                .members
+                .iter()
+                .filter_map(|member| self.online.get(member).cloned())
+                .collect(),
+        })
+    }
+
+    /// Send every member the state of their fellowship.
+    fn update(&self, id: u64) -> Outbox {
+        let Some(snapshot) = self.snapshot(id).map(Arc::new) else {
+            return Vec::new();
+        };
+        let event = |member: &Fellow| (member.id, Event::Update(snapshot.clone()));
+        snapshot.members.iter().map(event).collect()
+    }
+}
+
+#[cfg(test)]
+impl Fellowships {
+    pub(crate) fn assert_consistent(&self) {
+        let mut members = 0;
+        for (id, fellowship) in &self.fellowships {
+            assert!((1..=MAX_MEMBERS).contains(&fellowship.members.len()));
+            assert!(fellowship.members.contains(&fellowship.leader));
+            for member in &fellowship.members {
+                assert_eq!(self.membership.get(member), Some(id));
+                assert!(self.online.contains_key(member));
+            }
+            members += fellowship.members.len();
+        }
+        // So nobody is in two of them, or in one twice.
+        assert_eq!(members, self.membership.len());
+        for (invitee, invitation) in &self.invitations {
+            assert!(self.online.contains_key(invitee));
+            assert!(!self.membership.contains_key(invitee));
+            let inviter = self.membership.get(&invitation.inviter);
+            assert_eq!(inviter, Some(&invitation.fellowship));
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.online.is_empty() && self.fellowships.is_empty() && self.invitations.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: f64 = 1000.0;
+
+    fn fellow(id: u32) -> Fellow {
+        Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
+    }
+
+    fn online(ids: impl IntoIterator<Item = u32>) -> Fellowships {
+        let mut fellowships = Fellowships::default();
+        for id in ids {
+            fellowships.enter(fellow(id));
+        }
+        fellowships
+    }
+
+    fn create(name: &str) -> Action {
+        Action::Create {
+            name: name.into(),
+            share_xp: true,
+        }
+    }
+
+    #[test]
+    fn long_character_names_are_cut_off() {
+        let fellow = Fellow::new(1, &"é".repeat(10_000), &CharacterStats::new());
+        assert_eq!(fellow.name, "é".repeat(32));
+    }
+
+    #[test]
+    fn creator_is_the_only_member_and_leads() {
+        let mut f = online([1]);
+        let snapshot = Snapshot {
+            name: "Roadhouse".into(),
+            leader: 1,
+            share_xp: true,
+            open: false,
+            members: vec![fellow(1)],
+        };
+        assert_eq!(
+            f.act(NOW, 1, create("  Roadhouse ")),
+            [
+                (1, Event::Update(Arc::new(snapshot))),
+                (1, Event::UpdateDone)
+            ]
+        );
+    }
+
+    #[test]
+    fn cannot_create_a_second_fellowship() {
+        let mut f = online([1]);
+        f.act(NOW, 1, create("First"));
+        assert_eq!(
+            f.act(NOW, 1, create("Second")),
+            [(1, Event::Error(Error::AlreadyInFellowship))]
+        );
+    }
+
+    #[test]
+    fn names_are_checked() {
+        let mut f = online([1]);
+        let refused = [(1, Event::Error(Error::NameNotPermitted))];
+        for name in ["", " \t ", "a\nb", "\u{7f}", "\u{81}", "日本", "😀"] {
+            assert_eq!(f.act(NOW, 1, create(name)), refused, "{name:?}");
+        }
+        assert_eq!(f.act(NOW, 1, create(&"é".repeat(33))), refused);
+        assert_eq!(f.act(NOW, 1, create(&"é€".repeat(16))).len(), 2);
+    }
+
+    fn error(character: u32, error: Error) -> Outbox {
+        vec![(character, Event::Error(error))]
+    }
+
+    fn recruit(target: u32) -> Action {
+        Action::Recruit { target }
+    }
+
+    fn answer(context: u32, accept: bool) -> Action {
+        Action::Answer { context, accept }
+    }
+
+    /// Have `inviter` invite `target`. Returns the context of the invitation.
+    fn invite(f: &mut Fellowships, now: f64, inviter: u32, target: u32) -> u32 {
+        match &f.act(now, inviter, recruit(target))[..] {
+            [
+                (
+                    to,
+                    Event::Invite {
+                        context,
+                        inviter: name,
+                    },
+                ),
+            ] if *to == target && *name == f.online[&inviter].name => *context,
+            other => panic!("expected an invitation: {other:?}"),
+        }
+    }
+
+    fn join(f: &mut Fellowships, inviter: u32, target: u32) {
+        let context = invite(f, NOW, inviter, target);
+        f.act(NOW, target, answer(context, true));
+        assert_eq!(f.membership.get(&inviter), f.membership.get(&target));
+    }
+
+    /// Fellowship 1's leader is player 1. Everyone in `ids` is online.
+    fn led_by_1(ids: impl IntoIterator<Item = u32>, members: &[u32]) -> Fellowships {
+        let mut f = online(ids);
+        f.act(NOW, 1, create("Roadhouse"));
+        for member in members {
+            join(&mut f, 1, *member);
+        }
+        f
+    }
+
+    #[test]
+    fn accepting_joins_the_fellowship() {
+        let mut f = led_by_1(1..=2, &[]);
+        let context = invite(&mut f, NOW, 1, 2);
+        let outbox = f.act(NOW, 2, answer(context, true));
+        let recipients: Vec<u32> = outbox.iter().map(|(id, _)| *id).collect();
+        assert_eq!(recipients, [1, 2]);
+        for (_, event) in outbox {
+            let Event::Update(snapshot) = event else {
+                panic!("{event:?}")
+            };
+            assert_eq!(snapshot.members, [fellow(1), fellow(2)]);
+            assert_eq!(snapshot.leader, 1);
+        }
+        assert_eq!(
+            f.act(NOW, 2, answer(context, true)),
+            error(2, Error::TimedOut)
+        );
+    }
+
+    #[test]
+    fn an_answer_must_match_the_invitation() {
+        let mut f = led_by_1(1..=3, &[]);
+        let context = invite(&mut f, NOW, 1, 2);
+        let timed_out = |id| error(id, Error::TimedOut);
+        assert_eq!(f.act(NOW, 3, answer(context, true)), timed_out(3));
+        assert_eq!(f.act(NOW, 1, answer(context, true)), timed_out(1));
+        let wrong = context.wrapping_add(1);
+        assert_eq!(f.act(NOW, 2, answer(wrong, true)), timed_out(2));
+        assert_eq!(f.act(NOW, 2, answer(wrong, false)), timed_out(2));
+        // None of that used the invitation up.
+        assert_eq!(f.act(NOW, 2, answer(context, true)).len(), 2);
+    }
+
+    #[test]
+    fn contexts_are_not_reused() {
+        let mut f = led_by_1(1..=2, &[]);
+        let first = invite(&mut f, NOW, 1, 2);
+        f.act(NOW, 2, answer(first, false));
+        let second = invite(&mut f, NOW + 60.0, 1, 2);
+        assert_ne!(first, second);
+        assert_eq!(
+            f.act(NOW + 60.0, 2, answer(first, true)),
+            error(2, Error::TimedOut)
+        );
+    }
+
+    #[test]
+    fn recruiting_needs_a_fellowship_a_target_and_the_right_to() {
+        let mut f = led_by_1(1..=4, &[2]);
+        f.act(NOW, 4, create("Rivals"));
+        for (actor, target, reason) in [
+            (3, 2, Error::NotInFellowship),
+            (1, 1, Error::TargetIsSelf),
+            (2, 3, Error::MustBeLeader),
+            (1, 99, Error::TargetUnavailable),
+            (1, 2, Error::TargetInFellowship),
+            (1, 4, Error::TargetInFellowship),
+        ] {
+            let outbox = f.act(NOW, actor, recruit(target));
+            assert_eq!(outbox, error(actor, reason));
+        }
+    }
+
+    #[test]
+    fn a_player_has_one_pending_invitation() {
+        let mut f = led_by_1(1..=3, &[]);
+        f.act(NOW, 3, create("Rivals"));
+        invite(&mut f, NOW, 1, 2);
+        for inviter in [1, 3] {
+            assert_eq!(
+                f.act(NOW, inviter, recruit(2)),
+                error(inviter, Error::TargetBusy)
+            );
+        }
+    }
+
+    #[test]
+    fn an_inviter_has_three_pending_invitations() {
+        let mut f = led_by_1(1..=5, &[]);
+        let context = invite(&mut f, NOW, 1, 2);
+        invite(&mut f, NOW, 1, 3);
+        invite(&mut f, NOW, 1, 4);
+        assert_eq!(
+            f.act(NOW, 1, recruit(5)),
+            error(1, Error::TooManyInvitations)
+        );
+        f.act(NOW, 2, answer(context, false));
+        invite(&mut f, NOW, 1, 5);
+    }
+
+    #[test]
+    fn declining_keeps_that_inviter_away_for_a_while() {
+        let mut f = led_by_1(1..=3, &[]);
+        f.act(NOW, 3, create("Rivals"));
+        let context = invite(&mut f, NOW, 1, 2);
+        assert_eq!(
+            f.act(NOW, 2, answer(context, false)),
+            error(1, Error::Declined)
+        );
+        assert_eq!(
+            f.act(NOW + 29.0, 1, recruit(2)),
+            error(1, Error::TargetBusy)
+        );
+        let context = invite(&mut f, NOW + 29.0, 3, 2);
+        f.act(NOW + 29.0, 2, answer(context, false));
+        invite(&mut f, NOW + 30.0, 1, 2);
+    }
+
+    #[test]
+    fn invitations_and_cooldowns_expire() {
+        let mut f = led_by_1(1..=3, &[]);
+        let context = invite(&mut f, NOW, 1, 2);
+        let declined = invite(&mut f, NOW, 1, 3);
+        f.act(NOW, 3, answer(declined, false));
+        assert_eq!(f.expire(NOW + 29.0), []);
+        let expired = [
+            (2, Event::InviteDone { context }),
+            (1, Event::Error(Error::TimedOut)),
+        ];
+        assert_eq!(f.expire(NOW + 30.0), expired);
+        assert!(f.invitations.is_empty());
+        assert!(f.cooldowns.is_empty());
+
+        // Acting expires them too, before anything else happens.
+        let context = invite(&mut f, NOW + 30.0, 1, 2);
+        let outbox = f.act(NOW + 60.0, 2, answer(context, true));
+        assert_eq!(outbox[0], (2, Event::InviteDone { context }));
+        assert_eq!(outbox[2..], error(2, Error::TimedOut));
+    }
+
+    #[test]
+    fn a_fellowship_has_nine_members() {
+        let mut f = led_by_1(1..=12, &[2, 3, 4, 5, 6, 7, 8]);
+        let first = invite(&mut f, NOW, 1, 9);
+        let second = invite(&mut f, NOW, 1, 10);
+        assert_eq!(f.act(NOW, 9, answer(first, true)).len(), 9);
+        assert_eq!(f.act(NOW, 10, answer(second, true)), error(10, Error::Full));
+        assert_eq!(f.act(NOW, 1, recruit(11)), error(1, Error::Full));
+    }
+
+    #[test]
+    fn creating_a_fellowship_cancels_your_invitation() {
+        let mut f = led_by_1(1..=2, &[]);
+        let context = invite(&mut f, NOW, 1, 2);
+        let outbox = f.act(NOW, 2, create("Mine"));
+        assert_eq!(outbox[0], (2, Event::InviteDone { context }));
+        assert_eq!(
+            f.act(NOW, 2, answer(context, true)),
+            error(2, Error::TimedOut)
+        );
+    }
+
+    const QUIT: Action = Action::Quit { disband: false };
+    const DISBAND: Action = Action::Quit { disband: true };
+
+    fn dismiss(target: u32) -> Action {
+        Action::Dismiss { target }
+    }
+
+    /// Who gets which events, without the contents of the updates.
+    fn summary(outbox: &[(u32, Event)]) -> Vec<(u32, String)> {
+        let name = |event: &Event| match event {
+            Event::Update(f) => {
+                let ids: Vec<u32> = f.members.iter().map(|m| m.id).collect();
+                format!("update: {} leads {ids:?}", f.leader)
+            }
+            other => format!("{other:?}"),
+        };
+        outbox.iter().map(|(id, e)| (*id, name(e))).collect()
+    }
+
+    fn expect(outbox: Outbox, expected: &[(u32, &str)]) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(id, e)| (*id, e.to_string()))
+            .collect();
+        assert_eq!(summary(&outbox), expected);
+    }
+
+    #[test]
+    fn quitting_passes_leadership_to_the_longest_standing_member() {
+        let mut f = led_by_1(1..=9, &[7, 3]);
+        expect(
+            f.act(NOW, 1, QUIT),
+            &[
+                (1, "Quit(1)"),
+                (7, "Quit(1)"),
+                (3, "Quit(1)"),
+                (7, "NewLeader(\"Player 7\")"),
+                (3, "NewLeader(\"Player 7\")"),
+                (7, "update: 7 leads [7, 3]"),
+                (3, "update: 7 leads [7, 3]"),
+            ],
+        );
+        expect(
+            f.act(NOW, 3, QUIT),
+            &[(3, "Quit(3)"), (7, "Quit(3)"), (7, "update: 7 leads [7]")],
+        );
+        expect(f.act(NOW, 7, QUIT), &[(7, "Quit(7)")]);
+        assert!(f.fellowships.is_empty() && f.membership.is_empty());
+        assert_eq!(f.act(NOW, 7, QUIT), error(7, Error::NotInFellowship));
+    }
+
+    #[test]
+    fn disbanding_is_for_the_leader() {
+        let mut f = led_by_1(1..=2, &[2]);
+        assert_eq!(f.act(NOW, 2, DISBAND), error(2, Error::MustBeLeader));
+        expect(f.act(NOW, 1, DISBAND), &[(1, "Disband"), (2, "Disband")]);
+        assert!(f.fellowships.is_empty() && f.membership.is_empty());
+    }
+
+    #[test]
+    fn dismissing_is_for_the_leader_and_only_covers_other_members() {
+        let mut f = led_by_1(1..=4, &[2, 3]);
+        f.act(NOW, 4, create("Rivals"));
+        for (actor, target, reason) in [
+            (2, 3, Error::MustBeLeader),
+            (4, 3, Error::TargetNotFellow),
+            (1, 4, Error::TargetNotFellow),
+            (1, 99, Error::TargetNotFellow),
+            (1, 1, Error::TargetIsSelf),
+        ] {
+            assert_eq!(f.act(NOW, actor, dismiss(target)), error(actor, reason));
+        }
+        expect(
+            f.act(NOW, 1, dismiss(2)),
+            &[
+                (2, "Dismiss(2)"),
+                (1, "Dismiss(2)"),
+                (3, "Dismiss(2)"),
+                (1, "update: 1 leads [1, 3]"),
+                (3, "update: 1 leads [1, 3]"),
+            ],
+        );
+        assert_eq!(f.act(NOW, 2, dismiss(1)), error(2, Error::NotInFellowship));
+    }
+
+    #[test]
+    fn opening_is_for_the_leader() {
+        let mut f = led_by_1(1..=2, &[2]);
+        let open = Action::SetOpen(true);
+        assert_eq!(f.act(NOW, 2, open.clone()), error(2, Error::MustBeLeader));
+        expect(
+            f.act(NOW, 1, open.clone()),
+            &[
+                (1, "SetOpen(true, \"Roadhouse\")"),
+                (2, "SetOpen(true, \"Roadhouse\")"),
+                (1, "update: 1 leads [1, 2]"),
+                (2, "update: 1 leads [1, 2]"),
+            ],
+        );
+        // Doing it again changes nothing, so it's no way to spam the others.
+        expect(
+            f.act(NOW, 1, open),
+            &[
+                (1, "SetOpen(true, \"Roadhouse\")"),
+                (1, "update: 1 leads [1, 2]"),
+            ],
+        );
+    }
+
+    #[test]
+    fn leadership_goes_to_another_member() {
+        let mut f = led_by_1(1..=4, &[2, 3]);
+        let lead = |target| Action::SetLeader { target };
+        assert_eq!(f.act(NOW, 2, lead(2)), error(2, Error::MustBeLeader));
+        assert_eq!(f.act(NOW, 1, lead(4)), error(1, Error::TargetNotFellow));
+        assert_eq!(f.act(NOW, 1, lead(1)), error(1, Error::TargetIsSelf));
+        expect(
+            f.act(NOW, 1, lead(3)),
+            &[
+                (1, "PassedLeadership(\"Player 3\")"),
+                (2, "NewLeader(\"Player 3\")"),
+                (3, "NewLeader(\"Player 3\")"),
+                (1, "update: 3 leads [1, 2, 3]"),
+                (2, "update: 3 leads [1, 2, 3]"),
+                (3, "update: 3 leads [1, 2, 3]"),
+            ],
+        );
+    }
+
+    #[test]
+    fn updates_are_sent_on_request() {
+        let mut f = led_by_1(1..=3, &[2]);
+        let request = Action::RequestUpdate;
+        expect(
+            f.act(NOW, 2, request(true)),
+            &[(2, "update: 1 leads [1, 2]")],
+        );
+        expect(f.act(NOW, 2, request(false)), &[]);
+        expect(f.act(NOW, 3, request(true)), &[]);
+    }
+
+    /// Whatever takes away the inviter's right to recruit also makes their
+    /// invitations useless.
+    #[test]
+    fn invitations_are_checked_again_when_accepted() {
+        type Change = fn(&mut Fellowships) -> Outbox;
+        // Player 2 invites player 3 to player 1's open fellowship.
+        let changes: [(&str, Change); 8] = [
+            ("inviter quits", |f| f.act(NOW, 2, QUIT)),
+            ("inviter is dismissed", |f| f.act(NOW, 1, dismiss(2))),
+            ("inviter logs out", |f| f.leave(2)),
+            ("disbanded", |f| f.act(NOW, 1, DISBAND)),
+            ("closed", |f| f.act(NOW, 1, Action::SetOpen(false))),
+            ("inviter starts another", |f| {
+                f.act(NOW, 2, QUIT);
+                f.act(NOW, 2, create("Other"))
+            }),
+            ("disbanded and created again", |f| {
+                f.act(NOW, 1, DISBAND);
+                f.act(NOW, 2, create("Roadhouse"))
+            }),
+            ("invitee logs in again", |f| {
+                f.leave(3);
+                f.enter(fellow(3));
+                Vec::new()
+            }),
+        ];
+        for (what, change) in changes {
+            let mut f = led_by_1(1..=3, &[2]);
+            f.act(NOW, 1, Action::SetOpen(true));
+            let context = invite(&mut f, NOW, 2, 3);
+            change(&mut f);
+            assert_eq!(
+                f.act(NOW, 3, answer(context, true)),
+                error(3, Error::TimedOut),
+                "{what}"
+            );
+            assert!(!f.membership.contains_key(&3), "{what}");
+        }
+    }
+
+    /// Otherwise, a player could keep someone busy with invitations by
+    /// leaving and starting over.
+    #[test]
+    fn taking_an_invitation_back_does_not_allow_another() {
+        let mut f = led_by_1(1..=2, &[]);
+        let context = invite(&mut f, NOW, 1, 2);
+        expect(
+            f.act(NOW + 1.0, 1, QUIT),
+            &[
+                (2, &format!("InviteDone {{ context: {context} }}")),
+                (1, "Quit(1)"),
+            ],
+        );
+        f.act(NOW + 2.0, 1, create("Again"));
+        assert_eq!(f.act(NOW + 3.0, 1, recruit(2)), error(1, Error::TargetBusy));
+        invite(&mut f, NOW + 30.0, 1, 2);
+    }
+
+    #[test]
+    fn the_current_state_can_be_sent_again() {
+        let mut f = led_by_1(1..=3, &[2]);
+        expect(f.resend(2), &[(2, "update: 1 leads [1, 2]")]);
+        expect(f.resend(3), &[(3, "Disband")]);
+        let context = invite(&mut f, NOW, 1, 3);
+        let inviter = "Player 1".to_string();
+        assert_eq!(
+            f.resend(3),
+            [(3, Event::Disband), (3, Event::Invite { context, inviter })]
+        );
+    }
+
+    #[test]
+    fn logging_out_quits() {
+        let mut f = led_by_1(1..=3, &[2, 3]);
+        expect(
+            f.leave(1),
+            &[
+                (1, "Quit(1)"),
+                (2, "Quit(1)"),
+                (3, "Quit(1)"),
+                (2, "NewLeader(\"Player 2\")"),
+                (3, "NewLeader(\"Player 2\")"),
+                (2, "update: 2 leads [2, 3]"),
+                (3, "update: 2 leads [2, 3]"),
+            ],
+        );
+        f.leave(2);
+        f.leave(3);
+        assert!(f.online.is_empty() && f.fellowships.is_empty() && f.membership.is_empty());
+        expect(f.leave(3), &[]);
+    }
+
+    #[test]
+    fn chat_reaches_everyone_and_the_speaker_has_no_name() {
+        let mut f = online([1, 2, 3]);
+        f.act(NOW, 1, create("Roadhouse"));
+        let context = match &f.act(NOW, 1, Action::Recruit { target: 2 })[..] {
+            [(2, Event::Invite { context, .. })] => *context,
+            other => panic!("{other:?}"),
+        };
+        let accept = true;
+        f.act(NOW, 2, Action::Answer { context, accept });
+
+        let chat = |sender: &str| Event::Chat {
+            sender: sender.into(),
+            message: "Hi".into(),
+        };
+        assert_eq!(
+            f.act(NOW, 2, Action::Say("Hi".into())),
+            [(1, chat("Player 2")), (2, chat(""))]
+        );
+        assert_eq!(
+            f.act(NOW, 3, Action::Say("Hi".into())),
+            [(3, Event::Error(Error::NotInFellowship))]
+        );
+    }
+
+    #[test]
+    fn chat_has_to_say_something_and_be_short() {
+        let mut f = online([1]);
+        f.act(NOW, 1, create("Roadhouse"));
+        assert_eq!(f.act(NOW, 1, Action::Say(" ".into())), []);
+        let longest = "é".repeat(MAX_MESSAGE_LENGTH);
+        assert_eq!(f.act(NOW, 1, Action::Say(longest.clone())).len(), 1);
+        assert_eq!(
+            f.act(NOW, 1, Action::Say(longest + "!")),
+            [(1, Event::Error(Error::MessageTooLong))]
+        );
+    }
+}

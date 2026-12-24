@@ -9,9 +9,12 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Install wasm32 target and wasm-bindgen-cli in the base stage so they
-# are available in all subsequent stages.
+# are available in all subsequent stages. The CLI has to be the same version
+# as the wasm-bindgen crate, so take it from Cargo.lock.
+COPY Cargo.lock /tmp/Cargo.lock
 RUN rustup target add wasm32-unknown-unknown && \
-    cargo install wasm-bindgen-cli --version 0.2.120 --root /usr/local
+    version=$(grep -A1 '^name = "wasm-bindgen"$' /tmp/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p') && \
+    cargo install wasm-bindgen-cli --locked --version "$version" --root /usr/local
 
 FROM base AS chef
 WORKDIR /app

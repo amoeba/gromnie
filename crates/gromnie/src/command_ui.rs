@@ -1,13 +1,23 @@
 //! A transcript and a command editor, rather than a game dashboard.
-use std::{collections::VecDeque, error::Error, io::Write, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    error::Error,
+    io::Write,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use gromnie_client::{
-    api::{ApiError, GromnieClient},
+    api::{ApiError, GromnieClient, NearbyPlayer},
     client::{ConnectingProgress, Scene},
     config::{AccountConfig, ConfigLoadError, GromnieConfig, ServerConfig},
 };
-use gromnie_events::{ClientEvent, ClientStateEvent, ClientSystemEvent};
+use gromnie_events::{
+    CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, ClientStateEvent, ClientSystemEvent, FellowshipInfo,
+    GameEventMsg, ProtocolEvent,
+};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout},
@@ -22,12 +32,18 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/account", "select an account or add credentials"),
     ("/server", "select a server or add one"),
     ("/connect", "connect using the active server and account"),
+    ("/create", "create a character: /create Name"),
     ("/enter", "pick a character to enter the world"),
     ("/say", "send local chat"),
     ("/tell", "send private chat: /tell Name, message"),
+    ("/f", "send chat to your fellowship"),
+    ("/who", "list the players you see"),
+    ("/fellow", "show or manage your fellowship"),
     ("/disconnect", "disconnect and stay here"),
     ("/exit", "leave the game world"),
 ];
+
+const NO_CHARACTERS: &str = "This account has no characters. Use /create NAME to make one.";
 
 #[derive(Default)]
 struct Editor {
@@ -86,6 +102,8 @@ enum Prompt {
 enum Outcome {
     Connected(Arc<GromnieClient>),
     Done(String),
+    /// Done, and the server's answer is all there is to show.
+    Sent,
 }
 
 type Operation = JoinHandle<Result<Outcome, ApiError>>;
@@ -108,6 +126,12 @@ struct App {
     scroll: usize,
     quit: bool,
     quit_confirmation: bool,
+    /// The current fellowship, as the server last described it.
+    fellowship: Option<FellowshipInfo>,
+    /// The context ID of a fellowship invitation that awaits an answer.
+    invitation: Option<u32>,
+    /// The other players that the character can see.
+    nearby: Vec<NearbyPlayer>,
 }
 
 impl App {
@@ -130,6 +154,9 @@ impl App {
             scroll: 0,
             quit: false,
             quit_confirmation: false,
+            fellowship: None,
+            invitation: None,
+            nearby: Vec::new(),
         }
     }
 
@@ -156,7 +183,7 @@ impl App {
     fn print_characters(&mut self) {
         let characters = self.characters();
         if characters.is_empty() {
-            self.push("No enterable characters on this account.");
+            self.push(NO_CHARACTERS);
         } else {
             self.push(format!(
                 "Characters:\n  {}\nUse /enter to pick a character.",
@@ -204,6 +231,10 @@ impl App {
             {
                 self.characters()
             }
+            "/fellow" if prefix.starts_with("invite ") => {
+                let names = self.nearby.iter().map(|p| &p.name);
+                names.map(|name| format!("invite {name}")).collect()
+            }
             _ => vec![],
         };
         values
@@ -218,6 +249,7 @@ impl App {
                         let s = &self.config.servers[&v];
                         format!("{}:{}", s.host, s.port)
                     }
+                    "/fellow" => "invite to your fellowship".into(),
                     _ => "enter world".into(),
                 };
                 (format!("{command} {v}"), description)
@@ -567,7 +599,7 @@ impl App {
             "/connect" => {
                 self.push("/connect takes no arguments. Select /server and /account first.")
             }
-            "/enter" => {
+            "/enter" | "/create" => {
                 if self.operation.is_some() {
                     self.push("Wait for the current operation, or /disconnect.");
                     return;
@@ -578,10 +610,23 @@ impl App {
                 };
                 if !matches!(client.scene(), Scene::CharacterSelect(_)) {
                     self.push("Not at character select.");
+                } else if command == "/create" {
+                    if argument.is_empty() {
+                        self.push("Use /create NAME.");
+                        return;
+                    }
+                    let name = argument.to_string();
+                    self.push(format!("Creating {name}…"));
+                    self.busy = "creating character";
+                    self.operation = Some(tokio::spawn(async move {
+                        // The server can change the case of the name.
+                        let name = client.create_character(&name).await?.name;
+                        Ok(Outcome::Done(format!("Created {name}.")))
+                    }));
                 } else if argument.is_empty() {
                     self.editor.set("/enter ".into());
                     self.push(if self.characters().is_empty() {
-                        "This account has no enterable characters."
+                        NO_CHARACTERS
                     } else {
                         "Choose a character with ↑/↓, then Enter."
                     });
@@ -640,8 +685,105 @@ impl App {
                     Ok(Outcome::Done(echo))
                 }));
             }
+            "/who" if argument.is_empty() => {
+                let text = match self.in_world() {
+                    Some((client, _)) => describe_players(&client.nearby_players()),
+                    None => "Use /enter to see who is here.".into(),
+                };
+                self.push(text);
+            }
+            "/fellow" => self.fellow_command(argument),
+            "/f" => self.fellow_command(&format!("say {argument}")),
             _ => self.push("Unknown command or arguments. Type / for commands."),
         }
+    }
+
+    /// The client and its character's ID, if it's in the game world.
+    fn in_world(&self) -> Option<(Arc<GromnieClient>, u32)> {
+        let client = self.client.as_ref()?;
+        match client.scene() {
+            Scene::InWorld(world) => Some((client.clone(), world.character_id)),
+            _ => None,
+        }
+    }
+
+    fn fellow_command(&mut self, argument: &str) {
+        if self.operation.is_some() {
+            self.push("Wait for the current operation, or /disconnect.");
+            return;
+        }
+        let Some((client, own_id)) = self.in_world() else {
+            self.push("Use /enter before using fellowships.");
+            return;
+        };
+        let command = match parse_fellow_command(argument, self.fellowship.as_ref(), &self.nearby) {
+            Ok(FellowCommand::Show) => {
+                self.push(describe_fellowship(self.fellowship.as_ref(), own_id));
+                return;
+            }
+            Ok(command) => command,
+            Err(message) => {
+                self.push(message);
+                return;
+            }
+        };
+        let invitation = match command {
+            FellowCommand::Answer { .. } => self.invitation.take(),
+            _ => None,
+        };
+        self.busy = "sending";
+        self.operation = Some(tokio::spawn(async move {
+            // The server's answer arrives as an event.
+            let message = match command {
+                FellowCommand::Say(message) => {
+                    client.say_to_fellowship(&message).await?;
+                    return Ok(Outcome::Sent);
+                }
+                FellowCommand::Show => unreachable!("handled above"),
+                FellowCommand::Create(name) => {
+                    client.create_fellowship(&name, true).await?;
+                    format!("Creating the fellowship {name}…")
+                }
+                FellowCommand::Invite(id) => {
+                    client.recruit_fellow(id).await?;
+                    format!("Inviting 0x{id:08X}…")
+                }
+                FellowCommand::Answer { accept } => match invitation {
+                    Some(context_id) => {
+                        client
+                            .respond_to_fellowship_invite(context_id, accept)
+                            .await?;
+                        if accept {
+                            "Accepting the invitation…".into()
+                        } else {
+                            "Declining the invitation…".into()
+                        }
+                    }
+                    None => "You have no fellowship invitation to answer.".into(),
+                },
+                FellowCommand::Leave => {
+                    client.leave_fellowship().await?;
+                    "Leaving the fellowship…".into()
+                }
+                FellowCommand::Disband => {
+                    client.disband_fellowship().await?;
+                    "Disbanding the fellowship…".into()
+                }
+                FellowCommand::Kick(id) => {
+                    client.dismiss_fellow(id).await?;
+                    format!("Removing 0x{id:08X} from the fellowship…")
+                }
+                FellowCommand::SetOpen(open) => {
+                    client.set_fellowship_open(open).await?;
+                    if open {
+                        "Opening the fellowship…".into()
+                    } else {
+                        "Closing the fellowship…".into()
+                    }
+                }
+            };
+            Ok(Outcome::Done(message))
+        }));
     }
 
     fn edit_entry(&mut self, account: bool, name: &str) {
@@ -717,6 +859,7 @@ impl App {
             operation.abort();
         }
         self.events = None;
+        self.forget_fellowship();
         if let Some(client) = self.client.take() {
             self.busy = "disconnecting";
             self.operation = Some(tokio::spawn(async move {
@@ -738,9 +881,14 @@ impl App {
                     self.print_characters();
                 }
                 Ok(Ok(Outcome::Done(message))) => self.push(message),
+                Ok(Ok(Outcome::Sent)) => {}
                 Ok(Err(e)) => self.push(format!("Error: {e}")),
                 Err(e) => self.push(format!("Operation stopped: {e}")),
             }
+        }
+        match self.in_world() {
+            Some((client, _)) => self.players_changed(client.nearby_players()),
+            None => self.nearby.clear(),
         }
         // Bound work per frame so a busy server cannot starve keyboard input.
         for _ in 0..256 {
@@ -752,13 +900,19 @@ impl App {
                     if let Some(chat) = event.as_chat_message() {
                         self.push(chat.text);
                     }
+                    if let ProtocolEvent::GameEvent(event) = event {
+                        let own_id = self.in_world().map(|(_, id)| id);
+                        self.fellowship_event(&event.event, own_id);
+                    }
                 }
                 Ok(ClientEvent::State(ClientStateEvent::CharacterSelect)) => {
+                    self.forget_fellowship();
                     self.print_characters();
                 }
                 Ok(ClientEvent::System(ClientSystemEvent::Disconnected {
                     will_reconnect, ..
                 })) => {
+                    self.forget_fellowship();
                     self.push(if will_reconnect {
                         "Connection lost. Reconnecting…"
                     } else {
@@ -775,6 +929,7 @@ impl App {
                 Err(broadcast::error::TryRecvError::Empty) => break,
                 Err(broadcast::error::TryRecvError::Closed) => {
                     self.events = None;
+                    self.forget_fellowship();
                     self.push("Connection event stream closed.");
                     break;
                 }
@@ -782,9 +937,87 @@ impl App {
         }
     }
 
+    /// Say who came and went.
+    fn players_changed(&mut self, nearby: Vec<NearbyPlayer>) {
+        if self.nearby == nearby {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.nearby, nearby.clone());
+        let is_in = |players: &[NearbyPlayer], id| players.iter().any(|p| p.id == id);
+        for player in previous.iter().filter(|p| !is_in(&nearby, p.id)) {
+            self.push(format!("{} left.", player.name));
+        }
+        for player in nearby.iter().filter(|p| !is_in(&previous, p.id)) {
+            self.push(format!("{} is here.", player.name));
+        }
+    }
+
+    /// Keep the roster and invitation current, and say who came and went.
+    fn fellowship_event(&mut self, event: &GameEventMsg, own_id: Option<u32>) {
+        match event {
+            GameEventMsg::FellowshipUpdated { fellowship } => {
+                match self.fellowship.replace(fellowship.clone()) {
+                    None => self.push(format!(
+                        "You are in the fellowship {}. Use /fellow to see its members.",
+                        fellowship.name
+                    )),
+                    Some(previous) => {
+                        for name in members_missing_from(fellowship, &previous) {
+                            self.push(format!("{name} left the fellowship."));
+                        }
+                        for name in members_missing_from(&previous, fellowship) {
+                            self.push(format!("{name} joined the fellowship."));
+                        }
+                    }
+                }
+            }
+            GameEventMsg::FellowshipMemberQuit { member_id } => {
+                self.member_gone(*member_id, own_id, "left");
+            }
+            GameEventMsg::FellowshipMemberDismissed { member_id } => {
+                self.member_gone(*member_id, own_id, "removed from");
+            }
+            GameEventMsg::FellowshipDisbanded => self.fellowship = None,
+            GameEventMsg::ConfirmationRequested {
+                confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
+                context_id,
+                ..
+            } => {
+                self.invitation = Some(*context_id);
+                self.push("Use /fellow accept or /fellow decline to answer.");
+            }
+            GameEventMsg::ConfirmationDone {
+                confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
+                context_id,
+            } if self.invitation == Some(*context_id) => self.invitation = None,
+            _ => {}
+        }
+    }
+
+    /// A member left or was removed, which `how` says. Say so, unless an
+    /// update already did.
+    fn member_gone(&mut self, id: u32, own_id: Option<u32>, how: &str) {
+        if own_id == Some(id) {
+            self.fellowship = None;
+            let were = if how == "left" { "" } else { "were " };
+            self.push(format!("You {were}{how} the fellowship."));
+        } else if let Some(fellowship) = &mut self.fellowship
+            && let Some(index) = fellowship.members.iter().position(|m| m.id == id)
+        {
+            let name = fellowship.members.remove(index).name;
+            let was = if how == "left" { "" } else { "was " };
+            self.push(format!("{name} {was}{how} the fellowship."));
+        }
+    }
+
+    fn forget_fellowship(&mut self) {
+        self.fellowship = None;
+        self.invitation = None;
+    }
+
     fn draw(&self, frame: &mut Frame) {
         let suggestions = self.suggestions();
-        let suggestion_height = suggestions.len().min(8) as u16;
+        let suggestion_height = suggestions.len().min(COMMANDS.len()) as u16;
         let areas = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(suggestion_height),
@@ -910,6 +1143,147 @@ impl App {
             frame.set_cursor_position((areas[2].x + (cursor - offset) as u16, areas[2].y + 1));
         }
     }
+}
+
+/// What a `/fellow` command asks for.
+#[derive(Debug, PartialEq)]
+enum FellowCommand {
+    Show,
+    Create(String),
+    Invite(u32),
+    Answer { accept: bool },
+    Leave,
+    Disband,
+    Kick(u32),
+    SetOpen(bool),
+    Say(String),
+}
+
+fn parse_fellow_command(
+    argument: &str,
+    fellowship: Option<&FellowshipInfo>,
+    nearby: &[NearbyPlayer],
+) -> Result<FellowCommand, String> {
+    let (action, target) = argument.split_once(' ').unwrap_or((argument, ""));
+    let target = target.trim();
+    Ok(match (action, target) {
+        ("", "") => FellowCommand::Show,
+        ("create", name) if !name.is_empty() => FellowCommand::Create(name.into()),
+        ("invite", "") => return Err("Use /fellow invite NAME or ID.".into()),
+        ("invite", player) => FellowCommand::Invite(find_player(player, nearby)?),
+        ("say", "") => return Err("Use /f message.".into()),
+        ("say", message) => FellowCommand::Say(message.into()),
+        ("accept", "") => FellowCommand::Answer { accept: true },
+        ("decline", "") => FellowCommand::Answer { accept: false },
+        ("leave", "") => FellowCommand::Leave,
+        ("disband", "") => FellowCommand::Disband,
+        ("kick", member) if !member.is_empty() => {
+            FellowCommand::Kick(find_member(member, fellowship)?)
+        }
+        ("open", "") => FellowCommand::SetOpen(true),
+        ("close", "") => FellowCommand::SetOpen(false),
+        _ => {
+            return Err(
+                "Use /fellow to list members, or /fellow with create NAME, invite NAME or ID, \
+                        accept, decline, leave, disband, kick NAME or ID, open, or close."
+                    .into(),
+            );
+        }
+    })
+}
+
+/// Parse a decimal or 0x-prefixed hexadecimal ID.
+fn parse_character_id(input: &str) -> Option<u32> {
+    match input.strip_prefix("0x").or(input.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => input.parse().ok(),
+    }
+}
+
+/// Find a member by ID or name. Names aren't always unique.
+fn find_member(member: &str, fellowship: Option<&FellowshipInfo>) -> Result<u32, String> {
+    if let Some(id) = parse_character_id(member) {
+        return Ok(id);
+    }
+    let mut matches = fellowship
+        .iter()
+        .flat_map(|fellowship| &fellowship.members)
+        .filter(|fellow| fellow.name.to_lowercase() == member.to_lowercase());
+    match (matches.next(), matches.next()) {
+        (Some(fellow), None) => Ok(fellow.id),
+        (Some(_), Some(_)) => Err(format!(
+            "More than one member is named {member}. Use an ID from /fellow."
+        )),
+        (None, _) => Err(format!("No member is named {member}.")),
+    }
+}
+
+/// Find a nearby player by ID or name. An ID can also be someone else's.
+fn find_player(player: &str, nearby: &[NearbyPlayer]) -> Result<u32, String> {
+    if let Some(id) = parse_character_id(player) {
+        return Ok(id);
+    }
+    let name = player.to_lowercase();
+    let mut matches = nearby.iter().filter(|p| p.name.to_lowercase() == name);
+    match (matches.next(), matches.next()) {
+        (Some(found), None) => Ok(found.id),
+        (Some(_), Some(_)) => Err(format!(
+            "More than one player here is named {player}. Use an ID from /who."
+        )),
+        (None, _) => Err(format!(
+            "You see no player named {player}. Use /who to see who is here."
+        )),
+    }
+}
+
+fn describe_players(nearby: &[NearbyPlayer]) -> String {
+    if nearby.is_empty() {
+        return "You see no other players.".into();
+    }
+    let mut text = "Players here:".to_string();
+    for player in nearby {
+        text += &format!("\n  {} · 0x{:08X}", player.name, player.id);
+    }
+    text
+}
+
+fn describe_fellowship(fellowship: Option<&FellowshipInfo>, own_id: u32) -> String {
+    let Some(fellowship) = fellowship else {
+        return format!(
+            "You are not in a fellowship. Others who see you can invite you by name, or by your ID, 0x{own_id:08X}."
+        );
+    };
+    let count = fellowship.members.len();
+    let mut text = format!(
+        "{} ({}), {count} {}:",
+        fellowship.name,
+        if fellowship.open { "open" } else { "closed" },
+        if count == 1 { "member" } else { "members" },
+    );
+    for fellow in &fellowship.members {
+        text += &format!(
+            "\n  {} · level {} · 0x{:08X}",
+            fellow.name, fellow.level, fellow.id
+        );
+        if fellow.id == fellowship.leader_id {
+            text += " · leader";
+        }
+        if fellow.id == own_id {
+            text += " · you";
+        }
+    }
+    text
+}
+
+/// Names of the members of `fellowship` that `other` lacks.
+fn members_missing_from(other: &FellowshipInfo, fellowship: &FellowshipInfo) -> Vec<String> {
+    let ids: HashSet<u32> = other.members.iter().map(|member| member.id).collect();
+    fellowship
+        .members
+        .iter()
+        .filter(|member| !ids.contains(&member.id))
+        .map(|member| member.name.clone())
+        .collect()
 }
 
 fn status_details(scene: Option<&Scene>, connecting: bool) -> (&str, &str) {
@@ -1533,6 +1907,14 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_character_needs_character_select() {
+        let mut app = App::new(GromnieConfig::default());
+        submit(&mut app, "/create Bob the Bold");
+        assert!(app.operation.is_none());
+        assert_eq!(app.transcript.back().unwrap(), "Use /connect first.");
+    }
+
+    #[test]
     fn ctrl_c_requires_confirmation_and_other_keys_cancel() {
         let mut app = App::new(GromnieConfig::default());
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -1564,7 +1946,7 @@ mod tests {
         app.tick().await;
         assert_eq!(
             app.transcript.back().unwrap(),
-            "No enterable characters on this account."
+            "This account has no characters. Use /create NAME to make one."
         );
         assert!(!app.quit);
     }
@@ -1599,6 +1981,263 @@ mod tests {
         assert!(app.transcript.back().unwrap().contains("timed out"));
         submit(&mut app, "/account");
         assert!(matches!(app.prompt, Some(Prompt::Username)));
+    }
+
+    fn fellowship(members: &[(u32, &str)]) -> FellowshipInfo {
+        FellowshipInfo {
+            name: "Roadhouse".into(),
+            leader_id: members[0].0,
+            open: false,
+            locked: false,
+            share_xp: true,
+            members: members
+                .iter()
+                .map(|(id, name)| gromnie_events::FellowInfo {
+                    id: *id,
+                    name: name.to_string(),
+                    level: 80,
+                })
+                .collect(),
+        }
+    }
+
+    fn update(members: &[(u32, &str)]) -> GameEventMsg {
+        GameEventMsg::FellowshipUpdated {
+            fellowship: fellowship(members),
+        }
+    }
+
+    fn invitation(context_id: u32) -> GameEventMsg {
+        GameEventMsg::ConfirmationRequested {
+            confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
+            context_id,
+            text: "Bob".into(),
+        }
+    }
+
+    #[test]
+    fn fellow_commands_are_parsed() {
+        use FellowCommand::*;
+        let roster = fellowship(&[(1, "Ari"), (2, "Bob the Bold"), (3, "Cy"), (4, "cy")]);
+        for (input, expected) in [
+            ("", Show),
+            ("say Hello, all", Say("Hello, all".into())),
+            ("create The Road House", Create("The Road House".into())),
+            ("invite 0x50000002", Invite(0x5000_0002)),
+            ("invite 1342177282", Invite(0x5000_0002)),
+            ("accept", Answer { accept: true }),
+            ("decline", Answer { accept: false }),
+            ("leave", Leave),
+            ("disband", Disband),
+            ("kick 0x2", Kick(2)),
+            ("kick bob the bold", Kick(2)),
+            ("open", SetOpen(true)),
+            ("close", SetOpen(false)),
+        ] {
+            assert_eq!(
+                parse_fellow_command(input, Some(&roster), &[]),
+                Ok(expected),
+                "{input}"
+            );
+        }
+        for (input, expected) in [
+            ("create", "Use /fellow"),
+            ("say", "Use /f"),
+            ("invite", "Use /fellow invite"),
+            ("invite Bob", "Use /who"),
+            ("leave now", "Use /fellow"),
+            ("dance", "Use /fellow"),
+            ("kick", "Use /fellow"),
+            ("kick Dee", "No member"),
+            ("kick Cy", "More than one"),
+        ] {
+            let error = parse_fellow_command(input, Some(&roster), &[]).unwrap_err();
+            assert!(error.contains(expected), "{input}: {error}");
+        }
+        assert!(parse_fellow_command("kick Ari", None, &[]).is_err());
+    }
+
+    #[test]
+    fn fellow_roster_shows_ids_levels_and_the_leader() {
+        let roster = fellowship(&[(0x5000_0001, "Ari"), (0x5000_0002, "Bob")]);
+        assert_eq!(
+            describe_fellowship(Some(&roster), 0x5000_0002),
+            "Roadhouse (closed), 2 members:\n  \
+             Ari · level 80 · 0x50000001 · leader\n  \
+             Bob · level 80 · 0x50000002 · you"
+        );
+        let alone = describe_fellowship(None, 0x5000_0002);
+        assert!(alone.contains("not in a fellowship"));
+        assert!(alone.contains("0x50000002"));
+    }
+
+    #[test]
+    fn fellow_commands_need_the_game_world() {
+        let mut app = App::new(GromnieConfig::default());
+        for command in ["/fellow", "/fellow accept", "/f Hello"] {
+            submit(&mut app, command);
+            assert!(app.transcript.back().unwrap().contains("/enter"));
+        }
+        assert!(app.operation.is_none());
+    }
+
+    fn players(players: &[(u32, &str)]) -> Vec<NearbyPlayer> {
+        let players = players.iter().map(|(id, name)| NearbyPlayer {
+            id: *id,
+            name: name.to_string(),
+        });
+        players.collect()
+    }
+
+    #[test]
+    fn players_can_be_invited_by_name() {
+        let nearby = players(&[(7, "Bob the Bold"), (8, "Ari")]);
+        let invite = |target: &str| parse_fellow_command(target, None, &nearby);
+        assert_eq!(invite("invite bob the bold"), Ok(FellowCommand::Invite(7)));
+        assert_eq!(invite("invite 0x9"), Ok(FellowCommand::Invite(9)));
+        assert!(invite("invite Cy").unwrap_err().contains("/who"));
+        assert!(invite("invite").unwrap_err().contains("NAME"));
+    }
+
+    #[test]
+    fn nearby_players_are_announced_and_completed() {
+        let mut app = App::new(GromnieConfig::default());
+        app.players_changed(players(&[(7, "Bob the Bold"), (8, "Ari")]));
+        assert_eq!(app.transcript, ["Bob the Bold is here.", "Ari is here."]);
+
+        app.editor.set("/fellow invite b".into());
+        let suggestions = app.suggestions();
+        assert_eq!(suggestions.len(), 1, "{suggestions:?}");
+        assert_eq!(suggestions[0].0, "/fellow invite Bob the Bold");
+        app.editor.set("/fellow ".into());
+        assert!(app.suggestions().is_empty());
+
+        app.players_changed(players(&[(8, "Ari")]));
+        app.players_changed(players(&[(8, "Ari")]));
+        assert_eq!(app.transcript.len(), 3);
+        assert_eq!(app.transcript.back().unwrap(), "Bob the Bold left.");
+    }
+
+    #[test]
+    fn who_lists_nearby_players() {
+        assert_eq!(describe_players(&[]), "You see no other players.");
+        assert_eq!(
+            describe_players(&players(&[(7, "Ari")])),
+            "Players here:\n  Ari · 0x00000007"
+        );
+        let mut app = App::new(GromnieConfig::default());
+        submit(&mut app, "/who");
+        assert!(app.transcript.back().unwrap().contains("/enter"));
+    }
+
+    #[tokio::test]
+    async fn fellowship_changes_are_shown_briefly() {
+        let mut app = App::new(GromnieConfig::default());
+        let (tx, rx) = broadcast::channel(16);
+        app.events = Some(rx);
+        for event in [
+            invitation(7),
+            update(&[(1, "Ari"), (2, "Bob")]),
+            update(&[(1, "Ari"), (2, "Bob")]),
+            update(&[(1, "Ari"), (2, "Bob"), (3, "Cy"), (4, "Dee")]),
+            GameEventMsg::FellowshipMemberQuit { member_id: 2 },
+            GameEventMsg::FellowshipMemberDismissed { member_id: 3 },
+            update(&[(1, "Ari"), (4, "Dee")]),
+            update(&[(1, "Ari")]),
+            // The update came first
+            GameEventMsg::FellowshipMemberQuit { member_id: 4 },
+            GameEventMsg::FellowshipDisbanded,
+        ] {
+            tx.send(ClientEvent::Protocol(ProtocolEvent::GameEvent(
+                gromnie_events::OrderedGameEvent {
+                    object_id: 1,
+                    sequence: 1,
+                    event,
+                },
+            )))
+            .unwrap();
+        }
+        app.tick().await;
+        assert_eq!(
+            app.transcript,
+            [
+                "Bob invites you to join a fellowship.",
+                "Use /fellow accept or /fellow decline to answer.",
+                "You are in the fellowship Roadhouse. Use /fellow to see its members.",
+                "Cy joined the fellowship.",
+                "Dee joined the fellowship.",
+                "Bob left the fellowship.",
+                "Cy was removed from the fellowship.",
+                "Dee left the fellowship.",
+                "Your fellowship has been disbanded.",
+            ]
+        );
+        assert!(app.fellowship.is_none());
+    }
+
+    #[test]
+    fn leaving_or_being_removed_forgets_the_fellowship() {
+        for (event, expected) in [
+            (
+                GameEventMsg::FellowshipMemberQuit { member_id: 2 },
+                "You left the fellowship.",
+            ),
+            (
+                GameEventMsg::FellowshipMemberDismissed { member_id: 2 },
+                "You were removed from the fellowship.",
+            ),
+        ] {
+            let mut app = App::new(GromnieConfig::default());
+            app.fellowship = Some(fellowship(&[(1, "Ari"), (2, "Bob")]));
+            app.fellowship_event(&event, Some(2));
+            assert!(app.fellowship.is_none());
+            assert_eq!(app.transcript.back().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn an_invitation_ends_with_its_own_confirmation() {
+        let mut app = App::new(GromnieConfig::default());
+        app.fellowship_event(&invitation(7), Some(2));
+        assert_eq!(app.invitation, Some(7));
+        let done = |confirmation_type, context_id| GameEventMsg::ConfirmationDone {
+            confirmation_type,
+            context_id,
+        };
+        app.fellowship_event(&done(CONFIRMATION_TYPE_FELLOWSHIP, 6), Some(2));
+        app.fellowship_event(&done(1, 7), Some(2));
+        assert_eq!(app.invitation, Some(7));
+        app.fellowship_event(&done(CONFIRMATION_TYPE_FELLOWSHIP, 7), Some(2));
+        assert_eq!(app.invitation, None);
+    }
+
+    #[tokio::test]
+    async fn leaving_the_world_forgets_the_fellowship() {
+        for event in [
+            ClientEvent::State(ClientStateEvent::CharacterSelect),
+            ClientEvent::System(ClientSystemEvent::Disconnected {
+                will_reconnect: true,
+                reconnect_attempt: 1,
+                delay_secs: 1,
+            }),
+        ] {
+            let mut app = App::new(GromnieConfig::default());
+            app.fellowship = Some(fellowship(&[(1, "Ari")]));
+            app.invitation = Some(7);
+            let (tx, rx) = broadcast::channel(8);
+            app.events = Some(rx);
+            tx.send(event).unwrap();
+            app.tick().await;
+            assert!(app.fellowship.is_none());
+            assert!(app.invitation.is_none());
+        }
+
+        let mut app = App::new(GromnieConfig::default());
+        app.fellowship = Some(fellowship(&[(1, "Ari")]));
+        app.invitation = Some(7);
+        submit(&mut app, "/disconnect");
+        assert!(app.fellowship.is_none());
+        assert!(app.invitation.is_none());
     }
 
     #[test]

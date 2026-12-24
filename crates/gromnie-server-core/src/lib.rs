@@ -1,0 +1,63 @@
+//! gromnie-server-core: the shared AC server logic.
+//!
+//! Driven identically by the Cloudflare Worker and the native local binary,
+//! both of which inject a storage adapter (`Store`) — SQLite, in-memory
+//! SQLite, or Cloudflare D1 (see `store`):
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use gromnie_server_core::store::MemoryStore;
+//! use gromnie_server_core::Connection;
+//!
+//! # async fn f() {
+//! let mut conn = Connection::new(
+//!     || 0.0,
+//!     |_msg| {},
+//!     Arc::new(MemoryStore::new()),
+//! );
+//! let replies = conn.handle_datagram(&[]).await;
+//! # }
+//! ```
+//!
+//! Handles the Asheron's Call login flow plus the basics needed to play:
+//!   LoginRequest -> ConnectRequest -> TimeSync + DDDInterrogationMessage
+//!   -> DDD_RESPONSE_UP_TO_DATE (client)
+//!   -> LoginLoginCharacterSet + LoginWorldInfo (one packet) + DDDOnEndDDD
+//!   -> DDDOnEndDDD echo (client) -> ACK
+//!   -> LoginSendEnterWorldRequest (client) -> LoginEnterGameServerReady
+//!   -> LoginSendEnterWorld (client) -> character info/chat channels +
+//!      LoginCreatePlayer + ItemCreateObject + MovementPositionEvent + XP updates
+//!
+//! Also supports character creation (Character_SendCharGenResult) including
+//! heritage/gender-based player setup persisted for world entry, chat
+//! (Communication_Talk / Communication_TalkDirectByName echoed as
+//! Communication_HearSpeech), emotes (Communication_Emote /
+//! Communication_SoulEmote), teleports (empty-payload teleport game actions),
+//! training (attribute/vital ranks), and AFK/squelch acks. Players whose
+//! connections share a `world` can form fellowships.
+//!
+//! Accounts are auto-created on first login (any credentials accepted), without
+//! characters: players have to create one, with a name that follows the retail
+//! client's rules and that nobody else has. Durable accounts/characters live in
+//! the configured `Store` (SQLite locally, D1 on the Worker).
+//!
+//! `connection` holds the per-connection state machine and its helpers;
+//! `protocol` owns the wire types, `crypto` the outgoing-seed/ISAAC,
+//! `experience` the leveling/training math, `fellowship` the fellowship rules,
+//! `world` what connections share, and `store` the persistence
+//! contract.
+
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod appearance;
+mod connection;
+pub mod crypto;
+pub mod experience;
+mod fellowship;
+mod fragments;
+mod name;
+pub mod protocol;
+pub mod store;
+pub mod world;
+
+pub use connection::Connection;

@@ -4,16 +4,20 @@
 //! Each handler focuses on business logic only - parsing and error handling
 //! are centralized in the message_handler module.
 
+use std::sync::Arc;
+
 use tracing::{error, info, warn};
 
 use crate::client::Client;
 use crate::client::ClientEvent;
-use crate::client::constants::UI_DELAY_MS;
 use crate::client::message_handler::MessageHandler;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::protocol_conversions::ToProtocolEvent;
 use crate::client::scene::ClientError;
+use asheron_rs::message::C2SMessage;
+use asheron_rs::messages::c2s::DDDInterrogationResponseMessage;
 use asheron_rs::network::RawMessage;
+use asheron_rs::types::PackableList;
 use gromnie_events::{ClientSystemEvent, ProtocolEvent};
 
 /// Handle LoginCreatePlayer messages
@@ -256,6 +260,17 @@ impl MessageHandler<asheron_rs::messages::s2c::LoginLoginCharacterSet> for Clien
     }
 }
 
+/// The DDD response that tells the server no DAT files need patching.
+fn ddd_response_up_to_date() -> C2SMessage {
+    C2SMessage::DDDInterrogationResponseMessage(DDDInterrogationResponseMessage {
+        language: 1,
+        files: PackableList {
+            count: 0,
+            list: vec![],
+        },
+    })
+}
+
 /// Handle DDDInterrogationMessage messages
 impl MessageHandler<asheron_rs::messages::s2c::DDDInterrogationMessage> for Client {
     fn handle(&mut self, ddd_msg: asheron_rs::messages::s2c::DDDInterrogationMessage) {
@@ -273,15 +288,14 @@ impl MessageHandler<asheron_rs::messages::s2c::DDDInterrogationMessage> for Clie
         // Send static DDD response indicating client is up-to-date
         info!(target: "net", "Sending DDD Interrogation Response (up-to-date, no patches needed)");
 
-        let response_content = OutgoingMessageContent::GameAction(
-            crate::client::constants::DDD_RESPONSE_UP_TO_DATE.to_vec(),
-        );
+        let response_content = OutgoingMessageContent::C2S(Arc::new(ddd_response_up_to_date()));
         self.ddd_response = Some(response_content.clone());
 
         // Queue the response with delay (to make UI progress visible)
-        self.outgoing_message_queue
-            .push_back(OutgoingMessage::new(response_content).with_delay_ms(UI_DELAY_MS));
-        info!(target: "net", "DDD response cached and queued for sending with {}ms delay", UI_DELAY_MS);
+        self.outgoing_message_queue.push_back(
+            OutgoingMessage::new(response_content).with_delay_ms(self.ui_delay.as_millis() as u64),
+        );
+        info!(target: "net", "DDD response cached and queued for sending with {:?} delay", self.ui_delay);
     }
 }
 
@@ -291,9 +305,25 @@ impl MessageHandler<asheron_rs::messages::s2c::CharacterCharGenVerificationRespo
         &mut self,
         response: asheron_rs::messages::s2c::CharacterCharGenVerificationResponse,
     ) {
+        use asheron_rs::messages::s2c::CharacterCharGenVerificationResponse;
+        use asheron_rs::types::CharacterIdentity;
         info!(target: "net", "Character creation verification response received");
 
         self.emit_protocol(response.to_protocol_event());
+
+        // Some servers, such as ACE, don't send a new list.
+        let CharacterCharGenVerificationResponse::Type1(created) = response;
+        if !self
+            .known_characters
+            .iter()
+            .any(|c| c.character_id == created.character_id)
+        {
+            self.known_characters.push(CharacterIdentity {
+                character_id: created.character_id,
+                name: created.name,
+                seconds_greyed_out: created.seconds_until_deletion,
+            });
+        }
 
         // The protocol event carries no character list, so re-publish the known
         // characters as a `LoginCharacterSet` after a short delay. This lets the
@@ -301,8 +331,9 @@ impl MessageHandler<asheron_rs::messages::s2c::CharacterCharGenVerificationRespo
         let characters = self.known_characters.clone();
         let account = self.account.name.clone();
         let raw_tx = self.raw_event_tx.clone();
+        let ui_delay = self.ui_delay;
         crate::instant::spawn_detached(async move {
-            crate::instant::sleep(std::time::Duration::from_millis(UI_DELAY_MS)).await;
+            crate::instant::sleep(ui_delay).await;
             info!(target: "net", "Sending character list after character creation");
             let event = ProtocolEvent::S2C(gromnie_events::S2CEvent::LoginCharacterSet {
                 status: 0,
@@ -389,5 +420,21 @@ impl MessageHandler<asheron_rs::messages::s2c::EffectsPlayerTeleport> for Client
         info!(target: "net", "Player teleport effect (seq {})", msg.object_teleport_sequence);
 
         self.emit_protocol(msg.to_protocol_event());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asheron_rs::writers::ACWritable;
+
+    #[test]
+    fn ddd_response_is_up_to_date_layout() {
+        let mut bytes = Vec::new();
+        ddd_response_up_to_date()
+            .write(&mut std::io::Cursor::new(&mut bytes))
+            .unwrap();
+        // Opcode 0xF7E6, language 1, and an empty iteration list
+        assert_eq!(bytes, [0xE6, 0xF7, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

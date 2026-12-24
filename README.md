@@ -122,6 +122,7 @@ Inside the client:
 /account    # add or select an account
 /server     # add or select a server
 /connect    # use the active server and account
+/create     # create a character, such as /create Bob the Bold
 /enter      # select a character
 ```
 

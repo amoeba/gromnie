@@ -687,7 +687,7 @@ impl App {
 
     /// Update from state events from the client
     pub fn update_from_state_event(&mut self, state_event: ClientStateEvent) {
-        let (session, scene, game_scene_update) = match state_event {
+        let (session, scene, game_scene_update) = match &state_event {
             ClientStateEvent::Connecting => {
                 (SessionState::AuthLoginRequest, SceneState::Connecting, None)
             }
@@ -699,7 +699,7 @@ impl App {
             ClientStateEvent::ConnectingFailed { reason } => (
                 SessionState::AuthLoginRequest,
                 SceneState::Error(reason.clone()),
-                Some(GameScene::Error(reason)),
+                Some(GameScene::Error(reason.clone())),
             ),
             ClientStateEvent::Patching => {
                 (SessionState::AuthConnected, SceneState::Connecting, None)
@@ -712,16 +712,21 @@ impl App {
             ClientStateEvent::PatchingFailed { reason } => (
                 SessionState::AuthConnected,
                 SceneState::Error(reason.clone()),
-                Some(GameScene::Error(reason)),
+                Some(GameScene::Error(reason.clone())),
             ),
             ClientStateEvent::CharacterSelect => (
                 SessionState::AuthConnected,
                 SceneState::CharacterSelect,
                 None,
             ),
-            ClientStateEvent::EnteringWorld => {
-                (SessionState::AuthConnected, SceneState::EnteringWorld, None)
-            }
+            ClientStateEvent::EnteringWorld => (
+                SessionState::AuthConnected,
+                SceneState::EnteringWorld,
+                Some(GameScene::GameWorld {
+                    state: GameWorldState::InPortalSpace,
+                    created_objects: Vec::new(),
+                }),
+            ),
             ClientStateEvent::InWorld => (SessionState::WorldConnected, SceneState::InWorld, None),
             ClientStateEvent::ExitingWorld => (
                 SessionState::AuthConnected,
@@ -740,11 +745,52 @@ impl App {
         if let Some(scene) = game_scene_update {
             self.game_scene = scene;
         }
+        // InWorld: reflect the transition in an existing GameWorld scene without
+        // discarding objects collected since entering.
+        if matches!(state_event, ClientStateEvent::InWorld)
+            && let GameScene::GameWorld { ref mut state, .. } = self.game_scene
+            && *state == GameWorldState::InPortalSpace
+        {
+            *state = GameWorldState::InWorld;
+        }
     }
 }
 
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_an_auto_login_into_the_world() {
+        let mut app = App::new();
+        app.game_scene = GameScene::CharacterSelect;
+
+        app.update_from_state_event(ClientStateEvent::EnteringWorld);
+        let GameScene::GameWorld {
+            state,
+            created_objects,
+        } = &mut app.game_scene
+        else {
+            panic!("still in {:?}", app.game_scene);
+        };
+        assert_eq!(*state, GameWorldState::InPortalSpace);
+        created_objects.push((1, "Hero".to_string()));
+
+        app.update_from_state_event(ClientStateEvent::InWorld);
+        let GameScene::GameWorld {
+            state,
+            created_objects,
+        } = &app.game_scene
+        else {
+            panic!("left the world for {:?}", app.game_scene);
+        };
+        assert_eq!(*state, GameWorldState::InWorld);
+        assert_eq!(created_objects.len(), 1, "objects should be kept");
     }
 }

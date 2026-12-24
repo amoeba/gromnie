@@ -1,0 +1,237 @@
+//! Fellowship game actions and events, as ACE encodes them.
+
+use super::Connection;
+use super::world_entry::{
+    EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+    encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
+};
+use crate::fellowship::{Action, Error, Event, Fellow, Snapshot};
+use crate::protocol::{CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP};
+use crate::world::{Avatar, News, Presence, Sighting};
+
+// asheron-rs expects more than the ID of whoever left in the first of these.
+const EVENT_FELLOWSHIP_QUIT: u32 = 0x00A3;
+const EVENT_FELLOWSHIP_DISMISS: u32 = 0x00A4;
+const EVENT_FELLOWSHIP_UPDATE_DONE: u32 = 0x01C9;
+const EVENT_FELLOWSHIP_FULL_UPDATE: u32 = 0x02BE;
+
+const EVENT_FELLOWSHIP_DISBAND: u32 = 0x02BF;
+const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
+const EVENT_CHARACTER_CONFIRMATION_REQUEST: u32 = 0x0274;
+const EVENT_CHARACTER_CONFIRMATION_DONE: u32 = 0x0276;
+
+// WeenieErrorWithString values from ACE.
+const NOW_OPEN: u32 = 0x050B;
+const NOW_CLOSED: u32 = 0x050C;
+const NOW_LEADER: u32 = 0x050D;
+const PASSED_LEADERSHIP: u32 = 0x050E;
+
+/// The WeenieError code for an error, or a text if there is none.
+fn error_code(error: Error) -> Result<u32, &'static str> {
+    Ok(match error {
+        Error::TargetInFellowship => 0x041A, // FellowshipMember
+        Error::TargetBusy => 0x041C,         // FellowshipRecruitBusy
+        Error::MustBeLeader => 0x041D,       // YouMustBeLeaderOfFellowship
+        Error::Full => 0x041E,               // YourFellowshipIsFull
+        Error::NameNotPermitted => 0x041F,   // FellowshipNameIsNotPermitted
+        Error::Declined => 0x04DB,           // FellowshipDeclined
+        Error::TimedOut => 0x04DC,           // FellowshipTimeout
+        Error::NotInFellowship => 0x050F,    // YouDoNotBelongToAFellowship
+        Error::AlreadyInFellowship => return Err("You are already in a fellowship."),
+        Error::TargetIsSelf => return Err("You can't do that to yourself."),
+        Error::TargetUnavailable => return Err("That player isn't available."),
+        Error::TargetNotFellow => return Err("That player isn't in your fellowship."),
+        Error::MessageTooLong => return Err("That message is too long."),
+        Error::TooManyInvitations => {
+            return Err("You have too many fellowship invitations pending.");
+        }
+    })
+}
+
+/// The payload of Fellowship_FullUpdate.
+fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Hash tables go out bucket by bucket, like ACE's.
+    const BUCKETS: u32 = 16;
+    let mut members: Vec<&Fellow> = fellowship.members.iter().collect();
+    members.sort_by_key(|member| (member.id % BUCKETS, member.id));
+    push_u16(&mut out, members.len() as u16);
+    push_u16(&mut out, BUCKETS as u16);
+    for member in members {
+        write_u32s(&mut out, &[member.id, 0, 0, member.level]); // Cached XP and luminance
+        write_u32s(&mut out, &member.max_vitals);
+        write_u32s(&mut out, &member.vitals);
+        write_u32s(&mut out, &[0]); // Shares loot
+        write_string16l(&mut out, &member.name);
+    }
+    write_string16l(&mut out, &fellowship.name);
+    write_u32s(
+        &mut out,
+        &[
+            fellowship.leader,
+            fellowship.share_xp.into(),
+            0, // Splits XP evenly
+            fellowship.open.into(),
+            0, // Locked
+        ],
+    );
+    for _ in 0..2 {
+        push_u16(&mut out, 0); // Recently departed, then locks
+        push_u16(&mut out, 32);
+    }
+    out
+}
+
+impl Connection {
+    /// Do what the client asked for. Returns what it's told, in order.
+    pub(crate) fn handle_fellowship_action(&mut self, action: Action) -> Vec<Vec<u8>> {
+        self.log(&format!("Fellowship: {action:?}"));
+        let now = (self.now_fn)();
+        if let Some(presence) = &self.presence {
+            presence.act(now, action);
+        }
+        self.drain_mailbox()
+    }
+
+    /// Build the packets for all that the world has for this client so far.
+    pub(super) fn drain_mailbox(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        while let Some(event) = self.presence.as_mut().and_then(Presence::try_next) {
+            outputs.extend(self.build_news(event));
+        }
+        if self.presence.as_ref().is_some_and(Presence::is_replaced) {
+            self.presence = None;
+            self.log("Another connection plays this character now");
+            let text = "Your character has entered the world from somewhere else.";
+            outputs.extend(self.build_textbox_string(text));
+        }
+        outputs
+    }
+
+    pub(super) fn build_news(&mut self, news: News) -> Vec<Vec<u8>> {
+        match news {
+            News::Fellowship(event) => self.build_fellowship_event(event),
+            News::Players => self.build_sightings(),
+        }
+    }
+
+    /// Show the client who came, and remove who left.
+    pub(super) fn build_sightings(&mut self) -> Vec<Vec<u8>> {
+        let sightings = self.presence.as_mut().map(Presence::look);
+        let mut outputs = Vec::new();
+        for sighting in sightings.unwrap_or_default() {
+            outputs.extend(match sighting {
+                Sighting::Appeared(Avatar { id, name, setup_id }) => {
+                    self.build_player_create_object(id, &name, setup_id)
+                }
+                Sighting::Left(id) => self.build_player_delete_object(id),
+            });
+        }
+        outputs
+    }
+
+    fn build_fellowship_event(&mut self, event: Event) -> Vec<Vec<u8>> {
+        let with_string = |error, text: &str| {
+            (
+                EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+                encode_weenie_error_with_string(error, text),
+            )
+        };
+        let (opcode, payload) = match event {
+            Event::Update(fellowship) => (
+                EVENT_FELLOWSHIP_FULL_UPDATE,
+                encode_full_update(&fellowship),
+            ),
+            Event::UpdateDone => (EVENT_FELLOWSHIP_UPDATE_DONE, Vec::new()),
+            Event::Quit(id) => (EVENT_FELLOWSHIP_QUIT, id.to_le_bytes().to_vec()),
+            Event::Dismiss(id) => (EVENT_FELLOWSHIP_DISMISS, id.to_le_bytes().to_vec()),
+            Event::Disband => (EVENT_FELLOWSHIP_DISBAND, Vec::new()),
+            Event::SetOpen(true, fellowship) => with_string(NOW_OPEN, &fellowship),
+            Event::SetOpen(false, fellowship) => with_string(NOW_CLOSED, &fellowship),
+            Event::NewLeader(name) => with_string(NOW_LEADER, &name),
+            Event::PassedLeadership(name) => with_string(PASSED_LEADERSHIP, &name),
+            Event::Invite { context, inviter } => {
+                let mut payload = Vec::new();
+                write_u32s(&mut payload, &[CONFIRMATION_TYPE_FELLOWSHIP, context]);
+                write_string16l(&mut payload, &inviter);
+                (EVENT_CHARACTER_CONFIRMATION_REQUEST, payload)
+            }
+            Event::InviteDone { context } => {
+                let mut payload = Vec::new();
+                write_u32s(&mut payload, &[CONFIRMATION_TYPE_FELLOWSHIP, context]);
+                (EVENT_CHARACTER_CONFIRMATION_DONE, payload)
+            }
+            Event::Chat { sender, message } => {
+                let mut payload = Vec::new();
+                write_u32s(&mut payload, &[CHANNEL_FELLOW]);
+                write_string16l(&mut payload, &sender);
+                write_string16l(&mut payload, &message);
+                (EVENT_COMMUNICATION_CHANNEL_BROADCAST, payload)
+            }
+            Event::Error(error) => match error_code(error) {
+                Ok(code) => (EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error(code)),
+                Err(text) => return self.build_textbox_string(text),
+            },
+        };
+        let (id, _) = self.actor_identity();
+        self.build_ordered_game_event(id, opcode, &payload)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use asheron_rs::gameevents::FellowshipFullUpdate;
+    use asheron_rs::readers::ACDataType;
+    use asheron_rs::types::ObjectId;
+    use std::io::Cursor;
+
+    fn fellowship(members: &[u32]) -> Snapshot {
+        let mut stats = CharacterStats::new();
+        stats.level = 7;
+        stats.vitals[1].ranks = 2;
+        stats.vitals[2].current = 3;
+        Snapshot {
+            name: "Café".into(),
+            leader: 17,
+            share_xp: true,
+            open: true,
+            members: members
+                .iter()
+                .map(|id| Fellow::new(*id, &format!("P{id:02}"), &stats))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn asheron_reads_a_full_update() {
+        let payload = encode_full_update(&fellowship(&[2, 17, 1]));
+        let mut cursor = Cursor::new(&payload[..]);
+        let read = FellowshipFullUpdate::read(&mut cursor).unwrap().fellowship;
+        assert_eq!(cursor.position(), payload.len() as u64);
+
+        assert_eq!(read.name, "Café");
+        assert_eq!(read.leader_id, ObjectId(17));
+        assert!(read.share_xp && read.open && !read.locked);
+        assert_eq!((read.members.count, read.members.max_size), (3, 16));
+        assert_eq!(read.recently_departed.max_size, 32);
+        assert_eq!(read.locks.max_size, 32);
+        let member = &read.members.table[&ObjectId(2)];
+        assert_eq!((member.name.as_str(), member.level), ("P02", 7));
+        assert_eq!((member.max_stamina, member.current_stamina), (70, 50));
+        assert_eq!((member.max_mana, member.current_mana), (50, 3));
+        assert!(!member.share_loot);
+    }
+
+    #[test]
+    fn members_are_in_hash_table_order() {
+        // Each member takes 52 bytes: an ID, 10 u32s, and a padded name.
+        let payload = encode_full_update(&fellowship(&[2, 33, 17, 16, 1]));
+        let ids: Vec<u32> = (0..5)
+            .map(|i| u32::from_le_bytes(payload[4 + i * 52..][..4].try_into().unwrap()))
+            .collect();
+        assert_eq!(ids, [16, 1, 17, 33, 2]);
+    }
+}

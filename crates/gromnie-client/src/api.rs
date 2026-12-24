@@ -38,18 +38,29 @@
 //! This module is native-only. The wasm build drives its own loop over a WISP
 //! transport and does not use this.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asheron_rs::gameactions::{CommunicationTalk, CommunicationTalkDirectByName};
+use asheron_rs::enums::{Channel, CharGenResponseType, ConfirmationType, ObjectDescriptionFlag};
+use asheron_rs::gameactions::{
+    CharacterConfirmationResponse, CharacterTeleToLifestone, CharacterTeleToMarketplace,
+    CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationChannelBroadcast,
+    CommunicationEmote, CommunicationSetAFKMessage, CommunicationSetAFKMode,
+    CommunicationSoulEmote, CommunicationTalk, CommunicationTalkDirectByName,
+    FellowshipChangeFellowOpeness, FellowshipCreate, FellowshipDismiss, FellowshipQuit,
+    FellowshipRecruit, HouseTeleToHouse, HouseTeleToMansion,
+};
 use asheron_rs::message::GameActionMessage;
-use asheron_rs::types::CharacterIdentity;
+use asheron_rs::types::{CharacterIdentity, ObjectId};
 use tokio::sync::{RwLock, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use gromnie_events::{ProtocolEvent, S2CEvent};
+
+use crate::client::ace_protocol::{AceCharGenConfig, AceCharGenResult};
 use crate::client::{
-    Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientSystemEvent, ErrorScene,
-    InWorldScene, LoopExit, Scene, spawn_client_loop,
+    Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientStateEvent,
+    ClientSystemEvent, ErrorScene, InWorldScene, LoopExit, Scene, spawn_client_loop,
 };
 use crate::handlers::{ClientControls, Ctx, EventHandler, dispatch_loop};
 use crate::transport::ClientTransport;
@@ -60,6 +71,11 @@ use crate::transport::ClientTransport;
 /// the channel is full. The runner always has `EventWrapper` draining it. This
 /// facade owns the receiver and republishes to a broadcast, so nothing is lost.
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
+
+const CREATE_CHARACTER_TIMEOUT: Duration = Duration::from_secs(20);
+
+const NAME_IN_USE: u32 = CharGenResponseType::NameInUse as u32;
+const NAME_BANNED: u32 = CharGenResponseType::NameBanned as u32;
 
 /// Capacity of the broadcast handed to [`GromnieClient::subscribe`] callers.
 const BROADCAST_CAPACITY: usize = 1024;
@@ -95,6 +111,11 @@ pub enum ApiError {
     EnterWorldTimeout,
     /// No character matched the given name.
     NoSuchCharacter(String),
+    /// The server refused to create a character, with this
+    /// `CharGenResponseType`.
+    CharacterRejected(u32),
+    /// `create_character()` got no answer in time.
+    CreateCharacterTimeout,
     /// The driver loop stopped before the operation completed.
     LoopStopped(LoopExit),
     /// The connection dropped while entering the world and is reconnecting.
@@ -119,6 +140,22 @@ impl std::fmt::Display for ApiError {
                 write!(f, "timed out waiting to enter the world")
             }
             ApiError::NoSuchCharacter(name) => write!(f, "no character named {name:?}"),
+            ApiError::CharacterRejected(NAME_IN_USE) => {
+                write!(f, "that name is already taken")
+            }
+            ApiError::CharacterRejected(NAME_BANNED) => write!(
+                f,
+                "that name isn't allowed. Use up to 32 letters, spaces, hyphens and apostrophes"
+            ),
+            ApiError::CharacterRejected(reason) => {
+                write!(
+                    f,
+                    "the server couldn't create the character (reason {reason})"
+                )
+            }
+            ApiError::CreateCharacterTimeout => {
+                write!(f, "timed out waiting for the character to be created")
+            }
             ApiError::LoopStopped(reason) => write!(f, "client loop stopped: {reason:?}"),
             ApiError::Reconnecting => {
                 write!(f, "connection lost while entering the world; reconnecting")
@@ -159,6 +196,7 @@ pub struct GromnieClientBuilder {
     client_id: u32,
     reconnect: bool,
     login_timeout: Option<Duration>,
+    ui_delay: Duration,
     connect_timeout: Duration,
     enter_world_timeout: Duration,
     transport: Option<Box<dyn ClientTransport>>,
@@ -174,6 +212,7 @@ impl Default for GromnieClientBuilder {
             client_id: 1,
             reconnect: false,
             login_timeout: None,
+            ui_delay: Duration::ZERO,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             enter_world_timeout: DEFAULT_ENTER_WORLD_TIMEOUT,
             transport: None,
@@ -237,6 +276,14 @@ impl GromnieClientBuilder {
         self
     }
 
+    /// Override the UI pacing delay (progress-bar animation pauses inside the
+    /// handshake). Defaults to zero for headless operation; set it to
+    /// `Duration::from_millis(1000)` to mimic the TUI.
+    pub fn with_ui_delay(mut self, delay: Duration) -> Self {
+        self.ui_delay = delay;
+        self
+    }
+
     /// Override how long [`GromnieClient::connect`] waits for character
     /// select. Defaults to 30 seconds.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
@@ -265,9 +312,6 @@ impl GromnieClientBuilder {
     /// rejected login, a dropped connection, a handshake timeout, or a driver
     /// failure all return `Err`.
     ///
-    /// Note this takes ~1.3s even against a healthy server: the handshake
-    /// contains a hardcoded one-second pause that exists to animate a progress
-    /// bar. Measured against `play.coldeve.ac`; see `plan.md`.
     pub async fn connect(self) -> Result<GromnieClient, ApiError> {
         let server = self.server.ok_or(ApiError::MissingServer)?;
         let account = self.account.clone().ok_or(ApiError::MissingAccount)?;
@@ -306,6 +350,7 @@ impl GromnieClientBuilder {
         if let Some(timeout) = self.login_timeout {
             client.set_login_timeout(timeout);
         }
+        client.set_ui_delay(self.ui_delay);
 
         // `Duration::ZERO` skips the runner's artificial pre-login pause: there
         // is no progress bar here to animate. The pauses inside the handshake
@@ -314,16 +359,21 @@ impl GromnieClientBuilder {
 
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (terminal_tx, terminal_rx) = watch::channel(None);
+        let characters: Arc<Mutex<Vec<CharacterIdentity>>> = Arc::new(Mutex::new(Vec::new()));
+        let nearby = Arc::default();
         let pump = tokio::spawn(pump_events(
             raw_event_rx,
             broadcast_tx.clone(),
             terminal_tx.clone(),
+            Arc::clone(&characters),
+            Arc::clone(&nearby),
         ));
 
         let mut client = GromnieClient {
             handle,
             account,
-            characters: Vec::new(),
+            characters,
+            nearby,
             enter_world_timeout: self.enter_world_timeout,
             broadcast_tx,
             _terminal_tx: terminal_tx,
@@ -337,6 +387,23 @@ impl GromnieClientBuilder {
     }
 }
 
+/// Teleport targets the server understands. All are empty-payload game actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeleportTarget {
+    /// Pocket Knife Leader arena (`Character_TeleToPKLArena`, 0x26).
+    PKLArena,
+    /// Pocket Knife arena (`Character_TeleToPKArena`, 0x27).
+    PKArena,
+    /// Lifestone (`Character_TeleToLifestone`, 0x63).
+    Lifestone,
+    /// House (`House_TeleToHouse`, 0x262).
+    House,
+    /// Mansion (`House_TeleToMansion`, 0x278).
+    Mansion,
+    /// Marketplace (`Character_TeleToMarketplace`, 0x28D).
+    Marketplace,
+}
+
 /// A connected headless client.
 ///
 /// Obtained from [`GromnieClientBuilder::connect`]. Dropping it shuts the driver
@@ -344,9 +411,11 @@ impl GromnieClientBuilder {
 pub struct GromnieClient {
     handle: ClientHandle,
     account: String,
-    /// Snapshot taken at character select. `Scene` stops carrying the list once
-    /// the client enters the world, so we keep our own copy.
-    characters: Vec<CharacterIdentity>,
+    /// Character roster, kept up to date from roster events so later reads see
+    /// characters created after the initial snapshot. `Scene` does not carry
+    /// the list once the client enters the world, so we keep our own copy.
+    characters: Arc<Mutex<Vec<CharacterIdentity>>>,
+    nearby: Arc<Mutex<Nearby>>,
     enter_world_timeout: Duration,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     /// Held so the terminal-error channel never closes while the client lives,
@@ -451,12 +520,55 @@ impl GromnieClient {
     /// returns. Characters pending deletion are excluded, matching the
     /// auto-login rules in the client.
     pub fn list_characters(&self) -> Vec<CharacterIdentity> {
-        active_characters(&self.characters).cloned().collect()
+        let characters = self.characters.lock().expect("characters mutex");
+        active_characters(&characters).cloned().collect()
     }
 
     /// Look up a character by name, case-insensitively.
-    pub fn character(&self, name: &str) -> Option<&CharacterIdentity> {
-        find_character(&self.characters, name)
+    pub fn character(&self, name: &str) -> Option<CharacterIdentity> {
+        let characters = self.characters.lock().expect("characters mutex");
+        find_character(&characters, name).cloned()
+    }
+
+    /// The other players that the character can see, in order of appearance.
+    /// Empty outside of the world.
+    pub fn nearby_players(&self) -> Vec<NearbyPlayer> {
+        self.nearby.lock().expect("nearby mutex").players.clone()
+    }
+
+    /// Create a character with default looks and attributes, and wait for the
+    /// server to add it. Only valid at character select.
+    ///
+    /// The server decides which names are allowed, and can change their case.
+    pub async fn create_character(&self, name: &str) -> Result<CharacterIdentity, ApiError> {
+        let name = name.trim();
+        let mut events = self.subscribe();
+        let config = AceCharGenConfig::new(name.to_string());
+        self.create_character_ace(AceCharGenResult::from_generic(config))?;
+        let created = async {
+            loop {
+                match events.recv().await {
+                    Ok(ClientEvent::Protocol(ProtocolEvent::S2C(event))) => match event {
+                        S2CEvent::CharacterCreationFailed { reason } => {
+                            return Err(ApiError::CharacterRejected(reason));
+                        }
+                        S2CEvent::LoginCharacterSet { characters, .. } => {
+                            if let Some(character) = find_character(&characters, name) {
+                                return Ok(character.clone());
+                            }
+                        }
+                        _ => {}
+                    },
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(ApiError::ConnectionLost);
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                }
+            }
+        };
+        tokio::time::timeout(CREATE_CHARACTER_TIMEOUT, created)
+            .await
+            .unwrap_or(Err(ApiError::CreateCharacterTimeout))
     }
 
     /// Queue an ACE-format character creation request (only valid at character select).
@@ -503,6 +615,72 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
+    /// Perform an emote, which is echoed back by the server to the character.
+    pub async fn emote(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationEmote(CommunicationEmote {
+                message: message.into(),
+            }))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Perform a soul emote, echoed back by the server to the character.
+    pub async fn soul_emote(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationSoulEmote(
+                CommunicationSoulEmote {
+                    message: message.into(),
+                },
+            ))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Teleport the actor. The server responds with a PositionAndMovementEvent
+    /// and an EffectsPlayerTeleport event.
+    pub async fn teleport_to(&self, target: TeleportTarget) -> Result<(), ApiError> {
+        let action = match target {
+            TeleportTarget::PKLArena => {
+                GameActionMessage::CharacterTeleToPKLArena(CharacterTeleToPKLArena {})
+            }
+            TeleportTarget::PKArena => {
+                GameActionMessage::CharacterTeleToPKArena(CharacterTeleToPKArena {})
+            }
+            TeleportTarget::Lifestone => {
+                GameActionMessage::CharacterTeleToLifestone(CharacterTeleToLifestone {})
+            }
+            TeleportTarget::House => GameActionMessage::HouseTeleToHouse(HouseTeleToHouse {}),
+            TeleportTarget::Mansion => GameActionMessage::HouseTeleToMansion(HouseTeleToMansion {}),
+            TeleportTarget::Marketplace => {
+                GameActionMessage::CharacterTeleToMarketplace(CharacterTeleToMarketplace {})
+            }
+        };
+        self.handle
+            .send_game_action(action)
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Mark the character AFK (or clear the AFK state). The server accepts
+    /// and acknowledges the message without any state change.
+    pub async fn set_afk_mode(&self, afk: bool) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationSetAFKMode(
+                CommunicationSetAFKMode { afk },
+            ))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
+    /// Set the AFK message shown while AFK. The server accepts and
+    /// acknowledges the message without any state change.
+    pub async fn set_afk_message(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(GameActionMessage::CommunicationSetAFKMessage(
+                CommunicationSetAFKMessage {
+                    message: message.into(),
+                },
+            ))
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
     /// Send a private message to another player by name.
     pub async fn tell(
         &self,
@@ -519,6 +697,92 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
+    /// Create a fellowship led by this character. It starts closed, so only
+    /// the leader can recruit.
+    pub async fn create_fellowship(
+        &self,
+        name: impl Into<String>,
+        share_xp: bool,
+    ) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipCreate(FellowshipCreate {
+            name: name.into(),
+            share_xp,
+        }))
+    }
+
+    /// Invite a character to the fellowship. They join if they accept.
+    pub async fn recruit_fellow(&self, character_id: u32) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipRecruit(FellowshipRecruit {
+            object_id: ObjectId(character_id),
+        }))
+    }
+
+    /// Answer the fellowship invitation with this `context_id`, which comes
+    /// from `GameEventMsg::ConfirmationRequested`.
+    pub async fn respond_to_fellowship_invite(
+        &self,
+        context_id: u32,
+        accept: bool,
+    ) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::CharacterConfirmationResponse(
+            CharacterConfirmationResponse {
+                type_: ConfirmationType::Fellowship,
+                context: context_id,
+                accepted: accept,
+            },
+        ))
+    }
+
+    /// Leave the fellowship. If this character leads it, another member takes
+    /// over.
+    pub async fn leave_fellowship(&self) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipQuit(FellowshipQuit {
+            disband: false,
+        }))
+    }
+
+    /// End the fellowship for everyone. Only its leader can.
+    pub async fn disband_fellowship(&self) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipQuit(FellowshipQuit {
+            disband: true,
+        }))
+    }
+
+    /// Remove a member from the fellowship. Only its leader can.
+    pub async fn dismiss_fellow(&self, character_id: u32) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipDismiss(FellowshipDismiss {
+            object_id: ObjectId(character_id),
+        }))
+    }
+
+    /// Choose whether every member can recruit (open) or only the leader
+    /// (closed). Only the leader can.
+    pub async fn set_fellowship_open(&self, open: bool) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipChangeFellowOpeness(
+            FellowshipChangeFellowOpeness { open },
+        ))
+    }
+
+    /// Say something to the fellowship. Everyone in it gets a
+    /// `GameEventMsg::ChannelBroadcast`, including this character.
+    pub async fn say_to_fellowship(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::CommunicationChannelBroadcast(
+            CommunicationChannelBroadcast {
+                channel: Channel::FELLOW,
+                // asheron-rs has this action's fields and the event's mixed up.
+                // Servers read one string, the message, and ignore the rest.
+                sender_name: message.into(),
+                message: String::new(),
+            },
+        ))
+    }
+
+    fn send_fellowship_action(&self, action: GameActionMessage) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(action)
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
     /// Enter the world as `name` and resolve once the client is in-world.
     ///
     /// The name match is case-insensitive. Resolves with the resulting
@@ -526,7 +790,6 @@ impl GromnieClient {
     pub async fn enter_world(&self, name: &str) -> Result<InWorldScene, ApiError> {
         let character = self
             .character(name)
-            .cloned()
             .ok_or_else(|| ApiError::NoSuchCharacter(name.to_string()))?;
 
         self.handle
@@ -582,7 +845,7 @@ impl GromnieClient {
         loop {
             match scene.borrow_and_update().clone() {
                 Scene::CharacterSelect(select) => {
-                    self.characters = select.characters;
+                    *self.characters.lock().expect("characters mutex") = select.characters.clone();
                     return Ok(());
                 }
                 Scene::Error(scene) => return Err(error_from_scene(scene)),
@@ -664,7 +927,10 @@ impl std::fmt::Debug for GromnieClient {
         // opaque, and the scene is the only useful summary.
         f.debug_struct("GromnieClient")
             .field("scene", &self.handle.scene())
-            .field("characters", &self.characters.len())
+            .field(
+                "characters",
+                &self.characters.lock().map(|c| c.len()).unwrap_or(0),
+            )
             .field("running", &self.handle.exit_reason().is_none())
             .finish()
     }
@@ -675,6 +941,58 @@ impl Drop for GromnieClient {
         self.handle.shutdown();
         if let Some(pump) = self.pump.take() {
             pump.abort();
+        }
+    }
+}
+
+/// Another player that the character can see.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NearbyPlayer {
+    pub id: u32,
+    pub name: String,
+}
+
+/// Keeps track of the players that the server shows to the client.
+#[derive(Default)]
+struct Nearby {
+    /// The client's own character, which isn't one of the `players`.
+    own_id: Option<u32>,
+    players: Vec<NearbyPlayer>,
+}
+
+impl Nearby {
+    fn update(&mut self, event: &ClientEvent) {
+        match event {
+            ClientEvent::Protocol(ProtocolEvent::S2C(event)) => match event {
+                S2CEvent::LoginCreatePlayer { character_id } => {
+                    self.own_id = Some(*character_id);
+                    self.players.clear();
+                }
+                S2CEvent::ItemCreateObject {
+                    object_id,
+                    name,
+                    weenie_desc: Some(description),
+                    ..
+                } if description.behavior.contains(ObjectDescriptionFlag::PLAYER)
+                    && self.own_id != Some(*object_id) =>
+                {
+                    let name = name.clone();
+                    match self.players.iter_mut().find(|p| p.id == *object_id) {
+                        Some(player) => player.name = name,
+                        None => self.players.push(NearbyPlayer {
+                            id: *object_id,
+                            name,
+                        }),
+                    }
+                }
+                S2CEvent::ItemDeleteObject { object_id } => {
+                    self.players.retain(|player| player.id != *object_id);
+                }
+                _ => {}
+            },
+            ClientEvent::State(ClientStateEvent::CharacterSelect)
+            | ClientEvent::System(ClientSystemEvent::Disconnected { .. }) => self.players.clear(),
+            _ => {}
         }
     }
 }
@@ -711,6 +1029,8 @@ async fn pump_events(
     mut rx: mpsc::Receiver<ClientEvent>,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     terminal_tx: watch::Sender<Option<ApiError>>,
+    characters: Arc<Mutex<Vec<CharacterIdentity>>>,
+    nearby: Arc<Mutex<Nearby>>,
 ) {
     while let Some(event) = rx.recv().await {
         if let ClientEvent::System(ClientSystemEvent::Disconnected {
@@ -720,6 +1040,17 @@ async fn pump_events(
         {
             record_terminal(&terminal_tx, ApiError::ConnectionLost);
         }
+
+        // Keep the API-side roster up to date with the server's latest list.
+        if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::LoginCharacterSet {
+            characters: listed,
+            ..
+        })) = &event
+        {
+            *characters.lock().expect("characters mutex") = listed.clone();
+        }
+
+        nearby.lock().expect("nearby mutex").update(&event);
 
         // No subscribers yet is normal and not an error.
         let _ = broadcast_tx.send(event);
@@ -752,7 +1083,8 @@ fn record_terminal(slot: &watch::Sender<Option<ApiError>>, error: ApiError) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asheron_rs::types::ObjectId;
+    use crate::client::protocol_conversions::ToProtocolEvent;
+    use asheron_rs::writers::ACWritable;
 
     fn character(id: u32, name: &str, greyed_out: u32) -> CharacterIdentity {
         CharacterIdentity {
@@ -769,6 +1101,62 @@ mod tests {
         fn assert_send<T: Send>() {}
         assert_send::<GromnieClient>();
         assert_send::<GromnieClientBuilder>();
+    }
+
+    #[tokio::test]
+    async fn fellowship_methods_send_retail_actions() {
+        let (handle, mut sent) = ClientHandle::detached();
+        let (terminal_tx, terminal_rx) = watch::channel(None);
+        let client = GromnieClient {
+            handle,
+            account: String::new(),
+            characters: Arc::default(),
+            nearby: Arc::default(),
+            enter_world_timeout: Duration::ZERO,
+            broadcast_tx: broadcast::channel(1).0,
+            _terminal_tx: terminal_tx,
+            terminal_rx,
+            pump: None,
+        };
+        let id = 0x5000_0002;
+        client.create_fellowship("Road", true).await.unwrap();
+        client.recruit_fellow(id).await.unwrap();
+        client.respond_to_fellowship_invite(7, true).await.unwrap();
+        client.respond_to_fellowship_invite(8, false).await.unwrap();
+        client.leave_fellowship().await.unwrap();
+        client.disband_fellowship().await.unwrap();
+        client.dismiss_fellow(id).await.unwrap();
+        client.set_fellowship_open(true).await.unwrap();
+        client.say_to_fellowship("Road").await.unwrap();
+
+        // The name's length and bytes, padded to a multiple of 4
+        let name = [
+            u32::from_le_bytes([4, 0, b'R', b'o']),
+            u32::from_le_bytes([b'a', b'd', 0, 0]),
+        ];
+        for expected in [
+            &[0xA2, name[0], name[1], 1][..],
+            &[0xA5, id],
+            &[0x275, 4, 7, 1],
+            &[0x275, 4, 8, 0],
+            &[0xA3, 0],
+            &[0xA3, 1],
+            &[0xA4, id],
+            &[0x291, 1],
+            &[0x147, 0x800, name[0], name[1], 0],
+        ] {
+            let mut bytes = Vec::new();
+            sent.try_recv()
+                .expect("an action")
+                .write(&mut std::io::Cursor::new(&mut bytes))
+                .unwrap();
+            let words: Vec<u32> = bytes
+                .chunks(4)
+                .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+                .collect();
+            assert_eq!(words, expected);
+        }
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
@@ -790,6 +1178,74 @@ mod tests {
     fn with_server_addr_formats_host_port() {
         let builder = GromnieClientBuilder::new().with_server_addr("example.com", 9001);
         assert_eq!(builder.server.as_deref(), Some("example.com:9001"));
+    }
+
+    fn object(id: u32, name: &str, behavior: &str) -> ClientEvent {
+        let message: asheron_rs::messages::s2c::ItemCreateObject =
+            serde_json::from_value(serde_json::json!({
+                "ObjectId": id,
+                "ObjectDescription": {
+                    "Version": 17, "PaletteCount": 0, "TextureCount": 0, "ModelCount": 0,
+                    "Subpalettes": [], "TMChanges": [], "APChanges": []
+                },
+                "PhysicsDescription": {
+                    "Flags": 0, "State": "STATIC",
+                    "ObjectPositionSequence": 0, "ObjectMovementSequence": 0,
+                    "ObjectStateSequence": 0, "ObjectVectorSequence": 0,
+                    "ObjectTeleportSequence": 0, "ObjectServerControlSequence": 0,
+                    "ObjectForcePositionSequence": 0, "ObjectVisualDescSequence": 0,
+                    "ObjectInstanceSequence": 1
+                },
+                "WeenieDescription": {
+                    "Header": 0, "Name": name, "WeenieClassId": {}, "Icon": {},
+                    "Type": "CREATURE", "Behavior": behavior
+                }
+            }))
+            .unwrap();
+        s2c(message.to_protocol_event())
+    }
+
+    fn s2c(event: S2CEvent) -> ClientEvent {
+        ClientEvent::Protocol(ProtocolEvent::S2C(event))
+    }
+
+    #[test]
+    fn nearby_players_come_and_go() {
+        let mut nearby = Nearby::default();
+        let player = "STUCK | PLAYER | ATTACKABLE";
+        let names = |nearby: &Nearby| -> Vec<(u32, String)> {
+            let players = nearby.players.iter();
+            players.map(|p| (p.id, p.name.clone())).collect()
+        };
+        for event in [
+            s2c(S2CEvent::LoginCreatePlayer { character_id: 1 }),
+            object(1, "Me", player),
+            object(9, "Bo", player),
+            object(3, "Drudge", "STUCK | ATTACKABLE"),
+            object(2, "Ari", player),
+            object(9, "Bob", player), // An update
+        ] {
+            nearby.update(&event);
+        }
+        assert_eq!(names(&nearby), [(9, "Bob".into()), (2, "Ari".into())]);
+
+        nearby.update(&s2c(S2CEvent::ItemDeleteObject { object_id: 9 }));
+        assert_eq!(names(&nearby), [(2, "Ari".into())]);
+
+        // Nobody is nearby outside of the world, or on entering it again.
+        let select = ClientEvent::State(ClientStateEvent::CharacterSelect);
+        let lost = ClientEvent::System(ClientSystemEvent::Disconnected {
+            will_reconnect: true,
+            reconnect_attempt: 0,
+            delay_secs: 0,
+        });
+        let entered = s2c(S2CEvent::LoginCreatePlayer { character_id: 2 });
+        for event in [select, lost, entered] {
+            nearby.update(&object(5, "Cy", player));
+            assert!(!nearby.players.is_empty());
+            nearby.update(&event);
+            assert_eq!(names(&nearby), []);
+        }
     }
 
     #[test]

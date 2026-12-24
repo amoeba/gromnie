@@ -1,0 +1,335 @@
+//! End-to-end tests for the local `gromnie-server` binary over real UDP
+//! with the SQLite store (the default path).
+//!
+//! Covers the basic user/flow set:
+//!   - login + roster (character select) + enter world
+//!   - login failure (wrong password for an existing account)
+//!   - character creation + roster re-send + entering the world as the new character
+//!   - chat echo
+//!   - persistence across restart (account survives a binary restart)
+//!   - clients that use a separate socket for each server port
+//!
+//! Each test spawns the real binary with a fresh temp `DATA_DIR` and
+//! drives it with the real `gromnie-client`.
+
+mod common;
+
+use std::io::Cursor;
+use std::time::{Duration, Instant};
+
+use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
+use common::{TestServer, temp_data_dir};
+use gromnie_client::api::{ApiError, GromnieClient};
+use gromnie_client::client::Scene;
+use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
+use gromnie_server_core::protocol::{
+    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_LOGIN_CHARACTER_SET, build_c2s_fragment_packet,
+    build_c2s_packet,
+};
+
+/// Log in to a new account, create a character called Hero and enter the world.
+async fn enter_as_new_hero(server: &TestServer, account: &str) -> GromnieClient {
+    let client = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{}", server.port))
+        .with_account(account, "pw")
+        .with_connect_timeout(Duration::from_secs(45))
+        .connect()
+        .await
+        .expect("login should succeed");
+    client.create_character("Hero").await.expect("create Hero");
+    client.enter_world("Hero").await.expect("enter the world");
+    client
+}
+
+#[tokio::test]
+async fn login_roster_enter_world_and_chat() {
+    let server = TestServer::spawn("login", None);
+    let client = enter_as_new_hero(&server, "e2e-login").await;
+    assert!(matches!(client.scene(), Scene::InWorld(_)));
+
+    // Roster lists the character.
+    let characters = client.list_characters();
+    assert!(
+        characters.iter().any(|c| c.name == "Hero"),
+        "roster should contain Hero, got {:?}",
+        characters
+    );
+
+    // Chat echo, for a short message and one that has to be split.
+    let mut events = client.subscribe();
+    for text in ["hello from local e2e".to_string(), "long ".repeat(200)] {
+        client.say(&text).await.expect("say should queue");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+                Ok(Ok(ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::HearSpeech {
+                    message,
+                    ..
+                }))))
+                    if message == text =>
+                {
+                    break;
+                }
+                Ok(Err(_)) => panic!("event stream closed before chat echo"),
+                Ok(Ok(_)) | Err(_) => {} // keep looking until the deadline
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for chat echo");
+        }
+    }
+}
+
+#[tokio::test]
+async fn login_failure_rejected() {
+    let server = TestServer::spawn("login-failure", None);
+
+    // Create the account first.
+    let client = enter_as_new_hero(&server, "e2e-failure").await;
+    drop(client);
+
+    // Wrong password: the server rejects, the client's connect fails.
+    let result = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{}", server.port))
+        .with_account("e2e-failure", "wrong-pw")
+        .with_login_timeout(Duration::from_secs(5))
+        .connect()
+        .await;
+    assert!(
+        result.is_err(),
+        "wrong password should fail the login, got Ok({:?})",
+        result.map(|c| c.scene())
+    );
+}
+
+#[tokio::test]
+async fn players_create_and_name_their_own_characters() {
+    let server = TestServer::spawn("char-create", None);
+    let connect = |account: &'static str| {
+        GromnieClient::builder()
+            .with_server(format!("127.0.0.1:{}", server.port))
+            .with_account(account, "pw")
+            .with_connect_timeout(Duration::from_secs(45))
+            .connect()
+    };
+    let client = connect("e2e-charcreate").await.expect("login");
+    assert_eq!(client.list_characters(), [], "new accounts start empty");
+
+    // Names have to follow the rules.
+    let refused = client.create_character("R2-D2").await;
+    assert!(
+        matches!(refused, Err(ApiError::CharacterRejected(4))),
+        "{refused:?}"
+    );
+    assert_eq!(client.list_characters(), []);
+
+    let created = client.create_character("bob the Bold").await.unwrap();
+    assert_eq!(created.name, "Bob the Bold");
+    let names = |client: &GromnieClient| -> Vec<String> {
+        let characters = client.list_characters();
+        characters.into_iter().map(|c| c.name).collect()
+    };
+    assert_eq!(names(&client), ["Bob the Bold"]);
+
+    // Nobody else can have the same one.
+    let other = connect("e2e-other").await.expect("login");
+    let refused = other.create_character("BOB THE BOLD").await;
+    assert!(
+        matches!(refused, Err(ApiError::CharacterRejected(3))),
+        "{refused:?}"
+    );
+    assert!(names(&other).is_empty());
+
+    client.enter_world("Bob the Bold").await.expect("enter");
+    assert!(matches!(client.scene(), Scene::InWorld(_)));
+}
+
+#[tokio::test]
+async fn account_persists_across_restart() {
+    let dir = temp_data_dir("restart");
+
+    // Start the server, log in, and create the account.
+    {
+        let server = TestServer::spawn("restart", Some(dir.clone()));
+        let client = enter_as_new_hero(&server, "e2e-restart").await;
+        drop(client);
+        // Stop the server — this simulates a restart boundary.
+        server.kill();
+    }
+
+    // Restart the server against the same DATA_DIR.
+    let server = TestServer::spawn("restart", Some(dir.clone()));
+    let port_used = server.port;
+
+    let client = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{}", port_used))
+        .with_account("e2e-restart", "pw")
+        .with_character("Hero")
+        .with_connect_timeout(Duration::from_secs(45))
+        .connect()
+        .await
+        .expect("login after restart should succeed");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if matches!(client.scene(), Scene::InWorld(_)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out entering the world after restart"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let characters = client.list_characters();
+    assert!(
+        characters.iter().any(|c| c.name == "Hero"),
+        "Hero roster should persist across the restart, got {:?}",
+        characters
+    );
+
+    // The second guard cleans up the dir on drop.
+    server.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn idle_connection_is_reaped_by_the_timer_child_task() {
+    // Server with a 1s idle timeout. The connection task re-arms its idle
+    // timer child on every inbound datagram; once the client goes quiet for
+    // 1s, the child task fires and the connection task shuts down — the log
+    // records it.
+    let server = TestServer::spawn_with_args(
+        "idle-timeout",
+        None,
+        vec!["--idle-timeout-secs".to_string(), "1".to_string()],
+    );
+    let client = enter_as_new_hero(&server, "e2e-idle").await;
+
+    // Wait for the client to go quiet (past the 1s idle timeout), then
+    // poll the server log for the shutdown line.
+    let log_path = server.dir.join("server.log");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(log) = std::fs::read_to_string(&log_path)
+            && log.contains("shutting down")
+        {
+            let _ = client; // keep the client alive on the happy path
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for idle-shutdown log line"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// A client with a socket for each of the server's ports, which is what
+/// `gromnie-proxy` uses, so its packets come from two addresses.
+struct TwoSocketClient {
+    account: &'static str,
+    login: tokio::net::UdpSocket,
+    world: tokio::net::UdpSocket,
+}
+
+fn contains(datagram: &[u8], part: &[u8]) -> bool {
+    datagram.windows(part.len()).any(|bytes| bytes == part)
+}
+
+async fn recv(socket: &tokio::net::UdpSocket) -> Vec<u8> {
+    let mut buf = vec![0; 2048];
+    let len = tokio::time::timeout(Duration::from_secs(10), socket.recv(&mut buf))
+        .await
+        .expect("the server should reply")
+        .unwrap();
+    buf.truncate(len);
+    buf
+}
+
+impl TwoSocketClient {
+    async fn connect(server: &TestServer, account: &'static str) -> Self {
+        let login = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        login.connect(("127.0.0.1", server.port)).await.unwrap();
+        let world = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        world.connect(("127.0.0.1", server.port + 1)).await.unwrap();
+        Self {
+            account,
+            login,
+            world,
+        }
+    }
+
+    /// Returns the cookie from the server's reply.
+    async fn request_login(&self) -> u64 {
+        let mut payload = Vec::new();
+        let mut cursor = Cursor::new(&mut payload);
+        write_string(&mut cursor, "1802").unwrap();
+        write_u32(&mut cursor, 0).unwrap();
+        write_u32(&mut cursor, 2).unwrap();
+        write_u32(&mut cursor, 0).unwrap();
+        write_i32(&mut cursor, 0).unwrap();
+        write_string(&mut cursor, self.account).unwrap();
+        write_string(&mut cursor, "").unwrap();
+        write_string32l(&mut cursor, "pw", false).unwrap();
+        let size = payload.len() as u16;
+        let flags = PacketHeaderFlags::LOGIN_REQUEST;
+        self.login
+            .send(&build_c2s_packet(0, flags, 0, 0, size, 0, &payload))
+            .await
+            .unwrap();
+        // The cookie follows the header and an 8-byte time.
+        let reply = recv(&self.login).await;
+        u64::from_le_bytes(reply[28..36].try_into().unwrap())
+    }
+
+    async fn respond(&self, cookie: u64) {
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        self.world
+            .send(&build_c2s_packet(
+                0,
+                flags,
+                0,
+                0,
+                8,
+                1,
+                &cookie.to_le_bytes(),
+            ))
+            .await
+            .unwrap();
+        recv(&self.world).await;
+    }
+
+    /// Returns the packet with the character list.
+    async fn roster(&self) -> Vec<u8> {
+        let ddd = build_c2s_fragment_packet(2, 1, 0, 1, OPCODE_DDD_RESPONSE_UP_TO_DATE, &[0; 12]);
+        self.login.send(&ddd).await.unwrap();
+        loop {
+            let packet = recv(&self.login).await;
+            if contains(&packet, &OPCODE_LOGIN_LOGIN_CHARACTER_SET.to_le_bytes()) {
+                return packet;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn clients_can_use_a_socket_per_port() {
+    let server = TestServer::spawn("two-sockets", None);
+    let a = TwoSocketClient::connect(&server, "account-a").await;
+    let b = TwoSocketClient::connect(&server, "account-b").await;
+
+    let cookie_a = a.request_login().await;
+    let cookie_b = b.request_login().await;
+    b.respond(cookie_b).await;
+    a.respond(cookie_a).await;
+
+    for client in [&a, &b] {
+        let roster = client.roster().await;
+        assert!(
+            contains(&roster, client.account.as_bytes()),
+            "{} should get its own character list",
+            client.account
+        );
+    }
+}

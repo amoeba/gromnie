@@ -9,7 +9,7 @@ use wasmtime::{Engine, Store};
 use wasmtime_wasi::{WasiCtx, WasiView};
 
 use crate::Script as HostScript;
-use crate::{EventFilter, context::ScriptContext};
+use crate::{EventFilter, context::ScriptContext, parsed_events::game_event_as_parsed};
 use gromnie_events::{
     ClientEvent, ClientStateEvent, ClientSystemEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
@@ -364,6 +364,9 @@ fn protocol_event_to_wit(event: &ProtocolEvent) -> Option<gromnie::scripting::ho
     match event {
         ProtocolEvent::S2C(s2c_event) => s2c_event_to_wit(s2c_event).map(WitProtocolEvent::S2c),
         ProtocolEvent::GameEvent(game_event) => {
+            if let Some(parsed) = game_event_as_parsed(game_event) {
+                return protocol_event_to_wit(&ProtocolEvent::Parsed(parsed));
+            }
             game_event_msg_to_wit(&game_event.event).map(|event| {
                 WitProtocolEvent::GameEvent(WitOrderedGameEvent {
                     object_id: game_event.object_id,
@@ -742,7 +745,10 @@ fn s2c_event_to_wit(event: &S2CEvent) -> Option<gromnie::scripting::host::S2cEve
             product: product.clone(),
             supported_languages: supported_languages.clone(),
         }),
-        S2CEvent::CharGenVerificationResponse => WitS2cEvent::ChargenVerificationResponse,
+        // Scripts aren't told how it went.
+        S2CEvent::CharGenVerificationResponse | S2CEvent::CharacterCreationFailed { .. } => {
+            WitS2cEvent::ChargenVerificationResponse
+        }
         S2CEvent::MovementPositionEvent {
             object_id,
             landcell,
@@ -1312,6 +1318,23 @@ mod tests {
                 }
             }
             other => panic!("expected a game event, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn typed_events_without_a_wit_variant_are_delivered_as_parsed() {
+        let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
+            object_id: 0x5000_0001,
+            sequence: 9,
+            event: GameEventMsg::FellowshipDisbanded,
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::Parsed(parsed)) => {
+                assert_eq!(parsed.message_type, "FellowshipDisband");
+                assert_eq!(parsed.fields_json, r#"{"FellowshipDisband":{}}"#);
+            }
+            other => panic!("expected Parsed, got {:?}", other),
         }
     }
 
