@@ -98,6 +98,24 @@ impl Player {
         .await
     }
 
+    /// Wait until this player sees one called `name`, or doesn't anymore.
+    /// Returns the ID.
+    async fn sees(&self, name: &str, expected: bool) -> Option<u32> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let players = self.client.nearby_players();
+            let found = players.iter().find(|player| player.name == name);
+            if found.is_some() == expected {
+                return found.map(|player| player.id);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} nearby should be {expected}: {players:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn error(&mut self, code: u32) {
         self.wait_for(&format!("error 0x{code:04x}"), |event| match event {
             GameEventMsg::WeenieError { code: got } if *got == code => Some(()),
@@ -257,4 +275,31 @@ async fn two_players_share_a_fellowship_and_its_chat() {
     friend.client.say_to_fellowship("Ready!").await.unwrap();
     assert_eq!(leader.hears("Ready!").await, friend.name);
     assert_eq!(friend.hears("Ready!").await, "");
+}
+
+#[tokio::test]
+async fn players_see_each_other_and_can_invite_whom_they_see() {
+    let server = TestServer::spawn("fellowship-nearby", None);
+    let mut leader = Player::enter(&server, "nearby-leader").await;
+    let mut friend = Player::enter(&server, "nearby-friend").await;
+
+    // The one who was there first sees the other arrive, and vice versa.
+    assert_eq!(friend.sees(&leader.name, true).await, Some(leader.id));
+    let seen = leader.sees(&friend.name, true).await.unwrap();
+    assert_eq!(leader.client.nearby_players().len(), 1, "not oneself");
+
+    // What they see is all it takes to invite someone.
+    let leader_client = &leader.client;
+    leader_client.create_fellowship("Seen", true).await.unwrap();
+    leader_client.recruit_fellow(seen).await.unwrap();
+    let context = friend.invitation(&leader.name).await;
+    let answer = friend.client.respond_to_fellowship_invite(context, true);
+    answer.await.unwrap();
+    let both = |f: &FellowshipInfo| f.members.len() == 2;
+    leader.fellowship("both members", both).await;
+
+    // Whoever leaves the world is gone.
+    let name = friend.name.clone();
+    friend.client.disconnect().await.unwrap();
+    leader.sees(&name, false).await;
 }

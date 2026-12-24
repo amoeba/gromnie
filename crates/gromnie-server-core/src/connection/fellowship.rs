@@ -7,7 +7,7 @@ use super::world_entry::{
 };
 use crate::fellowship::{Action, Error, Event, Fellow, Snapshot};
 use crate::protocol::{CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP};
-use crate::world::Presence;
+use crate::world::{Avatar, News, Presence, Sighting};
 
 // asheron-rs expects more than the ID of whoever left in the first of these.
 const EVENT_FELLOWSHIP_QUIT: u32 = 0x00A3;
@@ -97,7 +97,7 @@ impl Connection {
     pub(super) fn drain_mailbox(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         while let Some(event) = self.presence.as_mut().and_then(Presence::try_next) {
-            outputs.extend(self.build_fellowship_event(event));
+            outputs.extend(self.build_news(event));
         }
         if self.presence.as_ref().is_some_and(Presence::is_replaced) {
             self.presence = None;
@@ -108,7 +108,29 @@ impl Connection {
         outputs
     }
 
-    pub(super) fn build_fellowship_event(&mut self, event: Event) -> Vec<Vec<u8>> {
+    pub(super) fn build_news(&mut self, news: News) -> Vec<Vec<u8>> {
+        match news {
+            News::Fellowship(event) => self.build_fellowship_event(event),
+            News::Players => self.build_sightings(),
+        }
+    }
+
+    /// Show the client who came, and remove who left.
+    pub(super) fn build_sightings(&mut self) -> Vec<Vec<u8>> {
+        let sightings = self.presence.as_mut().map(Presence::look);
+        let mut outputs = Vec::new();
+        for sighting in sightings.unwrap_or_default() {
+            outputs.extend(match sighting {
+                Sighting::Appeared(Avatar { id, name, setup_id }) => {
+                    self.build_player_create_object(id, &name, setup_id)
+                }
+                Sighting::Left(id) => self.build_player_delete_object(id),
+            });
+        }
+        outputs
+    }
+
+    fn build_fellowship_event(&mut self, event: Event) -> Vec<Vec<u8>> {
         let with_string = |error, text: &str| {
             (
                 EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,

@@ -1392,3 +1392,62 @@ async fn characters_need_a_permitted_name_that_nobody_has() {
     assert_eq!(characters[0].name, "Bob");
     assert_eq!(store.list_characters("flow-rival").await.unwrap(), []);
 }
+
+/// The players that appear and disappear in `replies`.
+fn sightings(t: &TestConn, replies: &[Vec<u8>]) -> Vec<(u32, Option<String>)> {
+    use asheron_rs::messages::s2c::{ItemCreateObject, ItemDeleteObject};
+    use asheron_rs::readers::ACDataType;
+    let mut seen = Vec::new();
+    for (datagram, opcode) in replies.iter().zip(t.codes(replies)) {
+        let payload = t.payload_of(datagram);
+        let mut cursor = std::io::Cursor::new(&payload[..]);
+        if opcode == 0xF745 {
+            let object = ItemCreateObject::read(&mut cursor).unwrap();
+            seen.push((object.object_id.0, Some(object.weenie_description.name)));
+        } else if opcode == 0xF747 {
+            let object = ItemDeleteObject::read(&mut cursor).unwrap();
+            assert_eq!(object.object_instance_sequence, 1, "as it was created");
+            assert_eq!(cursor.position(), payload.len() as u64);
+            seen.push((object.object_id.0, None));
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn players_see_who_enters_and_leaves_the_world() {
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    let world = Arc::new(gromnie_server_core::world::World::new());
+    let connect = || {
+        let TestConn { conn, store, logs } = TestConn::with_store(store.clone());
+        let conn = conn.with_world(world.clone());
+        TestConn { conn, store, logs }
+    };
+    for (account, name) in [("flow-one", "Ari"), ("flow-two", "Bo")] {
+        store.create_account(account, "pw", 0.0).await.unwrap();
+        add_character(&*store, account, name).await;
+    }
+    let ari = (1, Some("Ari".to_string()));
+    let bo = (2, Some("Bo".to_string()));
+
+    let enter = async |t: &mut TestConn, account: &str, id: u32| {
+        complete_handshake(t, account).await;
+        t.handle(&c2s_fragment(0xF7C8, &[])).await;
+        let enter = c2s_fragment(0xF657, &enter_world_payload(id, account));
+        let replies = t.handle(&enter).await;
+        sightings(t, &replies)
+    };
+    let (mut first, mut second) = (connect(), connect());
+    assert_eq!(
+        enter(&mut first, "flow-one", 1).await,
+        std::slice::from_ref(&ari)
+    );
+    // First oneself, and then the others.
+    assert_eq!(enter(&mut second, "flow-two", 2).await, [bo.clone(), ari]);
+    let pushed = first.conn.next_push().await;
+    assert_eq!(sightings(&first, &pushed), [bo]);
+
+    drop(second);
+    let pushed = first.conn.next_push().await;
+    assert_eq!(sightings(&first, &pushed), [(2, None)]);
+}

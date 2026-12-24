@@ -6,6 +6,8 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{GameMessageGroup, PropertyInt, PropertyInt64, PropertyString};
+use asheron_rs::messages::s2c::ItemDeleteObject;
+use asheron_rs::types::ObjectId;
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
@@ -222,7 +224,7 @@ pub(crate) fn encode_textbox_string(text: &str) -> Vec<u8> {
     out
 }
 
-/// ACE `GameMessageCreateObject` for the player's own creature object.
+/// ACE `GameMessageCreateObject` for a player, the client's own or another.
 pub(crate) fn encode_player_create_object(character_id: u32, name: &str, setup_id: u32) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&character_id.to_le_bytes());
@@ -421,6 +423,18 @@ impl Connection {
         let payload = encode_player_create_object(character_id, name, setup_id);
         self.build_s2c_message_in_group(
             protocol::OPCODE_ITEM_CREATE_OBJECT,
+            &payload,
+            GameMessageGroup::SmartBox,
+        )
+    }
+
+    pub(crate) fn build_player_delete_object(&mut self, character_id: u32) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&ItemDeleteObject {
+            object_id: ObjectId(character_id),
+            object_instance_sequence: PLAYER_INSTANCE_SEQUENCE,
+        });
+        self.build_s2c_message_in_group(
+            protocol::OPCODE_ITEM_DELETE_OBJECT,
             &payload,
             GameMessageGroup::SmartBox,
         )
