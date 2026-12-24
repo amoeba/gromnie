@@ -45,6 +45,26 @@ impl Connection {
         pkt
     }
 
+    pub(crate) fn build_echo_response(&mut self, client_time: f32) -> Vec<u8> {
+        let key = self
+            .flow
+            .issac
+            .as_mut()
+            .map(|isaac| isaac.next_key())
+            .unwrap_or(0);
+        let pkt = protocol::build_s2c_echo_response_packet(
+            self.flow.server_sequence,
+            self.flow.table,
+            0xB,
+            portal_time((self.now_fn)()) as u64 as u16,
+            client_time,
+            0.0, // we answer right away
+            key,
+        );
+        self.flow.server_sequence += 1;
+        pkt
+    }
+
     /// Build one or more S2C packets from a batch of queued messages, using
     /// ACE's per-queue bundle packing. Each packet consumes one server
     /// sequence and one ISAAC key; each message consumes one fragment sequence.

@@ -207,3 +207,17 @@ fn isaac_is_deterministic_and_walks_256_keys() {
         assert_eq!(a.next_key(), b.next_key());
     }
 }
+
+#[test]
+fn echo_response_checksum_verifies_like_retail() {
+    let key = 0x1234_5678;
+    let packet = gromnie_server_core::protocol::build_s2c_echo_response_packet(
+        78, 1, 0xB, 55661, 28.9607, 0.0, key,
+    );
+    assert_eq!(packet.len(), 28);
+    let checksum = u32::from_le_bytes(packet[8..12].try_into().unwrap());
+    assert_eq!(
+        checksum.wrapping_sub(header_checksum(&packet)) ^ ac_checksum(&packet[20..], 8),
+        key
+    );
+}

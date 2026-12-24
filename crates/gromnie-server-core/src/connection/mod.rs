@@ -166,6 +166,15 @@ impl Connection {
             return outputs;
         }
 
+        // The client can ask for an echo in any packet of an open session.
+        if !matches!(
+            self.flow.phase,
+            Phase::AwaitLogin | Phase::AwaitConnectResponse
+        ) && let Some(client_time) = protocol::parse_echo_request(datagram)
+        {
+            outputs.push(self.build_echo_response(client_time));
+        }
+
         // Client-sent TIME_SYNC pings: ignore silently.
         if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
             && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
