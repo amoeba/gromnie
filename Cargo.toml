@@ -59,7 +59,7 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wasmtime = { version = "48.0", features = ["component-model"] }
-wasmtime-wasi = "50.0"
+wasmtime-wasi = "48.0"
 wit-bindgen = "0.64"
 wisp-mux = { git = "https://github.com/MercuryWorkshop/epoxy-tls", package = "wisp-mux", rev = "0c11678d72a636c3a4bc723db87e03e7b888eaf9", default-features = false, features = ["wasm", "tokio-tungstenite"] }
 
