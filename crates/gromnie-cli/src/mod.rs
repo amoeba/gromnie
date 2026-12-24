@@ -15,6 +15,6 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.draw(frame);
 }
 
-pub fn run(app: &mut App, terminal: &mut Terminal<impl Backend>) -> Result<(), Box<dyn Error>> {
+pub fn run(app: &mut App, terminal: &mut Terminal<impl Backend<Error: 'static>>) -> Result<(), Box<dyn Error>> {
     app.run(terminal)
 }
