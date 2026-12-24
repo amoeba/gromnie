@@ -2,6 +2,7 @@
 //! teleports, AFK/squelch acks, training — and character creation.
 
 use super::Connection;
+use super::world_entry::{EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error};
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::{
@@ -22,12 +23,18 @@ use crate::protocol::{
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::store::AddCharacter;
-use crate::world::{MessageTooLong, Speech, SpeechKind};
+use crate::world::{MessageTooLong, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{CharGenResponseType, ChatFragmentType};
+use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
 };
 use asheron_rs::types::ObjectId;
+
+const EVENT_COMMUNICATION_HEAR_DIRECT_SPEECH: u32 = 0x02BD;
+
+/// WeenieError value from ACE.
+const CHARACTER_NOT_AVAILABLE: u32 = 0x052B;
 
 impl Connection {
     /// Handle a teleport game action: relocate the actor to the sentinel origin.
@@ -93,20 +100,56 @@ impl Connection {
         self.build_s2c_message(opcode, &payload)
     }
 
-    pub(crate) fn build_hear_speech(
-        &mut self,
-        text: &str,
-        chat_type: ChatFragmentType,
-    ) -> Vec<Vec<u8>> {
-        let (id, name) = self.actor_identity();
-        let msg = CommunicationHearSpeech {
-            message: text.to_string(),
-            sender_name: name,
-            sender_id: ObjectId(id),
-            type_: chat_type,
+    /// Send a tell to another player. Returns what the client is told.
+    fn handle_tell(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some((text, target)) = protocol::parse_communication_talk_direct_by_name(action_data)
+        else {
+            return Vec::new();
         };
-        let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_COMMUNICATION_HEAR_SPEECH, &payload)
+        let Some(presence) = &self.presence else {
+            return Vec::new();
+        };
+        let sent = presence.tell(&target, text.clone());
+        let (id, name) = self.actor_identity();
+        // Tells are private, so what they say isn't logged.
+        self.log(&format!(
+            "Tell from {name} ({id}) to {target:?}: {:?}",
+            sent.as_ref().map(|_| ())
+        ));
+        let mut outputs = self.drain_mailbox();
+        match sent {
+            // Someone who tells themselves something already got it.
+            Ok(Some(recipient)) if recipient != name => {
+                outputs.extend(self.build_typed_textbox_string(
+                    &format!("You tell {recipient}, \"{text}\""),
+                    ChatFragmentType::OutgoingTell,
+                ));
+            }
+            Ok(_) => {}
+            Err(TellError::TooLong) => {
+                outputs.extend(self.build_textbox_string("That message is too long."));
+            }
+            Err(TellError::Unavailable) => outputs.extend(self.build_ordered_game_event(
+                id,
+                EVENT_COMMUNICATION_WEENIE_ERROR,
+                &encode_weenie_error(CHARACTER_NOT_AVAILABLE),
+            )),
+        }
+        outputs
+    }
+
+    /// Give the client a tell that someone sent it.
+    pub(super) fn build_told(&mut self, tell: &Tell) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&CommunicationHearDirectSpeech {
+            message: tell.text.clone(),
+            sender_name: tell.sender.clone(),
+            sender_id: ObjectId(tell.sender_id),
+            target_id: ObjectId(id),
+            type_: ChatFragmentType::Tell,
+            secret_flags: 0,
+        });
+        self.build_ordered_game_event(id, EVENT_COMMUNICATION_HEAR_DIRECT_SPEECH, &payload)
     }
 
     /// Handle a Character_SendCharGenResult: add the character and re-send the roster.
@@ -200,15 +243,7 @@ impl Connection {
                     outputs.extend(self.handle_speech(SpeechKind::SoulEmote, &action.action_data));
                 }
                 GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
-                    if let Some((message, target)) =
-                        protocol::parse_communication_talk_direct_by_name(&action.action_data)
-                    {
-                        // Tell is only visible to the speaker; echo as an outgoing tell.
-                        outputs.extend(self.build_hear_speech(
-                            &format!("[to {}] {}", target, message),
-                            ChatFragmentType::OutgoingTell,
-                        ));
-                    }
+                    outputs.extend(self.handle_tell(&action.action_data));
                 }
                 GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA
                 | GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA

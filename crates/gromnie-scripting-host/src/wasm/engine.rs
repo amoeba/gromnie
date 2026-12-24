@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use wasmtime::{Config, Engine};
-use wasmtime_wasi::{DirPerms, FilePerms, WasiCtx, WasiCtxBuilder};
+use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder};
 
 use gromnie_client::config::ProjectPaths;
 
@@ -21,7 +21,9 @@ pub fn create_engine() -> Result<Engine> {
         config.cranelift_opt_level(wasmtime::OptLevel::Speed);
     }
 
-    Engine::new(&config).context("Failed to create Wasmtime engine")
+    Engine::new(&config)
+        .map_err(anyhow::Error::from)
+        .context("Failed to create Wasmtime engine")
 }
 
 /// Create WASI context with preopened script_data directory
@@ -33,12 +35,7 @@ pub fn create_wasi_context() -> Result<WasiCtx> {
 
     Ok(WasiCtxBuilder::new()
         .inherit_stdio()
-        .preopened_dir(
-            &script_data_dir,
-            "/script_data",
-            DirPerms::all(),
-            FilePerms::all(),
-        )?
+        .preopened_dir(&script_data_dir, "/script_data", FsPerms::ReadWrite)?
         .build())
 }
 

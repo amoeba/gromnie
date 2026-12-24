@@ -5,7 +5,9 @@
 
 use std::io::Cursor;
 
-use asheron_rs::enums::{GameMessageGroup, PropertyInt, PropertyInt64, PropertyString};
+use asheron_rs::enums::{
+    ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64, PropertyString,
+};
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
 use asheron_rs::writers::{write_packed_dword, write_string};
@@ -217,10 +219,10 @@ pub(crate) fn encode_weenie_error_with_string(error: u32, text: &str) -> Vec<u8>
     out
 }
 
-pub(crate) fn encode_textbox_string(text: &str) -> Vec<u8> {
+pub(crate) fn encode_textbox_string(text: &str, chat_type: ChatFragmentType) -> Vec<u8> {
     let mut out = Vec::new();
     write_string16l(&mut out, text);
-    write_u32s(&mut out, &[0]); // ChatFragmentType::Default
+    write_u32s(&mut out, &[chat_type as u32]);
     out
 }
 
@@ -406,7 +408,15 @@ impl Connection {
     }
 
     pub(crate) fn build_textbox_string(&mut self, text: &str) -> Vec<Vec<u8>> {
-        let payload = encode_textbox_string(text);
+        self.build_typed_textbox_string(text, ChatFragmentType::Default)
+    }
+
+    pub(super) fn build_typed_textbox_string(
+        &mut self,
+        text: &str,
+        chat_type: ChatFragmentType,
+    ) -> Vec<Vec<u8>> {
+        let payload = encode_textbox_string(text, chat_type);
         self.build_s2c_message_in_group(
             OPCODE_COMMUNICATION_TEXTBOX_STRING,
             &payload,
