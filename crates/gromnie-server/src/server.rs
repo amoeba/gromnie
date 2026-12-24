@@ -13,6 +13,7 @@ use std::time::Duration;
 use gromnie_server_core::Connection;
 use gromnie_server_core::protocol::{is_login_request, parse_connect_response};
 use gromnie_server_core::store::Store;
+use gromnie_server_core::world::World;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -54,6 +55,22 @@ struct ConnectionCtx {
     now: Arc<dyn Fn() -> f64 + Send + Sync>,
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     idle_timeout: Duration,
+    world: Arc<World>,
+}
+
+impl ConnectionCtx {
+    async fn send(&self, datagrams: Vec<Vec<u8>>, (peer, from_world): (SocketAddr, bool)) {
+        let socket = if from_world {
+            &self.world_socket
+        } else {
+            &self.login_socket
+        };
+        for datagram in datagrams {
+            if let Err(e) = socket.send_to(&datagram, peer).await {
+                warn!("send to {peer} failed: {e}");
+            }
+        }
+    }
 }
 
 /// Idle-timeout child task; cancelled + respawned on activity.
@@ -99,6 +116,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     info!("listening on {bind} (UDP login)");
     info!("listening on {world_bind} (UDP world)");
 
+    let world = Arc::new(World::new());
     let ctx = || ConnectionCtx {
         login_socket: login_socket.clone(),
         world_socket: world_socket.clone(),
@@ -106,6 +124,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         now: now.clone(),
         log_fn: log_fn.clone(),
         idle_timeout,
+        world: world.clone(),
     };
 
     // A host can have more than one UDP client connected at once (for example,
@@ -140,6 +159,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                     connections.remove(&peer);
                     debug!("reaped stale connection {peer}");
                 }
+                world.expire(now());
                 continue;
             }
         };
@@ -241,27 +261,29 @@ async fn connection_task(
         },
         ctx.store.clone(),
     )
-    .with_cookie(cookie);
+    .with_cookie(cookie)
+    .with_world(ctx.world.clone());
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
+    // Where the client's last datagram came from, and which port it was for.
+    let mut client = (peer, false);
 
     loop {
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
                 let ConnectionMsg::Datagram { datagram, peer, from_world } = msg;
+                client = (peer, from_world);
 
                 let replies = conn.handle_datagram(&datagram).await;
-                let socket = if from_world { &ctx.world_socket } else { &ctx.login_socket };
-                for out in replies {
-                    if let Err(e) = socket.send_to(&out, peer).await {
-                        warn!("send reply to {peer} failed: {e}");
-                    }
-                }
+                ctx.send(replies, client).await;
 
                 // Handling the datagram can outlast the timeout, and that time
                 // isn't the client's.
                 idle = idle.rearm();
             }
+            // This says nothing about the client, so it doesn't count as
+            // activity.
+            pushes = conn.next_push() => ctx.send(pushes, client).await,
             _ = &mut idle.child => {
                 info!("connection {peer} idle > {:?}; shutting down", ctx.idle_timeout);
                 break;
@@ -303,10 +325,12 @@ mod tests {
     use super::*;
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
-    use gromnie_server_core::protocol::build_c2s_packet;
+    use gromnie_server_core::protocol::{
+        build_c2s_fragment_packet, build_c2s_packet, parse_fragment,
+    };
     use gromnie_server_core::store::MemoryStore;
 
-    fn login_request() -> Vec<u8> {
+    fn login_request(account: &str) -> Vec<u8> {
         let mut payload = Vec::new();
         let mut cursor = std::io::Cursor::new(&mut payload);
         write_string(&mut cursor, "1802").unwrap();
@@ -314,35 +338,173 @@ mod tests {
         write_u32(&mut cursor, 2).unwrap(); // AdminAccountOverride
         write_u32(&mut cursor, 0).unwrap();
         write_i32(&mut cursor, 0).unwrap();
-        write_string(&mut cursor, "slow").unwrap();
+        write_string(&mut cursor, account).unwrap();
         write_string(&mut cursor, "").unwrap();
         write_string32l(&mut cursor, "pw", false).unwrap();
         let size = payload.len() as u16;
         build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
     }
 
+    async fn test_ctx(idle_timeout: Duration) -> ConnectionCtx {
+        let socket = || async { Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()) };
+        ConnectionCtx {
+            login_socket: socket().await,
+            world_socket: socket().await,
+            store: Arc::new(MemoryStore::new()),
+            now: Arc::new(|| 0.0),
+            log_fn: Arc::new(|_| {}),
+            idle_timeout,
+            world: Arc::new(World::new()),
+        }
+    }
+
+    /// A client that's in the world.
+    struct Client {
+        handle: ConnectionHandle,
+        /// What it uses for the world port.
+        socket: UdpSocket,
+        world_port: SocketAddr,
+        id: u32,
+    }
+
+    impl Client {
+        async fn enter(ctx: &ConnectionCtx, account: &str) -> Self {
+            let login_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let peer = login_socket.local_addr().unwrap();
+            let handle = ConnectionHandle::spawn(peer, ctx.clone());
+            let login = ConnectionMsg::Datagram {
+                datagram: login_request(account),
+                peer,
+                from_world: false,
+            };
+            assert!(handle.tx.send(login).await.is_ok());
+            let cookie = handle.cookie.to_le_bytes();
+            let mut client = Self {
+                handle,
+                socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                world_port: ctx.world_socket.local_addr().unwrap(),
+                id: 0,
+            };
+            let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+            client
+                .send(build_c2s_packet(0, flags, 0, 0, 8, 0, &cookie))
+                .await;
+            client.message(0xF7E6, &[]).await; // DDD_InterrogationResponse
+            client.message(0xF7C8, &[]).await; // Login_SendEnterWorldRequest
+            client.receive(0xF7DF).await; // Login_EnterGameServerReady
+            client.id = ctx.store.list_characters(account).await.unwrap()[0].id;
+            let mut enter = client.id.to_le_bytes().to_vec();
+            enter.extend_from_slice(&[0; 4]); // No account name
+            client.message(0xF657, &enter).await; // Login_SendEnterWorld
+            client.receive(0xF746).await; // Login_CreatePlayer
+            client
+        }
+
+        async fn send(&self, datagram: Vec<u8>) {
+            let sent = self.handle.tx.send(ConnectionMsg::Datagram {
+                datagram,
+                peer: self.socket.local_addr().unwrap(),
+                from_world: true,
+            });
+            assert!(sent.await.is_ok());
+        }
+
+        async fn message(&self, opcode: u32, payload: &[u8]) {
+            self.send(build_c2s_fragment_packet(2, 1, 0, 1, opcode, payload))
+                .await;
+        }
+
+        async fn action(&self, opcode: u32, data: &[u8]) {
+            let payload = [&[0; 4], &opcode.to_le_bytes()[..], data].concat();
+            self.message(0xF7B1, &payload).await;
+        }
+
+        /// Wait for a message or game event, and return what follows its
+        /// opcode. It has to come from the world port.
+        async fn receive(&self, wanted: u32) -> Vec<u8> {
+            let receive = async {
+                let mut buf = [0; 1024];
+                loop {
+                    let (len, from) = self.socket.recv_from(&mut buf).await.unwrap();
+                    assert_eq!(from, self.world_port);
+                    let Some((_, opcode, payload)) = parse_fragment(&buf[..len]) else {
+                        continue;
+                    };
+                    if opcode == wanted {
+                        return payload;
+                    }
+                    if opcode == 0xF7B0 && payload[8..12] == wanted.to_le_bytes() {
+                        return payload[12..].to_vec();
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), receive)
+                .await
+                .unwrap_or_else(|_| panic!("didn't receive 0x{wanted:04x}"))
+        }
+
+        /// Invite `other` and have it accept.
+        async fn recruit(&self, other: &Client) {
+            self.action(0xA5, &other.id.to_le_bytes()).await;
+            let mut answer = other.receive(0x274).await; // Its type and context
+            answer.truncate(8);
+            answer.extend_from_slice(&1u32.to_le_bytes());
+            other.action(0x275, &answer).await;
+            other.receive(0x2BE).await;
+        }
+    }
+
+    const CREATE_FELLOWSHIP: &[u8] = b"\x02\0Us\x01\0\0\0";
+
+    #[tokio::test]
+    async fn pushes_reach_a_client_without_keeping_it_connected() {
+        let ctx = test_ctx(Duration::from_secs(1)).await;
+        let leader = Client::enter(&ctx, "leader").await;
+        let friend = Client::enter(&ctx, "friend").await;
+        leader.action(0xA2, CREATE_FELLOWSHIP).await;
+        leader.recruit(&friend).await;
+
+        // Keep telling the friend something for longer than the timeout.
+        for i in 0..15u32 {
+            leader.action(0x291, &((i + 1) % 2).to_le_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        friend.receive(0x28B).await;
+        assert!(friend.handle.tx.is_closed(), "pushes kept it connected");
+        assert!(!leader.handle.tx.is_closed());
+        assert_eq!(leader.receive(0xA3).await, friend.id.to_le_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_is_reset_leaves_the_world() {
+        let ctx = test_ctx(Duration::from_secs(60)).await;
+        let leader = Client::enter(&ctx, "leader").await;
+        let friend = Client::enter(&ctx, "friend").await;
+        leader.action(0xA2, CREATE_FELLOWSHIP).await;
+        leader.recruit(&friend).await;
+
+        let Client { handle, id, .. } = friend;
+        drop(handle);
+        assert_eq!(leader.receive(0xA3).await, id.to_le_bytes());
+    }
+
     /// Creating an account can take longer than the idle timeout on a slow disk.
     #[tokio::test(flavor = "multi_thread")]
     async fn time_spent_on_a_datagram_does_not_count_as_idle() {
-        let socket = || async { Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()) };
-        let client = socket().await;
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let peer = client.local_addr().unwrap();
         let handle = ConnectionHandle::spawn(
             peer,
             ConnectionCtx {
-                login_socket: socket().await,
-                world_socket: socket().await,
-                store: Arc::new(MemoryStore::new()),
                 now: Arc::new(|| {
                     std::thread::sleep(Duration::from_millis(600));
                     0.0
                 }),
-                log_fn: Arc::new(|_| {}),
-                idle_timeout: Duration::from_millis(500),
+                ..test_ctx(Duration::from_millis(500)).await
             },
         );
 
-        let datagram = login_request();
+        let datagram = login_request("slow");
         let sent = handle.tx.try_send(ConnectionMsg::Datagram {
             datagram,
             peer,

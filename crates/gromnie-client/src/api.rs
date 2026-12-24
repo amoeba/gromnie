@@ -41,14 +41,17 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use asheron_rs::enums::{Channel, ConfirmationType};
 use asheron_rs::gameactions::{
-    CharacterTeleToLifestone, CharacterTeleToMarketplace, CharacterTeleToPKArena,
-    CharacterTeleToPKLArena, CommunicationEmote, CommunicationSetAFKMessage,
-    CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
-    CommunicationTalkDirectByName, HouseTeleToHouse, HouseTeleToMansion,
+    CharacterConfirmationResponse, CharacterTeleToLifestone, CharacterTeleToMarketplace,
+    CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationChannelBroadcast,
+    CommunicationEmote, CommunicationSetAFKMessage, CommunicationSetAFKMode,
+    CommunicationSoulEmote, CommunicationTalk, CommunicationTalkDirectByName,
+    FellowshipChangeFellowOpeness, FellowshipCreate, FellowshipDismiss, FellowshipQuit,
+    FellowshipRecruit, HouseTeleToHouse, HouseTeleToMansion,
 };
 use asheron_rs::message::GameActionMessage;
-use asheron_rs::types::CharacterIdentity;
+use asheron_rs::types::{CharacterIdentity, ObjectId};
 use tokio::sync::{RwLock, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -538,6 +541,92 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
+    /// Create a fellowship led by this character. It starts closed, so only
+    /// the leader can recruit.
+    pub async fn create_fellowship(
+        &self,
+        name: impl Into<String>,
+        share_xp: bool,
+    ) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipCreate(FellowshipCreate {
+            name: name.into(),
+            share_xp,
+        }))
+    }
+
+    /// Invite a character to the fellowship. They join if they accept.
+    pub async fn recruit_fellow(&self, character_id: u32) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipRecruit(FellowshipRecruit {
+            object_id: ObjectId(character_id),
+        }))
+    }
+
+    /// Answer the fellowship invitation with this `context_id`, which comes
+    /// from `GameEventMsg::ConfirmationRequested`.
+    pub async fn respond_to_fellowship_invite(
+        &self,
+        context_id: u32,
+        accept: bool,
+    ) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::CharacterConfirmationResponse(
+            CharacterConfirmationResponse {
+                type_: ConfirmationType::Fellowship,
+                context: context_id,
+                accepted: accept,
+            },
+        ))
+    }
+
+    /// Leave the fellowship. If this character leads it, another member takes
+    /// over.
+    pub async fn leave_fellowship(&self) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipQuit(FellowshipQuit {
+            disband: false,
+        }))
+    }
+
+    /// End the fellowship for everyone. Only its leader can.
+    pub async fn disband_fellowship(&self) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipQuit(FellowshipQuit {
+            disband: true,
+        }))
+    }
+
+    /// Remove a member from the fellowship. Only its leader can.
+    pub async fn dismiss_fellow(&self, character_id: u32) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipDismiss(FellowshipDismiss {
+            object_id: ObjectId(character_id),
+        }))
+    }
+
+    /// Choose whether every member can recruit (open) or only the leader
+    /// (closed). Only the leader can.
+    pub async fn set_fellowship_open(&self, open: bool) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::FellowshipChangeFellowOpeness(
+            FellowshipChangeFellowOpeness { open },
+        ))
+    }
+
+    /// Say something to the fellowship. Everyone in it gets a
+    /// `GameEventMsg::ChannelBroadcast`, including this character.
+    pub async fn say_to_fellowship(&self, message: impl Into<String>) -> Result<(), ApiError> {
+        self.send_fellowship_action(GameActionMessage::CommunicationChannelBroadcast(
+            CommunicationChannelBroadcast {
+                channel: Channel::FELLOW,
+                // asheron-rs has this action's fields and the event's mixed up.
+                // Servers read one string, the message, and ignore the rest.
+                sender_name: message.into(),
+                message: String::new(),
+            },
+        ))
+    }
+
+    fn send_fellowship_action(&self, action: GameActionMessage) -> Result<(), ApiError> {
+        self.handle
+            .send_game_action(action)
+            .map_err(|_| ApiError::ConnectionLost)
+    }
+
     /// Enter the world as `name` and resolve once the client is in-world.
     ///
     /// The name match is case-insensitive. Resolves with the resulting
@@ -783,7 +872,7 @@ fn record_terminal(slot: &watch::Sender<Option<ApiError>>, error: ApiError) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asheron_rs::types::ObjectId;
+    use asheron_rs::writers::ACWritable;
 
     fn character(id: u32, name: &str, greyed_out: u32) -> CharacterIdentity {
         CharacterIdentity {
@@ -800,6 +889,61 @@ mod tests {
         fn assert_send<T: Send>() {}
         assert_send::<GromnieClient>();
         assert_send::<GromnieClientBuilder>();
+    }
+
+    #[tokio::test]
+    async fn fellowship_methods_send_retail_actions() {
+        let (handle, mut sent) = ClientHandle::detached();
+        let (terminal_tx, terminal_rx) = watch::channel(None);
+        let client = GromnieClient {
+            handle,
+            account: String::new(),
+            characters: Arc::default(),
+            enter_world_timeout: Duration::ZERO,
+            broadcast_tx: broadcast::channel(1).0,
+            _terminal_tx: terminal_tx,
+            terminal_rx,
+            pump: None,
+        };
+        let id = 0x5000_0002;
+        client.create_fellowship("Road", true).await.unwrap();
+        client.recruit_fellow(id).await.unwrap();
+        client.respond_to_fellowship_invite(7, true).await.unwrap();
+        client.respond_to_fellowship_invite(8, false).await.unwrap();
+        client.leave_fellowship().await.unwrap();
+        client.disband_fellowship().await.unwrap();
+        client.dismiss_fellow(id).await.unwrap();
+        client.set_fellowship_open(true).await.unwrap();
+        client.say_to_fellowship("Road").await.unwrap();
+
+        // The name's length and bytes, padded to a multiple of 4
+        let name = [
+            u32::from_le_bytes([4, 0, b'R', b'o']),
+            u32::from_le_bytes([b'a', b'd', 0, 0]),
+        ];
+        for expected in [
+            &[0xA2, name[0], name[1], 1][..],
+            &[0xA5, id],
+            &[0x275, 4, 7, 1],
+            &[0x275, 4, 8, 0],
+            &[0xA3, 0],
+            &[0xA3, 1],
+            &[0xA4, id],
+            &[0x291, 1],
+            &[0x147, 0x800, name[0], name[1], 0],
+        ] {
+            let mut bytes = Vec::new();
+            sent.try_recv()
+                .expect("an action")
+                .write(&mut std::io::Cursor::new(&mut bytes))
+                .unwrap();
+            let words: Vec<u32> = bytes
+                .chunks(4)
+                .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+                .collect();
+            assert_eq!(words, expected);
+        }
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]

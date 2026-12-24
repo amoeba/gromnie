@@ -33,7 +33,8 @@
 //! (Communication_Talk / Communication_TalkDirectByName echoed as
 //! Communication_HearSpeech), emotes (Communication_Emote /
 //! Communication_SoulEmote), teleports (empty-payload teleport game actions),
-//! training (attribute/vital ranks), and AFK/squelch acks.
+//! training (attribute/vital ranks), and AFK/squelch acks. Players whose
+//! connections share a `world` can form fellowships.
 //!
 //! Accounts are auto-created on first login (any credentials accepted);
 //! durable accounts/characters live in the configured `Store` (SQLite
@@ -42,7 +43,8 @@
 //!
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `crypto` the outgoing-seed/ISAAC,
-//! `experience` the leveling/training math, and `store` the persistence
+//! `experience` the leveling/training math, `fellowship` the fellowship rules,
+//! `world` what connections share, and `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -51,8 +53,10 @@ pub mod appearance;
 mod connection;
 pub mod crypto;
 pub mod experience;
+mod fellowship;
 mod fragments;
 pub mod protocol;
 pub mod store;
+pub mod world;
 
 pub use connection::Connection;

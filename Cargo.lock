@@ -1413,6 +1413,7 @@ dependencies = [
  "gromnie-client",
  "gromnie-events",
  "gromnie-scripting-api",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
