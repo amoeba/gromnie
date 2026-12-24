@@ -290,6 +290,7 @@ async fn test_protocol_event_flow() {
         ProtocolEvent::GameEvent(OrderedGameEvent {
             object_id: 0x100,
             sequence: 1,
+            message_sequence: 1,
             event: GameEventMsg::HearDirectSpeech {
                 message: "Secret message".to_string(),
                 sender_name: "Spy".to_string(),
@@ -303,6 +304,7 @@ async fn test_protocol_event_flow() {
         ProtocolEvent::GameEvent(OrderedGameEvent {
             object_id: 0x200,
             sequence: 2,
+            message_sequence: 1,
             event: GameEventMsg::TransientString {
                 message: "System notification".to_string(),
             },
@@ -365,6 +367,7 @@ async fn test_protocol_event_data_integrity() {
     let game_event = ProtocolEvent::GameEvent(OrderedGameEvent {
         object_id: 0x9999AAAA,
         sequence: 0xFFFFFFFF,
+        message_sequence: 1,
         event: GameEventMsg::HearDirectSpeech {
             message: "Unicode test: 你好世界 🎮".to_string(),
             sender_name: "Player™".to_string(),

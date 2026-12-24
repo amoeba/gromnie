@@ -28,7 +28,7 @@ depend on unreleased `wisp-mux` 6.0.0 source (details below).
 
 | Dependency | Pinned by gromnie | Latest on crates.io | Status |
 | --- | --- | --- | --- |
-| `asheron-rs` | `=0.3.1` (registry) | `0.3.1` | Resolved |
+| `asheron-rs` | `=0.3.2` (registry) | `0.3.2` | Resolved |
 | `wisp-mux` | git rev `0c11678` (6.0.0) | `5.1.0` (2024) | Used only by private crates |
 
 `asheron-rs` is published and gromnie now depends on the registry release.

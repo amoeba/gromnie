@@ -19,7 +19,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain with iOS targets
         uses: dtolnay/rust-toolchain@stable
@@ -28,7 +28,7 @@ jobs:
 
       - name: Cache dependencies
         if: ${{ github.ref_type != 'tag' }}
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index

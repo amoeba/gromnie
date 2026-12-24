@@ -393,6 +393,7 @@ mod tests {
             ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
                 object_id: 1,
                 sequence: 2,
+                message_sequence: 1,
                 event,
             }))
         };

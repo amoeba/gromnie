@@ -1996,8 +1996,10 @@ mod tests {
                     id: *id,
                     name: name.to_string(),
                     level: 80,
+                    ..Default::default()
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -2100,6 +2102,16 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_two_players_share_invites_neither() {
+        let nearby = players(&[(7, "Bob"), (8, "bob")]);
+        let invite = |target: &str| parse_fellow_command(target, None, &nearby);
+        let error = invite("invite Bob").unwrap_err();
+        assert!(error.contains("More than one"), "{error}");
+        assert!(error.contains("/who"), "{error}");
+        assert_eq!(invite("invite 0x8"), Ok(FellowCommand::Invite(8)));
+    }
+
+    #[test]
     fn nearby_players_are_announced_and_completed() {
         let mut app = App::new(GromnieConfig::default());
         app.players_changed(players(&[(7, "Bob the Bold"), (8, "Ari")]));
@@ -2152,6 +2164,7 @@ mod tests {
                 gromnie_events::OrderedGameEvent {
                     object_id: 1,
                     sequence: 1,
+                    message_sequence: 1,
                     event,
                 },
             )))
