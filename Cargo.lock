@@ -1351,7 +1351,7 @@ dependencies = [
  "gromnie-events",
  "js-sys",
  "quick-xml",
- "rand 0.8.6",
+ "rand_core 0.10.1",
  "rand_isaac",
  "ratatui",
  "reqwest",
@@ -2746,11 +2746,11 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rand_isaac"
-version = "0.3.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fac4373cd91b4f55722c553fb0f286edbb81ef3ff6eec7b99d1898a4110a0b28"
+checksum = "62cb7dedb2feaa5c3ea9f47b7d6f5bde397a2dd7d0305a0cd35b51588607f415"
 dependencies = [
- "rand_core 0.6.4",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
