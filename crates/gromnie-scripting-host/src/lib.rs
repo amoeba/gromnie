@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub mod context;
+mod parsed_events;
 pub mod registry;
 pub mod reload;
 pub mod script_runner;
@@ -69,7 +70,7 @@ pub enum EventFilter {
     ProtocolCharacterError,
     /// Chat message received (`ProtocolEvent::as_chat_message`)
     ProtocolChatMessage,
-    /// Parsed protocol message without a dedicated typed event
+    /// Parsed protocol message without a dedicated typed event in WIT
     ProtocolParsed,
 
     // State events
@@ -146,9 +147,13 @@ impl EventFilter {
                 event,
                 ClientEvent::Protocol(protocol) if protocol.as_chat_message().is_some()
             ),
-            EventFilter::ProtocolParsed => {
-                matches!(event, ClientEvent::Protocol(ProtocolEvent::Parsed(_)))
-            }
+            EventFilter::ProtocolParsed => match event {
+                ClientEvent::Protocol(ProtocolEvent::Parsed(_)) => true,
+                ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) => {
+                    parsed_events::game_event_as_parsed(event).is_some()
+                }
+                _ => false,
+            },
 
             // State event filters
             EventFilter::StateConnecting => {
@@ -358,7 +363,8 @@ impl EventFilter {
 mod tests {
     use super::*;
     use gromnie_events::{
-        ClientEvent, ClientSystemEvent, ParsedProtocolMessage, ProtocolEvent, S2CEvent,
+        ClientEvent, ClientSystemEvent, GameEventMsg, OrderedGameEvent, ParsedProtocolMessage,
+        ProtocolEvent, S2CEvent,
     };
     use gromnie_scripting_api::events::{
         EVENT_PROTOCOL_PARSED, EVENT_SYSTEM_CONNECTING_PROGRESS, EVENT_SYSTEM_DISCONNECTED,
@@ -378,6 +384,23 @@ mod tests {
 
         assert!(EventFilter::ProtocolParsed.matches(&parsed));
         assert!(!EventFilter::ProtocolParsed.matches(&typed));
+    }
+
+    /// Scripts have no typed form of these, so they get them as parsed events.
+    #[test]
+    fn parsed_filter_matches_game_events_that_wit_lacks() {
+        let game_event = |event| {
+            ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
+                object_id: 1,
+                sequence: 2,
+                event,
+            }))
+        };
+
+        assert!(
+            EventFilter::ProtocolParsed.matches(&game_event(GameEventMsg::FellowshipDisbanded))
+        );
+        assert!(!EventFilter::ProtocolParsed.matches(&game_event(GameEventMsg::TradeClosed)));
     }
 
     #[test]

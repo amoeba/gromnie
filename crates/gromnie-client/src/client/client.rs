@@ -2756,6 +2756,49 @@ mod tests {
         }
     }
 
+    /// asheron-rs can't read either of these: a quitter's ID isn't a boolean,
+    /// and it doesn't know the status code.
+    #[tokio::test]
+    async fn fellowship_and_status_events_are_typed() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        client.handle_message(ordered_game_event_message_for(
+            GameEventType::FellowshipQuit,
+        ));
+        client.handle_message(ordered_game_event_message_for(
+            GameEventType::CommunicationWeenieError,
+        ));
+
+        for expected in [
+            "FellowshipMemberQuit { member_id: 1342177282 }",
+            "WeenieError { code: 1342177282 }",
+        ] {
+            match event_rx.try_recv().expect("expected an event") {
+                ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) => {
+                    assert_eq!(event.object_id, 0x5000_0001);
+                    assert_eq!(event.sequence, 0x1234_5678);
+                    assert_eq!(format!("{:?}", event.event), expected);
+                }
+                other => panic!("expected {expected}, got {:?}", other),
+            }
+        }
+        assert!(event_rx.try_recv().is_err(), "each arrives once");
+    }
+
+    #[tokio::test]
+    async fn truncated_fellowship_event_is_surfaced_as_unhandled() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        client.handle_message(ordered_game_event_message_for(
+            GameEventType::FellowshipFullUpdate,
+        ));
+
+        match event_rx.try_recv().expect("expected an Unhandled event") {
+            ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                assert!(unhandled.reason.contains("game event parse error"));
+            }
+            other => panic!("expected Unhandled, got {:?}", other),
+        }
+    }
+
     fn spawn_position_pack(teleport_sequence: u16) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0x04u32.to_le_bytes());

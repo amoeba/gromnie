@@ -5,6 +5,7 @@
 
 use super::Connection;
 use crate::experience::{AttributeStat, CharacterStats, VitalStat};
+use crate::fellowship::Fellow;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND,
@@ -226,6 +227,10 @@ impl Connection {
         }
         if let Err(err) = self.store.save_stats(character_id, &stats).await {
             self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
+        }
+        if let Some(presence) = &self.presence {
+            let (_, name) = self.actor_identity();
+            presence.update(Fellow::new(character_id, &name, &stats));
         }
         outputs.extend(self.build_private_update_attribute2nd(index, &stats.vitals[index]));
         outputs.extend(self.build_private_update_int64(

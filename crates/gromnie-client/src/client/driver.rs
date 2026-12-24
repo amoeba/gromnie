@@ -105,6 +105,21 @@ pub struct ClientHandle {
 }
 
 impl ClientHandle {
+    /// A handle without a loop, and the game actions sent through it.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Self, mpsc::UnboundedReceiver<GameActionMessage>) {
+        let (game_actions, sent) = mpsc::unbounded_channel();
+        let handle = Self {
+            commands: mpsc::unbounded_channel().0,
+            game_actions,
+            scene: watch::channel(Scene::Connecting(crate::client::ConnectingScene::new())).1,
+            exit: watch::channel(None).1,
+            shutdown: watch::channel(false).0,
+            join: tokio::spawn(async {}),
+        };
+        (handle, sent)
+    }
+
     /// Send a session-level command. Never blocks and never takes the client
     /// lock, so it is safe to call from any task.
     pub fn send(&self, command: ClientCommand) -> Result<(), ClientLoopStopped> {
