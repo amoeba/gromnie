@@ -8,6 +8,15 @@ compatibility_flags = ["udp_ingress"]
 protocol = "udp"
 port = 9000
 
+# The one Durable Object that runs every connection, so that players can meet.
+[[durable_objects.bindings]]
+name = "WORLD_OBJECT"
+class_name = "WorldObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorldObject"]
+
 [build]
 command = "worker-build --release --panic-unwind"
 
@@ -18,7 +27,7 @@ command = "worker-build --release --panic-unwind"
 #    wrangler d1 create gromnie-shard
 #    wrangler d1 create gromnie-world
 # 2. Uncomment the bindings below and set the database IDs from step 1.
-# 3. Migrations run automatically on every connect (cheap; a few statements).
+# 3. Migrations run automatically when the world starts.
 # Without these bindings the worker falls back to in-memory storage.
 #
 # [[d1_databases]]
