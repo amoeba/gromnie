@@ -6,6 +6,7 @@
 //! children (write-behind, cache refresh, …).
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -22,6 +23,9 @@ use tracing::{debug, info, warn};
 
 const MAX_CONNECTIONS: usize = 10_000;
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
+/// How long movement that was held back can stay unseen if nobody does
+/// anything.
+const WORLD_INTERVAL: Duration = Duration::from_millis(500);
 
 pub struct ServerArgs {
     pub host: String,
@@ -138,6 +142,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let mut world_buf = vec![0u8; 65535];
     let mut reaper = tokio::time::interval(REAPER_INTERVAL);
     reaper.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut world_upkeep = std::pin::pin!(keep_world_current(&world, &*now));
 
     loop {
         let received = tokio::select! {
@@ -158,9 +163,9 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                     connections.remove(&peer);
                     debug!("reaped stale connection {peer}");
                 }
-                world.expire(now());
                 continue;
             }
+            never = &mut world_upkeep => match never {},
         };
         let (peer, from_world, datagram) = match received {
             Ok(received) => received,
@@ -331,6 +336,16 @@ fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, l
             ""
         }
     );
+}
+
+/// Do what's due in the world, even if no client sends anything.
+async fn keep_world_current(world: &World, now: &(dyn Fn() -> f64 + Send + Sync)) -> Infallible {
+    let mut interval = tokio::time::interval(WORLD_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        world.expire(now());
+    }
 }
 
 /// Whether an error from the socket only means that a client which the server
@@ -520,6 +535,35 @@ mod tests {
         let Client { handle, id, .. } = friend;
         drop(handle);
         assert_eq!(leader.receive(0xA3).await, id.to_le_bytes());
+    }
+
+    #[tokio::test]
+    async fn held_back_movement_is_told_soon() {
+        let started = std::time::Instant::now();
+        let ctx = ConnectionCtx {
+            now: Arc::new(move || started.elapsed().as_secs_f64()),
+            ..test_ctx(Duration::from_secs(60)).await
+        };
+        let mover = Client::enter(&ctx, "mover").await;
+        let watcher = Client::enter(&ctx, "watcher").await;
+        // More than others are told about at once
+        for _ in 0..100 {
+            mover.action(0x63, &[]).await; // Recall to the lifestone
+        }
+        let latest = async {
+            loop {
+                let update = watcher.receive(0xF748).await; // MovementPositionEvent
+                let teleports = u16::from_le_bytes([update[44], update[45]]);
+                if update[..4] == mover.id.to_le_bytes() && teleports == 100 {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = latest => {}
+            never = keep_world_current(&ctx.world, &*ctx.now) => match never {},
+            () = tokio::time::sleep(Duration::from_secs(3)) => panic!("not told"),
+        }
     }
 
     #[tokio::test]

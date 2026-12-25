@@ -19,6 +19,7 @@ mod friends;
 mod game_actions;
 mod log_off;
 mod moderation;
+mod movement;
 mod state;
 mod titles;
 mod training;
@@ -40,6 +41,7 @@ use asheron_rs::readers::ACDataType;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::{Login, is_break};
+use crate::movement::Snapshot;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
@@ -595,8 +597,11 @@ impl Connection {
                             parsed_enter.character_id,
                             &name,
                             setup.setup_id,
+                            &Snapshot::default(),
                         ));
-                        outputs.extend(self.build_player_position_event(parsed_enter.character_id));
+                        outputs.extend(
+                            self.build_position(parsed_enter.character_id, &Snapshot::default()),
+                        );
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
                         outputs.extend(self.build_private_update_int64(

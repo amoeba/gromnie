@@ -332,9 +332,9 @@ impl Connection {
     }
 
     /// Send the Effects_PlayerTeleport event so the client applies the teleport.
-    pub(crate) fn build_effects_player_teleport(&mut self) -> Vec<Vec<u8>> {
+    pub(crate) fn build_effects_player_teleport(&mut self, sequence: u16) -> Vec<Vec<u8>> {
         let msg = EffectsPlayerTeleport {
-            object_teleport_sequence: 1,
+            object_teleport_sequence: sequence,
         };
         let payload = protocol::encode_message(&msg);
         self.build_object_message(OPCODE_EFFECTS_PLAYER_TELEPORT, &payload)

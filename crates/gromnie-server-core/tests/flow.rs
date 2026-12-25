@@ -478,44 +478,19 @@ async fn teleport_ack() {
             &ordered_game_action_payload(0x27, vec![]),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF619, 0xF751]);
-
-    let movement_packet = replies
-        .iter()
-        .find(|d| {
-            protocol::parse_fragment(d)
-                .map(|(_, op, _)| op == 0xF619)
-                .unwrap_or(false)
-        })
-        .expect("PositionAndMovementEvent reply");
-    let payload = protocol::parse_fragment(movement_packet).unwrap().2;
-    assert_eq!(payload.len(), 64);
+    assert_eq!(t.codes(&replies), vec![0xF751, 0xF748]);
+    let teleport = t.payload_of(&replies[0]);
+    assert_eq!(teleport, [1, 0, 0, 0], "teleport sequence");
+    let position = t.payload_of(&replies[1]);
+    let sequences: Vec<u16> = position[40..]
+        .chunks(2)
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
     assert_eq!(
-        u16::from_le_bytes(payload[40..42].try_into().unwrap()),
-        1,
-        "teleport PositionPack instance sequence"
+        sequences,
+        [1, 1, 1, 0],
+        "instance, position, teleport and force position"
     );
-    assert_eq!(&payload[54..56], &[0, 0], "movement type + option flags");
-    assert_eq!(&payload[56..58], &0x3Du16.to_le_bytes(), "NonCombat stance");
-    assert_eq!(&payload[58..62], &0u32.to_le_bytes(), "empty motion state");
-    assert_eq!(&payload[62..64], &[0, 0], "DWORD alignment padding");
-
-    // The manually encoded tail must round-trip through the protocol reader
-    // (the pinned asheron-rs writer emits a u32 MovementType and is malformed).
-    let mut cursor = std::io::Cursor::new(&payload[48..]);
-    let movement = asheron_rs::types::MovementData::read(&mut cursor).unwrap();
-    assert_eq!(cursor.position(), 16);
-    match movement {
-        asheron_rs::types::MovementData::Type0(movement) => {
-            assert_eq!(movement.object_movement_sequence, 1);
-            assert_eq!(movement.object_server_control_sequence, 1);
-            assert_eq!(movement.autonomous, 0);
-            assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
-            assert_eq!(movement.state.flags, 0);
-            assert!(movement.state.commands.is_empty());
-        }
-        other => panic!("expected Type0 movement, got {other:?}"),
-    }
 }
 
 #[tokio::test]

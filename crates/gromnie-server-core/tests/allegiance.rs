@@ -163,6 +163,42 @@ async fn an_oath_does_not_answer_an_invitation_to_a_fellowship() {
     assert_eq!(oaths(&*server.store).await, [(ids[0], ids[1])]);
 }
 
+/// Report that a player is this far east of the spawn point.
+async fn stand(server: &Server, player: &mut Player, meters: f32) {
+    const ORDERED_GAME_ACTION: u32 = 0xF7B1;
+    const AUTONOMOUS_POSITION: u32 = 0xF753;
+    server.wait(1);
+    let place = [108.0 + meters, 108.0, 0.005, 1.0, 0.0, 0.0, 0.0];
+    // The server ignores reports that aren't newer.
+    let sequence = server.now() as u32;
+    let mut data = words(&[sequence, AUTONOMOUS_POSITION, 0xEDEE_0025]);
+    data.extend(place.into_iter().flat_map(f32::to_le_bytes));
+    data.extend([1, 0, 0, 0, 1, 0].into_iter().flat_map(u16::to_le_bytes));
+    player.send(message(ORDERED_GAME_ACTION, &data)).await;
+}
+
+#[tokio::test]
+async fn a_player_swears_to_someone_who_is_close() {
+    let server = Server::new();
+    let (mut players, ids) = crowd(&server, 2).await;
+    let [vassal, patron] = &mut players[..] else {
+        unreachable!()
+    };
+    stand(&server, vassal, 5.5).await;
+    patron.pushed();
+    let refused = texts(&vassal.swear(ids[1]).await);
+    assert_eq!(refused, ["You have to be closer to Char b."]);
+    assert_eq!(requests(&patron.pushed()), []);
+
+    // The patron can walk on while deciding.
+    stand(&server, vassal, 4.5).await;
+    assert_eq!(texts(&vassal.swear(ids[1]).await), [""; 0]);
+    let context = asked(patron);
+    stand(&server, patron, -5.0).await;
+    patron.answer(context, true).await;
+    assert_eq!(oaths(&*server.store).await, [(ids[0], ids[1])]);
+}
+
 #[tokio::test]
 async fn an_offer_that_nobody_answers_expires() {
     let server = Server::new();
