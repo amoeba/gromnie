@@ -551,6 +551,10 @@ impl Connection {
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
+                        // If this changes before the player is in the world,
+                        // the first standing says so.
+                        let knows_oaths = self.load_oaths().await;
+                        self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,
                             &name,
@@ -565,7 +569,6 @@ impl Connection {
                         );
                         // Enter the world here, so that the client gets news about
                         // its friends from when this list was made.
-                        let knows_oaths = self.load_oaths().await;
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         let account = self.flow.account.clone().unwrap_or_default();
                         let presence = self.world.enter(fellow, setup, account, stats.clone());

@@ -76,10 +76,11 @@ pub(crate) fn encode_login_player_description(
     name: &str,
     stats: &CharacterStats,
     setup: CharacterSetup,
+    allegiance_rank: u32,
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 5] = [
+    let int_props: [(u32, i32); 6] = [
         (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
         (
             PropertyInt::AvailableSkillCredits as u32,
@@ -91,6 +92,8 @@ pub(crate) fn encode_login_player_description(
             setup.heritage_group as i32,
         ),
         (PropertyInt::Gender as u32, setup.gender as i32),
+        // Retail sends it even if it's 0.
+        (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
     ];
     let int64_props: [(u32, i64); 2] = [
         (
@@ -303,7 +306,8 @@ impl Connection {
         stats: &CharacterStats,
         setup: CharacterSetup,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_login_player_description(name, stats, setup);
+        let payload =
+            encode_login_player_description(name, stats, setup, self.flow.allegiance_rank);
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 
@@ -385,6 +389,14 @@ impl Connection {
             &payload,
             GameMessageGroup::SmartBox,
         )
+    }
+
+    /// Tell the client its character's rank in the allegiance, or 0 without one.
+    pub(super) fn build_rank_update(&mut self, rank: u32) -> Vec<Vec<u8>> {
+        self.flow.rank_sequence = self.flow.rank_sequence.wrapping_add(1);
+        let mut payload = vec![self.flow.rank_sequence];
+        write_u32s(&mut payload, &[PropertyInt::AllegianceRank as u32, rank]);
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT, &payload)
     }
 
     /// Tell the client how many seconds its character has been played.
