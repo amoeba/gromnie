@@ -34,6 +34,9 @@ const SPECIALIZED: u32 = 3;
 
 const OLTHOI_SOLDIER: u32 = 12;
 
+/// The number of the Run skill.
+pub(crate) const RUN: u32 = 24;
+
 // Where the attributes are in `CharacterStats::attributes`.
 const STRENGTH: usize = 0;
 const ENDURANCE: usize = 1;
@@ -92,7 +95,7 @@ pub const SKILLS: [SkillInfo; 38] = [
     skill(21, "Healing", 6, Some(10), &[FOCUS, COORDINATION], 3),
     skill(22, "Jump", 0, Some(4), &[STRENGTH, COORDINATION], 2),
     skill(23, "Lockpick", 6, Some(10), &[COORDINATION, FOCUS], 3),
-    skill(24, "Run", 0, Some(4), &[QUICKNESS], 1),
+    skill(RUN, "Run", 0, Some(4), &[QUICKNESS], 1),
     skill(27, "Assess Creature", 4, Some(6), &[], 1),
     skill(28, "Weapon Tinkering", 4, None, &[FOCUS, STRENGTH], 2),
     skill(29, "Armor Tinkering", 4, None, &[FOCUS, ENDURANCE], 2),

@@ -348,6 +348,8 @@ impl World {
         stats: CharacterStats,
     ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
+        let mut body = Body::default();
+        body.run_rate = stats.run_rate();
         let character = fellow.id;
         let mut state = self.lock();
         // Go on where the session before it stopped, so that every second
@@ -385,7 +387,7 @@ impl World {
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
-                body: Body::default(),
+                body,
                 clock,
                 mailbox: sender,
                 has_players_news: false,
