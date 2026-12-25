@@ -17,8 +17,8 @@ use crate::charter::Order;
 use crate::protocol::{
     GAME_ACTION_ALLEGIANCE_BREAK, GAME_ACTION_ALLEGIANCE_INFO_REQUEST,
     GAME_ACTION_ALLEGIANCE_SWEAR, GAME_ACTION_ALLEGIANCE_UPDATE_REQUEST,
-    GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CONFIRMATION_RESPONSE, parse_character_option,
-    read_short_string,
+    GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CONFIRMATION_RESPONSE, parse_channel_broadcast,
+    parse_character_option, read_short_string,
 };
 use crate::store::StoreError;
 use crate::world::{Presence, SpeechKind, Standing};
@@ -27,7 +27,6 @@ const EVENT_ALLEGIANCE_UPDATE: u32 = 0x0020;
 const EVENT_ALLEGIANCE_UPDATE_DONE: u32 = 0x01C8;
 const EVENT_ALLEGIANCE_LOGIN_NOTIFICATION: u32 = 0x027A;
 const EVENT_ALLEGIANCE_INFO_RESPONSE: u32 = 0x027C;
-const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_CHARACTER_CONFIRMATION_REQUEST: u32 = 0x0274;
 const EVENT_CHARACTER_CONFIRMATION_DONE: u32 = 0x0276;
 
@@ -70,7 +69,7 @@ pub(super) fn parse_action(opcode: u32, data: &[u8]) -> Option<Action> {
             }
         }
         GAME_ACTION_CHANNEL_BROADCAST => {
-            let channel = read_u32(&mut cursor).ok()?;
+            let (channel, text) = parse_channel_broadcast(data)?;
             let all = [
                 Kin::Vassals,
                 Kin::Patron,
@@ -79,21 +78,20 @@ pub(super) fn parse_action(opcode: u32, data: &[u8]) -> Option<Action> {
                 Kin::Everyone,
             ];
             let kin = all.into_iter().find(|kin| channel_of(*kin) == channel)?;
-            Action::Say(kin, read_short_string(&mut cursor)?)
+            Action::Say(kin, text)
         }
         _ => Action::Order(parse_order(opcode, data)?),
     })
 }
 
-fn channel_of(kin: Kin) -> u32 {
-    let channel = match kin {
+fn channel_of(kin: Kin) -> Channel {
+    match kin {
         Kin::Vassals => Channel::VASSALS,
         Kin::Patron => Channel::PATRON,
         Kin::Monarch => Channel::MONARCH,
         Kin::CoVassals => Channel::CO_VASSALS,
         Kin::Everyone => Channel::ALLEGIANCE_BROADCAST,
-    };
-    channel.bits()
+    }
 }
 
 /// A change to one option, by its number, unless it isn't about allegiances.
@@ -360,10 +358,8 @@ impl Connection {
         text: &str,
     ) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let mut payload = channel_of(kin).to_le_bytes().to_vec();
-        write_string16l(&mut payload, if speaker_id == id { "" } else { speaker });
-        write_string16l(&mut payload, text);
-        self.build_ordered_game_event(id, EVENT_COMMUNICATION_CHANNEL_BROADCAST, &payload)
+        let speaker = if speaker_id == id { "" } else { speaker };
+        self.build_channel_broadcast(channel_of(kin), speaker, text)
     }
 
     /// Change an option about allegiances. `None` if this is about another one,

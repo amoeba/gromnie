@@ -61,10 +61,12 @@ enum Command {
 enum RoleArg {
     /// Can't moderate
     Player,
+    /// Can use some of the channels for staff: @abuse and @av1 to @av3
+    Advocate,
     /// Can boot, ban and gag players: @boot, @ban, @unban, @gag, @ungag and
-    /// @reports in local chat
+    /// @reports in local chat. Also has @audit and @sentinel
     Moderator,
-    /// Can do that to moderators too
+    /// Can do that to moderators too. Also has @admin
     Admin,
 }
 
@@ -120,6 +122,7 @@ async fn main() -> std::io::Result<()> {
     if let Some(Command::SetRole { account, role }) = args.command {
         let role = match role {
             RoleArg::Player => Role::Player,
+            RoleArg::Advocate => Role::Advocate,
             RoleArg::Moderator => Role::Moderator,
             RoleArg::Admin => Role::Admin,
         };

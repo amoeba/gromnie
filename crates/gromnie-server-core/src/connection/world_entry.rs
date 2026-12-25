@@ -6,7 +6,7 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
+    Channel, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
     PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
@@ -31,6 +31,7 @@ use crate::skills;
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
+const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
 
 // WeenieError / WeenieErrorWithString / TurbineChatChannel values from ACE.
@@ -323,6 +324,22 @@ impl Connection {
             EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
             &payload,
         )
+    }
+
+    /// Give the client a line on a channel. Its own player's lines come without
+    /// a name, which clients show as "You say". asheron-rs can't write this: see
+    /// `parse_channel_broadcast`.
+    pub(super) fn build_channel_broadcast(
+        &mut self,
+        channel: Channel,
+        speaker: &str,
+        text: &str,
+    ) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let mut payload = channel.bits().to_le_bytes().to_vec();
+        write_string16l(&mut payload, speaker);
+        write_string16l(&mut payload, text);
+        self.build_ordered_game_event(id, EVENT_COMMUNICATION_CHANNEL_BROADCAST, &payload)
     }
 
     pub(super) fn build_left_chat_channel(

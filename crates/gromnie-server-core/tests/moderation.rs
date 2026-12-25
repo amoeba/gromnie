@@ -13,6 +13,7 @@ use gromnie_server_core::store::{MemoryStore, Store};
 const CONNECT_RESPONSE: u32 = 0x0008_0000;
 const BANNED: u32 = 0xF7C1;
 const BOOTED: u32 = 0xF7DC;
+const GAME_EVENT: u32 = 0xF7B0;
 const TEXTBOX: u32 = 0xF7E0;
 const CHANNEL_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
@@ -190,7 +191,12 @@ async fn a_booted_player_is_told_and_cannot_go_on() {
         }
     }
     let received = staff.moderator.pushed();
-    assert_eq!(opcodes(&received), [DELETE_OBJECT], "Bob is gone");
+    // The first is on the Audit channel.
+    assert_eq!(
+        opcodes(&received),
+        [GAME_EVENT, DELETE_OBJECT],
+        "Bob is gone"
+    );
     assert_eq!(staff.log(), [(Action::Boot, "mo".into(), "bob".into())]);
 
     // It isn't a ban.

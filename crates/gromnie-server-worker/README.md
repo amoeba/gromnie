@@ -50,7 +50,15 @@ If it's `admin` instead, they can act on moderators too. Delete the row to take
 the role away. The role counts from their next login. For the native server,
 it's `gromnie-server set-role their-account moderator`.
 
-They type these in local chat, where nobody else sees them. All but the last are
+Advocates can only use some of the channels below. They're in another table,
+where a higher role in `account_roles` counts instead:
+
+```bash
+wrangler d1 execute gromnie-auth --remote --command \
+  "INSERT OR REPLACE INTO advocates SELECT name, created_at FROM accounts WHERE name = 'their-account'"
+```
+
+Moderators type these in local chat, where nobody else sees them. All but the last are
 about the account of the character that they name:
 
 | Command | |
@@ -64,6 +72,19 @@ about the account of the character that they name:
 
 What moderators did is in the table `moderation_log`, and `sanctions` has the
 bans and gags. Changes that you make there count from the next login.
+
+### Channels
+
+| Type | To talk to |
+| --- | --- |
+| `@abuse`, `@av1`, `@av2`, `@av3` | Advocates, moderators and admins |
+| `@audit`, `@sentinel` | Moderators and admins. What moderators do shows on Audit |
+| `@admin` | Admins |
+
+`@index` shows the channels that you have, `@clist abuse` who is on one, and
+`@off abuse` and `@on abuse` leave and join it. That's remembered for each
+character. Nobody else can hear or find out about any of this, and losing a role
+counts at once.
 
 ## Test it
 

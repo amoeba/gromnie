@@ -155,8 +155,11 @@ pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
     action_opcode!(AllegianceAllegianceInfoRequest);
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
+pub const GAME_ACTION_ADD_TO_CHANNEL: u32 = action_opcode!(CommunicationAddToChannel);
+pub const GAME_ACTION_REMOVE_FROM_CHANNEL: u32 = action_opcode!(CommunicationRemoveFromChannel);
+pub const GAME_ACTION_CHANNEL_LIST: u32 = action_opcode!(CommunicationChannelList);
+pub const GAME_ACTION_CHANNEL_INDEX: u32 = action_opcode!(CommunicationChannelIndex);
 
-pub(crate) const CHANNEL_FELLOW: u32 = Channel::FELLOW.bits();
 pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 pub fn name_of_c2s_opcode(opcode: u32) -> String {
@@ -1212,11 +1215,21 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
                 accept: read_bool(&mut cursor).ok()?,
             }
         }
-        GAME_ACTION_CHANNEL_BROADCAST if read_u32(&mut cursor).ok()? == CHANNEL_FELLOW => {
-            Action::Say(read_short_string(&mut cursor)?)
-        }
+        GAME_ACTION_CHANNEL_BROADCAST => match parse_channel_broadcast(data)? {
+            (Channel::FELLOW, text) => Action::Say(text),
+            _ => return None,
+        },
         _ => return None,
     })
+}
+
+/// Parse a Communication_ChannelBroadcast that a client sent: the channel, and
+/// what to say there. asheron-rs can't, since it has the fields of the event
+/// here, and the other way around (amoeba/asheron-rs#32).
+pub(crate) fn parse_channel_broadcast(data: &[u8]) -> Option<(Channel, String)> {
+    let mut cursor = Cursor::new(data);
+    let channel = Channel::from_bits_retain(read_u32(&mut cursor).ok()?);
+    Some((channel, read_short_string(&mut cursor)?))
 }
 
 /// `read_string`, but safe for untrusted input: it trusts the string's length,

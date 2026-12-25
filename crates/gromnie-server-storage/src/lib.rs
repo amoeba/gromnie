@@ -163,21 +163,15 @@ impl SqliteStore {
     /// Give `account` a role, for the operator. Returns whether there's such an
     /// account.
     pub fn set_role(&self, account: &str, role: Role) -> Result<bool, StoreError> {
-        let conn = self.lock()?;
-        let exists: bool = conn
+        let exists = self
+            .lock()?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM auth.accounts WHERE name = ?1)",
                 [account],
                 |row| row.get(0),
             )
             .map_err(err)?;
-        let changed = if role == Role::Player {
-            conn.execute(&moderation_store::remove_role(DATABASE), [account])
-        } else {
-            let sql = moderation_store::set_role(DATABASE);
-            conn.execute(&sql, [account, role.as_str()])
-        };
-        changed.map_err(err)?;
+        self.run(moderation_store::set_role(DATABASE, account, role))?;
         Ok(exists)
     }
 

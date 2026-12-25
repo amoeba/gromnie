@@ -20,7 +20,7 @@ use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
-use crate::moderation::Accounts;
+use crate::moderation::{Accounts, Role};
 use crate::movement::{Body, Position, Sequences, Snapshot};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::MemberRecord;
@@ -29,6 +29,7 @@ use crate::time_played::Clock;
 
 mod friends;
 mod oaths;
+mod staff;
 
 pub(crate) use friends::Friend;
 pub(crate) use oaths::Standing;
@@ -110,6 +111,8 @@ pub(crate) enum SpeechKind {
     Allegiance(u32),
     /// To some relatives in the allegiance.
     Kin(Kin),
+    /// On a channel for staff, by number.
+    Staff(u32),
 }
 
 impl SpeechKind {
@@ -118,7 +121,7 @@ impl SpeechKind {
         match self {
             Self::Talk => squelch::SPEECH,
             Self::Emote | Self::SoulEmote => squelch::EMOTE,
-            Self::Channel(_) => squelch::EVERYTHING,
+            Self::Channel(_) | Self::Staff(_) => squelch::EVERYTHING,
             Self::Allegiance(_) | Self::Kin(_) => squelch::ALLEGIANCE,
         }
     }
@@ -143,6 +146,13 @@ pub(crate) struct Sent {
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct MessageTooLong;
+
+fn check_length(text: &str) -> Result<(), MessageTooLong> {
+    if text.chars().count() > MAX_MESSAGE_LENGTH {
+        return Err(MessageTooLong);
+    }
+    Ok(())
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum TellError {
@@ -201,6 +211,9 @@ struct Session {
     afk: bool,
     afk_message: Option<String>,
     muted_channels: BTreeSet<u32>,
+    /// What the account could do when it logged in.
+    role: Role,
+    left_staff_channels: BTreeSet<u32>,
     body: Body,
     clock: Clock,
     mailbox: mpsc::Sender<News>,
@@ -385,6 +398,8 @@ impl World {
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
+                role: Role::Player,
+                left_staff_channels: stats.left_staff_channels,
                 body: Body::default(),
                 clock,
                 mailbox: sender,
@@ -651,9 +666,7 @@ impl Presence {
     /// so does anyone who squelched this character or doesn't listen to the
     /// channel.
     pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
-        if text.chars().count() > MAX_MESSAGE_LENGTH {
-            return Err(MessageTooLong);
-        }
+        check_length(&text)?;
         if text.trim().is_empty() {
             return Ok(());
         }
