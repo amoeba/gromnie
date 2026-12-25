@@ -25,7 +25,8 @@ impl Connection {
     /// Remove the characters of all accounts whose time has come. If that fails,
     /// they still can't be used, and it happens the next time.
     pub(super) async fn remove_deleted(&self) {
-        if let Err(err) = self.store.remove_deleted((self.now_fn)()).await {
+        let now = (self.now_fn)();
+        if let Err(err) = self.world.remove_deleted(&*self.store, now).await {
             self.log(&format!("STORE_ERROR remove_deleted: {err}"));
         }
     }
