@@ -575,6 +575,24 @@ async fn whether_to_listen_is_remembered() {
 }
 
 #[tokio::test]
+async fn nobody_talks_in_a_chat_that_they_left() {
+    let server = Server::new();
+    let (mut players, ids) = crowd(&server, 2).await;
+    let [a, b] = &mut players[..] else {
+        unreachable!()
+    };
+    sworn(a, b, ids[1]).await;
+    let room = b.profile().await.room;
+    a.option(LISTEN, false).await;
+    let told = a.say(room, "Still here").await;
+    assert_eq!(texts(&told), ["You can't talk in that channel."]);
+    assert!(heard(&b.pushed()).is_empty());
+    a.option(LISTEN, true).await;
+    a.say(room, "Back").await;
+    assert_eq!(heard(&b.pushed()).len(), 1);
+}
+
+#[tokio::test]
 async fn members_who_want_to_are_told_who_logs_in() {
     let server = Server::new();
     let (mut players, ids) = crowd(&server, 4).await;

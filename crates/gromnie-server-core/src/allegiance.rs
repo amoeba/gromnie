@@ -562,7 +562,7 @@ impl Allegiances {
         }
         let expired = self.offers.iter().filter(|(_, o)| now >= o.expires);
         let expired: Vec<u32> = expired.map(|(patron, _)| *patron).collect();
-        self.end(now, expired)
+        self.end(expired)
     }
 
     /// End the offers from and to a character that leaves the world. Returns the
@@ -572,19 +572,18 @@ impl Allegiances {
             .offers
             .iter()
             .filter(|(patron, offer)| **patron == id || offer.vassal == id);
-        let own: Vec<(u32, f64)> = own.map(|(patron, o)| (*patron, o.expires)).collect();
-        // Someone who left doesn't say when, but the offer wasn't out of date.
-        own.into_iter()
-            .flat_map(|(patron, expires)| self.end(expires, vec![patron]))
-            .collect()
+        let own: Vec<u32> = own.map(|(patron, _)| *patron).collect();
+        self.end(own)
     }
 
-    fn end(&mut self, now: f64, patrons: Vec<u32>) -> Vec<(u32, u32, u32)> {
+    /// Someone can only be asked again some time after the offer would have
+    /// expired, even if it's ended earlier or if that's noticed later.
+    fn end(&mut self, patrons: Vec<u32>) -> Vec<(u32, u32, u32)> {
         let mut ended = Vec::new();
         for patron in patrons {
             if let Some(offer) = self.offers.remove(&patron) {
                 ended.push((patron, offer.vassal, offer.context));
-                self.cool_down(now, offer.account, patron);
+                self.cool_down(offer.expires, offer.account, patron);
             }
         }
         ended
@@ -1107,6 +1106,10 @@ mod tests {
         assert_eq!(allegiances.answer(100.0, 2, context, true), Some(1));
         assert_eq!(allegiances.answer(100.0, 2, context, true), None);
         assert!(check(&allegiances, 100.0, 2).is_ok());
+        // It counts from the end of the offer, not from when someone noticed.
+        allegiances.offer(200.0, 1, "a", 2);
+        assert_eq!(allegiances.expire(300.0).len(), 1);
+        assert!(check(&allegiances, 300.0, 2).is_ok());
         allegiances.expire(1000.0);
         assert!(allegiances.cooldowns.is_empty());
     }
