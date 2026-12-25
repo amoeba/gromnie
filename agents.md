@@ -51,6 +51,18 @@ cargo fmt          # auto-format
 cargo clippy --all-targets --all-features --fix --allow-dirty
 ```
 
+### Tests
+
+The hooks don't run any tests. Before you merge or tag, run the ones that CI
+runs:
+
+```bash
+scripts/test.sh
+```
+
+It covers the whole workspace, not only the crates that you changed. On a Mac
+it's the same check as the macOS workflow, which GitHub often has no runner for.
+
 ## Development approach
 
 Follow BDD dual-loop TDD. Every feature increment starts from a failing

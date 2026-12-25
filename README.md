@@ -195,14 +195,8 @@ cargo fmt --all -- --check
 cargo check --all-targets --all-features
 cargo clippy --all-targets --all-features -- -D warnings
 
-# Unit tests
-cargo test --lib --all-features
-
-# Integration tests
-cargo test --test '*' --all-features
-
-# Everything at once
-cargo test --workspace --all-features
+# All tests, as CI runs them on Linux, Windows and macOS
+scripts/test.sh
 ```
 
 Run a single crate's tests while iterating:

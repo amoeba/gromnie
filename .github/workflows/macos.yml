@@ -2,7 +2,7 @@ name: macOS
 
 # This is separate from CI so that releases don't wait for a macOS runner. GitHub
 # can take long to provide one, or not do it at all. Before tagging a release,
-# check that this passed on main, or run the tests on a Mac.
+# check that this passed on main, or run scripts/test.sh on a Mac.
 on:
   push:
     branches: [main]
@@ -43,8 +43,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-test-
 
-      - name: Run unit tests
-        run: cargo test --workspace --lib --all-features
-
-      - name: Run integration tests
-        run: cargo test --workspace --test '*' --all-features
+      - name: Run tests
+        shell: bash
+        run: scripts/test.sh

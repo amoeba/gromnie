@@ -5,6 +5,10 @@ and attaches archives/installers for `gromnie`, `gromnie-cli`, and
 `gromnie-proxy` to a GitHub Release. The workflow also runs `dist plan` on pull
 requests, so a PR checks that the release configuration is valid.
 
+Releases don't wait for the macOS tests. Before tagging, check that the macOS
+workflow passed on that commit, or run the same tests on a Mac with
+`scripts/test.sh`.
+
 After merging a release-ready change, push a version tag from that commit:
 
 ```sh
