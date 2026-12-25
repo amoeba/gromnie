@@ -305,6 +305,9 @@ impl State {
             return Ok(());
         };
         let name = &to.avatar.name;
+        if !from.body.position().can_reach(to.body.position()) {
+            return Err(format!("You have to be closer to {name}."));
+        }
         // This doesn't say whether it's because of a squelch.
         if to.allegiance_options.ignore_offers || to.blocks(from.person(), squelch::ALLEGIANCE) {
             return Err(format!("{name} isn't accepting offers."));

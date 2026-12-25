@@ -12,6 +12,10 @@
 
 /// How far speech and emotes carry, in meters. It's ACE's value.
 const HEARING_RANGE: f64 = 96.0;
+/// How close players have to be to deal with each other, in meters. In ACE,
+/// the server walks a player to within 2 m. This one doesn't walk anyone, and
+/// it can be behind on where they are.
+const REACH: f64 = 5.0;
 /// How near someone has to come to be seen. It's the size of a landblock.
 const SIGHT_RANGE: f64 = 192.0;
 /// How far away someone who's in sight has to go to get out of it. The
@@ -180,6 +184,10 @@ impl Position {
 
     pub(crate) fn can_hear(&self, other: &Self) -> bool {
         self.is_within(HEARING_RANGE, other)
+    }
+
+    pub(crate) fn can_reach(&self, other: &Self) -> bool {
+        self.is_within(REACH, other)
     }
 
     /// Whether `other` is in sight, given whether it was already.
