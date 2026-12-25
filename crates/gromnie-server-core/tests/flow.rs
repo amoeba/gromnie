@@ -1294,6 +1294,28 @@ impl Store for FlakyStore {
         self.inner.find_character(key)
     }
 
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.delete_character(account, id, delete_at)
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.restore_character(account, id, now)
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, ()> {
+        self.inner.remove_deleted(now)
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
     }

@@ -9,6 +9,7 @@
 //! [`Connection::next_push`].
 
 mod builders;
+mod character_deletion;
 mod fellowship;
 mod game_actions;
 mod log_off;
@@ -33,8 +34,9 @@ use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
-    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
+    OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_LOGIN_SEND_ENTER_WORLD,
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION, hex_preview,
     name_of_c2s_opcode,
 };
@@ -219,6 +221,17 @@ impl Connection {
             return outputs;
         }
 
+        // So can these, but only on that screen.
+        if let Some((_id, opcode, payload)) = &parsed
+            && let Phase::AwaitEnterWorldRequest | Phase::AwaitEnterWorld = self.flow.phase
+        {
+            match *opcode {
+                OPCODE_CHARACTER_DELETE => return self.handle_character_delete(payload).await,
+                OPCODE_CHARACTER_RESTORE => return self.handle_character_restore(payload).await,
+                _ => {}
+            }
+        }
+
         let phase_name = self.flow.phase;
 
         match self.flow.phase {
@@ -398,12 +411,23 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         }
+                        // Until this is dropped, no character of the account can
+                        // be deleted.
+                        let Some(_hold) = self.world.hold(&account) else {
+                            self.log(&format!("ENTER_WORLD_REJECTED account={account}: busy"));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         let Some(character) = self
                             .character_record_for(&account, parsed_enter.character_id)
                             .await
+                            .filter(|character| character.delete_at.is_none())
                         else {
                             self.log(&format!(
-                                "ENTER_WORLD_REJECTED account={account} has no character {}",
+                                "ENTER_WORLD_REJECTED account={account} has no character {} that isn't deleted",
                                 parsed_enter.character_id
                             ));
                             outputs.extend(self.build_character_error(

@@ -40,6 +40,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
 
+/// How many characters an account can have, as in retail. Deleted ones count
+/// until they're removed.
+pub const MAX_CHARACTERS: usize = 11;
+
 /// Any error surfaced by a storage adapter.
 #[derive(Debug, Clone)]
 pub struct StoreError {
@@ -81,6 +85,8 @@ pub struct CharacterRecord {
     pub setup_id: u32,
     pub heritage_group: u32,
     pub gender: u32,
+    /// When it's removed for good, in seconds, if the player deleted it.
+    pub delete_at: Option<f64>,
 }
 
 impl CharacterRecord {
@@ -108,6 +114,8 @@ pub enum AddCharacter {
     Added(u32),
     NameInUse,
     NoAccount,
+    /// It has `MAX_CHARACTERS` already.
+    AccountFull,
 }
 
 /// World metadata (world database).
@@ -148,7 +156,8 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
     /// Add a character to `account`, unless any account has one with this name.
-    /// Case doesn't matter. The check and the insertion have to be atomic.
+    /// Case doesn't matter. An account can have `MAX_CHARACTERS`. The checks and
+    /// the insertion have to be atomic. IDs are never used again.
     fn add_character<'a>(
         &'a self,
         account: &'a str,
@@ -168,6 +177,31 @@ pub trait Store: Send + Sync + 'static {
         &'a self,
         key: CharacterKey<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
+
+    /// Have a character of `account` removed at `delete_at`. Returns whether it
+    /// did: not if it's someone else's, or deleted already.
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Keep a deleted character of `account`, unless it should have been
+    /// removed by now. Returns whether it did.
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Remove the deleted characters whose time has come, and all that's stored
+    /// about them, completely or not at all.
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>>;
 
     fn world_info(
         &self,
@@ -200,8 +234,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.character_stats"),
         None => "character_stats".to_string(),
     };
+    let deletion = crate::shard_sql::deletion_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); {deletion}"
     )
 }
 
@@ -224,6 +259,8 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
+    /// The highest ID that a removed character had. Lock `inner` first.
+    last_removed: Arc<Mutex<u32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -293,11 +330,15 @@ impl Store for MemoryStore {
             // Stats are stored by character ID alone, so IDs can't repeat
             // between accounts.
             let characters = guard.values().flat_map(|s| &s.characters);
-            let id = characters.clone().map(|c| c.id).max().unwrap_or(0) + 1;
+            let highest = characters.clone().map(|c| c.id).max().unwrap_or(0);
+            let id = highest.max(*lock(&self.last_removed)?) + 1;
             let name_in_use = { characters }.any(|c| c.name.eq_ignore_ascii_case(name));
             let Some(stored) = guard.get_mut(account) else {
                 return Ok(AddCharacter::NoAccount);
             };
+            if stored.characters.len() >= MAX_CHARACTERS {
+                return Ok(AddCharacter::AccountFull);
+            }
             if name_in_use {
                 return Ok(AddCharacter::NameInUse);
             }
@@ -309,6 +350,7 @@ impl Store for MemoryStore {
                 setup_id: setup.setup_id,
                 heritage_group: setup.heritage_group,
                 gender: setup.gender,
+                delete_at: None,
             });
             Ok(AddCharacter::Added(id))
         })
@@ -361,6 +403,67 @@ impl Store for MemoryStore {
         Box::pin(async move {
             let mut guard = lock(&self.stats)?;
             guard.insert(character_id, stats.clone());
+            Ok(())
+        })
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut characters = guard
+                .get_mut(account)
+                .into_iter()
+                .flat_map(|s| &mut s.characters);
+            let character = characters.find(|c| c.id == character_id && c.delete_at.is_none());
+            Ok(character
+                .map(|character| character.delete_at = Some(delete_at))
+                .is_some())
+        })
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut characters = guard
+                .get_mut(account)
+                .into_iter()
+                .flat_map(|s| &mut s.characters);
+            let character =
+                characters.find(|c| c.id == character_id && c.delete_at.is_some_and(|at| at > now));
+            Ok(character
+                .map(|character| character.delete_at = None)
+                .is_some())
+        })
+    }
+
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut last_removed = lock(&self.last_removed)?;
+            let mut stats = lock(&self.stats)?;
+            for account in guard.values_mut() {
+                account.characters.retain(|character| {
+                    let stays = character.delete_at.is_none_or(|at| at > now);
+                    if !stays {
+                        stats.remove(&character.id);
+                        *last_removed = character.id.max(*last_removed);
+                    }
+                    stays
+                });
+            }
             Ok(())
         })
     }

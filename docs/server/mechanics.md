@@ -32,7 +32,7 @@ A mechanic that isn't listed is **undecided**.
 | Friends list | An empty list | Adding, removing, online status |
 | Titles | An empty table | Choosing which title to show |
 | Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
-| Character deletion | | Deleting and restoring characters |
+| Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |
 | Character info | | `/age` and `/birth` |
 | Admin and moderation | | Bans, boots, abuse reports, advocates, admin channels |

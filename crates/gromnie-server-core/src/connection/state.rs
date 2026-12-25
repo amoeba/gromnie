@@ -66,6 +66,8 @@ pub(crate) struct FlowState {
     /// The characters that got their experience for entering the world. They
     /// get it once per session.
     pub(crate) welcomed: BTreeSet<u32>,
+    /// The IDs and names in the character list that the client has, in order.
+    pub(crate) roster: Vec<(u32, String)>,
 }
 
 impl FlowState {
@@ -94,6 +96,7 @@ impl FlowState {
             afk_sequence: 0,
             login_complete: false,
             welcomed: BTreeSet::new(),
+            roster: Vec::new(),
         }
     }
 

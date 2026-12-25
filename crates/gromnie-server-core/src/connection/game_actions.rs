@@ -231,6 +231,7 @@ impl Connection {
                 0 => CharacterKey::Name(change.name.trim()),
                 id => CharacterKey::Id(id),
             };
+            self.remove_deleted().await;
             match self.store.find_character(key).await {
                 Ok(character) => character,
                 Err(err) => {
@@ -510,6 +511,7 @@ impl Connection {
                 heritage_group: parsed.heritage_group,
                 gender: parsed.gender,
             };
+            self.remove_deleted().await; // They could have the name.
             match self.store.add_character(&account, &name, setup, now).await {
                 Ok(AddCharacter::Added(id)) => {
                     self.log(&format!(
@@ -534,6 +536,10 @@ impl Connection {
                 Ok(AddCharacter::NameInUse) => {
                     self.log(&format!("CHARGEN_REJECTED: {name:?} is already in use"));
                     outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameInUse));
+                }
+                Ok(AddCharacter::AccountFull) => {
+                    self.log(&format!("CHARGEN_REJECTED: account {account} is full"));
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
                 }
                 Ok(AddCharacter::NoAccount) => {
                     self.log(&format!(

@@ -4,7 +4,7 @@
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -26,6 +26,9 @@ const RESERVED: usize = MAILBOX_SIZE / 2;
 /// How often an account can enter the world: this many times at once, and then
 /// once per interval, in seconds. Everyone here is told each time.
 const ENTRIES: (u32, f64) = (5, 10.0);
+/// The same for deleting and restoring characters. It's enough to delete all of
+/// them at once.
+const DELETIONS: (u32, f64) = (15, 10.0);
 
 pub struct World {
     state: Mutex<State>,
@@ -122,6 +125,10 @@ struct State {
     fellowships: Fellowships,
     /// By account.
     entries: Throttle,
+    /// By account.
+    deletions: Throttle,
+    /// Accounts whose characters are entering the world or being deleted.
+    held: HashSet<String>,
 }
 
 /// A character that's in the world, and the connection that plays it.
@@ -155,6 +162,8 @@ impl Default for World {
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
+                deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
+                held: HashSet::new(),
             }),
         }
     }
@@ -184,6 +193,28 @@ impl World {
     /// can, this counts as once.
     pub(crate) fn admit(&self, now: f64, account: &str) -> bool {
         self.lock().entries.allow(now, account)
+    }
+
+    /// Whether `account` can delete or restore a character, or did so too often
+    /// lately. If it can, this counts as once.
+    pub(crate) fn may_delete(&self, now: f64, account: &str) -> bool {
+        self.lock().deletions.allow(now, account)
+    }
+
+    /// Keep others from bringing a character of `account` into the world, or
+    /// deleting one, until the returned guard is dropped. Returns `None` if
+    /// someone else does.
+    pub(crate) fn hold(self: &Arc<Self>, account: &str) -> Option<Hold> {
+        let held = self.lock().held.insert(account.to_string());
+        held.then(|| Hold {
+            world: self.clone(),
+            account: account.to_string(),
+        })
+    }
+
+    /// Whether this character is in the world.
+    pub(crate) fn has(&self, character: u32) -> bool {
+        self.lock().sessions.contains_key(&character)
     }
 
     /// Bring a character into the world, until the returned guard is dropped.
@@ -231,6 +262,18 @@ impl World {
             mailbox,
             seen: BTreeMap::new(),
         }
+    }
+}
+
+/// See `World::hold`.
+pub(crate) struct Hold {
+    world: Arc<World>,
+    account: String,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.world.lock().held.remove(&self.account);
     }
 }
 

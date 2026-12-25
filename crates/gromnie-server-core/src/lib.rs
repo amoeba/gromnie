@@ -35,7 +35,8 @@
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
 //! training (attribute/vital ranks), squelches and filters, AFK mode, and which
-//! channels a player listens to, and logging off to character select. Players whose connections share a `world` can form fellowships.
+//! channels a player listens to, logging off to character select, and
+//! deleting and restoring characters. Players whose connections share a `world` can form fellowships.
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without
 //! characters: players have to create one, with a name that follows the retail
@@ -58,6 +59,7 @@ mod fellowship;
 mod fragments;
 mod name;
 pub mod protocol;
+pub mod shard_sql;
 pub mod squelch;
 pub mod store;
 mod throttle;
