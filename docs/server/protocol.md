@@ -1,0 +1,140 @@
+# gromnie-server: protocol messages
+
+Every message in the protocol, by the mechanic it belongs to. The mechanic
+decides whether a message is in scope: see [`mechanics.md`](mechanics.md) for
+the decisions and what each status means.
+
+To look up a message, search this file for its name. Names are the ones in
+asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
+(0.3.3), which also have the opcodes. Each message is listed once for each kind.
+
+| Kind | Direction | Carried in |
+| --- | --- | --- |
+| C2S | Client to server | Its own message |
+| Action | Client to server | `OrderedGameAction` |
+| S2C | Server to client | Its own message |
+| Event | Server to client | `OrderedGameEvent` |
+
+## Supported
+
+The server handles or sends these today, as far as the mechanic needs them.
+
+| Mechanic | Kind | Messages |
+| --- | --- | --- |
+| Sessions | C2S | `OrderedGameAction` |
+| Sessions | S2C | `OrderedGameEvent` |
+| Character select | C2S | `DDDInterrogationResponseMessage`, `DDDOnEndDDD`, `CharacterSendCharGenResult`, `LoginSendEnterWorldRequest`, `LoginSendEnterWorld` |
+| Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError` |
+| World entry | Action | `CharacterLoginCompleteNotification` |
+| World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
+| World entry | Event | `LoginPlayerDescription`, `SocialFriendsUpdate`, `SocialCharacterTitleTable` |
+| Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
+| Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
+| Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
+| Tells | Action | `CommunicationTalkDirectByName` |
+| Tells | Event | `CommunicationHearDirectSpeech` |
+| Chat channels | C2S | `CommunicationTurbineChat` |
+| Chat channels | Action | `CharacterPlayerOptionChangedEvent`, `CharacterCharacterOptionsEvent` |
+| Chat channels | S2C | `CommunicationTurbineChat` |
+| Chat channels | Event | `CommunicationChatRoomTracker` |
+| Squelches | Action | `CommunicationModifyCharacterSquelch`, `CommunicationModifyAccountSquelch`, `CommunicationModifyGlobalSquelch` |
+| Squelches | Event | `CommunicationSetSquelchDB` |
+| AFK | Action | `CommunicationSetAFKMode`, `CommunicationSetAFKMessage` |
+| AFK | S2C | `QualitiesPrivateUpdateBool` |
+| Fellowships | Action | `FellowshipCreate`, `FellowshipQuit`, `FellowshipDismiss`, `FellowshipRecruit`, `FellowshipUpdateRequest`, `FellowshipAssignNewLeader`, `FellowshipChangeFellowOpeness`, `CharacterConfirmationResponse`, `CommunicationChannelBroadcast` |
+| Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
+| Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
+| Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
+| Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
+| System messages | S2C | `CommunicationTextboxString` |
+| System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
+
+## In scope, not supported yet
+
+| Mechanic | Kind | Messages |
+| --- | --- | --- |
+| Sessions | Action | `CharacterRequestPing` |
+| Sessions | Event | `CharacterReturnPing` |
+| Character select | C2S | `LoginLogOffCharacter` |
+| Character select | S2C | `LoginLogOffCharacter` |
+| Seeing players | C2S | `ObjectSendForceObjdesc` |
+| Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
+| Tells | Action | `CommunicationTalkDirect` |
+| Fellowships | Event | `FellowshipUpdateFellow`, `FellowshipFellowStatsDone` |
+| Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
+| System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |
+| Local chat | S2C | `CommunicationHearRangedSpeech` |
+| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementAutonomyLevel`, `MovementJump`, `MovementJumpNonAutonomous` |
+| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
+| Friends list | C2S | `SocialSendFriendsCommand` |
+| Friends list | Action | `SocialRemoveFriend`, `SocialAddFriend`, `SocialClearFriends` |
+| Titles | Action | `SocialSetDisplayCharacterTitle` |
+| Titles | Event | `SocialAddOrSetCharacterTitle` |
+| Allegiances | Action | `AllegianceSwearAllegiance`, `AllegianceBreakAllegiance`, `AllegianceUpdateRequest`, `AllegianceQueryAllegianceName`, `AllegianceClearAllegianceName`, `AllegianceSetAllegianceName`, `AllegianceSetAllegianceOfficer`, `AllegianceSetAllegianceOfficerTitle`, `AllegianceListAllegianceOfficerTitles`, `AllegianceClearAllegianceOfficerTitles`, `AllegianceDoAllegianceLockAction`, `AllegianceSetAllegianceApprovedVassal`, `AllegianceAllegianceChatGag`, `AllegianceDoAllegianceHouseAction`, `AllegianceSetMotd`, `AllegianceQueryMotd`, `AllegianceClearMotd`, `AllegianceBreakAllegianceBoot`, `AllegianceAllegianceInfoRequest`, `AllegianceAllegianceChatBoot`, `AllegianceAddAllegianceBan`, `AllegianceRemoveAllegianceBan`, `AllegianceListAllegianceBans`, `AllegianceRemoveAllegianceOfficer`, `AllegianceListAllegianceOfficers`, `AllegianceClearAllegianceOfficers`, `AllegianceRecallAllegianceHometown` |
+| Allegiances | Event | `AllegianceAllegianceUpdateAborted`, `AllegianceAllegianceUpdate`, `AllegianceAllegianceUpdateDone`, `AllegianceAllegianceLoginNotificationEvent`, `AllegianceAllegianceInfoResponseEvent` |
+| Character deletion | C2S | `CharacterCharacterDelete`, `AdminSendAdminRestoreCharacter` |
+| Character deletion | S2C | `CharacterCharacterDelete` |
+| Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
+| Skill training | S2C | `QualitiesPrivateUpdateSkill`, `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
+| Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
+| Character info | Event | `CharacterQueryAgeResponse` |
+| Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
+| Admin and moderation | Action | `AdvocateTeleport`, `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
+| Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `LoginAccountBanned`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData`, `LoginAccountBooted` |
+| Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
+
+## Out
+
+| Mechanic | Kind | Messages |
+| --- | --- | --- |
+| Animations | Action | `MovementDoMovementCommand`, `MovementStopMovementCommand` |
+| Physics | S2C | `ItemSetState` |
+| Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack`, `CombatQueryHealth` |
+| Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatQueryHealthResponse` |
+| Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
+| Data file patching | S2C | `DDDDataMessage`, `DDDErrorMessage`, `DDDBeginDDDMessage` |
+| Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSetDesiredComponentLevel`, `CharacterSpellbookFilterEvent` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `MagicPurgeBadEnchantments` |
+| Crafting | Action | `InventoryCreateTinkeringTool` |
+| Crafting | Event | `InventorySalvageOperationsResultData` |
+| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage`, `WritingBookPageData`, `WritingSetInscription` |
+| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `WritingBookPageDataResponse`, `ItemGetInscriptionResponse` |
+| Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
+| Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
+| Items and inventory | Action | `InventoryPutItemInContainer`, `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryUseEvent`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryStackableSplitTo3D`, `ItemAppraise`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
+| Items and inventory | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed`, `ItemUpdateStackSize`, `ItemParentEvent`, `InventoryPickupEvent` |
+| Items and inventory | Event | `ItemServerSaysContainId`, `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemSetAppraiseInfo`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `ItemUseDone`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
+| Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
+| Vendors | Action | `VendorBuy`, `VendorSell` |
+| Vendors | Event | `VendorVendorInfo` |
+| Quests and contracts | Action | `SocialAbandonContract` |
+| Quests and contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
+| Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission`, `HouseListAvailableHouses` |
+| Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateRestrictions`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
+| Chess | Action | `GameJoin`, `GameQuit`, `GameMove`, `GameMovePass`, `GameStalemate` |
+| Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
+| Barber | Action | `CharacterFinishBarber` |
+| Barber | Event | `CharacterStartBarber` |
+| Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsSoundEvent`, `EffectsPlayScriptId`, `EffectsPlayScriptType` |
+| Sounds and visual effects | Event | `MiscPortalStormBrewing`, `MiscPortalStormImminent`, `MiscPortalStorm`, `MiscPortalStormSubsided` |
+
+## Object properties
+
+These carry any property of any object, so the property decides. Use one when
+a mechanic that's in scope needs it, and move it to that mechanic's row above.
+
+| Mechanic | Kind | Messages |
+| --- | --- | --- |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesPrivateUpdateDataId`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+
+## Packet flags
+
+Flags in the packet header, below the messages. They all belong to Sessions.
+
+| Status | Flags |
+| --- | --- |
+| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC` |
+| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT`, `ECHO_REQUEST`, `ECHO_RESPONSE` |
+| Not used | `SERVER_SWITCH`, `LOGON_SERVER_ADDR`, `EMPTY_HEADER1`, `REFERRAL`, `WORLD_LOGIN_REQUEST`, `NET_ERROR`, `NET_ERROR_DISCONNECT`, `CICMDCOMMAND`, `FLOW` |
