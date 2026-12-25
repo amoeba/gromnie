@@ -177,6 +177,24 @@ async fn a_replaced_connection_cannot_act_for_the_character_or_log_it_off() {
 }
 
 #[tokio::test]
+async fn logging_in_again_does_not_earn_experience() {
+    let server = Server::new();
+    let ari = server.add("one", "Ari").await;
+    for _ in 0..3 {
+        let mut player = server.enter("one", ari).await;
+        assert_eq!(experience(&*server.store, ari).await, 1000);
+        player.send(packet(DISCONNECT, &[])).await;
+    }
+    // Nor does it if all of it is spent.
+    let mut stats = server.store.get_stats(ari).await.unwrap().unwrap();
+    stats.available_experience = 0;
+    server.store.save_stats(ari, &stats).await.unwrap();
+    server.enter("one", ari).await;
+    let stats = server.store.get_stats(ari).await.unwrap().unwrap();
+    assert_eq!(stats.available_experience, 0);
+}
+
+#[tokio::test]
 async fn logging_off_and_on_does_not_earn_experience() {
     let server = Server::new();
     let ari = server.add("one", "Ari").await;
