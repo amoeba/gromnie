@@ -12,6 +12,7 @@ use super::world_entry::{
 use crate::experience::CharacterStats;
 use crate::name::format_character_name;
 use crate::protocol;
+use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
     GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
@@ -34,6 +35,7 @@ use crate::protocol::{
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
+use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
     CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyBool,
@@ -128,6 +130,9 @@ impl Connection {
     }
 
     pub(super) fn say(&mut self, kind: SpeechKind, text: String) -> Vec<Vec<u8>> {
+        if let Some(refusal) = self.refuse_gagged() {
+            return refusal;
+        }
         let (id, name) = self.actor_identity();
         self.log(&format!("{kind:?} from {name} ({id}): {text}"));
         if !self.presence.as_ref().is_some_and(|p| p.can_speak(kind)) {
@@ -409,6 +414,9 @@ impl Connection {
             ));
             return Vec::new();
         };
+        if let Some(refusal) = self.refuse_gagged() {
+            return refusal;
+        }
         let message = Some(message).filter(|message| !message.trim().is_empty());
         let Some(presence) = &self.presence else {
             return Vec::new();
@@ -438,7 +446,18 @@ impl Connection {
         let Some(presence) = &self.presence else {
             return Vec::new();
         };
-        let sent = presence.tell(&target, text.clone());
+        if let Some(refusal) = self.gag_notice() {
+            return self.build_textbox_string(&refusal);
+        }
+        let mut sent = presence.tell(&target, text.clone());
+        if let Ok(Some(Sent {
+            recipient,
+            afk_message: Some(message),
+        })) = &mut sent
+            && self.world.is_gagged(recipient, (self.now_fn)())
+        {
+            *message = DEFAULT_AFK_MESSAGE.into();
+        }
         let (id, name) = self.actor_identity();
         // Tells are private, so what they say isn't logged.
         self.log(&format!(
@@ -590,7 +609,7 @@ impl Connection {
             }
             match action.action_opcode {
                 GAME_ACTION_COMMUNICATION_TALK => {
-                    outputs.extend(self.handle_speech(SpeechKind::Talk, &action.action_data));
+                    outputs.extend(self.handle_talk(&action.action_data).await);
                 }
                 GAME_ACTION_COMMUNICATION_EMOTE => {
                     outputs.extend(self.handle_speech(SpeechKind::Emote, &action.action_data));
@@ -630,6 +649,9 @@ impl Connection {
                 }
                 GAME_ACTION_SET_AFK_MESSAGE => {
                     outputs.extend(self.handle_set_afk_message(&action.action_data).await);
+                }
+                GAME_ACTION_ABUSE_LOG_REQUEST => {
+                    outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }
                 GAME_ACTION_TRAIN_ATTRIBUTE => {
                     match protocol::parse_train_attribute(&action.action_data) {

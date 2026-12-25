@@ -12,6 +12,8 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
+use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, Charters, MAX_CHARACTERS,
@@ -114,6 +116,28 @@ struct StatsRow {
     stats: String,
 }
 
+#[derive(serde::Deserialize)]
+struct RoleRow {
+    role: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SanctionRow {
+    kind: String,
+    until: Option<f64>,
+    reason: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ReportRow {
+    at: f64,
+    account: String,
+    character: String,
+    reported_account: Option<String>,
+    reported: String,
+    complaint: String,
+}
+
 /// Three D1 databases (auth, shard, world) on the same account.
 pub struct D1Store {
     auth: D1Database,
@@ -146,6 +170,32 @@ impl D1Store {
         SendFuture::new(self.world.exec(&world_schema(None)))
             .await
             .map_err(err)?;
+        Ok(())
+    }
+
+    /// Run all of `statements` in the auth database, or none.
+    async fn run(&self, statements: Vec<Statement<'_>>) -> Result<(), StoreError> {
+        let mut batch = Vec::new();
+        for (sql, values) in statements {
+            let values: Vec<JsValue> = values
+                .into_iter()
+                .map(|value| match value {
+                    Value::Null => JsValue::NULL,
+                    Value::Number(number) => JsValue::from_f64(number),
+                    Value::Text(text) => JsValue::from_str(text),
+                })
+                .collect();
+            batch.push(self.auth.prepare(sql).bind(&values).map_err(err)?);
+        }
+        let results = SendFuture::new(self.auth.batch(batch)).await.map_err(err)?;
+        for result in results {
+            if !result.success() {
+                let error = result.error();
+                return Err(StoreError::new(
+                    error.unwrap_or_else(|| "the batch failed".to_string()),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -521,6 +571,83 @@ impl Store for D1Store {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let stmt = self
+                .auth
+                .prepare(moderation_store::get_role(None))
+                .bind(&[JsValue::from_str(account)])
+                .map_err(err)?;
+            let row: Option<RoleRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            let name = row.map(|row| row.role);
+            let Some(name) = name else {
+                return Ok(Role::Player);
+            };
+            Role::from_name(&name)
+                .ok_or_else(|| StoreError::new(format!("there's no role {name:?}")))
+        })
+    }
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let stmt = self
+                .auth
+                .prepare(moderation_store::get_sanctions(None))
+                .bind(&[JsValue::from_str(account)])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<SanctionRow> = result.results().map_err(err)?;
+            let rows = rows.into_iter().map(|row| {
+                let (until, reason) = (row.until, row.reason);
+                (row.kind, Sanction { until, reason })
+            });
+            Ok(moderation_store::to_sanctions(rows))
+        })
+    }
+
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            SendFuture::new(self.run(moderation_store::moderate(None, record))).await
+        })
+    }
+
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            SendFuture::new(self.run(moderation_store::add_report(None, report))).await
+        })
+    }
+
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.auth.prepare(moderation_store::recent_reports(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<ReportRow> = result.results().map_err(err)?;
+            let reports = rows.into_iter().map(|row| Report {
+                at: row.at,
+                account: row.account,
+                character: row.character,
+                reported_account: row.reported_account,
+                reported: row.reported,
+                complaint: row.complaint,
+            });
+            Ok(reports.collect())
         })
     }
 }

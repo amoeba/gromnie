@@ -325,6 +325,14 @@ pub(crate) enum Order {
 }
 
 impl Order {
+    /// Whether other players get to read what this says.
+    pub(crate) fn is_speech(&self) -> bool {
+        matches!(
+            self,
+            Self::SetName(_) | Self::SetMotd(_) | Self::SetTitle { .. }
+        )
+    }
+
     /// The lowest level that can give this order, 0 for all members.
     pub(crate) fn level(&self) -> u32 {
         match self {

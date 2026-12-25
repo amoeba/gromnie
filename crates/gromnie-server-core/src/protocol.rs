@@ -54,6 +54,8 @@ pub const OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE: u32 =
     message_opcode!(CharacterCharGenVerificationResponse);
 pub const OPCODE_LOGIN_ENTER_GAME_SERVER_READY: u32 = message_opcode!(LoginEnterGameServerReady);
 pub const OPCODE_LOGIN_WORLD_INFO: u32 = message_opcode!(LoginWorldInfo);
+pub const OPCODE_LOGIN_ACCOUNT_BANNED: u32 = message_opcode!(LoginAccountBanned);
+pub const OPCODE_LOGIN_ACCOUNT_BOOTED: u32 = message_opcode!(LoginAccountBooted);
 pub const OPCODE_ORDERED_GAME_EVENT: u32 = message_opcode!(OrderedGameEvent);
 pub const OPCODE_COMMUNICATION_TEXTBOX_STRING: u32 = message_opcode!(CommunicationTextboxString);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT: u32 = message_opcode!(QualitiesPrivateUpdateInt);
@@ -130,6 +132,7 @@ pub const GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS: u32 =
 pub const GAME_ACTION_FELLOWSHIP_RECRUIT: u32 = action_opcode!(FellowshipRecruit);
 pub const GAME_ACTION_CONFIRMATION_RESPONSE: u32 = action_opcode!(CharacterConfirmationResponse);
 
+pub const GAME_ACTION_ABUSE_LOG_REQUEST: u32 = action_opcode!(CharacterAbuseLogRequest);
 pub const GAME_ACTION_ALLEGIANCE_SWEAR: u32 = action_opcode!(AllegianceSwearAllegiance);
 pub const GAME_ACTION_ALLEGIANCE_BREAK: u32 = action_opcode!(AllegianceBreakAllegiance);
 pub const GAME_ACTION_ALLEGIANCE_UPDATE_REQUEST: u32 = action_opcode!(AllegianceUpdateRequest);
@@ -916,6 +919,17 @@ pub(crate) fn parse_set_afk_mode(action_data: &[u8]) -> Option<bool> {
 
 pub(crate) fn parse_set_afk_message(action_data: &[u8]) -> Option<String> {
     safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
+}
+
+/// Parse Character_AbuseLogRequest: the name of a character, and a complaint.
+/// The number between them is always 1.
+pub(crate) fn parse_abuse_report(action_data: &[u8]) -> Option<(String, String)> {
+    safe_parse(|| {
+        let mut cursor = Cursor::new(action_data);
+        let character = read_short_string(&mut cursor)?;
+        read_u32(&mut cursor).ok()?;
+        Some((character, read_short_string(&mut cursor)?))
+    })
 }
 
 /// Parse a game action that changes a character or account squelch.

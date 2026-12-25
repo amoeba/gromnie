@@ -41,6 +41,8 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::moderation::store::{self as moderation_store, Tables};
+use crate::moderation::{Record, Report, Role, Sanctions};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -277,9 +279,40 @@ pub trait Store: Send + Sync + 'static {
     fn world_info(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
+
+    /// What an account may do. There's no way to change this here, as only the
+    /// operator can, outside of the game. A role that the store doesn't know is
+    /// an error.
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>>;
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>>;
+
+    /// Change an account's sanctions as `record` says and log that, completely
+    /// or not at all. Only the latest records are kept.
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// Keep a report. Only the latest are kept, and even fewer by one account.
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// The latest reports, newest first.
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>>;
 }
 
-/// Canonical schema for the auth database (accounts).
+/// Canonical schema for the auth database (accounts, and what moderators do).
 ///
 /// `prefix` is the SQLite attach alias ("auth"); pass `None` for a bare
 /// database (Cloudflare D1 has no alias).
@@ -288,8 +321,9 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.accounts"),
         None => "accounts".to_string(),
     };
+    let moderation = moderation_store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
     )
 }
 
@@ -331,6 +365,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
+    moderation: Arc<Mutex<Tables>>,
     /// The highest ID that a removed character had. Lock `inner` first.
     last_removed: Arc<Mutex<u32>>,
     /// By vassal. Lock the others first.
@@ -348,6 +383,21 @@ struct StoredAccount {
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Give `account` a role, for the operator. Returns whether there's such an
+    /// account.
+    pub fn set_role(&self, account: &str, role: Role) -> Result<bool, StoreError> {
+        if !lock(&self.inner)?.contains_key(account) {
+            return Ok(false);
+        }
+        lock(&self.moderation)?.roles.insert(account.into(), role);
+        Ok(true)
+    }
+
+    /// What moderators did, oldest first.
+    pub fn moderation_log(&self) -> Result<Vec<Record>, StoreError> {
+        Ok(lock(&self.moderation)?.log.iter().cloned().collect())
     }
 }
 
@@ -697,5 +747,51 @@ impl Store for MemoryStore {
                 max_connections: 1,
             })
         })
+    }
+
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = lock(&self.moderation)?;
+            Ok(guard.roles.get(account).copied().unwrap_or_default())
+        })
+    }
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = lock(&self.moderation)?;
+            Ok(guard.sanctions.get(account).cloned().unwrap_or_default())
+        })
+    }
+
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.moderation)?.moderate(record);
+            Ok(())
+        })
+    }
+
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.moderation)?.add_report(report);
+            Ok(())
+        })
+    }
+
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.moderation)?.recent_reports()) })
     }
 }

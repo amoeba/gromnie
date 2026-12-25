@@ -39,6 +39,9 @@
 //! deleting and restoring characters. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
 //!
+//! Moderators that the operator chose can boot, ban and gag players from chat,
+//! and players can report others (`moderation`).
+//!
 //! Accounts are auto-created on first login (any credentials accepted), without
 //! characters: players have to create one, with a name that follows the retail
 //! client's rules and that nobody else has. Durable accounts/characters live in
@@ -60,6 +63,7 @@ mod connection;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod moderation;
 mod name;
 pub mod protocol;
 pub mod shard_sql;
