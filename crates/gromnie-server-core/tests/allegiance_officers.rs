@@ -366,6 +366,33 @@ async fn the_message_of_the_day_greets_members() {
 }
 
 #[tokio::test]
+async fn the_message_of_the_day_waits_for_the_store() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let (mut players, ids) = line(&server, 2).await;
+    let text = named("Meet at noon");
+    players[1].order(&server, SET_MOTD, &text).await;
+    drop(players);
+    let server = Server::with_store(store.clone());
+    store.failing_oaths.store(true, Ordering::Relaxed);
+    let motd = "\"Meet at noon\" -- Char b".to_string();
+    let mut a = server.log_in("a").await;
+    let mut b = server.log_in("b").await;
+    for (player, id) in [(&mut a, ids[0]), (&mut b, ids[1])] {
+        assert!(!texts(&player.enter(id).await).contains(&motd));
+    }
+    store.failing_oaths.store(false, Ordering::Relaxed);
+    // One asks, and the other is told without asking.
+    let request = || game_action(UPDATE_REQUEST, &words(&[1]));
+    assert_eq!(texts(&a.send(request()).await), [motd.clone()]);
+    assert_eq!(texts(&b.pushed()), [motd]);
+    // Once is enough.
+    for player in [&mut a, &mut b] {
+        assert_eq!(texts(&player.send(request()).await), [""; 0]);
+    }
+}
+
+#[tokio::test]
 async fn officer_titles_can_be_changed() {
     let server = Server::new();
     let (mut players, _) = court(&server, 3).await;
@@ -797,6 +824,25 @@ async fn a_monarch_without_vassals_can_still_end_bans_and_locks() {
     let told = monarch.order(&server, LOCK, &words(&[UNLOCK_IT])).await;
     assert_eq!(told, ["Your allegiance isn't locked anymore."]);
     sworn(b, monarch, ids[0]).await;
+}
+
+#[tokio::test]
+async fn a_gag_that_is_over_leaves_no_allegiance_behind() {
+    let server = Server::new();
+    let (mut players, ids) = court(&server, 2).await;
+    let [monarch, b] = &mut players[..] else {
+        unreachable!()
+    };
+    monarch.order(&server, GAG, &named_with("Char b", 1)).await;
+    b.break_from(ids[0]).await;
+    monarch.pushed();
+    server.wait(300);
+    server.world.expire(server.now());
+    let told = monarch.order(&server, LOCK, &words(&[LOCK_IT])).await;
+    assert_eq!(told, ["You aren't in an allegiance."]);
+    sworn(b, monarch, ids[0]).await;
+    let told = monarch.order(&server, LOCK, &words(&[CHECK_LOCK])).await;
+    assert_eq!(told.last().unwrap(), "Your allegiance isn't locked.");
 }
 
 #[tokio::test]

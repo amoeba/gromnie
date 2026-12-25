@@ -567,6 +567,8 @@ impl Allegiances {
         for charter in self.charters.values_mut() {
             charter.expire(now);
         }
+        // Someone without any other charter doesn't lead an allegiance.
+        self.charters.retain(|_, c| *c != Charter::default());
         let expired = self.offers.iter().filter(|(_, o)| now >= o.expires);
         let expired: Vec<u32> = expired.map(|(patron, _)| *patron).collect();
         self.end(expired)

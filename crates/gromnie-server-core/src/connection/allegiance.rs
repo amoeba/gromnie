@@ -265,16 +265,13 @@ impl Connection {
     /// Tell the client about its allegiance after entering the world, if it has
     /// one.
     pub(super) fn build_first_standing(&mut self) -> Vec<Vec<u8>> {
-        let mut outputs = self.build_standing(false);
-        if let Some(motd) = self.presence.as_ref().and_then(Presence::motd) {
-            outputs.extend(self.build_textbox_string(&motd));
-        }
-        outputs
+        self.build_standing(false)
     }
 
     /// Tell the client what its player sees of the allegiance now, and in which
     /// room it can chat if that changed. Without an allegiance, it's only told if
-    /// `always` or if it had one.
+    /// `always` or if it had one. The first time after entering the world, this
+    /// comes with the message of the day.
     fn build_standing(&mut self, always: bool) -> Vec<Vec<u8>> {
         let standing = self.presence.as_ref().and_then(Presence::standing);
         let Some(Standing { profile, listens }) = standing else {
@@ -282,6 +279,7 @@ impl Connection {
         };
         let (id, _) = self.actor_identity();
         let mut outputs = Vec::new();
+        let awaits_motd = std::mem::take(&mut self.flow.awaits_motd);
         let room = profile.as_ref().map_or(0, |profile| profile.room);
         let old_room = std::mem::replace(&mut self.flow.allegiance_room, room);
         if profile.is_none() && old_room == 0 && !always {
@@ -300,6 +298,10 @@ impl Connection {
         outputs.extend(self.build_ordered_game_event(id, EVENT_ALLEGIANCE_UPDATE, &payload));
         let no_error = 0u32.to_le_bytes();
         outputs.extend(self.build_ordered_game_event(id, EVENT_ALLEGIANCE_UPDATE_DONE, &no_error));
+        let motd = self.presence.as_ref().and_then(Presence::motd);
+        if let Some(motd) = motd.filter(|_| awaits_motd) {
+            outputs.extend(self.build_textbox_string(&motd));
+        }
         outputs
     }
 

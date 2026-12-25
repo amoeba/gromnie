@@ -63,6 +63,8 @@ pub(crate) struct FlowState {
     pub(crate) afk_sequence: u8,
     /// The room for allegiance chat that the client was told, or 0.
     pub(crate) allegiance_room: u32,
+    /// Whether the player still has to get the allegiance's message of the day.
+    pub(crate) awaits_motd: bool,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
     /// The characters that got their experience for entering the world. They
@@ -97,6 +99,7 @@ impl FlowState {
             int64_sequence: [0; 2],
             afk_sequence: 0,
             allegiance_room: 0,
+            awaits_motd: false,
             login_complete: false,
             welcomed: BTreeSet::new(),
             roster: Vec::new(),

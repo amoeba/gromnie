@@ -536,6 +536,7 @@ impl Connection {
                         self.flow.login_complete = false;
                         let account = self.flow.account.clone().unwrap_or_default();
                         self.presence = Some(self.world.enter(fellow, setup, account, stats));
+                        self.flow.awaits_motd = true;
                         if knows_oaths {
                             outputs.extend(self.build_first_standing());
                         }
