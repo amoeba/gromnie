@@ -527,7 +527,7 @@ impl Connection {
                             stats.available_experience as i64,
                         ));
 
-                        self.load_oaths().await;
+                        let knows_oaths = self.load_oaths().await;
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         if !(stats.squelches.is_empty() && stats.filter.is_empty()) {
                             outputs.extend(self.build_squelches(&stats.squelches, stats.filter));
@@ -535,7 +535,9 @@ impl Connection {
                         self.flow.login_complete = false;
                         let account = self.flow.account.clone().unwrap_or_default();
                         self.presence = Some(self.world.enter(fellow, setup, account, stats));
-                        outputs.extend(self.build_first_standing());
+                        if knows_oaths {
+                            outputs.extend(self.build_first_standing());
+                        }
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {

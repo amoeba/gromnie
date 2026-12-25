@@ -204,7 +204,10 @@ impl Connection {
             Action::Break { other } => presence.break_oath(&*store, other).await,
             Action::RequestUpdate(true) if presence.may_look_up(now) => {
                 let loaded = self.world.load_oaths(&*store).await;
-                answer = self.build_standing(true);
+                answer = match loaded {
+                    Ok(()) => self.build_standing(true),
+                    Err(_) => self.build_textbox_string(NOT_LOADED),
+                };
                 loaded
             }
             // The client gets updates whether it wants them or not.
@@ -234,12 +237,14 @@ impl Connection {
     }
 
     /// Make sure that the world knows who swore to whom. If that fails, the
-    /// player has no allegiance until it works.
-    pub(super) async fn load_oaths(&self) {
+    /// client isn't told about an allegiance until it works. Returns whether it
+    /// did.
+    pub(super) async fn load_oaths(&self) -> bool {
         let loaded: Result<(), StoreError> = self.world.load_oaths(&*self.store).await;
-        if let Err(err) = loaded {
+        if let Err(err) = &loaded {
             self.log(&format!("STORE_ERROR allegiance_members: {err}"));
         }
+        loaded.is_ok()
     }
 
     /// Tell the client about its allegiance after entering the world, if it has
