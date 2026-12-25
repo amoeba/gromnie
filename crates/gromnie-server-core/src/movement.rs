@@ -1,0 +1,828 @@
+//! Where characters are and how they move.
+//!
+//! Clients simulate their own character and report what it does. The server
+//! doesn't simulate anything, so it can't tell whether there's a wall in the
+//! way, or ground to stand on. It only accepts reports that are plausible:
+//! a position that can exist, no farther away than a character could have
+//! gone in the time since the last one. Everything that others are told is
+//! worked out from that, never copied from the client.
+//!
+//! The limits come from retail captures of January 2017, where fast
+//! characters ran 12.5 to 13.3 m/s, and from ACE's formulas.
+
+/// How far speech and emotes carry, in meters. It's ACE's value.
+const HEARING_RANGE: f64 = 96.0;
+/// How near someone has to come to be seen. It's the size of a landblock.
+const SIGHT_RANGE: f64 = 192.0;
+/// How far away someone who's in sight has to go to get out of it. The
+/// difference stops them from flickering at the edge.
+const LOST_RANGE: f64 = 216.0;
+/// Whoever is at most this far from where a character last was gets to know
+/// that it moved. It's more than `LOST_RANGE`, as a character can go some way
+/// before that's announced.
+const NEWS_RANGE: f64 = 600.0;
+
+/// The size of a landblock, in meters.
+const BLOCK_SIZE: f32 = 192.0;
+const CELL_SIZE: f32 = 24.0;
+/// Dungeons extend beyond their landblock. In the captures, that's up to
+/// 1574 m sideways, and heights are between -210 and 770 m.
+const MAX_INDOOR_OFFSET: f32 = 3000.0;
+const MAX_HEIGHT: f32 = 1500.0;
+
+/// The fastest that a character can move by itself, in m/s: 18 with the best
+/// run skill, and a bit more for running diagonally.
+const MAX_SPEED: f64 = 20.0;
+/// How fast objects fall at most.
+const MAX_FALL_SPEED: f64 = 50.0;
+/// The speed of the highest jump: 22 m high.
+const MAX_JUMP_SPEED: f64 = 21.0;
+/// How many seconds of movement can arrive at once, after lag.
+const LAG: f64 = 4.0;
+
+/// How often others are told that a character moved, per second. In the
+/// captures, no client sent more than this for longer than a moment.
+const NEWS_RATE: f64 = 20.0;
+const NEWS_BURST: f64 = 30.0;
+/// The shortest jumps last about half a second.
+const JUMP_RATE: f64 = 2.0;
+const JUMP_BURST: f64 = 4.0;
+/// How long to wait before telling a client its position again, in seconds.
+const CORRECTION_INTERVAL: f64 = 2.0;
+/// How long others aren't told where a character in the air is. Their clients
+/// work it out from the jump, and a position would interrupt it.
+const AIRBORNE_SILENCE: f64 = 2.0;
+
+/// The number of a character's incarnation. Nothing changes it yet.
+pub(crate) const INSTANCE_SEQUENCE: u16 = 1;
+
+// MotionCommand values from ACE that clients can hold keys for.
+const WALK_FORWARD: u32 = 0x4500_0005;
+const WALK_BACKWARDS: u32 = 0x4500_0006;
+const RUN_FORWARD: u32 = 0x4400_0007;
+const TURN_RIGHT: u32 = 0x6500_000D;
+const TURN_LEFT: u32 = 0x6500_000E;
+const SIDESTEP_RIGHT: u32 = 0x6500_000F;
+const SIDESTEP_LEFT: u32 = 0x6500_0010;
+const HOLD_KEY_RUN: u32 = 2;
+const MAX_TURN_SPEED: f32 = 1.5;
+
+/// A place that can exist. It's in a landblock, and either in one of its
+/// outdoor cells or in an indoor one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Position {
+    /// The landblock in the upper half, and the cell in the lower one.
+    pub(crate) cell: u32,
+    /// In meters from the landblock's southwest corner.
+    pub(crate) origin: [f32; 3],
+    /// Which way it faces, as the W and Z of a quaternion. Characters don't
+    /// lean, so the others are 0.
+    pub(crate) heading: [f32; 2],
+}
+
+impl Position {
+    /// Where everyone enters the world: an outdoor landcell in a flat,
+    /// object-free retail landblock (`client_cell_1.dat` 0xEDEEFFFF: all 81
+    /// terrain cells are SandYellow with height byte 0 and HasObjects=0). Its
+    /// 3x3 neighbours are also flat sand, so the client can stream and render
+    /// a flat plane from its local cell/portal DATs without DDD patches. 0x25
+    /// is cell (4,4), so the matching landblock-local origin is (108, 108);
+    /// height 0 maps to z=0.0 in the region height table.
+    pub(crate) const SPAWN: Self = Self {
+        cell: 0xEDEE_0025,
+        origin: [108.0, 108.0, 0.005],
+        heading: [0.945327, 0.326123],
+    };
+
+    /// `rotation` is a quaternion: W, X, Y, Z.
+    fn new(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Option<Self> {
+        let [x, y, z] = origin;
+        let [w, _, _, qz] = rotation;
+        // These are also false for numbers that aren't finite.
+        let is_rotation = (0.9..=1.1).contains(&rotation.iter().map(|v| v * v).sum::<f32>());
+        let length = w.hypot(qz);
+        let on_map = cell >> 24 != 0xFF && (cell >> 16) & 0xFF != 0xFF;
+        if !(is_rotation && length > 0.5 && on_map && z.abs() <= MAX_HEIGHT) {
+            return None;
+        }
+        let cell = match cell & 0xFFFF {
+            1..=0x40 => {
+                let block = 0.0..=BLOCK_SIZE;
+                if !(block.contains(&x) && block.contains(&y)) {
+                    return None;
+                }
+                let index = |v: f32| ((v / CELL_SIZE) as u32).min(7);
+                cell & 0xFFFF_0000 | (index(x) * 8 + index(y) + 1)
+            }
+            0x100..=0xFFFD if x.abs().max(y.abs()) <= MAX_INDOOR_OFFSET => cell,
+            _ => return None,
+        };
+        Some(Self {
+            cell,
+            origin,
+            heading: [w / length, qz / length],
+        })
+    }
+
+    fn is_indoors(&self) -> bool {
+        self.cell & 0xFFFF >= 0x100
+    }
+
+    fn landblock(&self) -> [u32; 2] {
+        [self.cell >> 24, (self.cell >> 16) & 0xFF]
+    }
+
+    /// How far it is to `other` to the east, to the north, and up.
+    fn offset_to(&self, other: &Self) -> [f64; 3] {
+        let global = |position: &Self| {
+            let [x, y] = position
+                .landblock()
+                .map(|v| f64::from(v) * f64::from(BLOCK_SIZE));
+            let [dx, dy, z] = position.origin.map(f64::from);
+            [x + dx, y + dy, z]
+        };
+        let (from, to) = (global(self), global(other));
+        std::array::from_fn(|i| to[i] - from[i])
+    }
+
+    fn distance(&self, other: &Self) -> f64 {
+        let [x, y, z] = self.offset_to(other);
+        x.hypot(y).hypot(z)
+    }
+
+    /// Whether the way to `other` can be this short. The coordinates of
+    /// dungeons can be the same as those of places that they have nothing to
+    /// do with.
+    fn is_connected_to(&self, other: &Self, blocks: u32) -> bool {
+        let (a, b) = (self.landblock(), other.landblock());
+        let far = |i: usize| a[i].abs_diff(b[i]) > blocks;
+        if self.is_indoors() && other.is_indoors() {
+            a == b
+        } else {
+            !far(0) && !far(1)
+        }
+    }
+
+    fn is_within(&self, range: f64, other: &Self) -> bool {
+        self.is_connected_to(other, 2) && self.distance(other) <= range
+    }
+
+    pub(crate) fn can_hear(&self, other: &Self) -> bool {
+        self.is_within(HEARING_RANGE, other)
+    }
+
+    /// Whether `other` is in sight, given whether it was already.
+    pub(crate) fn can_see(&self, other: &Self, already: bool) -> bool {
+        self.is_within(if already { LOST_RANGE } else { SIGHT_RANGE }, other)
+    }
+
+    /// Whether someone here should look again after something changed at
+    /// `other`.
+    pub(crate) fn gets_news_from(&self, other: &Self) -> bool {
+        self.distance(other) <= NEWS_RANGE
+    }
+
+    /// Turn a vector that's relative to where this faces into one that isn't.
+    fn turn(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [w, z] = self.heading.map(f64::from);
+        let (cos, sin) = (w * w - z * z, 2.0 * w * z);
+        [x * cos - y * sin, x * sin + y * cos]
+    }
+}
+
+/// How a character moves. It can't have any other motions than these.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Motion {
+    pub(crate) forward: Option<Forward>,
+    pub(crate) sidestep: Option<Sidestep>,
+    /// To the right, if it's positive.
+    pub(crate) turn: Option<f32>,
+    /// Whether the player holds the jump key while standing still.
+    pub(crate) charging_jump: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Forward {
+    Walk,
+    Run,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sidestep {
+    Left,
+    Right,
+}
+
+/// The numbers of the latest message about each of these. Clients ignore
+/// those that are older than what they have, and say in their reports which
+/// ones they know about.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Sequences {
+    pub(crate) position: u16,
+    pub(crate) movement: u16,
+    pub(crate) vector: u16,
+    pub(crate) teleport: u16,
+    pub(crate) server_control: u16,
+    pub(crate) force_position: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Jump {
+    /// East, north and up, in m/s.
+    pub(crate) velocity: [f32; 3],
+    /// The number of the message that stops the character first.
+    pub(crate) movement_sequence: u16,
+}
+
+/// What can be told about a character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Snapshot {
+    pub(crate) position: Position,
+    pub(crate) motion: Motion,
+    pub(crate) jump: Option<Jump>,
+    pub(crate) sequences: Sequences,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            position: Position::SPAWN,
+            motion: Motion::default(),
+            jump: None,
+            sequences: Sequences::default(),
+        }
+    }
+}
+
+/// What a client says that its character does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Report {
+    kind: Kind,
+    /// The number of the game action.
+    sequence: u32,
+    /// `None` if there can't be such a position.
+    position: Option<Position>,
+    instance: u16,
+    teleport: u16,
+    force_position: u16,
+    airborne: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Position,
+    Motion(Motion),
+    /// The velocity is relative to where the character faces.
+    Jump([f32; 3]),
+}
+
+/// Reads untrusted data. Everything is `None` once it ends.
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(*head)
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        self.array().map(u16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn f32s<const N: usize>(&mut self) -> Option<[f32; N]> {
+        let mut values = [0.0; N];
+        for value in &mut values {
+            *value = f32::from_bits(self.u32()?);
+        }
+        Some(values)
+    }
+
+    fn position(&mut self) -> Option<Option<Position>> {
+        Some(Position::new(self.u32()?, self.f32s()?, self.f32s()?))
+    }
+
+    /// Read a RawMotionState, and keep the parts that are allowed.
+    ///
+    /// asheron-rs 0.3.3 can't read these: it expects 2 bytes for the stance
+    /// and for each command, but there are 4, and it gets the length of the
+    /// list wrong. This matches ACE and retail captures. Remove it when
+    /// asheron-rs is fixed (issue #187).
+    fn motion(&mut self) -> Option<Motion> {
+        let flags = self.u32()?;
+        let mut field = |flag: u32| match flags & flag {
+            0 => Some(None),
+            _ => self.u32().map(Some),
+        };
+        let hold_key = field(0x1)?;
+        // The stance doesn't matter, as others always see the same one.
+        field(0x2)?;
+        let forward = field(0x4)?;
+        // Each direction also has a key and a speed. ACE ignores them, except
+        // for how fast the mouse turns the character.
+        field(0x8)?;
+        field(0x10)?;
+        let sidestep = field(0x20)?;
+        field(0x40)?;
+        field(0x80)?;
+        let turn = field(0x100)?;
+        field(0x200)?;
+        let turn_speed = field(0x400)?.map(f32::from_bits);
+        // Other motions, like emotes: 8 bytes each.
+        let length = (flags >> 11) as usize * 8;
+        self.0 = self.0.get(length..)?;
+
+        let runs = hold_key == Some(HOLD_KEY_RUN);
+        let turn_speed = turn_speed
+            .filter(|speed| speed.is_finite() && *speed != 0.0)
+            .map(|speed| speed.clamp(-MAX_TURN_SPEED, MAX_TURN_SPEED))
+            .unwrap_or(if runs { MAX_TURN_SPEED } else { 1.0 });
+        Some(Motion {
+            forward: match forward {
+                Some(WALK_FORWARD) if !runs => Some(Forward::Walk),
+                Some(WALK_FORWARD | RUN_FORWARD) => Some(Forward::Run),
+                Some(WALK_BACKWARDS) => Some(Forward::Back),
+                _ => None,
+            },
+            sidestep: match sidestep {
+                Some(SIDESTEP_RIGHT) => Some(Sidestep::Right),
+                Some(SIDESTEP_LEFT) => Some(Sidestep::Left),
+                _ => None,
+            },
+            turn: match turn {
+                Some(TURN_RIGHT) => Some(turn_speed),
+                Some(TURN_LEFT) => Some(-turn_speed),
+                _ => None,
+            },
+            charging_jump: false,
+        })
+    }
+
+    fn report(mut self, sequence: u32, kind: Kind) -> Option<Report> {
+        let position = self.position()?;
+        let instance = self.u16()?;
+        self.u16()?; // Server control, which ACE ignores too
+        let mut report = Report {
+            kind,
+            sequence,
+            position,
+            instance,
+            teleport: self.u16()?,
+            force_position: self.u16()?,
+            airborne: false,
+        };
+        // A jump doesn't have this, and starts from the ground.
+        if !matches!(kind, Kind::Jump(_)) {
+            let [contact] = self.array()?;
+            report.airborne = contact & 1 == 0;
+            if let Kind::Motion(motion) = &mut report.kind
+                && contact & 2 != 0
+            {
+                *motion = Motion {
+                    forward: None,
+                    sidestep: None,
+                    charging_jump: true,
+                    ..*motion
+                };
+            }
+        }
+        Some(report)
+    }
+}
+
+impl Report {
+    /// Movement_AutonomousPosition.
+    pub(crate) fn parse_position(sequence: u32, data: &[u8]) -> Option<Self> {
+        Reader(data).report(sequence, Kind::Position)
+    }
+
+    /// Movement_MoveToState.
+    pub(crate) fn parse_motion(sequence: u32, data: &[u8]) -> Option<Self> {
+        let mut reader = Reader(data);
+        let motion = reader.motion()?;
+        reader.report(sequence, Kind::Motion(motion))
+    }
+
+    /// Movement_Jump. ACE and asheron-rs expect the sequence numbers right
+    /// after the velocity, but in all 3936 of these in the retail captures
+    /// that were checked, there's a position in between.
+    pub(crate) fn parse_jump(sequence: u32, data: &[u8]) -> Option<Self> {
+        let mut reader = Reader(data);
+        let [extent, velocity @ ..] = reader.f32s::<4>()?;
+        let plausible = (0.0..=1.0).contains(&extent)
+            && velocity.iter().all(|v| v.is_finite())
+            && velocity[2] >= 0.0;
+        plausible.then(|| reader.report(sequence, Kind::Jump(velocity)))?
+    }
+}
+
+/// An amount that refills over time.
+#[derive(Debug)]
+struct Budget {
+    rate: f64,
+    most: f64,
+    left: f64,
+    updated_at: f64,
+}
+
+impl Budget {
+    fn new(rate: f64, most: f64) -> Self {
+        Self {
+            rate,
+            most,
+            left: most,
+            updated_at: f64::NEG_INFINITY,
+        }
+    }
+
+    fn refill(&mut self, now: f64) {
+        let elapsed = (now - self.updated_at).max(0.0);
+        self.left = (self.left + elapsed * self.rate).min(self.most);
+        self.updated_at = now;
+    }
+
+    fn spend(&mut self, now: f64, amount: f64) -> bool {
+        self.refill(now);
+        let enough = amount <= self.left;
+        if enough {
+            self.left -= amount;
+        }
+        enough
+    }
+}
+
+/// What to tell a client about its own character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Correction {
+    /// It has to go back to this position.
+    PullBack(Snapshot),
+    /// It missed that it was teleported here.
+    Teleport(Snapshot),
+}
+
+/// A character's body: where it is, and what it's allowed to do next.
+#[derive(Debug)]
+pub(crate) struct Body {
+    state: Snapshot,
+    /// Where it was when others were last told about it.
+    announced: Position,
+    /// Whether others have to be told about it again.
+    has_news: bool,
+    /// How far it can go by itself, and how far it can fall.
+    travel: Budget,
+    fall: Budget,
+    news: Budget,
+    jumps: Budget,
+    /// The number of the last report of each kind.
+    last_reports: [Option<u32>; 3],
+    corrected_at: f64,
+    /// The position that others know about, or will.
+    told: Position,
+    told_at: f64,
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self {
+            state: Snapshot::default(),
+            announced: Position::SPAWN,
+            has_news: false,
+            travel: Budget::new(MAX_SPEED, MAX_SPEED * LAG),
+            fall: Budget::new(MAX_FALL_SPEED, MAX_FALL_SPEED * LAG),
+            news: Budget::new(NEWS_RATE, NEWS_BURST),
+            jumps: Budget::new(JUMP_RATE, JUMP_BURST),
+            last_reports: [None; 3],
+            corrected_at: f64::NEG_INFINITY,
+            told: Position::SPAWN,
+            told_at: f64::NEG_INFINITY,
+        }
+    }
+}
+
+fn bump(sequence: &mut u16) {
+    *sequence = sequence.wrapping_add(1);
+}
+
+impl Body {
+    pub(crate) fn state(&self) -> &Snapshot {
+        &self.state
+    }
+
+    pub(crate) fn position(&self) -> &Position {
+        &self.state.position
+    }
+
+    pub(crate) fn announced(&self) -> &Position {
+        &self.announced
+    }
+
+    /// Do what the client says that the character does, if it's plausible.
+    pub(crate) fn follow(&mut self, now: f64, report: &Report) -> Option<Correction> {
+        if !self.is_next(report) || report.instance != INSTANCE_SEQUENCE {
+            return None;
+        }
+        // Until the client knows that the server moved it, its reports are
+        // about where it was before.
+        let sequences = self.state.sequences;
+        let teleported = report.teleport != sequences.teleport;
+        if teleported || report.force_position != sequences.force_position {
+            if now - self.corrected_at < CORRECTION_INTERVAL {
+                return None;
+            }
+            // The last message may have been lost.
+            self.corrected_at = now;
+            bump(&mut self.state.sequences.position);
+            return Some(if teleported {
+                Correction::Teleport(self.state)
+            } else {
+                Correction::PullBack(self.state)
+            });
+        }
+        let Some(position) = report.position.filter(|to| self.can_go_to(now, to)) else {
+            self.corrected_at = now;
+            self.stop();
+            bump(&mut self.state.sequences.position);
+            bump(&mut self.state.sequences.force_position);
+            return Some(Correction::PullBack(self.state));
+        };
+        if position != self.state.position {
+            self.state.position = position;
+            self.has_news = true;
+        }
+        self.tell_position(now, report.airborne);
+        match report.kind {
+            Kind::Position => {}
+            Kind::Motion(motion) => {
+                self.state.motion = motion;
+                bump(&mut self.state.sequences.movement);
+                self.has_news = true;
+            }
+            Kind::Jump(velocity) => self.jump(now, velocity),
+        }
+        None
+    }
+
+    /// Whether this isn't a replay, or older than the last report of its kind.
+    /// The kinds can overtake each other: the retail client puts positions
+    /// last in a packet.
+    fn is_next(&mut self, report: &Report) -> bool {
+        let last = &mut self.last_reports[match report.kind {
+            Kind::Position => 0,
+            Kind::Motion(_) => 1,
+            Kind::Jump(_) => 2,
+        }];
+        let ahead = last.map_or(1, |last| report.sequence.wrapping_sub(last));
+        let is_next = (1..=u32::MAX / 2).contains(&ahead);
+        if is_next {
+            *last = Some(report.sequence);
+        }
+        is_next
+    }
+
+    /// Whether the character can be at `to` by now. If so, that uses up some
+    /// of how far it can go.
+    fn can_go_to(&mut self, now: f64, to: &Position) -> bool {
+        let from = self.state.position;
+        let [x, y, up] = from.offset_to(to);
+        let travel = x.hypot(y).hypot(up.max(0.0));
+        let fall = (-up).max(0.0);
+        self.travel.refill(now);
+        self.fall.refill(now);
+        from.is_connected_to(to, 1)
+            && travel <= self.travel.left
+            && fall <= self.fall.left
+            && self.travel.spend(now, travel)
+            && self.fall.spend(now, fall)
+    }
+
+    /// Give the position a new number if others should get to know it.
+    fn tell_position(&mut self, now: f64, airborne: bool) {
+        let silent = airborne && now - self.told_at < AIRBORNE_SILENCE;
+        if self.told != self.state.position && !silent {
+            self.told = self.state.position;
+            self.told_at = now;
+            bump(&mut self.state.sequences.position);
+            self.has_news = true;
+        }
+    }
+
+    fn jump(&mut self, now: f64, velocity: [f32; 3]) {
+        if !self.jumps.spend(now, 1.0) {
+            return;
+        }
+        let [x, y, up] = velocity.map(f64::from);
+        let slower = (MAX_SPEED / x.hypot(y)).min(1.0);
+        let [x, y] = self.state.position.turn([x * slower, y * slower]);
+        bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.vector);
+        self.state.jump = Some(Jump {
+            velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
+            movement_sequence: self.state.sequences.movement,
+        });
+        self.has_news = true;
+    }
+
+    fn stop(&mut self) {
+        self.state.motion = Motion::default();
+        self.state.jump = None;
+        bump(&mut self.state.sequences.movement);
+        self.has_news = true;
+    }
+
+    /// Move the character, whatever it does. Returns what to tell its client.
+    pub(crate) fn teleport(&mut self, now: f64, to: Position) -> Correction {
+        self.stop();
+        self.state.position = to;
+        self.told = to;
+        self.corrected_at = now;
+        let sequences = &mut self.state.sequences;
+        bump(&mut sequences.position);
+        bump(&mut sequences.teleport);
+        bump(&mut sequences.server_control);
+        Correction::Teleport(self.state)
+    }
+
+    /// Whether others should be told about the character now. If so, whoever
+    /// is near `announced` and `position` has to be.
+    pub(crate) fn has_news(&mut self, now: f64) -> bool {
+        self.has_news && self.news.spend(now, 1.0)
+    }
+
+    /// Remember that others were told.
+    pub(crate) fn announce(&mut self) {
+        self.has_news = false;
+        self.announced = self.state.position;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn report(sequence: u32, kind: Kind, origin: [f32; 3]) -> Report {
+        Report {
+            kind,
+            sequence,
+            position: Position::new(Position::SPAWN.cell, origin, [1.0, 0.0, 0.0, 0.0]),
+            instance: INSTANCE_SEQUENCE,
+            teleport: 0,
+            force_position: 0,
+            airborne: false,
+        }
+    }
+
+    // These are messages of retail clients, from captures of January 2017.
+
+    #[test]
+    fn retail_move_to_state() {
+        // Running forward and turning right, with a wand in hand
+        let data = bytes(concat!(
+            "070100000200000049000080050000450D000065",
+            "2101E001D12250412720D8C1F628C040",
+            "000000000000000000000000000080BF",
+            "C40001000100000001000000"
+        ));
+        let report = Report::parse_motion(7, &data).unwrap();
+        assert_eq!(
+            report.kind,
+            Kind::Motion(Motion {
+                forward: Some(Forward::Run),
+                turn: Some(1.5),
+                ..Motion::default()
+            })
+        );
+        let position = report.position.unwrap();
+        assert_eq!(position.cell, 0x01E0_0121);
+        assert_eq!(position.heading, [0.0, -1.0]);
+        assert_eq!(
+            (report.instance, report.teleport, report.force_position),
+            (0xC4, 1, 0)
+        );
+        assert!(!report.airborne);
+    }
+
+    #[test]
+    fn retail_move_to_state_in_the_air() {
+        let data = bytes(concat!(
+            "01000000020000007C0116011D96AE42FD761DC344AA8FC2",
+            "899B34BE00000000000000009AFC7B3FEB02E2050F00040000000000"
+        ));
+        let report = Report::parse_motion(7, &data).unwrap();
+        assert_eq!(report.kind, Kind::Motion(Motion::default()));
+        assert!(report.airborne);
+        assert_eq!((report.teleport, report.force_position), (0xF, 4));
+    }
+
+    #[test]
+    fn retail_autonomous_position() {
+        let data = bytes(concat!(
+            "0201EAB50CD1034386DF7C4252380B42",
+            "94FD7FBF000000000000008030E00CBC",
+            "EB0248061100050001000000"
+        ));
+        let report = Report::parse_position(7, &data).unwrap();
+        assert_eq!(report.position.unwrap().cell, 0xB5EA_0102);
+        assert_eq!((report.teleport, report.force_position), (0x11, 5));
+    }
+
+    #[test]
+    fn retail_jump() {
+        let data = bytes(concat!(
+            "AA1A303F806B31B2FFFF2F4108C50341",
+            "2301E00142C8C6417F7772C1F628C040",
+            "EF5EFC3E000000000000000084BD5E3F",
+            "C400050002000100"
+        ));
+        let report = Report::parse_jump(7, &data).unwrap();
+        let Kind::Jump([x, y, z]) = report.kind else {
+            panic!("{report:?}");
+        };
+        assert!(x.abs() < 0.001 && (y - 11.0).abs() < 0.001 && (z - 8.235).abs() < 0.001);
+        assert_eq!(report.position.unwrap().cell, 0x01E0_0123);
+        assert_eq!((report.teleport, report.force_position), (2, 1));
+    }
+
+    #[test]
+    fn a_jump_goes_where_the_character_faces() {
+        // From a capture: what a client sent, and what the server told others
+        let position = Position::new(0x1100_001D, [1.0; 3], [-0.7716540, 0.0, 0.0, -0.6360425]);
+        let [x, y] = position.unwrap().turn([0.0, 11.0]);
+        assert!((x + 10.797705).abs() < 0.001 && (y - 2.0999).abs() < 0.001);
+    }
+
+    #[test]
+    fn distances_cross_landblocks() {
+        let facing = [1.0, 0.0, 0.0, 0.0];
+        let west = Position::new(0x1111_0039, [190.0, 1.0, 0.0], facing).unwrap();
+        let east = Position::new(0x1211_0001, [2.0, 1.0, 3.0], facing).unwrap();
+        assert_eq!(west.distance(&east), 5.0);
+        assert!(west.can_hear(&east) && east.can_hear(&west));
+    }
+
+    #[test]
+    fn dungeons_are_apart() {
+        let facing = [1.0, 0.0, 0.0, 0.0];
+        let dungeon = Position::new(0x1111_0100, [10.0, -374.0, 0.0], facing).unwrap();
+        // The same coordinates, two landblocks south
+        let field = Position::new(0x110F_0001, [10.0, 10.0, 0.0], facing).unwrap();
+        let next = Position::new(0x1110_0100, [10.0, -182.0, 0.0], facing).unwrap();
+        assert_eq!(dungeon.distance(&next), 0.0);
+        assert!(!dungeon.can_hear(&next) && !dungeon.can_see(&next, false));
+        assert!(!dungeon.is_connected_to(&next, 1));
+        assert_eq!(dungeon.distance(&field), 0.0);
+        assert!(!dungeon.is_connected_to(&field, 1));
+    }
+
+    #[test]
+    fn sequence_numbers_can_wrap() {
+        let mut body = Body::default();
+        for sequence in [u32::MAX - 1, u32::MAX, 0, 1] {
+            assert!(body.is_next(&report(sequence, Kind::Position, [1.0; 3])));
+        }
+        for sequence in [1, 0, u32::MAX] {
+            assert!(!body.is_next(&report(sequence, Kind::Position, [1.0; 3])));
+        }
+        let motion = Kind::Motion(Motion::default());
+        assert!(body.is_next(&report(0, motion, [1.0; 3])));
+    }
+
+    #[test]
+    fn a_position_in_the_air_is_only_told_after_a_while() {
+        let mut body = Body::default();
+        body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 0.0]));
+        let told = body.state.sequences.position;
+        let airborne = |sequence, x| Report {
+            airborne: true,
+            ..report(sequence, Kind::Position, [x, 108.0, 5.0])
+        };
+        body.follow(11.0, &airborne(2, 110.0));
+        assert_eq!(body.state.sequences.position, told);
+        assert_eq!(body.position().origin[0], 110.0, "but the server knows");
+        body.follow(12.5, &airborne(3, 111.0));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+        // Landing in the same place as an untold position
+        body.follow(13.0, &airborne(4, 112.0));
+        body.follow(13.1, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(2));
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_does_not_stop_anyone() {
+        let mut budget = Budget::new(1.0, 2.0);
+        assert!(budget.spend(100.0, 2.0));
+        assert!(!budget.spend(50.0, 1.0));
+        assert!(budget.spend(51.0, 1.0));
+    }
+}

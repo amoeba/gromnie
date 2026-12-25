@@ -61,8 +61,8 @@ pub const OPCODE_MOVEMENT_POSITION_EVENT: u32 = message_opcode!(MovementPosition
 pub const OPCODE_COMMUNICATION_HEAR_SPEECH: u32 = message_opcode!(CommunicationHearSpeech);
 pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = message_opcode!(CommunicationHearEmote);
 pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = message_opcode!(CommunicationHearSoulEmote);
-pub const OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT: u32 =
-    message_opcode!(MovementPositionAndMovementEvent);
+pub const OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT: u32 = message_opcode!(MovementSetObjectMovement);
+pub const OPCODE_MOVEMENT_VECTOR_UPDATE: u32 = message_opcode!(MovementVectorUpdate);
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
@@ -112,6 +112,10 @@ pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = action_opcode!(HouseTeleToMan
 pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
     action_opcode!(CharacterTeleToMarketplace);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
+pub const GAME_ACTION_MOVEMENT_MOVE_TO_STATE: u32 = action_opcode!(MovementMoveToState);
+pub const GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION: u32 =
+    action_opcode!(MovementAutonomousPosition);
+pub const GAME_ACTION_MOVEMENT_JUMP: u32 = action_opcode!(MovementJump);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
 
 pub const GAME_ACTION_FELLOWSHIP_CREATE: u32 = action_opcode!(FellowshipCreate);
@@ -803,6 +807,8 @@ impl ParsedSendEnterWorld {
 
 /// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
 pub struct ParsedOrderedGameAction {
+    /// Clients count their actions.
+    pub sequence: u32,
     pub action_opcode: u32,
     pub action_data: Vec<u8>,
 }
@@ -815,9 +821,10 @@ impl ParsedOrderedGameAction {
         if payload.len() < 8 {
             return None;
         }
-        let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+        let sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
         let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
         Some(ParsedOrderedGameAction {
+            sequence,
             action_opcode,
             action_data: payload[8..].to_vec(),
         })

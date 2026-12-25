@@ -11,6 +11,7 @@
 mod builders;
 mod fellowship;
 mod game_actions;
+mod movement;
 mod state;
 mod training;
 mod world_entry;
@@ -30,6 +31,7 @@ use asheron_rs::readers::ACDataType;
 use crate::experience::WELCOME_EXPERIENCE;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
+use crate::movement::Snapshot;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
@@ -473,8 +475,11 @@ impl Connection {
                             parsed_enter.character_id,
                             &name,
                             setup.setup_id,
+                            &Snapshot::default(),
                         ));
-                        outputs.extend(self.build_player_position_event(parsed_enter.character_id));
+                        outputs.extend(
+                            self.build_position(parsed_enter.character_id, &Snapshot::default()),
+                        );
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
                         outputs.extend(self.build_private_update_int64(

@@ -45,8 +45,10 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementJump` |
+| Movement | S2C | `MovementSetObjectMovement`, `MovementVectorUpdate` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
-| Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
+| Recall commands | S2C | `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
 
@@ -65,8 +67,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
 | System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
-| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementAutonomyLevel`, `MovementJump`, `MovementJumpNonAutonomous` |
-| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
+| Movement | Action | `MovementAutonomyLevel`, `MovementJumpNonAutonomous` |
+| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementPositionAndMovementEvent` |
 | Friends list | C2S | `SocialSendFriendsCommand` |
 | Friends list | Action | `SocialRemoveFriend`, `SocialAddFriend`, `SocialClearFriends` |
 | Titles | Action | `SocialSetDisplayCharacterTitle` |

@@ -1,0 +1,93 @@
+//! What moving does to the world: who sees it, and who's near.
+
+use super::{Presence, Session, State};
+use crate::movement::{Correction, Position, Report, Sequences, Snapshot};
+
+/// What to tell a client about a character that it sees already.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Changes {
+    pub(crate) state: Snapshot,
+    pub(crate) position: bool,
+    pub(crate) jump: bool,
+    pub(crate) motion: bool,
+}
+
+impl Changes {
+    /// What's new in `state` for someone who knows about `told`.
+    pub(super) fn since(told: &Sequences, state: &Snapshot) -> Option<Self> {
+        let new = &state.sequences;
+        let jump = state.jump.filter(|_| new.vector != told.vector);
+        // A jump replaces the motions before it.
+        let motion = match jump {
+            Some(jump) => jump.movement_sequence != new.movement,
+            None => new.movement != told.movement,
+        };
+        let changes = Self {
+            state: *state,
+            position: new.position != told.position,
+            jump: jump.is_some(),
+            motion,
+        };
+        (changes.position || changes.jump || changes.motion).then_some(changes)
+    }
+}
+
+impl State {
+    /// Tell others about whoever moved too often for it to be told at once.
+    pub(super) fn announce_all(&mut self, now: f64) {
+        let characters: Vec<u32> = self.sessions.keys().copied().collect();
+        for character in characters {
+            self.announce(character, now);
+        }
+    }
+
+    /// Tell everyone near any of `places` that players came, went or moved,
+    /// except for the character `except`.
+    pub(super) fn tell_near(&mut self, places: [Position; 2], except: Option<u32>) {
+        for (id, session) in &mut self.sessions {
+            let here = session.body.position();
+            if Some(*id) != except && places.iter().any(|place| here.gets_news_from(place)) {
+                session.tell_about_players();
+            }
+        }
+    }
+
+    /// Tell those near a character what's new about it, unless that happens
+    /// too often. The character's own player may see others now, too.
+    fn announce(&mut self, character: u32, now: f64) {
+        if let Some(session) = self.sessions.get_mut(&character)
+            && session.body.has_news(now)
+        {
+            let places = [*session.body.announced(), *session.body.position()];
+            session.body.announce();
+            self.tell_near(places, None);
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn is_near(&self, other: &Session) -> bool {
+        self.body.position().can_hear(other.body.position())
+    }
+}
+
+impl Presence {
+    /// Do what the client says that its character does, if it's plausible.
+    pub(crate) fn follow(&self, now: f64, report: &Report) -> Option<Correction> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let correction = session.body.follow(now, report);
+        state.announce(self.character, now);
+        correction
+    }
+
+    /// Take the character to the spawn point. Returns what to tell the
+    /// client, unless another connection plays the character now.
+    pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let correction = session.body.teleport(now, Position::SPAWN);
+        state.announce(self.character, now);
+        Some(correction)
+    }
+}

@@ -29,8 +29,9 @@
 //!      LoginCreatePlayer + ItemCreateObject + MovementPositionEvent + XP updates
 //!
 //! Also supports character creation (Character_SendCharGenResult) including
-//! heritage/gender-based player setup persisted for world entry, local
-//! chat and emotes that everyone in the world gets (Communication_Talk,
+//! heritage/gender-based player setup persisted for world entry, movement
+//! (Movement_MoveToState, Movement_AutonomousPosition and Movement_Jump), local
+//! chat and emotes that everyone nearby gets (Communication_Talk,
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
@@ -44,9 +45,9 @@
 //!
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `experience` the leveling/training math,
-//! `fellowship` the fellowship rules, `squelch` whom players don't want to hear,
-//! `world` what connections share, and `store` the persistence
-//! contract.
+//! `movement` where characters are and how they move, `fellowship` the
+//! fellowship rules, `squelch` whom players don't want to hear, `world` what
+//! connections share, and `store` the persistence contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
@@ -55,6 +56,7 @@ mod connection;
 pub mod experience;
 mod fellowship;
 mod fragments;
+mod movement;
 mod name;
 pub mod protocol;
 pub mod squelch;
