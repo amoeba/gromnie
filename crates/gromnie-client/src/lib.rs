@@ -4,7 +4,6 @@
 pub mod api;
 pub mod client;
 pub mod config;
-pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod handlers;
 pub mod instant;

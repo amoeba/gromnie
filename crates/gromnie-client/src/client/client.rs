@@ -45,10 +45,10 @@ use crate::client::protocol_coverage::{
     GameEventCoverage, S2cCoverage, game_event_coverage, s2c_coverage,
 };
 use crate::client::{ClientEvent, ClientSystemEvent};
-use crate::crypto::magic_number::get_magic_number;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::NativeUdpTransport;
 use crate::transport::{ClientTransport, TransportChannel};
+use asheron_rs::network::crypto::checksum;
 use gromnie_events::{ParsedProtocolMessage, ProtocolEvent};
 
 /// Maximum number of packets we can send without receiving before considering connection dead
@@ -1258,21 +1258,12 @@ impl Client {
 
         // Checksum calculation:
         // 1. Header checksum (with placeholder)
-        let header_checksum =
-            get_magic_number(&buffer[0..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE, true);
+        let header_checksum = checksum(&buffer[0..PACKET_HEADER_SIZE]);
 
         // 2. Fragment checksum = fragment_header_checksum + fragment_data_checksum
-        let fragment_header_checksum = get_magic_number(
-            &buffer[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + FRAGMENT_HEADER_SIZE],
-            FRAGMENT_HEADER_SIZE,
-            true,
-        );
-        let fragment_data_size = buffer.len() - PACKET_HEADER_SIZE - FRAGMENT_HEADER_SIZE;
-        let fragment_data_checksum = get_magic_number(
-            &buffer[PACKET_HEADER_SIZE + FRAGMENT_HEADER_SIZE..],
-            fragment_data_size,
-            true,
-        );
+        let fragment_header_checksum =
+            checksum(&buffer[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + FRAGMENT_HEADER_SIZE]);
+        let fragment_data_checksum = checksum(&buffer[PACKET_HEADER_SIZE + FRAGMENT_HEADER_SIZE..]);
         let fragment_checksum = fragment_header_checksum.wrapping_add(fragment_data_checksum);
 
         // 3. Total checksum
@@ -1789,8 +1780,8 @@ impl Client {
             .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
 
         // 2. Checksum header + payload
-        let checksum1 = get_magic_number(&buffer[0..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE, true);
-        let checksum2 = get_magic_number(&payload_buffer, payload_size, true);
+        let checksum1 = checksum(&buffer[0..PACKET_HEADER_SIZE]);
+        let checksum2 = checksum(&payload_buffer);
         let checksum = checksum1.wrapping_add(checksum2);
 
         // 3. Write final checksum back
@@ -3095,7 +3086,7 @@ mod tests {
             let (fragment_header, data) = fragment.split_at(FRAGMENT_HEADER_SIZE);
             let expected = [&header[..], ack, fragment_header, data]
                 .iter()
-                .map(|part| get_magic_number(part, part.len(), true))
+                .map(|part| checksum(part))
                 .fold(0u32, u32::wrapping_add);
             assert_eq!(
                 packet[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
