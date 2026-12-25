@@ -175,7 +175,10 @@ impl State {
         match kind {
             SpeechKind::Allegiance(room) => {
                 let room_of = |id| self.allegiances.room_of(id);
-                room != 0 && room_of(speaker) == room && room_of(listener) == room
+                let session = self.sessions.get(&speaker);
+                // Who isn't in the room can't talk there either.
+                let is_in = session.is_some_and(|s| !s.allegiance_options.mute_chat);
+                room != 0 && is_in && room_of(speaker) == room && room_of(listener) == room
             }
             SpeechKind::Kin(kin) => {
                 self.allegiances.has_kin(speaker, kin)
