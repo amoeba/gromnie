@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{MemberRecord, Oath};
+use crate::charter::{Approved, CASTELLAN, Charter, MONARCH, NO_AUTHORITY, Order, SPEAKER};
+use crate::store::{CharacterRecord, MemberRecord, Oath};
 
 /// How many vassals a patron can have, as in retail.
 pub(crate) const MAX_VASSALS: usize = 11;
@@ -61,6 +62,8 @@ pub(crate) enum Event {
         member: u32,
         online: bool,
     },
+    /// An officer turned off allegiance chat for the player.
+    BootedFromChat,
 }
 
 /// The events of an operation, in order, and who gets them.
@@ -74,6 +77,21 @@ pub(crate) enum Kin {
     Monarch,
     /// The patron, and the patron's other vassals.
     CoVassals,
+    /// Everyone in the allegiance. Only officers can talk to all of them.
+    Everyone,
+}
+
+/// What it takes to follow an order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Plan {
+    pub(crate) monarch: u32,
+    /// The charter as it has to be afterwards.
+    pub(crate) charter: Charter,
+    /// The vassals and patrons whose oaths end.
+    pub(crate) ended: Vec<(u32, u32)>,
+    /// What everyone is told once it's done. Without a change, that's only the
+    /// answer to who gave the order.
+    pub(crate) outbox: Outbox,
 }
 
 /// What a member sees of the allegiance.
@@ -84,6 +102,9 @@ pub(crate) struct Profile {
     /// How many members are below this one.
     pub(crate) followers: u32,
     pub(crate) room: u32,
+    /// The allegiance's name, or empty, and when it got one.
+    pub(crate) name: String,
+    pub(crate) named_at: f64,
     /// The monarch, the patron, the member and its vassals, without repeating
     /// anyone.
     pub(crate) listed: Vec<Listed>,
@@ -148,6 +169,10 @@ pub(crate) struct Allegiances {
     next_context: u32,
     /// When an account can make a player another offer.
     cooldowns: HashMap<(String, u32), f64>,
+    /// By monarch, or by character that isn't in an allegiance now.
+    charters: HashMap<u32, Charter>,
+    /// The time of the last call to `expire`.
+    expired_at: f64,
 }
 
 impl Allegiances {
@@ -159,9 +184,14 @@ impl Allegiances {
         }
     }
 
-    /// Replace all members with these. Whoever is in a loop isn't in any
-    /// allegiance.
-    pub(crate) fn load(&mut self, mut records: Vec<MemberRecord>) {
+    /// Replace all members and charters with these. Whoever is in a loop isn't
+    /// in any allegiance. Call `prune` afterwards.
+    pub(crate) fn load(&mut self, mut records: Vec<MemberRecord>, charters: Vec<(u32, Charter)>) {
+        self.charters = charters.into_iter().collect();
+        // The store can still have gags that ended here already.
+        for charter in self.charters.values_mut() {
+            charter.expire(self.expired_at);
+        }
         let since = |record: &MemberRecord| record.oath.map_or(0.0, |oath| oath.sworn_at);
         records.sort_by(|a, b| since(a).total_cmp(&since(b)).then(a.id.cmp(&b.id)));
         let ids: Vec<u32> = records.iter().map(|record| record.id).collect();
@@ -292,6 +322,10 @@ impl Allegiances {
             Kin::Vassals => self.patron_of(listener) == Some(speaker),
             Kin::Patron => patron == Some(listener),
             Kin::Monarch => self.monarch_of(speaker) == Some(listener),
+            Kin::Everyone => {
+                let monarch = self.monarch_of(speaker);
+                monarch.is_some() && monarch == self.monarch_of(listener)
+            }
             Kin::CoVassals => {
                 patron.is_some() && (patron == Some(listener) || patron == self.patron_of(listener))
             }
@@ -304,6 +338,7 @@ impl Allegiances {
             Kin::Vassals => !member.vassals.is_empty(),
             Kin::Patron | Kin::CoVassals => member.patron().is_some(),
             Kin::Monarch => true,
+            Kin::Everyone => self.level_of(id) >= SPEAKER,
         })
     }
 
@@ -339,11 +374,14 @@ impl Allegiances {
         for vassal in &member.vassals {
             list(*vassal, id);
         }
+        let charter = self.charters.get(&member.monarch);
         Some(Profile {
             rank: member.rank,
             members: monarch.followers.saturating_add(1),
             followers: member.followers,
             room: self.room_of(id),
+            name: charter.map_or_else(String::new, |charter| charter.name.clone()),
+            named_at: charter.map_or(0.0, |charter| charter.named_at),
             listed,
         })
     }
@@ -428,6 +466,10 @@ impl Allegiances {
     /// This character doesn't exist anymore. Its vassals become monarchs, unless
     /// they have no followers. Returns who may notice.
     pub(crate) fn remove(&mut self, id: u32) -> Affected {
+        self.charters.remove(&id);
+        for charter in self.charters.values_mut() {
+            charter.forget(id);
+        }
         let vassals = self.members.get(&id).map(|member| member.vassals.clone());
         let mut affected = self.break_oath(id);
         for vassal in vassals.unwrap_or_default() {
@@ -519,6 +561,12 @@ impl Allegiances {
     /// vassals and contexts.
     pub(crate) fn expire(&mut self, now: f64) -> Vec<(u32, u32, u32)> {
         self.cooldowns.retain(|_, until| now < *until);
+        self.expired_at = now;
+        for charter in self.charters.values_mut() {
+            charter.expire(now);
+        }
+        // Someone without any other charter doesn't lead an allegiance.
+        self.charters.retain(|_, c| *c != Charter::default());
         let expired = self.offers.iter().filter(|(_, o)| now >= o.expires);
         let expired: Vec<u32> = expired.map(|(patron, _)| *patron).collect();
         self.end(expired)
@@ -549,6 +597,334 @@ impl Allegiances {
     }
 }
 
+/// Officers, and what they can do.
+impl Allegiances {
+    /// The level of a member, 0 for those who aren't officers.
+    pub(crate) fn level_of(&self, id: u32) -> u32 {
+        let Some(monarch) = self.monarch_of(id) else {
+            return 0;
+        };
+        if monarch == id {
+            return MONARCH;
+        }
+        let officers = self.charters.get(&monarch).map(|charter| &charter.officers);
+        officers.and_then(|o| o.get(&id)).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn charter_of(&self, id: u32) -> Option<&Charter> {
+        self.charters.get(&self.monarch_of(id)?)
+    }
+
+    pub(crate) fn is_gagged(&self, id: u32) -> bool {
+        self.charter_of(id).is_some_and(|c| c.is_gagged(id))
+    }
+
+    /// Whether an officer booted this member from chat, and it didn't rejoin.
+    pub(crate) fn is_booted_from_chat(&self, id: u32) -> bool {
+        self.charter_of(id)
+            .is_some_and(|c| c.chat_boots.contains(&id))
+    }
+
+    /// Make the charters agree with the oaths: someone who left isn't an officer
+    /// anymore, even if they come back. Returns the charters that changed, by
+    /// monarch. They have to get to the store before any other oath does.
+    pub(crate) fn prune(&mut self) -> Vec<(u32, Charter)> {
+        let mut changed = Vec::new();
+        let mut charters = std::mem::take(&mut self.charters);
+        for (monarch, charter) in &mut charters {
+            let before = charter.clone();
+            if self.patron_of(*monarch).is_some() {
+                *charter = Charter::default();
+            } else {
+                let is_member = |id: u32| self.monarch_of(id) == Some(*monarch);
+                charter.officers.retain(|id, _| is_member(*id));
+                charter.chat_boots.retain(|id| is_member(*id));
+                let approved = charter.approved.take();
+                charter.approved = approved.filter(|a| !is_member(a.id));
+                // Nobody uses the name now, so another allegiance may.
+                if !is_member(*monarch) {
+                    charter.name.clear();
+                }
+            }
+            if *charter != before {
+                changed.push((*monarch, charter.clone()));
+            }
+        }
+        charters.retain(|_, charter| *charter != Charter::default());
+        self.charters = charters;
+        changed
+    }
+
+    /// Whether the charter of the patron's allegiance lets `vassal` and its
+    /// followers in, or what to say if not.
+    pub(crate) fn check_charter(
+        &self,
+        vassal: u32,
+        account: &str,
+        patron: u32,
+    ) -> Result<(), String> {
+        let monarch = self.monarch_of(patron).unwrap_or(patron);
+        let Some(charter) = self.charters.get(&monarch) else {
+            return Ok(());
+        };
+        if charter.has_bans() {
+            let family = self.family(vassal).into_iter();
+            let mut others = family.filter_map(|id| self.members.get(&id));
+            if charter.is_banned(account) || others.any(|m| charter.is_banned(&m.record.account)) {
+                let text = "You or one of your followers is banned from that allegiance.";
+                return Err(text.into());
+            }
+        }
+        let is_approved = charter.approved.as_ref().is_some_and(|a| a.id == vassal);
+        let decides = monarch == patron || self.level_of(patron) >= CASTELLAN;
+        if charter.locked && !is_approved && !decides {
+            return Err("That allegiance is locked.".into());
+        }
+        Ok(())
+    }
+
+    /// Whether `actor`, of this level, can end the oaths of all these members.
+    /// It would also make those leave who are below them, so none of these can
+    /// be the actor or anyone of the same level.
+    fn can_boot(&self, actor: u32, level: u32, members: &[u32]) -> bool {
+        let officers = self.charter_of(actor).map(|charter| &charter.officers);
+        let mut equals = officers
+            .into_iter()
+            .flatten()
+            .filter(|(_, other)| **other >= level);
+        let is_monarch = |id: &u32| self.monarch_of(*id) == Some(*id);
+        !members.iter().any(is_monarch)
+            && !equals.any(|(id, _)| self.line(*id).any(|id| members.contains(&id)))
+    }
+
+    /// The members of this allegiance that belong to an account.
+    fn members_of(&self, monarch: u32, account: &str) -> Vec<u32> {
+        let own = self.members.values().filter(|m| m.monarch == monarch);
+        let own = own.filter(|member| member.record.account == account);
+        own.map(|member| member.record.id).collect()
+    }
+
+    /// Whether `actor` may give this order at all. Returns their monarch and
+    /// level, or what to say if not.
+    pub(crate) fn authorize(&self, actor: u32, order: &Order) -> Result<(u32, u32), String> {
+        let Some(monarch) = self.monarch_of(actor) else {
+            let charter = self.charters.get(&actor);
+            if order.works_alone() && charter.is_some_and(Charter::restricts) {
+                return Ok((actor, MONARCH));
+            }
+            return Err("You aren't in an allegiance.".into());
+        };
+        let level = self.level_of(actor);
+        if level < order.level() {
+            return Err(NO_AUTHORITY.into());
+        }
+        Ok((monarch, level))
+    }
+
+    /// Work out how to follow an order, or what to say if that's impossible.
+    /// `stranger` is the character that `order.stranger()` names, if it exists.
+    pub(crate) fn plan(
+        &self,
+        now: f64,
+        actor: u32,
+        order: &Order,
+        stranger: Option<&CharacterRecord>,
+    ) -> Result<Plan, String> {
+        let (monarch, level) = self.authorize(actor, order)?;
+        let mut charter = self.charters.get(&monarch).cloned().unwrap_or_default();
+        let mut ended = Vec::new();
+        let mut outbox = Vec::new();
+        // The member that an order is about, who has to be of a lower level.
+        let inferior = |name: &str| {
+            let found = self.find(monarch, name.trim());
+            let found = found.ok_or("That player isn't in your allegiance.")?;
+            if self.level_of(found) >= level {
+                return Err(NO_AUTHORITY);
+            }
+            Ok((found, self.name_of(found)))
+        };
+        let stranger = || stranger.ok_or("There's no such player.");
+        let mut boot = |members: Vec<u32>, outbox: &mut Outbox| {
+            if !self.can_boot(actor, level, &members) {
+                return Err(NO_AUTHORITY);
+            }
+            for id in members {
+                let text = "You have been booted from your allegiance!";
+                outbox.push((id, Event::Text(text.into())));
+                ended.extend(self.patron_of(id).map(|patron| (id, patron)));
+            }
+            Ok(())
+        };
+        let answer = match order {
+            Order::ShowName => charter.describe_name(),
+            Order::SetName(name) => {
+                let is_taken = |(owner, other): (&u32, &Charter)| {
+                    *owner != monarch && other.name.eq_ignore_ascii_case(name.trim())
+                };
+                if !name.trim().is_empty() && self.charters.iter().any(is_taken) {
+                    return Err("That name is in use.".into());
+                }
+                charter.set_name(now, name)?
+            }
+            Order::ClearName => {
+                charter.name.clear();
+                "Your allegiance has no name anymore.".into()
+            }
+            Order::ShowMotd => {
+                let none = || "Your allegiance has no message of the day.".into();
+                charter.motd().unwrap_or_else(none)
+            }
+            Order::SetMotd(text) => charter.set_motd(text, self.name_of(actor))?,
+            Order::ClearMotd => charter.clear_motd(),
+            Order::ListOfficers => {
+                let officers = charter.officers.iter();
+                let officers = officers.map(|(id, level)| (*id, *level));
+                let mut all: Vec<(u32, u32)> = officers.collect();
+                all.push((monarch, MONARCH));
+                all.sort_by_key(|(id, level)| (std::cmp::Reverse(*level), self.name_of(*id)));
+                let line = |(id, level): &(u32, u32)| {
+                    format!(
+                        "
+{} ({})",
+                        self.name_of(*id),
+                        charter.title(*level)
+                    )
+                };
+                let lines: String = all.iter().map(line).collect();
+                format!("Allegiance officers:{lines}")
+            }
+            Order::SetOfficer { name, level: new } => {
+                let (id, name) = inferior(name)?;
+                charter.set_officer(level, id, *new)?;
+                let title = charter.title(*new);
+                let text = format!("You are now {title} of your allegiance.");
+                outbox.push((id, Event::Text(text)));
+                format!("{name} is now {title}.")
+            }
+            Order::RemoveOfficer(name) => {
+                let (id, name) = inferior(name)?;
+                if charter.officers.remove(&id).is_none() {
+                    return Err("That player isn't an officer.".into());
+                }
+                let text = "You aren't an officer of your allegiance anymore.";
+                outbox.push((id, Event::Text(text.into())));
+                format!("{name} isn't an officer anymore.")
+            }
+            Order::ClearOfficers => {
+                for id in std::mem::take(&mut charter.officers).into_keys() {
+                    let text = "You aren't an officer of your allegiance anymore.";
+                    outbox.push((id, Event::Text(text.into())));
+                }
+                "There are no more officers.".into()
+            }
+            Order::ListTitles => charter.describe_titles(),
+            Order::SetTitle { level, title } => charter.set_title(*level, title)?,
+            Order::ClearTitles => charter.clear_titles(),
+            Order::ShowLock => charter.describe_lock(),
+            Order::SetLock(locked) => {
+                charter.locked = locked.unwrap_or(!charter.locked);
+                match charter.locked {
+                    true => "Your allegiance is locked now.".into(),
+                    false => "Your allegiance isn't locked anymore.".into(),
+                }
+            }
+            Order::Approve(_) => {
+                let character = stranger()?;
+                if self.monarch_of(character.id) == Some(monarch) {
+                    return Err("That player is in your allegiance already.".into());
+                }
+                charter.approved = Some(Approved {
+                    id: character.id,
+                    name: character.name.clone(),
+                });
+                charter.describe_approved()
+            }
+            Order::ShowApproved => charter.describe_approved(),
+            Order::ClearApproved => {
+                charter.approved = None;
+                charter.describe_approved()
+            }
+            Order::Gag { name, on: true } => {
+                let (id, name) = inferior(name)?;
+                charter.gag(now, id)?;
+                let text = "gagged in allegiance chat for 5 minutes.";
+                outbox.push((id, Event::Text(format!("You are {text}"))));
+                format!("{name} is {text}")
+            }
+            Order::Gag { name, on: false } => {
+                let (id, name) = inferior(name)?;
+                charter.ungag(id)?;
+                let text = "gagged in allegiance chat anymore.";
+                outbox.push((id, Event::Text(format!("You aren't {text}"))));
+                format!("{name} isn't {text}")
+            }
+            Order::BootFromChat(name) => {
+                let (id, name) = inferior(name)?;
+                if !charter.chat_boots.insert(id) {
+                    return Err("That player isn't in allegiance chat.".into());
+                }
+                outbox.push((id, Event::BootedFromChat));
+                format!("{name} is booted from allegiance chat.")
+            }
+            Order::RejoinChat => {
+                charter.chat_boots.remove(&actor);
+                "You can use allegiance chat again.".into()
+            }
+            Order::Boot { name, account } => {
+                let (id, name) = inferior(name)?;
+                let record = self.members.get(&id).map(|member| &member.record);
+                let members = match record {
+                    Some(record) if *account => self.members_of(monarch, &record.account),
+                    _ => vec![id],
+                };
+                boot(members, &mut outbox)?;
+                format!("{name} is booted from the allegiance.")
+            }
+            Order::Ban(_) => {
+                let character = stranger()?;
+                let members = self.members_of(monarch, &character.account);
+                boot(members, &mut outbox)?;
+                charter.ban(&character.account, &character.name)?;
+                format!("{} is banned from your allegiance.", character.name)
+            }
+            Order::Unban(name) => {
+                let name = charter.unban(name)?;
+                format!("{name} isn't banned from your allegiance anymore.")
+            }
+            Order::ListBans => charter.describe_bans(),
+        };
+        outbox.insert(0, (actor, Event::Text(answer)));
+        Ok(Plan {
+            monarch,
+            charter,
+            ended,
+            outbox,
+        })
+    }
+
+    /// Whether following this plan changes anything about the allegiance.
+    pub(crate) fn changes(&self, plan: &Plan) -> bool {
+        let old = self.charters.get(&plan.monarch);
+        let same = old.map_or(plan.charter == Charter::default(), |old| {
+            *old == plan.charter
+        });
+        !same || !plan.ended.is_empty()
+    }
+
+    /// The store has done what's in the plan. Returns who may notice.
+    pub(crate) fn follow(&mut self, plan: &Plan) -> Affected {
+        let old = self.charters.insert(plan.monarch, plan.charter.clone());
+        let mut affected = HashSet::new();
+        if old.map_or(String::new(), |old| old.name) != plan.charter.name {
+            affected.insert(plan.monarch);
+        }
+        for (vassal, _) in &plan.ended {
+            affected.extend(self.break_oath(*vassal));
+        }
+        affected
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,6 +932,7 @@ mod tests {
     fn record(id: u32, patron: Option<u32>) -> MemberRecord {
         MemberRecord {
             id,
+            account: format!("account {id}"),
             name: format!("P{id}"),
             level: 1,
             heritage_group: 1,
@@ -574,7 +951,8 @@ mod tests {
             patrons.entry(*patron).or_default();
         }
         let mut allegiances = Allegiances::default();
-        allegiances.load(patrons.iter().map(|(id, p)| record(*id, *p)).collect());
+        let records = patrons.iter().map(|(id, p)| record(*id, *p));
+        allegiances.load(records.collect(), Vec::new());
         allegiances
     }
 
@@ -673,7 +1051,7 @@ mod tests {
         let mut records = vec![record(1, Some(2)), record(2, Some(1)), record(3, Some(2))];
         records.extend([record(4, None), record(5, Some(4)), record(6, Some(99))]);
         let mut allegiances = Allegiances::default();
-        allegiances.load(records);
+        allegiances.load(records, Vec::new());
         assert_eq!(all(&allegiances), all(&load(&[(5, 4)])));
         assert!(!allegiances.remove(4).is_empty());
         assert!(allegiances.members.is_empty());
