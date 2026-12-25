@@ -37,7 +37,6 @@ use asheron_rs::enums::PropertyInt64;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::readers::ACDataType;
 
-use crate::experience::WELCOME_EXPERIENCE;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::{Login, is_break};
@@ -509,22 +508,17 @@ impl Connection {
                             self.log("sent deferred LoginWorldInfo (roster bundle was skipped)");
                         }
 
-                        // Experience gaining: welcome grant on world entry
+                        // Experience gaining: welcome grant on the first world entry
                         // (before building PlayerDescription so it reflects it).
                         let id = parsed_enter.character_id;
                         let _lock = self.world.lock_friends(id).await;
                         let friends = self.load_friends(id).await;
-                        let welcome = if self.flow.welcomed.contains(&id) {
-                            0
-                        } else {
-                            WELCOME_EXPERIENCE
-                        };
                         let heritage = self.flow.character_setup.heritage_group;
                         let gained = match &friends {
                             Some(_) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
-                                    stats.gain_experience(welcome)
+                                    stats.welcome()
                                 })
                                 .await
                             }
@@ -537,7 +531,6 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        self.flow.welcomed.insert(id);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",

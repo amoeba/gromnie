@@ -1,8 +1,6 @@
 //! The connection's internal state: the phase state machine, and the
 //! scratch space that carries sequence numbers and identity across datagrams.
 
-use std::collections::BTreeSet;
-
 use crate::appearance::CharacterSetup;
 use crate::moderation::Role;
 use crate::throttle::Throttle;
@@ -88,9 +86,6 @@ pub(crate) struct FlowState {
     pub(crate) created_at: f64,
     /// How often the player can ask about their character.
     pub(crate) queries: Throttle,
-    /// The characters that got their experience for entering the world. They
-    /// get it once per session.
-    pub(crate) welcomed: BTreeSet<u32>,
     /// The IDs and names in the character list that the client has, in order.
     pub(crate) roster: Vec<(u32, String)>,
 }
@@ -126,7 +121,6 @@ impl FlowState {
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
-            welcomed: BTreeSet::new(),
             roster: Vec::new(),
         }
     }
