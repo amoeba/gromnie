@@ -27,6 +27,8 @@
 //! interpret only the JSON/contract shape — the store never applies game
 //! rules.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::squelch::Squelches;
@@ -113,6 +115,9 @@ pub struct CharacterStats {
     /// What others are told while the player is away, if they chose something.
     #[serde(default)]
     pub afk_message: Option<String>,
+    /// The chat channels that the player doesn't listen to, by number.
+    #[serde(default)]
+    pub muted_channels: BTreeSet<u32>,
 }
 
 impl CharacterStats {

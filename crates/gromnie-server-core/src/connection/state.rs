@@ -59,6 +59,8 @@ pub(crate) struct FlowState {
     pub(crate) int64_sequence: [u8; 2],
     /// Update sequence number of the property that says the player is away.
     pub(crate) afk_sequence: u8,
+    /// Whether the client has finished loading the world.
+    pub(crate) login_complete: bool,
 }
 
 impl FlowState {
@@ -85,6 +87,7 @@ impl FlowState {
             vital_sequence: [0; 3],
             int64_sequence: [0; 2],
             afk_sequence: 0,
+            login_complete: false,
         }
     }
 }

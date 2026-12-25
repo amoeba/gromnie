@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::gameevents::FellowshipFullUpdate;
+use asheron_rs::gameevents::{FellowshipFullUpdate, LoginPlayerDescription};
 use asheron_rs::readers::{ACDataType, read_string, read_u32, read_wstring};
 use asheron_rs::types::{Fellowship, ObjectId};
 use asheron_rs::writers::write_wstring;
@@ -34,6 +34,9 @@ const TELL: u32 = 0x5D;
 const TURBINE_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
+const SET_OPTION: u32 = 0x5;
+const SET_OPTIONS: u32 = 0x1A1;
+const LOGIN_COMPLETE: u32 = 0xA1;
 const SET_AFK_MODE: u32 = 0xF;
 const SET_AFK_MESSAGE: u32 = 0x10;
 const SQUELCH_CHARACTER: u32 = 0x58;
@@ -58,6 +61,13 @@ const NOT_IN_A_FELLOWSHIP: u32 = 0x50F;
 const CHARACTER_NOT_AVAILABLE: u32 = 0x52B;
 const MESSAGE_BLOCKED: u32 = 0x51F;
 const AFK: u32 = 0x55E;
+const JOINED_CHANNEL: u32 = 0x51B;
+const LEFT_CHANNEL: u32 = 0x51C;
+
+// Chat channels, and the option to listen to the first one.
+const GENERAL: u32 = 2;
+const TRADE: u32 = 3;
+const LISTEN_TO_GENERAL: u32 = 0x23;
 
 // Kinds of messages that can be squelched.
 const ALL_MESSAGES: u32 = 1;
@@ -170,6 +180,8 @@ enum Seen {
     Told(String),
     /// Everyone that this player squelched.
     Squelches(Vec<Squelched>),
+    /// The options at login, which include one bit for each chat channel.
+    Options(u32),
     /// Whether this player is away from the keyboard.
     Afk(bool),
     Error(u32),
@@ -282,6 +294,10 @@ impl Inbox {
         reader.set_position(12); // recipient, sequence
         let opcode = read_u32(&mut reader).unwrap();
         let seen = match opcode {
+            0x13 => {
+                let login = LoginPlayerDescription::read(&mut reader).unwrap();
+                Seen::Options(login.player_module.option_flags.unwrap())
+            }
             0x2BE => Seen::Full(Box::new(
                 FellowshipFullUpdate::read(&mut reader).unwrap().fellowship,
             )),
@@ -447,6 +463,28 @@ impl Player {
         data.extend_from_slice(&string_bytes(name));
         data.extend_from_slice(&kind.to_le_bytes());
         self.send(game_action(SQUELCH_CHARACTER, &data)).await
+    }
+
+    async fn set_option(&mut self, option: u32, on: bool) -> Vec<Seen> {
+        let data = [option, on.into()].map(u32::to_le_bytes).concat();
+        self.send(game_action(SET_OPTION, &data)).await
+    }
+
+    /// Send all options, with these in the second set.
+    async fn set_options(&mut self, options: u32) -> Vec<Seen> {
+        let mut data = vec![0x40 | 0x20 | 0x400, 0]; // What's there, and the first set
+        data.extend([0; 8]); // Spell tabs
+        data.extend([0x3FFF, options]); // Spellbook filters
+        let data: Vec<u8> = data.into_iter().flat_map(u32::to_le_bytes).collect();
+        self.send(game_action(SET_OPTIONS, &data)).await
+    }
+
+    /// Whether this player gets what `speaker` says in a chat channel.
+    async fn hears(&mut self, speaker: &mut Player, channel: u32) -> bool {
+        self.pushed();
+        let id = speaker.id;
+        speaker.send(channel_chat(channel, 1, "Hi", id)).await;
+        !self.pushed().is_empty()
     }
 
     async fn set_afk_message(&mut self, text: &str) -> Vec<Seen> {
@@ -1561,4 +1599,81 @@ async fn afk_has_rules() {
     pest.pushed();
     new.squelch(false, pest.id, "", ALL_MESSAGES).await;
     assert_eq!(reply_to_tell(&mut pest, "player").await, []);
+}
+
+#[tokio::test]
+async fn a_player_can_leave_a_chat_channel() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut friend = server.enter("friend").await;
+    assert!(player.hears(&mut friend, GENERAL).await);
+
+    assert_eq!(
+        player.set_option(LISTEN_TO_GENERAL, false).await,
+        [Seen::ErrorAbout(LEFT_CHANNEL, "General".into())]
+    );
+    assert!(!player.hears(&mut friend, GENERAL).await);
+    assert!(player.hears(&mut friend, TRADE).await);
+    // That doesn't stop anyone from hearing them.
+    assert!(friend.hears(&mut player, GENERAL).await);
+
+    assert_eq!(
+        player.set_option(LISTEN_TO_GENERAL, true).await,
+        [Seen::ErrorAbout(JOINED_CHANNEL, "General".into())]
+    );
+    assert!(player.hears(&mut friend, GENERAL).await);
+
+    // Other options don't do anything yet.
+    for option in [LISTEN_TO_GENERAL - 1, LISTEN_TO_GENERAL + 4, 0, u32::MAX] {
+        assert_eq!(player.set_option(option, false).await, []);
+    }
+    for channel in 2..=5 {
+        assert!(player.hears(&mut friend, channel).await);
+    }
+}
+
+#[tokio::test]
+async fn chat_channels_outlast_a_session() {
+    let server = Server::new();
+    let joined = |seen: &[Seen]| -> Vec<String> {
+        let joined = seen.iter().filter_map(|seen| match seen {
+            Seen::ErrorAbout(JOINED_CHANNEL, channel) => Some(channel.clone()),
+            _ => None,
+        });
+        joined.collect()
+    };
+    let mut player = server.log_in("player").await;
+    let seen = player.enter("player").await;
+    assert_eq!(joined(&seen), ["General", "Trade", "LFG", "Roleplay"]);
+    assert!(seen.contains(&Seen::Options(0xF00)));
+    player.set_option(LISTEN_TO_GENERAL, false).await;
+    drop(player);
+
+    let mut player = server.log_in("player").await;
+    let seen = player.enter("player").await;
+    assert_eq!(joined(&seen), ["Trade", "LFG", "Roleplay"]);
+    assert!(seen.contains(&Seen::Options(0xE00)));
+    let mut friend = server.enter("friend").await;
+    assert!(!player.hears(&mut friend, GENERAL).await);
+    assert!(player.hears(&mut friend, TRADE).await);
+}
+
+#[tokio::test]
+async fn setting_all_options_covers_chat_channels() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut friend = server.enter("friend").await;
+    // A client that quits while it's still loading sends its defaults.
+    assert_eq!(player.set_options(0).await, []);
+    assert!(player.hears(&mut friend, GENERAL).await);
+
+    assert_eq!(player.send(game_action(LOGIN_COMPLETE, &[])).await, []);
+    assert_eq!(player.set_options(0x200).await, []); // Only Trade
+    assert!(!player.hears(&mut friend, GENERAL).await);
+    assert!(player.hears(&mut friend, TRADE).await);
+    assert_eq!(player.set_options(0x100).await, []); // Only General
+    assert!(player.hears(&mut friend, GENERAL).await);
+    assert!(!player.hears(&mut friend, TRADE).await);
+    assert_eq!(player.send(game_action(SET_OPTIONS, &[1])).await, []);
+    assert!(player.hears(&mut friend, GENERAL).await);
 }

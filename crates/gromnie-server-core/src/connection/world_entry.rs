@@ -14,6 +14,7 @@ use asheron_rs::types::ObjectId;
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
+use super::game_actions::{OPEN_CHANNELS, listen_option};
 use crate::appearance::CharacterSetup;
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::protocol;
@@ -32,6 +33,7 @@ const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
 // WeenieError / WeenieErrorWithString / TurbineChatChannel values from ACE.
 const WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED: u32 = 0x051D;
 const WEENIE_ERROR_STRING_ENTERED_CHANNEL: u32 = 0x051B;
+const WEENIE_ERROR_STRING_LEFT_CHANNEL: u32 = 0x051C;
 
 // An outdoor landcell in a flat, object-free retail landblock (`client_cell_1.dat`
 // 0xEDEEFFFF: all 81 terrain cells are SandYellow with height byte 0 and
@@ -167,10 +169,13 @@ pub(crate) fn encode_login_player_description(
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
     }
-    let options = CharacterOptions2::HEAR_GENERAL_CHAT
-        | CharacterOptions2::HEAR_TRADE_CHAT
-        | CharacterOptions2::HEAR_LFGCHAT
-        | CharacterOptions2::HEAR_ROLEPLAY_CHAT;
+    let mut options = CharacterOptions2::empty();
+    for (channel, _) in OPEN_CHANNELS {
+        options.set(
+            listen_option(channel),
+            !stats.muted_channels.contains(&channel),
+        );
+    }
     write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
     write_u32s(&mut out, &[0, 0]); // inventory count, equipped count
     debug_assert_eq!(stats.attributes.len(), ATTRIBUTES_COUNT);
@@ -396,6 +401,19 @@ impl Connection {
         channel: &str,
     ) -> Vec<Vec<u8>> {
         let payload = encode_weenie_error_with_string(WEENIE_ERROR_STRING_ENTERED_CHANNEL, channel);
+        self.build_ordered_game_event(
+            character_id,
+            EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+            &payload,
+        )
+    }
+
+    pub(super) fn build_left_chat_channel(
+        &mut self,
+        character_id: u32,
+        channel: &str,
+    ) -> Vec<Vec<u8>> {
+        let payload = encode_weenie_error_with_string(WEENIE_ERROR_STRING_LEFT_CHANNEL, channel);
         self.build_ordered_game_event(
             character_id,
             EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,

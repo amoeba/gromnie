@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    C2SMessage, Channel, ConfirmationType, GameAction, GameMessageGroup, PacketHeaderFlags,
-    S2CMessage,
+    C2SMessage, Channel, CharacterOptions2, ConfirmationType, GameAction, GameMessageGroup,
+    PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -98,6 +98,8 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(Characte
 pub const GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA: u32 = action_opcode!(CharacterTeleToPKArena);
 pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(CharacterTeleToLifestone);
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
+pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
+pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);
 pub const GAME_ACTION_SET_AFK_MODE: u32 = action_opcode!(CommunicationSetAFKMode);
 pub const GAME_ACTION_SET_AFK_MESSAGE: u32 = action_opcode!(CommunicationSetAFKMessage);
 pub const GAME_ACTION_MODIFY_CHARACTER_SQUELCH: u32 =
@@ -864,6 +866,48 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
     })
 }
 
+/// The second set of options in Character_CharacterOptionsEvent. That's enough
+/// for now, and asheron-rs would trust the lengths of the lists before it.
+pub(crate) fn parse_character_options2(action_data: &[u8]) -> Option<CharacterOptions2> {
+    let mut cursor = Cursor::new(action_data);
+    let flags = read_u32(&mut cursor).ok()?;
+    let has = |flag| flags & flag != 0;
+    let mut skip_list = |count_mask: u32, item_size: u64| {
+        let count = read_u32(&mut cursor).ok()? & count_mask;
+        cursor.set_position(cursor.position() + u64::from(count) * item_size);
+        Some(())
+    };
+    skip_list(0, 0)?; // The first set of options
+    if has(0x1) {
+        skip_list(u32::MAX, 12)?; // Shortcuts
+    }
+    // ACE knows three ways to send the spell tabs after the first.
+    let tabs = [(0x4, 4), (0x10, 6), (0x400, 7)];
+    let tabs = tabs.iter().filter(|(flag, _)| has(*flag));
+    for _ in 0..1 + tabs.map(|(_, count)| count).sum::<u32>() {
+        skip_list(u32::MAX, 4)?;
+    }
+    if has(0x8) {
+        skip_list(0xFFFF, 8)?; // Components to buy, in a hash table
+    }
+    if has(0x20) {
+        skip_list(0, 0)?; // Spellbook filters
+    }
+    if !has(0x40) {
+        return None;
+    }
+    let options = read_u32(&mut cursor).ok()?;
+    Some(CharacterOptions2::from_bits_retain(options))
+}
+
+/// Parse Character_PlayerOptionChangedEvent: the option's number, and whether
+/// it's on.
+pub(crate) fn parse_character_option(action_data: &[u8]) -> Option<(u32, bool)> {
+    let mut cursor = Cursor::new(action_data);
+    let option = read_u32(&mut cursor).ok()?;
+    Some((option, read_u32(&mut cursor).ok()? != 0))
+}
+
 pub(crate) fn parse_set_afk_mode(action_data: &[u8]) -> Option<bool> {
     safe_parse(|| Some(read_u32(&mut Cursor::new(action_data)).ok()? != 0))
 }
@@ -1289,5 +1333,32 @@ mod tests {
         assert!(is_encodable("Café €5"));
         assert!(!is_encodable("日本"));
         assert!(!is_encodable("&#26085;日"));
+    }
+
+    #[test]
+    fn options_are_found_behind_all_kinds_of_lists() {
+        let bytes = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        let options = CharacterOptions2::from_bits_retain(0x123);
+        let mut words = vec![0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400, 7];
+        words.extend([2, 9, 9, 9, 9, 9, 9]); // Shortcuts
+        words.extend([1, 9]); // The first spell tab
+        words.extend([0, 1, 9, 0, 2, 9, 9]); // 4 tabs
+        words.extend([0; 6]);
+        words.extend([1, 9, 0, 0, 0, 0, 0, 1, 9]); // 7 tabs
+        words.extend([0x20_0002, 9, 9, 9, 9]); // Components
+        words.extend([9, 0x123]); // Spellbook filters
+        let data = bytes(&words);
+        assert_eq!(parse_character_options2(&data), Some(options));
+        for length in 0..data.len() {
+            assert_eq!(parse_character_options2(&data[..length]), None);
+        }
+
+        let least = bytes(&[0x40, 7, 0, 0x123, 9]);
+        assert_eq!(parse_character_options2(&least), Some(options));
+        assert_eq!(parse_character_options2(&bytes(&[0, 7, 0, 0x123])), None);
+        let hostile = bytes(&[0x41, 7, u32::MAX, 0, 0x123]);
+        assert_eq!(parse_character_options2(&hostile), None);
     }
 }

@@ -15,6 +15,7 @@ mod state;
 mod training;
 mod world_entry;
 
+use game_actions::OPEN_CHANNELS;
 use state::{FlowState, Phase};
 
 use std::io::Cursor;
@@ -456,7 +457,10 @@ impl Connection {
                         outputs.extend(self.build_character_title_table(parsed_enter.character_id));
                         outputs.extend(self.build_friends_update(parsed_enter.character_id));
                         outputs.extend(self.build_turbine_chat_enabled(parsed_enter.character_id));
-                        for channel in ["General", "Trade", "LFG", "Roleplay"] {
+                        let muted = &stats.muted_channels;
+                        for (_, channel) in
+                            OPEN_CHANNELS.iter().filter(|(id, _)| !muted.contains(id))
+                        {
                             outputs.extend(
                                 self.build_joined_chat_channel(parsed_enter.character_id, channel),
                             );
@@ -486,14 +490,10 @@ impl Connection {
                         if !stats.squelches.is_empty() {
                             outputs.extend(self.build_squelches(&stats.squelches));
                         }
+                        self.flow.login_complete = false;
                         let account = self.flow.account.clone().unwrap_or_default();
-                        self.presence = Some(self.world.enter(
-                            fellow,
-                            setup.setup_id,
-                            account,
-                            stats.squelches,
-                            stats.afk_message,
-                        ));
+                        self.presence =
+                            Some(self.world.enter(fellow, setup.setup_id, account, stats));
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {

@@ -4,12 +4,13 @@
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc;
 
+use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 
@@ -126,6 +127,7 @@ struct Session {
     /// Whether the player is away from the keyboard.
     afk: bool,
     afk_message: Option<String>,
+    muted_channels: BTreeSet<u32>,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
@@ -176,8 +178,7 @@ impl World {
         fellow: Fellow,
         setup_id: u32,
         account: String,
-        squelches: Squelches,
-        afk_message: Option<String>,
+        stats: CharacterStats,
     ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
@@ -195,9 +196,10 @@ impl World {
                     setup_id,
                 },
                 account,
-                squelches,
+                squelches: stats.squelches,
                 afk: false,
-                afk_message,
+                afk_message: stats.afk_message,
+                muted_channels: stats.muted_channels,
                 mailbox: sender,
                 has_players_news: false,
                 behind: false,
@@ -223,6 +225,15 @@ impl Session {
             name: &self.avatar.name,
             account: &self.account,
         }
+    }
+
+    /// Whether the player wants to hear this from `speaker`.
+    fn listens(&self, speaker: Person, kind: SpeechKind) -> bool {
+        let muted = match kind {
+            SpeechKind::Channel(channel) => self.muted_channels.contains(&channel),
+            _ => false,
+        };
+        !muted && !self.squelches.block(speaker, kind.squelched_as())
     }
 
     /// Pass chat on, unless a lot of events are waiting already. Returns
@@ -355,9 +366,21 @@ impl Presence {
             .is_some())
     }
 
+    /// Change which chat channels the player doesn't listen to. Returns the
+    /// new set, if it's still theirs to change.
+    pub(crate) fn mute_channels(
+        &self,
+        change: impl FnOnce(&mut BTreeSet<u32>),
+    ) -> Option<BTreeSet<u32>> {
+        let mut state = self.world()?;
+        let channels = &mut state.sessions.get_mut(&self.character)?.muted_channels;
+        change(channels);
+        Some(channels.clone())
+    }
+
     /// Say something to everyone here, this character included. Someone with a
     /// lot of events waiting misses it, and so does anyone who squelched this
-    /// character.
+    /// character or doesn't listen to the channel.
     pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
         if text.chars().count() > MAX_MESSAGE_LENGTH {
             return Err(MessageTooLong);
@@ -375,10 +398,7 @@ impl Presence {
                 text,
             });
             for session in state.sessions.values() {
-                if !session
-                    .squelches
-                    .block(speaker.person(), kind.squelched_as())
-                {
+                if session.listens(speaker.person(), kind) {
                     session.chat(News::Heard(speech.clone()));
                 }
             }
@@ -508,14 +528,13 @@ impl Drop for Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::experience::CharacterStats;
 
     fn fellow(id: u32) -> Fellow {
         Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
     }
 
     fn enter(world: &Arc<World>, fellow: Fellow, setup_id: u32) -> Presence {
-        world.enter(fellow, setup_id, String::new(), Squelches::default(), None)
+        world.enter(fellow, setup_id, String::new(), CharacterStats::new())
     }
 
     fn online(world: &World) -> usize {

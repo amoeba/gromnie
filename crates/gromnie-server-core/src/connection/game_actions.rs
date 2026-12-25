@@ -1,6 +1,8 @@
 //! Game actions carried by the ordered-game-action envelope: chat,
 //! squelches, AFK mode, teleports, training — and character creation.
 
+use std::collections::BTreeSet;
+
 use super::Connection;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
@@ -21,6 +23,7 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
@@ -30,7 +33,9 @@ use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::squelch::Squelches;
 use crate::store::AddCharacter;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
-use asheron_rs::enums::{CharGenResponseType, ChatFragmentType, GameMessageGroup, PropertyBool};
+use asheron_rs::enums::{
+    CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyBool,
+};
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{
     CommunicationHearEmote, CommunicationHearSoulEmote, CommunicationHearSpeech,
@@ -38,8 +43,23 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::types::ObjectId;
 
-/// The chat channels that everyone is in: General, Trade, LFG and Roleplay.
-const OPEN_CHANNELS: std::ops::RangeInclusive<u32> = 2..=5;
+/// The chat channels that everyone can be in, by number.
+pub(super) const OPEN_CHANNELS: [(u32, &str); 4] =
+    [(2, "General"), (3, "Trade"), (4, "LFG"), (5, "Roleplay")];
+/// The number of the option to listen to the first of `OPEN_CHANNELS`. The
+/// others follow in the same order.
+const LISTEN_TO_GENERAL: u32 = 0x23;
+
+/// The option to listen to one of `OPEN_CHANNELS`, in the set of all options.
+pub(super) fn listen_option(channel: u32) -> CharacterOptions2 {
+    match channel {
+        2 => CharacterOptions2::HEAR_GENERAL_CHAT,
+        3 => CharacterOptions2::HEAR_TRADE_CHAT,
+        4 => CharacterOptions2::HEAR_LFGCHAT,
+        5 => CharacterOptions2::HEAR_ROLEPLAY_CHAT,
+        _ => CharacterOptions2::empty(),
+    }
+}
 
 const EVENT_COMMUNICATION_HEAR_DIRECT_SPEECH: u32 = 0x02BD;
 
@@ -118,7 +138,7 @@ impl Connection {
             ));
             return Vec::new();
         };
-        let mut outputs = if OPEN_CHANNELS.contains(&chat.channel) {
+        let mut outputs = if OPEN_CHANNELS.iter().any(|(id, _)| *id == chat.channel) {
             self.say(SpeechKind::Channel(chat.channel), chat.text)
         } else {
             self.build_textbox_string("You can't talk in that channel.")
@@ -216,6 +236,73 @@ impl Connection {
                 self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
             }
         }
+    }
+
+    /// Change one option. Only those for chat channels do something. Returns
+    /// what the client is told.
+    async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some((option, on)) = protocol::parse_character_option(action_data) else {
+            self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
+            return Vec::new();
+        };
+        let (id, name) = self.actor_identity();
+        self.log(&format!("Option 0x{option:x} of {name} ({id}): {on}"));
+        let index = option.checked_sub(LISTEN_TO_GENERAL);
+        let Some((channel, channel_name)) =
+            index.and_then(|index| OPEN_CHANNELS.get(index as usize).copied())
+        else {
+            return Vec::new();
+        };
+        let changed = self.mute_channels(|muted| {
+            if on {
+                muted.remove(&channel);
+            } else {
+                muted.insert(channel);
+            }
+        });
+        if !changed.await {
+            return Vec::new();
+        }
+        let mut outputs = if on {
+            self.build_joined_chat_channel(id, channel_name)
+        } else {
+            self.build_left_chat_channel(id, channel_name)
+        };
+        outputs.extend(self.build_chat_room_tracker(id));
+        outputs
+    }
+
+    /// Set all options at once. Like ACE, this doesn't tell the client about
+    /// the channels.
+    async fn handle_set_options(&mut self, action_data: &[u8]) {
+        if !self.flow.login_complete {
+            // According to ACE, a client that quits while it's still loading
+            // sends its defaults instead of the player's options.
+            self.log("Ignoring options from a client that's still loading");
+            return;
+        }
+        let Some(options) = protocol::parse_character_options2(action_data) else {
+            self.log(&format!("NO_OPTIONS size={}", action_data.len()));
+            return;
+        };
+        self.mute_channels(|muted| {
+            let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
+            *muted = channels
+                .filter(|channel| !options.contains(listen_option(*channel)))
+                .collect();
+        })
+        .await;
+    }
+
+    /// Change and store which chat channels the player doesn't listen to.
+    /// Returns whether it was still theirs to change.
+    async fn mute_channels(&self, change: impl FnOnce(&mut BTreeSet<u32>)) -> bool {
+        let presence = self.presence.as_ref();
+        let Some(muted) = presence.and_then(|p| p.mute_channels(change)) else {
+            return false;
+        };
+        self.save(|stats| stats.muted_channels = muted).await;
+        true
     }
 
     /// Set whether the player is away. Returns what the client is told.
@@ -414,7 +501,7 @@ impl Connection {
     }
 
     /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
-    /// squelches, AFK mode, and teleports.
+    /// squelches, AFK mode, options, and teleports.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
@@ -448,6 +535,12 @@ impl Connection {
                 opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
                     outputs.extend(self.handle_squelch(opcode, &action.action_data).await);
+                }
+                GAME_ACTION_SET_CHARACTER_OPTION => {
+                    outputs.extend(self.handle_set_option(&action.action_data).await);
+                }
+                GAME_ACTION_SET_CHARACTER_OPTIONS => {
+                    self.handle_set_options(&action.action_data).await;
                 }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));
@@ -510,8 +603,10 @@ impl Connection {
                     }
                 }
                 // Character_LoginCompleteNotification (0xa1): normal client action
-                // after entering the world. Known and ignored.
-                GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION => {}
+                // after entering the world.
+                GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION => {
+                    self.flow.login_complete = true;
+                }
                 _ => {
                     self.log(&format!(
                         "UNHANDLED_ORDERED_GAME_ACTION opcode=0x{:04x} ({}) size={} payload={}",
