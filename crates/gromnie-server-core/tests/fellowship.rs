@@ -628,8 +628,8 @@ async fn creating_a_fellowship_makes_you_its_leader() {
     let fellow = &fellowship.members.table[&ObjectId(leader.id)];
     assert_eq!(fellow.name, "leader");
     assert_eq!(fellow.level, 2, "after the welcome experience");
-    assert_eq!((fellow.current_health, fellow.max_health), (50, 50));
-    assert_eq!((fellow.current_mana, fellow.max_mana), (50, 50));
+    assert_eq!((fellow.current_health, fellow.max_health), (50, 55));
+    assert_eq!((fellow.current_mana, fellow.max_mana), (50, 60));
 }
 
 #[tokio::test]
@@ -1073,7 +1073,14 @@ async fn updates_have_current_vitals() {
     player.send(game_action(0x44, &train_health)).await;
     let seen = player.act(UPDATE_REQUEST, 1).await;
     let fellow = &only_update(&seen).members.table[&ObjectId(player.id)];
-    assert_eq!((fellow.current_health, fellow.max_health), (60, 60));
+    assert_eq!((fellow.current_health, fellow.max_health), (50, 56));
+
+    // Endurance is part of it, too.
+    let train_endurance = [2u32, 110].map(u32::to_le_bytes).concat();
+    player.send(game_action(0x45, &train_endurance)).await;
+    let seen = player.act(UPDATE_REQUEST, 1).await;
+    let fellow = &only_update(&seen).members.table[&ObjectId(player.id)];
+    assert_eq!((fellow.max_health, fellow.max_stamina), (57, 61));
 }
 
 #[tokio::test]

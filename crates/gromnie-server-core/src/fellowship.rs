@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
-use crate::experience::{CharacterStats, VITAL_POINTS_PER_RANK, VITALS_COUNT};
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::protocol;
 
 const MAX_NAME_LENGTH: usize = 32;
@@ -40,10 +40,7 @@ impl Fellow {
             // this one again and again.
             name: name.chars().take(MAX_NAME_LENGTH).collect(),
             level: stats.level.max(1),
-            max_vitals: stats
-                .vitals
-                .each_ref()
-                .map(|vital| vital.innate + vital.ranks * VITAL_POINTS_PER_RANK),
+            max_vitals: std::array::from_fn(|index| stats.max_vital(index)),
             vitals: stats.vitals.each_ref().map(|vital| vital.current),
         }
     }
