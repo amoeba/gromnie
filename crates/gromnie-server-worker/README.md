@@ -46,8 +46,9 @@ wrangler d1 execute gromnie-auth --remote --command \
   "INSERT OR REPLACE INTO account_roles SELECT name, created_at, 'moderator' FROM accounts WHERE name = 'their-account'"
 ```
 
-If it's `admin` instead, they can act on moderators too. The role counts from their next login. For the native server,
-it's `gromnie-server set-role their-account moderator`.
+If it's `admin` instead, they can act on moderators too. The role counts from
+their next login. For the native server, it's
+`gromnie-server set-role their-account moderator`.
 
 Advocates can only use some of the channels below. They're in another table,
 where a higher role in `account_roles` counts instead:
