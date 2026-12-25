@@ -223,7 +223,7 @@ Contributions are welcome. The general flow:
    `git checkout -b feat/my-change`.
 2. **Make your change**, and add or update tests where it makes sense.
 3. **Run the checks** locally (see below). CI runs formatting, clippy, `cargo check`, and the
-   test suite on Linux, macOS, and Windows.
+   test suite on Linux and Windows. macOS is tested after merging.
 4. **Commit** with a clear message.
 5. **Open a pull request** against `main` and describe what changed and why.
 
