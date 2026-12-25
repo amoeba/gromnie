@@ -579,14 +579,12 @@ impl GameEventMsg {
                 },
                 message_type: FELLOWSHIP_MESSAGE_TYPE,
             }),
-            GameEventMsg::WeenieError { code } => {
-                fellowship_error_text(*code).map(|text| ChatMessage {
-                    text: text.to_string(),
-                    message_type: TRANSIENT_STRING_TYPE,
-                })
-            }
+            GameEventMsg::WeenieError { code } => error_text(*code).map(|text| ChatMessage {
+                text: text.to_string(),
+                message_type: TRANSIENT_STRING_TYPE,
+            }),
             GameEventMsg::WeenieErrorWithString { code, text } => {
-                fellowship_status_text(*code, text).map(|text| ChatMessage {
+                error_with_string_text(*code, text).map(|text| ChatMessage {
                     text,
                     message_type: TRANSIENT_STRING_TYPE,
                 })
@@ -596,8 +594,8 @@ impl GameEventMsg {
     }
 }
 
-/// Text for the `WeenieError` codes about fellowships.
-fn fellowship_error_text(code: u32) -> Option<&'static str> {
+/// Text for the `WeenieError` codes about fellowships and tells.
+fn error_text(code: u32) -> Option<&'static str> {
     Some(match code {
         0x41A => "Already a member of a fellowship.",
         0x41C => "That character is busy.",
@@ -607,17 +605,20 @@ fn fellowship_error_text(code: u32) -> Option<&'static str> {
         0x4DB => "The fellowship invitation was declined.",
         0x4DC => "The fellowship invitation expired.",
         0x50F => "You do not belong to a fellowship.",
+        0x52B => "That character is not available.",
         _ => return None,
     })
 }
 
-/// Text for the `WeenieErrorWithString` codes about fellowships.
-fn fellowship_status_text(code: u32, name: &str) -> Option<String> {
+/// Text for the `WeenieErrorWithString` codes about fellowships and tells.
+fn error_with_string_text(code: u32, text: &str) -> Option<String> {
     Some(match code {
-        0x50B => format!("{name} is now an open fellowship."),
-        0x50C => format!("{name} is now a closed fellowship."),
-        0x50D => format!("{name} is now the leader of the fellowship."),
-        0x50E => format!("You have passed fellowship leadership to {name}."),
+        0x50B => format!("{text} is now an open fellowship."),
+        0x50C => format!("{text} is now a closed fellowship."),
+        0x50D => format!("{text} is now the leader of the fellowship."),
+        0x50E => format!("You have passed fellowship leadership to {text}."),
+        0x51F => format!("Message blocked: {text}"),
+        0x55E => text.to_string(), // Away
         _ => return None,
     })
 }
@@ -643,6 +644,26 @@ mod tests {
 
     fn text(event: GameEventMsg) -> Option<String> {
         event.as_chat_message().map(|chat| chat.text)
+    }
+
+    #[test]
+    fn replies_to_tells_are_shown() {
+        assert_eq!(
+            text(GameEventMsg::WeenieError { code: 0x52B }).as_deref(),
+            Some("That character is not available.")
+        );
+        let with_string = |code, text: &str| GameEventMsg::WeenieErrorWithString {
+            code,
+            text: text.to_string(),
+        };
+        assert_eq!(
+            text(with_string(0x51F, "Bob has you squelched.")).as_deref(),
+            Some("Message blocked: Bob has you squelched.")
+        );
+        assert_eq!(
+            text(with_string(0x55E, "Bob is away: Back soon")).as_deref(),
+            Some("Bob is away: Back soon")
+        );
     }
 
     #[test]

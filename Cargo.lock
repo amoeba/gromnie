@@ -1432,6 +1432,7 @@ dependencies = [
  "gromnie-events",
  "gromnie-runner",
  "gromnie-scripting-host",
+ "gromnie-server-core",
  "ratatui",
  "tempfile",
  "textwrap",
