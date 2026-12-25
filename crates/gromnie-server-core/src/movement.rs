@@ -162,7 +162,8 @@ impl Position {
     /// Whether the way to `other` can be as short as it looks. The
     /// coordinates of dungeons can be the same as those of places that they
     /// have nothing to do with. A dungeon that fits in its landblock can't be
-    /// told from a building.
+    /// told from a building. Neither can part of one, so everything indoors
+    /// in a landblock counts as connected: many dungeons cross its edge.
     fn is_connected_to(&self, other: &Self, blocks: u32) -> bool {
         let (a, b) = (self.landblock(), other.landblock());
         let far = |i: usize| a[i].abs_diff(b[i]) > blocks;
@@ -189,7 +190,7 @@ impl Position {
     /// Whether someone here should look again after something changed at
     /// `other`.
     pub(crate) fn gets_news_from(&self, other: &Self) -> bool {
-        self.distance(other) <= NEWS_RANGE
+        self.is_connected_to(other, 4) && self.distance(other) <= NEWS_RANGE
     }
 
     /// Turn a vector that's relative to where this faces into one that isn't.
@@ -625,7 +626,11 @@ impl Body {
     }
 
     fn jump(&mut self, now: f64, velocity: [f32; 3]) {
-        self.state.motion.charging_jump = false;
+        if std::mem::take(&mut self.state.motion.charging_jump) {
+            // Others have to know, even if the jump is refused.
+            bump(&mut self.state.sequences.movement);
+            self.has_news = true;
+        }
         if !self.jumps.spend(now, 1.0) {
             return;
         }
@@ -804,6 +809,25 @@ mod tests {
         let house = Position::new(0x110F_0100, [20.0, 10.0, 0.0], facing).unwrap();
         assert!(house.can_hear(&field) && field.can_hear(&house));
         assert!(house.is_connected_to(&field, 1));
+
+        assert!(!dungeon.gets_news_from(&field) && !field.gets_news_from(&dungeon));
+        assert!(!dungeon.gets_news_from(&next));
+        assert!(house.gets_news_from(&field) && field.gets_news_from(&house));
+        // As many landblocks apart as they can be
+        let south = Position::new(0x110F_0008, [10.0, 190.0, 0.0], facing).unwrap();
+        let north = Position::new(0x1113_0001, [10.0, 10.0, 0.0], facing).unwrap();
+        assert_eq!(south.distance(&north), 588.0);
+        assert!(south.gets_news_from(&north));
+    }
+
+    #[test]
+    fn dungeons_can_cross_the_edge_of_their_landblock() {
+        // Someone walked from one to the other in a retail capture.
+        let facing = [1.0, 0.0, 0.0, 0.0];
+        let inside = Position::new(0x200F_0A6B, [69.1, 2.7, 0.0], facing).unwrap();
+        let outside = Position::new(0x200F_0A6B, [71.0, -2.3, 0.0], facing).unwrap();
+        assert!(inside.is_connected_to(&outside, 1));
+        assert!(inside.can_hear(&outside) && outside.can_see(&inside, false));
     }
 
     #[test]
@@ -873,6 +897,24 @@ mod tests {
         body.follow(11.0, &report(2, jump, [108.0, 108.0, 0.0]));
         body.follow(12.0, &report(3, Kind::Position, [109.0, 108.0, 0.0]));
         assert!(!body.state.motion.charging_jump);
+    }
+
+    #[test]
+    fn a_refused_jump_ends_the_charging_for_others_too() {
+        let mut body = Body::default();
+        assert!(body.jumps.spend(10.0, JUMP_BURST));
+        let charging = Motion {
+            charging_jump: true,
+            ..Motion::default()
+        };
+        let here = Position::SPAWN.origin;
+        body.follow(10.0, &report(1, Kind::Motion(charging), here));
+        let told = body.state.sequences;
+        body.has_news = false;
+        body.follow(10.0, &report(2, Kind::Jump([0.0, 5.0, 5.0]), here));
+        assert_eq!(body.state.jump, None, "it's refused");
+        assert!(!body.state.motion.charging_jump && body.has_news);
+        assert_ne!(body.state.sequences.movement, told.movement);
     }
 
     #[test]
