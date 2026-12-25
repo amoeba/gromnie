@@ -194,15 +194,9 @@ impl Connection {
         let level = stats.skill_level(skill);
         if let (Ok(1..), Some(level)) = (result, level) {
             let stat = stats.skills.get(skill.id);
-            let end = if stat.is_some_and(|stat| stat.is_at_maximum()) {
-                " and has reached its upper limit"
-            } else {
-                ""
-            };
-            outputs.extend(self.build_typed_textbox_string(
-                &format!("Your base {} skill is now {level}{end}!", skill.name),
-                ChatFragmentType::Advancement,
-            ));
+            let is_at_maximum = stat.is_some_and(|stat| stat.is_at_maximum());
+            let what = format!("{} skill", skill.name);
+            outputs.extend(self.build_raised(&what, level, is_at_maximum));
         }
         outputs
     }

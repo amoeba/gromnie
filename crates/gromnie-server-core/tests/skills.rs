@@ -823,8 +823,8 @@ async fn servers_that_share_a_store_cannot_spend_the_same_experience() {
 
     // Someone else spends 900 of the 1000 after this connection has looked.
     let mut rival = player.store.stats().await;
-    rival.train_attribute(0, 600);
-    rival.train_attribute(1, 300);
+    rival.train_attribute(0, 600).unwrap();
+    rival.train_attribute(1, 300).unwrap();
     assert_eq!(rival.available_experience, 100);
     *player.store.rival.lock().unwrap() = Some(rival.clone());
     let seen = player.act(RAISE_SKILL, RUN, 178).await;
@@ -962,4 +962,26 @@ async fn older_characters_get_the_free_skills_and_all_credits() {
     let seen = again.enter().await;
     let (total, left, _) = description(&seen);
     assert_eq!((total, left), (57, 53));
+}
+
+/// Every rank used to cost 100 more than the last, whatever it was for.
+#[tokio::test]
+async fn characters_from_before_retail_costs_keep_their_ranks_and_experience() {
+    let (player, _) = Player::with_skills(&[]).await;
+    let mut old = player.store.stats().await;
+    old.available_experience = 300;
+    old.attributes[0].ranks = 1;
+    old.attributes[0].experience_spent = 100;
+    old.vitals[0].ranks = 3;
+    old.vitals[0].experience_spent = 600;
+    player.store.save_stats(1, &old).await.unwrap();
+
+    let mut again = Player::connect(&player.store, &Arc::default()).await;
+    again.enter().await;
+    let stats = player.store.stats().await;
+    assert_eq!(stats.available_experience, 300);
+    assert_eq!(stats.attributes, old.attributes);
+    // It's enough for another one now.
+    assert_eq!(stats.vitals[0].ranks, 4);
+    assert_eq!(stats.vitals[0].experience_spent, 600);
 }
