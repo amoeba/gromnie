@@ -20,17 +20,17 @@ use crate::protocol::{
     GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
     GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_CLEAR_FRIENDS,
     GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
-    GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
-    GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
-    GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS, GAME_ACTION_FELLOWSHIP_CREATE,
-    GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT, GAME_ACTION_FELLOWSHIP_RECRUIT,
-    GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
-    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
-    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
-    GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
-    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
-    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
-    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_CONFIRMATION_RESPONSE,
+    GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
+    GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
+    GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
+    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
+    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
+    GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
+    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_QUERY_AGE,
+    GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE,
+    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
     GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
@@ -437,18 +437,14 @@ impl Connection {
     }
 
     /// Send a tell to another player. Returns what the client is told.
-    fn handle_tell(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
-        let Some((text, target)) = protocol::parse_communication_talk_direct_by_name(action_data)
-        else {
-            return Vec::new();
-        };
+    fn handle_tell(&mut self, target: CharacterKey, text: String) -> Vec<Vec<u8>> {
         let Some(presence) = &self.presence else {
             return Vec::new();
         };
         if let Some(refusal) = self.gag_notice() {
             return self.build_textbox_string(&refusal);
         }
-        let mut sent = presence.tell(&target, text.clone());
+        let mut sent = presence.tell(target, text.clone());
         if let Ok(Some(Sent {
             recipient,
             afk_message: Some(message),
@@ -635,7 +631,17 @@ impl Connection {
                     outputs.extend(self.handle_speech(SpeechKind::SoulEmote, &action.action_data));
                 }
                 GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
-                    outputs.extend(self.handle_tell(&action.action_data));
+                    let tell =
+                        protocol::parse_communication_talk_direct_by_name(&action.action_data);
+                    if let Some((text, name)) = tell {
+                        outputs.extend(self.handle_tell(CharacterKey::Name(&name), text));
+                    }
+                }
+                GAME_ACTION_COMMUNICATION_TALK_DIRECT => {
+                    let tell = protocol::parse_communication_talk_direct(&action.action_data);
+                    if let Some((text, id)) = tell {
+                        outputs.extend(self.handle_tell(CharacterKey::Id(id), text));
+                    }
                 }
                 GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA
                 | GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA

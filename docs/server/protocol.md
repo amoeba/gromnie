@@ -33,7 +33,7 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
-| Tells | Action | `CommunicationTalkDirectByName` |
+| Tells | Action | `CommunicationTalkDirectByName`, `CommunicationTalkDirect` |
 | Tells | Event | `CommunicationHearDirectSpeech` |
 | Chat channels | C2S | `CommunicationTurbineChat` |
 | Chat channels | Action | `CharacterPlayerOptionChangedEvent`, `CharacterCharacterOptionsEvent` |
@@ -75,7 +75,6 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Sessions | Event | `CharacterReturnPing` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
-| Tells | Action | `CommunicationTalkDirect` |
 | Fellowships | Event | `FellowshipUpdateFellow`, `FellowshipFellowStatsDone` |
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
 | System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |

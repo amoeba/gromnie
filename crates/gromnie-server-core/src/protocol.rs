@@ -9,6 +9,7 @@ use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
     GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
+use asheron_rs::gameactions::CommunicationTalkDirect;
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -99,6 +100,7 @@ macro_rules! action_opcode {
 }
 
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
+pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
     action_opcode!(CommunicationTalkDirectByName);
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
@@ -887,6 +889,16 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
     })
 }
 
+/// Extract (message, target's ID) from a Communication_TalkDirect payload.
+pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(String, u32)> {
+    safe_parse(|| {
+        // asheron-rs would trust any length, so check it first.
+        read_short_string(&mut Cursor::new(action_data))?;
+        let tell = CommunicationTalkDirect::read(&mut Cursor::new(action_data)).ok()?;
+        Some((tell.message, tell.target_id.0))
+    })
+}
+
 /// Both sets of options in Character_CharacterOptionsEvent. That's enough
 /// for now, and asheron-rs would trust the lengths of the lists before it.
 pub(crate) fn parse_character_options(
@@ -1274,6 +1286,18 @@ mod tests {
         assert_eq!(parse(b"\xFF\xFF\x02\0\0\0Hi\x03\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi\xFF\xFF\x03\0\0\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi"), None);
+    }
+
+    #[test]
+    fn a_tell_by_id_is_a_text_and_an_id() {
+        let parse = parse_communication_talk_direct;
+        let tell = b"\x03\0Hey\0\0\0\x01\0\0\x50"; // The text is padded to 4 bytes
+        assert_eq!(parse(tell), Some(("Hey".into(), 0x5000_0001)));
+        for length in 0..tell.len() {
+            assert_eq!(parse(&tell[..length]), None, "{length}");
+        }
+        let long_form = b"\xFF\xFF\xFF\xFF\xFF\x7FHi\x01\0\0\x50"; // Asks for 2 GiB
+        assert_eq!(parse(long_form), None);
     }
 
     #[test]

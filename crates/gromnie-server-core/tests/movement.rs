@@ -22,6 +22,7 @@ use gromnie_server_core::world::World;
 const TALK: u32 = 0x15;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
+const TELL_BY_ID: u32 = 0x32;
 const RECALL: u32 = 0x63; // To the lifestone
 const JUMP: u32 = 0xF61B;
 const MOVE_TO_STATE: u32 = 0xF61C;
@@ -145,6 +146,8 @@ enum Seen {
     Teleport(u16),
     /// Something that someone said or did.
     Heard(u32, String),
+    /// A tell from someone.
+    Told(u32, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -293,6 +296,15 @@ fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
             let text = read_string(reader).unwrap();
             read_string(reader).unwrap();
             return Some(Seen::Heard(read_u32(reader).unwrap(), text));
+        }
+        0xF7B0 => {
+            let [_, _, event] = std::array::from_fn(|_| read_u32(reader).unwrap());
+            if event != 0x2BD {
+                return None;
+            }
+            let text = read_string(reader).unwrap();
+            read_string(reader).unwrap();
+            return Some(Seen::Told(read_u32(reader).unwrap(), text));
         }
         0x1E0 | 0x1E2 => {
             let id = read_u32(reader).unwrap();
@@ -680,6 +692,17 @@ async fn local_chat_reaches_96_meters() {
         assert_eq!(heard, [Seen::Heard(speaker.id, "waves".into())]);
         assert_eq!(listener.pushed(), []);
     }
+}
+
+#[tokio::test]
+async fn tells_by_id_reach_any_distance() {
+    let server = Server::new();
+    let [mut speaker, mut listener] = server.two().await;
+    speaker.run(&server, 250.0).await;
+    listener.pushed();
+    let tell = [&string_bytes("Hi")[..], &listener.id.to_le_bytes()].concat();
+    speaker.act(TELL_BY_ID, &tell).await;
+    assert_eq!(listener.pushed(), [Seen::Told(speaker.id, "Hi".into())]);
 }
 
 #[tokio::test]
