@@ -20,6 +20,8 @@ struct Tables {
     oaths: String,
     /// What each monarch's allegiance decided, as JSON.
     charters: String,
+    /// Whom each character has as a friend.
+    friends: String,
 }
 
 impl Tables {
@@ -32,6 +34,7 @@ impl Tables {
             last_removed: format!("{prefix}last_removed_character"),
             oaths: format!("{prefix}allegiance_oaths"),
             charters: format!("{prefix}allegiance_charters"),
+            friends: format!("{prefix}character_friends"),
         }
     }
 }
@@ -189,8 +192,9 @@ pub fn removable_characters(prefix: Option<&str>) -> String {
 }
 
 /// Statements that have to run in one transaction, in this order. Parameter of
-/// each: the time.
-pub fn remove_deleted(prefix: Option<&str>) -> [String; 7] {
+/// each: the time. Those who have a removed character as a friend keep it on
+/// their list until they remove it.
+pub fn remove_deleted(prefix: Option<&str>) -> [String; 8] {
     let Tables {
         characters,
         stats,
@@ -198,6 +202,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 7] {
         last_removed,
         oaths,
         charters,
+        friends,
     } = Tables::new(prefix);
     let removed = removable_characters(prefix);
     [
@@ -210,6 +215,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 7] {
             "UPDATE {charters} SET charter = json_set(charter, '$.approved', NULL) WHERE CASE WHEN json_valid(charter) THEN json_extract(charter, '$.approved.id') END IN ({removed})"
         ),
         format!("DELETE FROM {stats} WHERE character_id IN ({removed})"),
+        format!("DELETE FROM {friends} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {characters} WHERE id IN ({removed})"),
         format!("DELETE FROM {deletions} WHERE delete_at <= ?1"),
     ]

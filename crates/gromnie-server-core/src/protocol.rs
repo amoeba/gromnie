@@ -87,6 +87,7 @@ pub const OPCODE_LOGIN_LOG_OFF_CHARACTER: u32 = C2SMessage::LoginLogOffCharacter
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
 pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
+pub const OPCODE_SOCIAL_SEND_FRIENDS_COMMAND: u32 = C2SMessage::SocialSendFriendsCommand as u32;
 /// Both ways.
 pub const OPCODE_COMMUNICATION_TURBINE_CHAT: u32 = C2SMessage::CommunicationTurbineChat as u32;
 
@@ -122,6 +123,9 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
 
+pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
+pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);
+pub const GAME_ACTION_CLEAR_FRIENDS: u32 = action_opcode!(SocialClearFriends);
 pub const GAME_ACTION_FELLOWSHIP_CREATE: u32 = action_opcode!(FellowshipCreate);
 pub const GAME_ACTION_FELLOWSHIP_QUIT: u32 = action_opcode!(FellowshipQuit);
 pub const GAME_ACTION_FELLOWSHIP_DISMISS: u32 = action_opcode!(FellowshipDismiss);
@@ -919,6 +923,16 @@ pub(crate) fn parse_set_afk_mode(action_data: &[u8]) -> Option<bool> {
 
 pub(crate) fn parse_set_afk_message(action_data: &[u8]) -> Option<String> {
     safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
+}
+
+/// The name in Social_AddFriend.
+pub(crate) fn parse_add_friend(action_data: &[u8]) -> Option<String> {
+    safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
+}
+
+/// The ID in Social_RemoveFriend.
+pub(crate) fn parse_remove_friend(action_data: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(action_data)).ok()
 }
 
 /// Parse Character_AbuseLogRequest: the name of a character, and a complaint.

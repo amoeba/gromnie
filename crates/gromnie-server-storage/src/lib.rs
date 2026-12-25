@@ -31,8 +31,9 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, Charters, MAX_CHARACTERS,
-    MemberRecord, Oath, Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
+    FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo, auth_schema,
+    shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension, Params, params_from_iter};
 
@@ -423,6 +424,93 @@ impl Store for SqliteStore {
                 ),
             };
             found.optional().map_err(err)
+        })
+    }
+
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT friend_id, name FROM shard.character_friends WHERE character_id = ?1 ORDER BY friend_id",
+                )
+                .map_err(err)?;
+            let friends = stmt
+                .query_map([character_id], |row| {
+                    Ok(FriendRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                    })
+                })
+                .map_err(err)?;
+            friends.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            // One statement, because another process can use the same files.
+            let added = conn
+                .execute(
+                    "INSERT INTO shard.character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM shard.character_friends WHERE character_id = ?1 AND friend_id <> ?2) < ?4 ON CONFLICT (character_id, friend_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name",
+                    (character_id, friend.id, &friend.name, limit),
+                )
+                .map_err(err)?;
+            if added > 0 {
+                return Ok(AddFriend::Added);
+            }
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shard.character_friends WHERE character_id = ?1 AND friend_id = ?2)",
+                    (character_id, friend.id),
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            Ok(if exists {
+                AddFriend::AlreadyAdded
+            } else {
+                AddFriend::Full
+            })
+        })
+    }
+
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.lock()?
+                .execute(
+                    "DELETE FROM shard.character_friends WHERE character_id = ?1 AND friend_id = ?2",
+                    (character_id, friend_id),
+                )
+                .map_err(err)?;
+            Ok(())
+        })
+    }
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.lock()?
+                .execute(
+                    "DELETE FROM shard.character_friends WHERE character_id = ?1",
+                    [character_id],
+                )
+                .map_err(err)?;
+            Ok(())
         })
     }
 

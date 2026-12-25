@@ -34,9 +34,9 @@
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
-//! training (attribute/vital ranks), squelches and filters, AFK mode, and which
-//! channels a player listens to, logging off to character select, and
-//! deleting and restoring characters. Players whose connections share a `world` can form fellowships.
+//! training (attribute/vital ranks), squelches and filters, AFK mode, friends
+//! lists, which channels a player listens to, logging off to character select,
+//! and deleting and restoring characters. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,

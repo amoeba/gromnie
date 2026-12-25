@@ -20,8 +20,10 @@ use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::MemberRecord;
 use crate::throttle::Throttle;
 
+mod friends;
 mod oaths;
 
+pub(crate) use friends::Friend;
 pub(crate) use oaths::Standing;
 
 /// How many events can wait for a client.
@@ -47,6 +49,7 @@ const ORDERS: (u32, f64) = (10, 5.0);
 
 pub struct World {
     state: Mutex<State>,
+    locks: friends::Locks,
     /// Who's logged in. It has its own lock, so don't use it with `state` locked.
     pub(crate) accounts: Arc<Accounts>,
     /// Whether the world has the oaths that are in the store. Hold this while
@@ -73,6 +76,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Players came or went. Use `Presence::look` to find out who.
     Players,
+    /// Friends came or went. Use `Presence::changed_friends` to find out who.
+    Friends,
 }
 
 /// Chat that everyone here gets.
@@ -149,6 +154,7 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    watch: friends::Watch,
     allegiances: Allegiances,
     /// Whether the store may have other oaths than `allegiances`.
     doubts_oaths: bool,
@@ -185,6 +191,11 @@ struct Session {
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
     has_players_news: bool,
+    friends: friends::Friends,
+    /// Whether friends are told that the player isn't here.
+    appears_offline: bool,
+    /// Whether `News::Friends` already waits in the mailbox.
+    has_friends_news: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// Whether the client missed an event because its mailbox was full. If
@@ -197,6 +208,7 @@ impl Default for World {
         // This is the standard library's only source of randomness.
         let context = |key: i32| RandomState::new().hash_one(key) as u32;
         Self {
+            locks: friends::Locks::default(),
             state: Mutex::new(State {
                 sessions: HashMap::new(),
                 last_token: 0,
@@ -209,6 +221,7 @@ impl Default for World {
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
+                watch: friends::Watch::default(),
             }),
             accounts: Arc::default(),
             oaths_known: tokio::sync::Mutex::new(false),
@@ -222,12 +235,13 @@ impl World {
     }
 
     /// Drop invitations and offers that nobody answered in time, and tell the
-    /// players. This also happens before anyone can answer one, so a host only
-    /// has to call it now and then.
+    /// players. Also tell them about friends who came or went. All of these
+    /// happen at other times too, so a host only has to call this now and then.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
+        state.tell_friends(now);
         state.expire_offers(now);
     }
 
@@ -325,6 +339,9 @@ impl World {
                 muted_channels: stats.muted_channels,
                 mailbox: sender,
                 has_players_news: false,
+                friends: friends::Friends::new(),
+                appears_offline: stats.appear_offline,
+                has_friends_news: false,
                 has_allegiance_news: false,
                 behind: false,
             },
@@ -332,6 +349,7 @@ impl World {
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
         state.tell_others(character);
+        state.watch.note(character);
         drop(state);
         Presence {
             world: self.clone(),
@@ -417,6 +435,7 @@ impl State {
 
     fn leave(&mut self, character: u32) {
         if let Some(session) = self.sessions.remove(&character) {
+            self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
             self.leave_allegiance(character, &session.avatar.name);
@@ -692,6 +711,9 @@ impl Presence {
             && std::mem::take(&mut session.behind)
         {
             session.tell_about_players();
+            if session.misses_friends_news() {
+                session.tell_about_friends();
+            }
             let outbox = state.fellowships.resend(self.character);
             state.deliver(outbox);
             state.resend_allegiance(self.character);

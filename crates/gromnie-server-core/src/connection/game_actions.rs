@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::Connection;
 use super::allegiance::parse_action;
+use super::friends::APPEAR_OFFLINE;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
@@ -14,9 +15,10 @@ use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
-    GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
-    GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
-    GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
+    GAME_ACTION_ADD_FRIEND, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE,
+    GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
+    GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_CLEAR_FRIENDS,
     GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
     GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
     GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
@@ -25,9 +27,9 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
-    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION,
-    GAME_ACTION_SET_CHARACTER_OPTIONS, GAME_ACTION_TRAIN_ATTRIBUTE,
-    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
     name_of_game_action_opcode,
@@ -298,19 +300,22 @@ impl Connection {
     }
 
     /// Change what's stored about this character. If that fails, the change
-    /// still lasts until the player leaves.
-    pub(super) async fn save(&self, change: impl FnOnce(&mut CharacterStats)) {
+    /// still lasts until the player leaves. Returns whether it worked.
+    pub(super) async fn save(&self, change: impl FnOnce(&mut CharacterStats)) -> bool {
         let (id, _) = self.actor_identity();
-        if let Some(mut stats) = self.load_stats(id).await {
-            change(&mut stats);
-            if let Err(err) = self.store.save_stats(id, &stats).await {
-                self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
-            }
+        let Some(mut stats) = self.load_stats(id).await else {
+            return false;
+        };
+        change(&mut stats);
+        if let Err(err) = self.store.save_stats(id, &stats).await {
+            self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
+            return false;
         }
+        true
     }
 
-    /// Change one option. Only those for chat channels and allegiances do
-    /// something. Returns what the client is told.
+    /// Change one option. Only those for chat channels, allegiances and
+    /// appearing offline do something. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -318,6 +323,9 @@ impl Connection {
         };
         let (id, name) = self.actor_identity();
         self.log(&format!("Option 0x{option:x} of {name} ({id}): {on}"));
+        if option == APPEAR_OFFLINE {
+            return self.handle_appear_offline(on).await;
+        }
         if let Some(outputs) = self.handle_allegiance_option(action_data).await {
             return outputs;
         }
@@ -347,17 +355,17 @@ impl Connection {
     }
 
     /// Set all options at once. Like ACE, this doesn't tell the client about
-    /// the channels.
-    async fn handle_set_options(&mut self, action_data: &[u8]) {
+    /// the channels. Returns what the client is told.
+    async fn handle_set_options(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         if !self.flow.login_complete {
             // According to ACE, a client that quits while it's still loading
             // sends its defaults instead of the player's options.
             self.log("Ignoring options from a client that's still loading");
-            return;
+            return Vec::new();
         }
         let Some((first, options)) = protocol::parse_character_options(action_data) else {
             self.log(&format!("NO_OPTIONS size={}", action_data.len()));
-            return;
+            return Vec::new();
         };
         self.set_allegiance_options(first).await;
         self.mute_channels(|muted| {
@@ -367,6 +375,8 @@ impl Connection {
                 .collect();
         })
         .await;
+        let hide = options.contains(CharacterOptions2::APPEAR_OFFLINE);
+        self.handle_appear_offline(hide).await
     }
 
     /// Change and store which chat channels the player doesn't listen to.
@@ -422,7 +432,9 @@ impl Connection {
             return Vec::new();
         };
         match presence.set_afk_message(message.clone()) {
-            Ok(true) => self.save(|stats| stats.afk_message = message).await,
+            Ok(true) => {
+                self.save(|stats| stats.afk_message = message).await;
+            }
             Ok(false) => {}
             Err(MessageTooLong) => return self.build_textbox_string("That message is too long."),
         }
@@ -642,7 +654,12 @@ impl Connection {
                     outputs.extend(self.handle_set_option(&action.action_data).await);
                 }
                 GAME_ACTION_SET_CHARACTER_OPTIONS => {
-                    self.handle_set_options(&action.action_data).await;
+                    outputs.extend(self.handle_set_options(&action.action_data).await);
+                }
+                opcode @ (GAME_ACTION_ADD_FRIEND
+                | GAME_ACTION_REMOVE_FRIEND
+                | GAME_ACTION_CLEAR_FRIENDS) => {
+                    outputs.extend(self.handle_friends(opcode, &action.action_data).await);
                 }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));

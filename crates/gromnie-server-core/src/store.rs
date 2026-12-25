@@ -32,7 +32,7 @@
 //! handed and returns them unchanged. Any interpretation of that data is the
 //! caller's job.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -147,6 +147,23 @@ pub enum AddCharacter {
     AccountFull,
 }
 
+/// A friend on a character's list, as they were when they were added. They may
+/// not exist anymore, and then another character can have the same ID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FriendRecord {
+    pub id: u32,
+    pub name: String,
+}
+
+/// What came of adding a friend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AddFriend {
+    Added,
+    AlreadyAdded,
+    /// The list already has as many friends as it can.
+    Full,
+}
+
 /// World metadata (world database).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldInfo {
@@ -206,6 +223,34 @@ pub trait Store: Send + Sync + 'static {
         &'a self,
         key: CharacterKey<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
+
+    /// List a character's friends in the order of their IDs.
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>>;
+
+    /// Add a friend, unless the character has `limit` others or more. If a
+    /// friend with another name had this ID, this one takes their place. All of
+    /// that has to be atomic.
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>>;
+
+    /// Remove a friend, if they're on the list.
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
     /// Have a character of `account` removed at `delete_at`. Returns whether it
     /// did: not if it's someone else's, or deleted already.
@@ -327,7 +372,7 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the shard database (characters).
+/// Canonical schema for the shard database (characters and their friends).
 /// Indexes are intentionally omitted: SQLite rejects schema-qualified table
 /// names in CREATE INDEX, and the prototype queries are small enough.
 pub fn shard_schema(prefix: Option<&str>) -> String {
@@ -339,10 +384,14 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.character_stats"),
         None => "character_stats".to_string(),
     };
+    let friends_table = match prefix {
+        Some(p) => format!("{p}.character_friends"),
+        None => "character_friends".to_string(),
+    };
     let deletion = crate::shard_sql::deletion_schema(prefix);
     let oaths = crate::shard_sql::oath_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); {deletion} {oaths}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); {deletion} {oaths}"
     )
 }
 
@@ -365,6 +414,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
+    friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
     moderation: Arc<Mutex<Tables>>,
     /// The highest ID that a removed character had. Lock `inner` first.
     last_removed: Arc<Mutex<u32>>,
@@ -559,6 +609,22 @@ impl Store for MemoryStore {
         })
     }
 
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = lock(&self.friends)?;
+            let friends = guard.get(&character_id).into_iter().flatten();
+            Ok(friends
+                .map(|(id, name)| FriendRecord {
+                    id: *id,
+                    name: name.clone(),
+                })
+                .collect())
+        })
+    }
+
     fn delete_character<'a>(
         &'a self,
         account: &'a str,
@@ -624,6 +690,7 @@ impl Store for MemoryStore {
                 !removed.contains(vassal) && !removed.contains(&oath.patron)
             });
             charters.retain(|monarch, _| !removed.contains(monarch));
+            lock(&self.friends)?.retain(|character, _| !removed.contains(character));
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));
             }
@@ -653,6 +720,50 @@ impl Store for MemoryStore {
                     oath: oaths.get(&character.id).copied(),
                 })
                 .collect())
+        })
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.friends)?;
+            let friends = guard.entry(character_id).or_default();
+            let known = friends.get(&friend.id);
+            if known == Some(&friend.name) {
+                return Ok(AddFriend::AlreadyAdded);
+            }
+            if known.is_none() && friends.len() >= limit as usize {
+                return Ok(AddFriend::Full);
+            }
+            friends.insert(friend.id, friend.name.clone());
+            Ok(AddFriend::Added)
+        })
+    }
+
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            if let Some(friends) = lock(&self.friends)?.get_mut(&character_id) {
+                friends.remove(&friend_id);
+            }
+            Ok(())
+        })
+    }
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.friends)?.remove(&character_id);
+            Ok(())
         })
     }
 

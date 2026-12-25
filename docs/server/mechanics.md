@@ -29,7 +29,7 @@ A mechanic that isn't listed is **undecided**.
 | Movement | | Walking, running and jumping; telling players where others are (#166). The server checks that what clients report is plausible, then passes it on. It doesn't simulate it |
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
-| Friends list | An empty list | Adding, removing, online status |
+| Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
 | Titles | An empty table | Choosing which title to show |
 | Allegiances | Swear with the patron's consent, break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | Swearing by distance |
 | Character deletion | Deleting characters, restoring them for an hour | |

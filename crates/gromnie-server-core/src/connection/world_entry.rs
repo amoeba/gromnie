@@ -25,7 +25,6 @@ use crate::protocol::{
 };
 
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
-const EVENT_SOCIAL_FRIENDS_UPDATE: u32 = 0x0021;
 const EVENT_SOCIAL_CHARACTER_TITLE_TABLE: u32 = 0x0029;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
@@ -178,6 +177,7 @@ pub(crate) fn encode_login_player_description(
             !stats.muted_channels.contains(&channel),
         );
     }
+    options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
     write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
     write_u32s(&mut out, &[0, 0]); // inventory count, equipped count
     debug_assert_eq!(stats.attributes.len(), ATTRIBUTES_COUNT);
@@ -189,13 +189,6 @@ pub(crate) fn encode_character_title_table() -> Vec<u8> {
     // ACE GameEventCharacterTitle: version, display title, title count, titles.
     let mut out = Vec::new();
     write_u32s(&mut out, &[1, 0, 0]);
-    out
-}
-
-pub(crate) fn encode_friends_update() -> Vec<u8> {
-    // Empty full friends list + FullList update type.
-    let mut out = Vec::new();
-    write_u32s(&mut out, &[0, 0]);
     out
 }
 
@@ -385,11 +378,6 @@ impl Connection {
     pub(crate) fn build_character_title_table(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let payload = encode_character_title_table();
         self.build_ordered_game_event(character_id, EVENT_SOCIAL_CHARACTER_TITLE_TABLE, &payload)
-    }
-
-    pub(crate) fn build_friends_update(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let payload = encode_friends_update();
-        self.build_ordered_game_event(character_id, EVENT_SOCIAL_FRIENDS_UPDATE, &payload)
     }
 
     pub(crate) fn build_turbine_chat_enabled(&mut self, character_id: u32) -> Vec<Vec<u8>> {
