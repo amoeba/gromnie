@@ -843,6 +843,27 @@ async fn new_arrivals_see_a_jump_of_someone_who_turned_since() {
 }
 
 #[tokio::test]
+async fn a_watcher_who_is_behind_sees_a_jump_from_its_start() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.origin[0] += 2.0;
+    jumper.report().await;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    let takeoff = Seen::At(jumper.id, jumper.place());
+    server.wait(0.2);
+    jumper.origin[0] += 3.0;
+    let data = [jumper.position(), jumper.stamps(Some(0))].concat();
+    jumper.act(AUTONOMOUS_POSITION, &data).await;
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
+    assert_eq!(watcher.pushed(), [takeoff, stops, jumps]);
+
+    jumper.report().await;
+    let landed = Seen::At(jumper.id, jumper.place());
+    assert_eq!(watcher.pushed()[0], landed);
+}
+
+#[tokio::test]
 async fn the_highest_jump_is_not_interrupted() {
     let server = Server::new();
     let [mut jumper, mut watcher] = server.two().await;

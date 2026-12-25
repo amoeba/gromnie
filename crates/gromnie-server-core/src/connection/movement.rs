@@ -250,10 +250,17 @@ impl Connection {
             motion,
         } = changes;
         let mut outputs = Vec::new();
+        let jump = state.jump.filter(|_| jump);
         if position {
+            // The client works out the rest of the jump from its start.
+            let from = jump.map_or(state.position, |jump| jump.takeoff);
+            let state = Snapshot {
+                position: from,
+                ..state
+            };
             outputs.extend(self.build_position(id, &state));
         }
-        if let Some(jump) = state.jump.filter(|_| jump) {
+        if let Some(jump) = jump {
             // According to ACE, a jump out of a run looks wrong unless the
             // character stops first.
             let still = Motion::default();

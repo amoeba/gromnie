@@ -20,7 +20,7 @@ use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
-use gromnie_server_core::protocol::build_c2s_packet;
+use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
 
 fn gate() -> bool {
     if std::env::var("GROMNIE_E2E_WORKER").is_err() {
@@ -554,4 +554,100 @@ async fn players_meet_across_worker_invocations() {
 
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// A client that only sends what it's told to, unlike `GromnieClient`.
+struct QuietClient {
+    socket: UdpSocket,
+    id: u32,
+}
+
+impl QuietClient {
+    fn enter(port: u16, account: &str, id: u32) -> Self {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        socket.connect(("127.0.0.1", port)).unwrap();
+        let timeout = Some(Duration::from_secs(4));
+        socket.set_read_timeout(timeout).unwrap();
+        socket.send(&login_request(account)).unwrap();
+        let mut reply = [0; 2048];
+        socket.recv(&mut reply).unwrap();
+        let cookie = &reply[28..36];
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        let response = build_c2s_packet(0, flags, 0, 0, 8, 0, cookie);
+        socket.send(&response).unwrap();
+
+        let client = Self { socket, id };
+        client.message(0xF7E6, &[]); // DDD_InterrogationResponse
+        client.message(0xF7C8, &[]); // Login_SendEnterWorldRequest
+        client.receive(0xF7DF).expect("EnterGameServerReady");
+        let enter = [id.to_le_bytes(), [0; 4]].concat(); // No account name
+        client.message(0xF657, &enter); // Login_SendEnterWorld
+        client.receive(0xF746).expect("CreatePlayer");
+        client
+    }
+
+    fn message(&self, opcode: u32, payload: &[u8]) {
+        let packet = build_c2s_fragment_packet(2, 1, 0, 1, opcode, payload);
+        self.socket.send(&packet).unwrap();
+        // Too many at once could get lost.
+        std::thread::sleep(Duration::from_millis(3));
+    }
+
+    /// Wait for a message, unless nothing comes for a while.
+    fn receive(&self, wanted: u32) -> Option<Vec<u8>> {
+        let mut buf = [0; 2048];
+        while let Ok(len) = self.socket.recv(&mut buf) {
+            if let Some((_, opcode, payload)) = parse_fragment(&buf[..len])
+                && opcode == wanted
+            {
+                return Some(payload);
+            }
+        }
+        None
+    }
+}
+
+#[tokio::test]
+async fn held_back_movement_is_told_when_nobody_sends_anything() {
+    if !gate() {
+        return;
+    }
+
+    let port_udp = free_udp_port();
+    let port_http = free_http_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-quiet",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("quiet", port_udp, port_http, &persist, "quiet");
+    assert!(
+        worker.wait_ready(Duration::from_secs(120)),
+        "worker did not become ready"
+    );
+
+    let mut ids = Vec::new();
+    for (account, name) in [("quiet-mover", "Ari"), ("quiet-watcher", "Bo")] {
+        let (client, _, id) = enter(port_udp, account, name).await;
+        client.disconnect().await.unwrap();
+        ids.push(id);
+    }
+    let mover = QuietClient::enter(port_udp, "quiet-mover", ids[0]);
+    let watcher = QuietClient::enter(port_udp, "quiet-watcher", ids[1]);
+    // More than others are told about at once
+    let recall = [[0; 4], 0x63u32.to_le_bytes()].concat();
+    for _ in 0..100 {
+        mover.message(0xF7B1, &recall);
+    }
+    let mut teleports = 0;
+    while teleports < 100
+        && let Some(update) = watcher.receive(0xF748)
+    {
+        if update[..4] == mover.id.to_le_bytes() {
+            teleports = u16::from_le_bytes([update[44], update[45]]);
+        }
+    }
+
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert_eq!(teleports, 100, "the last update should arrive");
 }
