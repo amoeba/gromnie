@@ -239,3 +239,51 @@ async fn chat_settings_are_stored_and_older_characters_have_none() {
     assert_eq!(loaded, stats);
     assert_eq!(serde_json::to_value(loaded.squelches).unwrap(), squelches);
 }
+
+#[tokio::test]
+async fn time_played_adds_up_to_a_limit() {
+    use gromnie_server_core::store::MAX_TIME_PLAYED;
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        for (id, seconds, total) in [
+            (1, 0, 0),
+            (1, 5, 5),
+            (2, 7, 7),
+            (1, 5, 10),
+            (1, MAX_TIME_PLAYED - 1, MAX_TIME_PLAYED),
+            (1, u32::MAX, MAX_TIME_PLAYED),
+            (1, 0, MAX_TIME_PLAYED),
+            (3, u32::MAX, MAX_TIME_PLAYED),
+            (2, 0, 7),
+        ] {
+            assert_eq!(store.add_time_played(id, seconds).await.unwrap(), total);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_database_gets_a_place_for_time_played() {
+    use gromnie_server_storage::SqliteStore;
+    let dir = std::env::temp_dir().join(format!("gromnie-time-played-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SqliteStore::open_file(&dir).unwrap();
+    store.create_account("one", "pw", 1.0).await.unwrap();
+    let setup = CharacterSetup::default();
+    let added = store.add_character("one", "Ari", setup, 1.0).await.unwrap();
+    assert_eq!(added, AddCharacter::Added(1));
+    drop(store);
+    let old = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    old.execute_batch("DROP TABLE time_played").unwrap();
+    drop(old);
+
+    let store = SqliteStore::open_file(&dir).unwrap();
+    assert_eq!(store.add_time_played(1, 60).await.unwrap(), 60);
+    drop(store);
+    let store = SqliteStore::open_file(&dir).unwrap();
+    assert_eq!(store.add_time_played(1, 0).await.unwrap(), 60);
+    assert_eq!(store.list_characters("one").await.unwrap().len(), 1);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

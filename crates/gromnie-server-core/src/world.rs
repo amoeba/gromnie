@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
+use crate::time_played::Clock;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -130,6 +131,7 @@ struct Session {
     afk: bool,
     afk_message: Option<String>,
     muted_channels: BTreeSet<u32>,
+    clock: Clock,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
@@ -173,6 +175,14 @@ impl World {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Give back time that `Presence::take_time_played` returned and that
+    /// couldn't be stored, to whoever plays the character now.
+    pub(crate) fn return_time_played(&self, character: u32, seconds: u32) {
+        if let Some(session) = self.lock().sessions.get_mut(&character) {
+            session.clock.put_back(seconds);
+        }
+    }
+
     /// Bring a character into the world, until the returned guard is dropped.
     /// If it already is in the world, that session ends.
     pub(crate) fn enter(
@@ -185,6 +195,10 @@ impl World {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
+        // Go on where the session before it stopped, so that every second
+        // counts once.
+        let replaced = state.sessions.get(&character);
+        let clock = replaced.map(|s| s.clock.clone()).unwrap_or_default();
         state.leave(character);
         state.last_token += 1;
         let token = state.last_token;
@@ -203,6 +217,7 @@ impl World {
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
+                clock,
                 mailbox: sender,
                 has_players_news: false,
                 behind: false,
@@ -307,6 +322,29 @@ impl Presence {
         let session = state.sessions.get(&self.character);
         let current = session.is_some_and(|session| session.token == self.token);
         current.then_some(state)
+    }
+
+    /// Whether this is still the connection that plays the character.
+    pub(crate) fn is_current(&self) -> bool {
+        self.world().is_some()
+    }
+
+    /// Count the time until `now` as played. Returns whether it's time to store
+    /// it.
+    pub(crate) fn count_time(&self, now: f64) -> bool {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        session.is_some_and(|session| session.clock.advance(now))
+    }
+
+    /// Take the seconds that were played and haven't been stored. Returns
+    /// `None` if another connection plays this character now.
+    pub(crate) fn take_time_played(&self) -> Option<u32> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        Some(session.clock.take())
     }
 
     /// Do something as this character.

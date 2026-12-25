@@ -473,14 +473,10 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_age_update(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let _ = character_id;
-        let payload = {
-            let mut out = Vec::new();
-            out.push(0); // sequence
-            write_u32s(&mut out, &[PropertyInt::Age as u32, 0]);
-            out
-        };
+    /// Tell the client how many seconds its character has been played.
+    pub(crate) fn build_age_update(&mut self, age: u32) -> Vec<Vec<u8>> {
+        let mut payload = vec![0]; // sequence
+        write_u32s(&mut payload, &[PropertyInt::Age as u32, age]);
         self.build_s2c_message_in_group(
             OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
             &payload,

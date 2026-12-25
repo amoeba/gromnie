@@ -29,7 +29,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
-    auth_schema, shard_schema, world_schema,
+    add_time_played_sql, auth_schema, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -341,6 +341,19 @@ impl Store for SqliteStore {
                 ),
             };
             found.optional().map_err(err)
+        })
+    }
+
+    fn add_time_played(
+        &self,
+        character_id: u32,
+        seconds: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let sql = add_time_played_sql(Some("shard"));
+            self.lock()?
+                .query_row(&sql, [character_id, seconds], |row| row.get(0))
+                .map_err(err)
         })
     }
 

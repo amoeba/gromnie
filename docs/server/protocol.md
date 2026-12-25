@@ -45,6 +45,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
+| Character info | Event | `CharacterQueryAgeResponse` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
@@ -77,8 +79,6 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Character deletion | S2C | `CharacterCharacterDelete` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill`, `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
-| Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
-| Character info | Event | `CharacterQueryAgeResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `LoginAccountBanned`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData`, `LoginAccountBooted` |

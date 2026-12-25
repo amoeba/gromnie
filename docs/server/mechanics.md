@@ -34,7 +34,7 @@ A mechanic that isn't listed is **undecided**.
 | Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
 | Character deletion | | Deleting and restoring characters |
 | Skill training | | Training skills and spending experience on them |
-| Character info | | `/age` and `/birth` |
+| Character info | `/age` and `/birth`, about the player's own character | |
 | Admin and moderation | | Bans, boots, abuse reports, advocates, admin channels |
 
 ## Out

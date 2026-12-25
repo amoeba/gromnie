@@ -2,7 +2,12 @@
 //! scratch space that carries sequence numbers and identity across datagrams.
 
 use crate::appearance::CharacterSetup;
+use crate::throttle::Throttle;
 use asheron_rs::network::crypto::Isaac;
+
+/// How often a client gets an answer to `/age` or `/birth`: this many times at
+/// once, and then once per interval, in seconds. `/age` writes to the store.
+const QUERIES: (u32, f64) = (5, 5.0);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
@@ -61,6 +66,10 @@ pub(crate) struct FlowState {
     pub(crate) afk_sequence: u8,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// When the character was created, in seconds.
+    pub(crate) created_at: f64,
+    /// How often the player can ask about their character.
+    pub(crate) queries: Throttle,
 }
 
 impl FlowState {
@@ -88,6 +97,8 @@ impl FlowState {
             int64_sequence: [0; 2],
             afk_sequence: 0,
             login_complete: false,
+            created_at: 0.0,
+            queries: Throttle::new(QUERIES.0, QUERIES.1),
         }
     }
 }

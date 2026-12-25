@@ -111,6 +111,8 @@ pub const GAME_ACTION_MODIFY_GLOBAL_SQUELCH: u32 = action_opcode!(CommunicationM
 pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = action_opcode!(HouseTeleToMansion);
 pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
     action_opcode!(CharacterTeleToMarketplace);
+pub const GAME_ACTION_QUERY_AGE: u32 = action_opcode!(CharacterQueryAge);
+pub const GAME_ACTION_QUERY_BIRTH: u32 = action_opcode!(CharacterQueryBirth);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
 
@@ -1074,6 +1076,13 @@ impl ParsedCharGenResult {
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
         })
     }
+}
+
+/// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for
+/// the player's own character. ACE reads a string here, but the retail client
+/// writes an object ID.
+pub(crate) fn parse_character_query(action_data: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(action_data)).ok()
 }
 
 /// Parse a fellowship game action. `None` if it isn't one or is malformed.

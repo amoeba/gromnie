@@ -9,6 +9,7 @@
 //! [`Connection::next_push`].
 
 mod builders;
+mod character_info;
 mod fellowship;
 mod game_actions;
 mod state;
@@ -110,6 +111,15 @@ impl Connection {
         outputs
     }
 
+    /// Take the character out of the world, if there is one, and store how long
+    /// it was played. A host should call this before it drops a connection, or
+    /// up to a few minutes of that are lost.
+    pub async fn close(&mut self) {
+        self.count_time().await;
+        self.save_time_played().await;
+        self.presence = None;
+    }
+
     /// Auto-create an account on first login (any credentials accepted).
     /// It starts without characters, as players create and name their own.
     /// An existing account with a non-matching password is rejected — the
@@ -158,13 +168,15 @@ impl Connection {
             datagram.len()
         ));
 
+        self.count_time().await;
+
         // DISCONNECT: the client is leaving the session, and so the world.
         // This comes first because clients can also ACK in the same datagram.
-        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
-            && header.flags.contains(PacketHeaderFlags::DISCONNECT)
-        {
+        let disconnects = PacketHeader::read(&mut Cursor::new(datagram))
+            .is_ok_and(|header| header.flags.contains(PacketHeaderFlags::DISCONNECT));
+        if disconnects {
             self.log("DISCONNECT received");
-            self.presence = None;
+            self.close().await;
             return outputs;
         }
 
@@ -403,6 +415,7 @@ impl Connection {
                         };
                         self.flow.character_id = Some(parsed_enter.character_id);
                         self.flow.character_setup = character.setup();
+                        self.flow.created_at = character.created_at;
                         self.flow.character_name = Some(character.name);
 
                         if !self.flow.world_info_sent {
@@ -467,7 +480,9 @@ impl Connection {
                             outputs.extend(self.build_chat_room_tracker(parsed_enter.character_id));
                         }
                         outputs.extend(self.build_textbox_string("Welcome to gromnie."));
-                        outputs.extend(self.build_age_update(parsed_enter.character_id));
+                        // Without the store, it's unknown for now.
+                        let age = self.add_time_played(parsed_enter.character_id, 0).await;
+                        outputs.extend(self.build_age_update(age.unwrap_or_default()));
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
                         outputs.extend(self.build_player_create_object(
                             parsed_enter.character_id,
@@ -494,6 +509,7 @@ impl Connection {
                         let account = self.flow.account.clone().unwrap_or_default();
                         self.presence =
                             Some(self.world.enter(fellow, setup.setup_id, account, stats));
+                        self.count_time().await;
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {

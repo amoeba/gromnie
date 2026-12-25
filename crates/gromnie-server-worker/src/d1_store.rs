@@ -14,7 +14,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
-    auth_schema, shard_schema, world_schema,
+    add_time_played_sql, auth_schema, shard_schema, world_schema,
 };
 use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
@@ -273,6 +273,24 @@ impl Store for D1Store {
                 .map_err(err)?;
             let row: Option<CharacterRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             Ok(row.map(Into::into))
+        })
+    }
+
+    fn add_time_played(
+        &self,
+        character_id: u32,
+        seconds: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .shard
+                .prepare(add_time_played_sql(None))
+                .bind(&[character_id, seconds].map(|value| JsValue::from_f64(value.into())))
+                .map_err(err)?;
+            let total: Option<u32> = SendFuture::new(stmt.first(Some("seconds")))
+                .await
+                .map_err(err)?;
+            total.ok_or_else(|| StoreError::new("add_time_played returned nothing"))
         })
     }
 
