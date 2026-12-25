@@ -223,12 +223,25 @@ async fn an_account_cannot_flood_others_by_logging_off_and_on() {
 /// The client starts over with each character.
 #[tokio::test]
 async fn sequences_start_over_with_the_next_character() {
-    fn sequences(received: &[Received]) -> Vec<Vec<u8>> {
+    const TRAIN_VITAL: u32 = 0x44;
+    const SET_AFK_MODE: u32 = 0xF;
+    const UPDATES: [u32; 4] = [0x2CF, 0x2D1, 0x2E3, 0x2E7]; // Int64, bool, attribute, vital
+    /// Enter the world and get one of each numbered message.
+    async fn sequences(player: &mut Player, id: u32) -> Vec<(u32, Vec<u8>)> {
+        let mut received = player.enter(id).await;
+        received.extend(player.send(train()).await);
+        let vital = [1u32, 100].map(u32::to_le_bytes).concat();
+        received.extend(player.send(game_action(TRAIN_VITAL, &vital)).await);
+        let afk = game_action(SET_AFK_MODE, &1u32.to_le_bytes());
+        received.extend(player.send(afk).await);
+        for wanted in [&[GAME_EVENT][..], &UPDATES].concat() {
+            assert!(opcodes(&received).contains(&wanted), "0x{wanted:x}");
+        }
         let numbered = received
             .iter()
             .filter_map(|(opcode, payload)| match opcode {
-                0xF7B0 => Some(payload[4..8].to_vec()), // Game events
-                0x2CF => Some(payload[..1].to_vec()),   // Experience
+                &GAME_EVENT => Some((*opcode, payload[4..8].to_vec())),
+                _ if UPDATES.contains(opcode) => Some((*opcode, payload[..1].to_vec())),
                 _ => None,
             });
         numbered.collect()
@@ -236,7 +249,7 @@ async fn sequences_start_over_with_the_next_character() {
     let server = Server::new();
     let ari = server.add("one", "Ari").await;
     let mut player = server.log_in("one").await;
-    let first = player.enter(ari).await;
+    let first = sequences(&mut player, ari).await;
     player.log_off().await;
-    assert_eq!(sequences(&player.enter(ari).await), sequences(&first));
+    assert_eq!(sequences(&mut player, ari).await, first);
 }

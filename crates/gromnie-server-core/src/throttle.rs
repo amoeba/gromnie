@@ -31,8 +31,9 @@ impl Throttle {
         let latest = now + self.window;
         let full_at = self.full_at.get(key).map_or(now, |at| at.min(latest));
         let next = full_at + self.interval;
-        // Rounding must not cost anyone a use.
-        let allowed = next <= latest + self.interval / 2.0;
+        // A clock in seconds only has so many digits, and rounding must not cost
+        // anyone a use.
+        let allowed = next <= latest + 1e-3;
         let full_at = if allowed { next } else { full_at };
         self.full_at.insert(key.to_string(), full_at);
         allowed
@@ -53,7 +54,7 @@ mod tests {
         let now = 1_700_000_000.0;
         assert_eq!(uses(&mut throttle, now, "a"), 3);
         assert_eq!(uses(&mut throttle, now, "b"), 3, "keys are separate");
-        assert_eq!(uses(&mut throttle, now + 4.0, "a"), 0);
+        assert_eq!(uses(&mut throttle, now + 9.9, "a"), 0);
         assert_eq!(uses(&mut throttle, now + 10.0, "a"), 1);
         assert_eq!(uses(&mut throttle, now + 1000.0, "a"), 3);
     }
