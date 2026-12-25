@@ -1561,18 +1561,21 @@ impl Client {
             debug!(target: "net", "🔑 Session established: client_id={}, table={}, server_id={}, cookie=0x{:016X}",
                 connect_req_packet.net_id, packet.iteration, packet.id, connect_req_packet.cookie);
             // The server repeats this if it got more than one login request. The
-            // keys go on where they are then.
+            // keys go on where they are then, unless there's a new seed.
+            let seed = connect_req_packet.incoming_seed;
             let known = self.session.connection.take();
-            let known = known.filter(|known| known.cookie == connect_req_packet.cookie);
+            let known = known
+                .filter(|known| known.cookie == connect_req_packet.cookie && known.seed == seed);
             let keys = known.map(|known| known.keys).unwrap_or_else(|| {
                 // The first encrypted packet has sequence 2
                 self.send_count = 1;
-                Isaac::new(connect_req_packet.incoming_seed)
+                Isaac::new(seed)
             });
             self.session.set_connection(ConnectionState {
                 cookie: connect_req_packet.cookie,
                 client_id: connect_req_packet.net_id as u16, // Use net_id from payload - this is our session index!
                 table: packet.iteration, // Use iteration from packet header as table value
+                seed,
                 keys,
             });
             self.session
@@ -3197,6 +3200,32 @@ mod tests {
         );
     }
 
+    /// gromnie-server uses the same cookie when a player starts over.
+    #[tokio::test]
+    async fn a_new_seed_starts_the_keys_over() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let peer = "127.0.0.1:9000".parse().unwrap();
+        for seed in [1, 2] {
+            let request = connect_request(1, seed);
+            client.process_packet(&request, request.len(), &peer).await;
+            client.send_keepalive().await.unwrap();
+        }
+        let last = transport.0.lock().unwrap().pop().unwrap();
+        let mut expected = last.clone();
+        expected[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+            .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+        let (header, body) = expected.split_at(PACKET_HEADER_SIZE);
+        let expected = checksum(header).wrapping_add(checksum(body) ^ Isaac::new(2).next_key());
+        assert_eq!(last[..4], 2u32.to_le_bytes());
+        assert_eq!(
+            last[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
+            expected.to_le_bytes()
+        );
+    }
+
     /// Chat sent while reconnecting, for example, is dropped.
     #[tokio::test]
     async fn sending_without_a_session_is_an_error() {
@@ -3223,6 +3252,7 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
             keys: Isaac::new(0),
         });
         client.recv_count = 5; // Something to acknowledge
@@ -3301,6 +3331,7 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
             keys: Isaac::new(0),
         });
 
@@ -3358,6 +3389,7 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
             keys: Isaac::new(0),
         });
 

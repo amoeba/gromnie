@@ -9,6 +9,8 @@ pub struct ConnectionState {
     pub cookie: u64,
     pub client_id: u16,
     pub table: u16, // Table/iteration value from packet header
+    /// What the server chose for `keys` to start from.
+    pub seed: u32,
     /// The keys for the checksums of our packets, one for each sequence number.
     pub keys: Isaac,
 }

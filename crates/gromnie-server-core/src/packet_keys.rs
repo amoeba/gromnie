@@ -26,8 +26,9 @@ pub(crate) struct PacketKeys {
     isaac: Isaac,
     /// The key of each packet that we could still get, by sequence number.
     unused: BTreeMap<u32, u32>,
-    /// The sequence number that the generator's next key is for.
-    next: u32,
+    /// The sequence number that the generator's next key is for. It goes one
+    /// past the last one.
+    next: u64,
     /// The highest sequence number of a packet that had the right key.
     newest: u32,
 }
@@ -37,7 +38,7 @@ impl PacketKeys {
         Self {
             isaac: Isaac::new(seed),
             unused: BTreeMap::new(),
-            next: FIRST_SEQUENCE,
+            next: FIRST_SEQUENCE.into(),
             newest: FIRST_SEQUENCE - 1,
         }
     }
@@ -49,8 +50,10 @@ impl PacketKeys {
         if sequence > self.newest.saturating_add(AHEAD) {
             return false;
         }
-        while self.next <= sequence {
-            self.unused.insert(self.next, self.isaac.next_key());
+        while let Ok(next) = u32::try_from(self.next)
+            && next <= sequence
+        {
+            self.unused.insert(next, self.isaac.next_key());
             self.next += 1;
         }
         if self.unused.get(&sequence) != Some(&key) {
@@ -137,6 +140,18 @@ mod tests {
             assert!(!window.use_up(sequence, !key));
             assert!(window.use_up(sequence, key), "{sequence}");
         }
+    }
+
+    #[test]
+    fn sequence_numbers_can_run_out() {
+        let mut window = PacketKeys {
+            next: u32::MAX.into(),
+            newest: u32::MAX - 1,
+            ..PacketKeys::new(SEED)
+        };
+        let (_, key) = keys(1).next().unwrap();
+        assert!(window.use_up(u32::MAX, key));
+        assert!(!window.use_up(u32::MAX, key));
     }
 
     #[test]
