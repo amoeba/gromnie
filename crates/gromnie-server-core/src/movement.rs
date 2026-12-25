@@ -150,16 +150,25 @@ impl Position {
         x.hypot(y).hypot(z)
     }
 
-    /// Whether the way to `other` can be this short. The coordinates of
-    /// dungeons can be the same as those of places that they have nothing to
-    /// do with.
+    /// Whether this is in a dungeon that extends beyond its landblock.
+    /// Buildings don't.
+    fn is_off_block(&self) -> bool {
+        let [x, y, _] = self.origin;
+        let block = 0.0..=BLOCK_SIZE;
+        self.is_indoors() && !(block.contains(&x) && block.contains(&y))
+    }
+
+    /// Whether the way to `other` can be as short as it looks. The
+    /// coordinates of dungeons can be the same as those of places that they
+    /// have nothing to do with. A dungeon that fits in its landblock can't be
+    /// told from a building.
     fn is_connected_to(&self, other: &Self, blocks: u32) -> bool {
         let (a, b) = (self.landblock(), other.landblock());
         let far = |i: usize| a[i].abs_diff(b[i]) > blocks;
         if self.is_indoors() && other.is_indoors() {
             a == b
         } else {
-            !far(0) && !far(1)
+            !(self.is_off_block() || other.is_off_block() || far(0) || far(1))
         }
     }
 
@@ -483,7 +492,8 @@ pub(crate) struct Body {
     corrected_at: f64,
     /// The position that others know about, or will.
     told: Position,
-    told_at: f64,
+    /// Since when it's been in the air.
+    airborne_since: Option<f64>,
 }
 
 impl Default for Body {
@@ -499,7 +509,7 @@ impl Default for Body {
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             told: Position::SPAWN,
-            told_at: f64::NEG_INFINITY,
+            airborne_since: None,
         }
     }
 }
@@ -554,7 +564,17 @@ impl Body {
             self.state.position = position;
             self.has_news = true;
         }
-        self.tell_position(now, report.airborne);
+        let silent =
+            report.airborne && now - *self.airborne_since.get_or_insert(now) < AIRBORNE_SILENCE;
+        if !report.airborne {
+            self.airborne_since = None;
+            self.state.jump = None;
+        }
+        if self.told != position && !silent {
+            self.told = position;
+            bump(&mut self.state.sequences.position);
+            self.has_news = true;
+        }
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
@@ -600,17 +620,6 @@ impl Body {
             && self.fall.spend(now, fall)
     }
 
-    /// Give the position a new number if others should get to know it.
-    fn tell_position(&mut self, now: f64, airborne: bool) {
-        let silent = airborne && now - self.told_at < AIRBORNE_SILENCE;
-        if self.told != self.state.position && !silent {
-            self.told = self.state.position;
-            self.told_at = now;
-            bump(&mut self.state.sequences.position);
-            self.has_news = true;
-        }
-    }
-
     fn jump(&mut self, now: f64, velocity: [f32; 3]) {
         if !self.jumps.spend(now, 1.0) {
             return;
@@ -624,12 +633,14 @@ impl Body {
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
         });
+        self.airborne_since = Some(now);
         self.has_news = true;
     }
 
     fn stop(&mut self) {
         self.state.motion = Motion::default();
         self.state.jump = None;
+        self.airborne_since = None;
         bump(&mut self.state.sequences.movement);
         self.has_news = true;
     }
@@ -757,7 +768,7 @@ mod tests {
     #[test]
     fn a_jump_goes_where_the_character_faces() {
         // From a capture: what a client sent, and what the server told others
-        let position = Position::new(0x1100_001D, [1.0; 3], [-0.7716540, 0.0, 0.0, -0.6360425]);
+        let position = Position::new(0x1100_001D, [1.0; 3], [-0.771654, 0.0, 0.0, -0.636_042_5]);
         let [x, y] = position.unwrap().turn([0.0, 11.0]);
         assert!((x + 10.797705).abs() < 0.001 && (y - 2.0999).abs() < 0.001);
     }
@@ -782,7 +793,12 @@ mod tests {
         assert!(!dungeon.can_hear(&next) && !dungeon.can_see(&next, false));
         assert!(!dungeon.is_connected_to(&next, 1));
         assert_eq!(dungeon.distance(&field), 0.0);
-        assert!(!dungeon.is_connected_to(&field, 1));
+        assert!(!dungeon.can_hear(&field) && !field.can_hear(&dungeon));
+        assert!(!dungeon.can_see(&field, true) && !field.can_see(&dungeon, true));
+
+        let house = Position::new(0x110F_0100, [20.0, 10.0, 0.0], facing).unwrap();
+        assert!(house.can_hear(&field) && field.can_hear(&house));
+        assert!(house.is_connected_to(&field, 1));
     }
 
     #[test]
@@ -798,24 +814,61 @@ mod tests {
         assert!(body.is_next(&report(0, motion, [1.0; 3])));
     }
 
+    fn airborne(sequence: u32, x: f32) -> Report {
+        Report {
+            airborne: true,
+            ..report(sequence, Kind::Position, [x, 108.0, 5.0])
+        }
+    }
+
     #[test]
     fn a_position_in_the_air_is_only_told_after_a_while() {
         let mut body = Body::default();
         body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 0.0]));
         let told = body.state.sequences.position;
-        let airborne = |sequence, x| Report {
-            airborne: true,
-            ..report(sequence, Kind::Position, [x, 108.0, 5.0])
-        };
-        body.follow(11.0, &airborne(2, 110.0));
+        // Long after the last position
+        body.follow(50.0, &airborne(2, 110.0));
         assert_eq!(body.state.sequences.position, told);
         assert_eq!(body.position().origin[0], 110.0, "but the server knows");
-        body.follow(12.5, &airborne(3, 111.0));
+        body.follow(52.5, &airborne(3, 111.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
-        // Landing in the same place as an untold position
-        body.follow(13.0, &airborne(4, 112.0));
-        body.follow(13.1, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
+        body.follow(52.6, &airborne(4, 112.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(2));
+        // Falling again
+        body.follow(53.0, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(2));
+        body.follow(53.1, &airborne(6, 113.0));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(2));
+        // Landing in the same place
+        body.follow(53.2, &report(7, Kind::Position, [113.0, 108.0, 5.0]));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(3));
+    }
+
+    #[test]
+    fn a_jump_after_standing_still_is_not_interrupted() {
+        let mut body = Body::default();
+        let jump = Kind::Jump([0.0, 5.0, 5.0]);
+        body.follow(10.0, &report(0, Kind::Position, [108.0, 108.0, 0.0]));
+        body.follow(100.0, &report(1, jump, [108.0, 108.0, 0.0]));
+        let told = body.state.sequences.position;
+        body.follow(101.0, &airborne(2, 109.0));
+        assert_eq!(body.state.sequences.position, told);
+        assert!(body.state.jump.is_some());
+        body.follow(101.5, &report(3, Kind::Position, [110.0, 108.0, 0.0]));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+        assert_eq!(body.state.jump, None, "it's over");
+    }
+
+    #[test]
+    fn jumping_again_and_again_does_not_hide_anyone() {
+        let mut body = Body::default();
+        for i in 0..10u8 {
+            let told = body.state.sequences.position;
+            let x = 110.0 + f32::from(i);
+            let jump = Kind::Jump([0.0, 5.0, 5.0]);
+            body.follow(f64::from(i), &report(i.into(), jump, [x, 108.0, 0.0]));
+            assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+        }
     }
 
     #[test]
