@@ -93,6 +93,14 @@ impl CharacterRecord {
     }
 }
 
+/// What to find a character by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CharacterKey<'a> {
+    Id(u32),
+    /// Case doesn't matter.
+    Name(&'a str),
+}
+
 /// What came of adding a character.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AddCharacter {
@@ -153,6 +161,13 @@ pub trait Store: Send + Sync + 'static {
         &'a self,
         account: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<CharacterRecord>, StoreError>> + Send + 'a>>;
+
+    /// Find a character of any account. Older databases can have the same name
+    /// more than once; the first of them counts.
+    fn find_character<'a>(
+        &'a self,
+        key: CharacterKey<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
 
     fn world_info(
         &self,
@@ -309,6 +324,22 @@ impl Store for MemoryStore {
                 .get(account)
                 .map(|s| s.characters.clone())
                 .unwrap_or_default())
+        })
+    }
+
+    fn find_character<'a>(
+        &'a self,
+        key: CharacterKey<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let guard = lock(&self.inner)?;
+            let matches = |character: &&CharacterRecord| match key {
+                CharacterKey::Id(id) => character.id == id,
+                CharacterKey::Name(name) => character.name.eq_ignore_ascii_case(name),
+            };
+            let characters = guard.values().flat_map(|s| &s.characters);
+            Ok(characters.filter(matches).min_by_key(|c| c.id).cloned())
         })
     }
 

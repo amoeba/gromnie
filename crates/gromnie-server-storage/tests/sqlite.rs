@@ -4,7 +4,7 @@
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterRecord, MemoryStore, Store, WorldInfo,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, WorldInfo,
 };
 
 #[tokio::test]
@@ -189,9 +189,37 @@ async fn character_names_are_unique_across_accounts() {
 }
 
 #[tokio::test]
+async fn characters_are_found_by_id_or_name() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        for (account, name) in [("alice", "Mary-Ann"), ("bob", "Bob")] {
+            store.create_account(account, "pw", 1.0).await.unwrap();
+            let setup = CharacterSetup::default();
+            let added = store.add_character(account, name, setup, 1.0).await;
+            assert!(matches!(added, Ok(AddCharacter::Added(_))));
+        }
+        let bob = store.list_characters("bob").await.unwrap().remove(0);
+        for key in [CharacterKey::Id(bob.id), CharacterKey::Name("BOB")] {
+            let found = store.find_character(key).await.unwrap();
+            assert_eq!(found.as_ref(), Some(&bob), "{key:?}");
+        }
+        for key in [
+            CharacterKey::Id(99),
+            CharacterKey::Name("Bo"),
+            CharacterKey::Name("B%"),
+            CharacterKey::Name("' OR 1=1 --"),
+        ] {
+            assert_eq!(store.find_character(key).await.unwrap(), None, "{key:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn chat_settings_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
-    for field in ["squelches", "afk_message", "muted_channels"] {
+    for field in ["squelches", "filter", "afk_message", "muted_channels"] {
         assert!(old.as_object_mut().unwrap().remove(field).is_some());
     }
     let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
@@ -202,6 +230,7 @@ async fn chat_settings_are_stored_and_older_characters_have_none() {
         {"character": 3, "name": "Bully", "kinds": u32::MAX, "account": "them"},
     ]);
     stats.squelches = serde_json::from_value(squelches.clone()).unwrap();
+    stats.filter = serde_json::from_value(8.into()).unwrap();
     stats.afk_message = Some("Lunch".into());
     stats.muted_channels = [2, 5].into();
     let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();

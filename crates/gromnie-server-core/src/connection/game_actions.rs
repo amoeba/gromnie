@@ -22,16 +22,17 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT, GAME_ACTION_FELLOWSHIP_RECRUIT,
     GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
-    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
-    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
+    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION,
+    GAME_ACTION_SET_CHARACTER_OPTIONS, GAME_ACTION_TRAIN_ATTRIBUTE,
+    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
     name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
-use crate::squelch::Squelches;
-use crate::store::AddCharacter;
+use crate::squelch::{Kinds, Person, Squelches};
+use crate::store::{AddCharacter, CharacterKey};
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
     CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyBool,
@@ -73,7 +74,7 @@ const AFK: u32 = 0x055E;
 
 /// The payload of Communication_SetSquelchDB. asheron-rs can't write it: it
 /// expects one kind of message where there's a set of them.
-fn encode_squelches(squelches: &Squelches) -> Vec<u8> {
+fn encode_squelches(squelches: &Squelches, filter: Kinds) -> Vec<u8> {
     let mut out = Vec::new();
     // Accounts by name. Like in retail, those go below by character.
     write_u32s(&mut out, &[0]);
@@ -90,8 +91,14 @@ fn encode_squelches(squelches: &Squelches) -> Vec<u8> {
         write_string16l(&mut out, entry.name);
         write_u32s(&mut out, &[entry.account.into()]);
     }
-    // What's squelched for everyone: no kinds, an empty name, not an account
-    write_u32s(&mut out, &[0, 0, 0]);
+    // What's squelched for everyone. ACE sends the kinds only once here.
+    if filter.is_empty() {
+        write_u32s(&mut out, &[0]);
+    } else {
+        write_u32s(&mut out, &[1, filter.0]);
+    }
+    // An empty name, not an account
+    write_u32s(&mut out, &[0, 0]);
     out
 }
 
@@ -214,14 +221,62 @@ impl Connection {
             return Vec::new();
         }
         self.log(&format!("Squelch by {name} ({id}): {change:?}"));
-        let result = self.presence.as_ref().and_then(|p| p.squelch(&change));
+        let Some(presence) = &self.presence else {
+            return Vec::new();
+        };
+        let away = if presence.meets(&change) {
+            None
+        } else {
+            let key = match change.id {
+                0 => CharacterKey::Name(change.name.trim()),
+                id => CharacterKey::Id(id),
+            };
+            match self.store.find_character(key).await {
+                Ok(character) => character,
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR find_character({key:?}): {err}"));
+                    return self.build_textbox_string("Couldn't look up that player. Try again.");
+                }
+            }
+        };
+        let away = away.as_ref().map(|character| Person {
+            id: character.id,
+            name: &character.name,
+            account: &character.account,
+        });
+        let result = presence.squelch(&change, away);
+        self.finish_squelch(result).await
+    }
+
+    /// Squelch a kind of message from everyone, or stop doing so. Returns what
+    /// the client is told.
+    async fn handle_filter(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let (id, name) = self.actor_identity();
+        let Some((add, kind)) = protocol::parse_filter(action_data) else {
+            self.log(&format!("UNPARSEABLE_FILTER size={}", action_data.len()));
+            return Vec::new();
+        };
+        self.log(&format!("Filter by {name} ({id}): add={add} kind={kind}"));
+        let result = self.presence.as_ref().and_then(|p| p.filter(add, kind));
+        self.finish_squelch(result).await
+    }
+
+    /// Tell the client what came of changing a squelch, and save it.
+    async fn finish_squelch(
+        &mut self,
+        result: Option<(String, Option<(Squelches, Kinds)>)>,
+    ) -> Vec<Vec<u8>> {
         let Some((text, changed)) = result else {
             return Vec::new();
         };
         let mut outputs = self.build_textbox_string(&text);
-        if let Some(squelches) = changed {
-            outputs.extend(self.build_squelches(&squelches));
-            self.save(|stats| stats.squelches = squelches).await;
+        if let Some((squelches, filter)) = changed {
+            outputs.extend(self.build_squelches(&squelches, filter));
+            self.save(|stats| {
+                stats.squelches = squelches;
+                stats.filter = filter;
+            })
+            .await;
         }
         outputs
     }
@@ -351,10 +406,11 @@ impl Connection {
         Vec::new()
     }
 
-    /// Give the client the list of everyone that its player squelched.
-    pub(super) fn build_squelches(&mut self, squelches: &Squelches) -> Vec<Vec<u8>> {
+    /// Give the client the list of everyone that its player squelched, and the
+    /// kinds of messages that they don't want from anyone.
+    pub(super) fn build_squelches(&mut self, squelches: &Squelches, filter: Kinds) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let payload = encode_squelches(squelches);
+        let payload = encode_squelches(squelches, filter);
         self.build_ordered_game_event(id, EVENT_COMMUNICATION_SET_SQUELCH_DB, &payload)
     }
 
@@ -535,6 +591,9 @@ impl Connection {
                 opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
                     outputs.extend(self.handle_squelch(opcode, &action.action_data).await);
+                }
+                GAME_ACTION_MODIFY_GLOBAL_SQUELCH => {
+                    outputs.extend(self.handle_filter(&action.action_data).await);
                 }
                 GAME_ACTION_SET_CHARACTER_OPTION => {
                     outputs.extend(self.handle_set_option(&action.action_data).await);

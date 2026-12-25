@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::squelch::Squelches;
+use crate::squelch::{Kinds, Squelches};
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
@@ -112,6 +112,9 @@ pub struct CharacterStats {
     /// Whom the player doesn't want to hear. Older characters don't have it.
     #[serde(default)]
     pub squelches: Squelches,
+    /// What the player doesn't want to hear from anyone.
+    #[serde(default)]
+    pub filter: Kinds,
     /// What others are told while the player is away, if they chose something.
     #[serde(default)]
     pub afk_message: Option<String>,
