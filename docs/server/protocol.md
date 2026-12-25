@@ -52,6 +52,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Allegiances | Event | `AllegianceAllegianceUpdate`, `AllegianceAllegianceUpdateDone`, `AllegianceAllegianceLoginNotificationEvent`, `AllegianceAllegianceInfoResponseEvent` |
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
+| Character info | Event | `CharacterQueryAgeResponse` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
@@ -80,8 +82,6 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill`, `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
-| Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
-| Character info | Event | `CharacterQueryAgeResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |

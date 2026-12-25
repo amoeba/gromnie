@@ -5,7 +5,12 @@ use std::collections::BTreeSet;
 
 use crate::appearance::CharacterSetup;
 use crate::moderation::Role;
+use crate::throttle::Throttle;
 use asheron_rs::network::crypto::Isaac;
+
+/// How often a client gets an answer to `/age` or `/birth`: this many times at
+/// once, and then once per interval, in seconds. `/age` writes to the store.
+const QUERIES: (u32, f64) = (5, 5.0);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
@@ -74,6 +79,10 @@ pub(crate) struct FlowState {
     pub(crate) awaits_motd: bool,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// When the character was created, in seconds.
+    pub(crate) created_at: f64,
+    /// How often the player can ask about their character.
+    pub(crate) queries: Throttle,
     /// The characters that got their experience for entering the world. They
     /// get it once per session.
     pub(crate) welcomed: BTreeSet<u32>,
@@ -109,6 +118,8 @@ impl FlowState {
             allegiance_room: 0,
             awaits_motd: false,
             login_complete: false,
+            created_at: 0.0,
+            queries: Throttle::new(QUERIES.0, QUERIES.1),
             welcomed: BTreeSet::new(),
             roster: Vec::new(),
         }

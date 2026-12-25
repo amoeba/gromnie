@@ -19,6 +19,7 @@ use crate::moderation::Accounts;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::MemberRecord;
 use crate::throttle::Throttle;
+use crate::time_played::Clock;
 
 mod friends;
 mod oaths;
@@ -154,6 +155,9 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    /// The seconds that characters who left were played and that aren't stored,
+    /// by character. They count when the character comes back.
+    unsaved_time: HashMap<u32, u32>,
     watch: friends::Watch,
     allegiances: Allegiances,
     /// Whether the store may have other oaths than `allegiances`.
@@ -187,6 +191,7 @@ struct Session {
     afk: bool,
     afk_message: Option<String>,
     muted_channels: BTreeSet<u32>,
+    clock: Clock,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
@@ -222,6 +227,7 @@ impl Default for World {
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
                 watch: friends::Watch::default(),
+                unsaved_time: HashMap::new(),
             }),
             accounts: Arc::default(),
             oaths_known: tokio::sync::Mutex::new(false),
@@ -269,6 +275,28 @@ impl World {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Take the seconds that a character was played until `now`, by anyone, and
+    /// that haven't been stored.
+    pub(crate) fn take_time_played(&self, character: u32, now: f64) -> u32 {
+        let mut state = self.lock();
+        let kept = state.unsaved_time.remove(&character).unwrap_or_default();
+        let session = state.sessions.get_mut(&character);
+        kept.saturating_add(session.map_or(0, |session| {
+            session.clock.advance(now);
+            session.clock.take()
+        }))
+    }
+
+    /// Give back time that `take_time_played` returned and that
+    /// couldn't be stored, to whoever plays the character now or next.
+    pub(crate) fn return_time_played(&self, character: u32, seconds: u32) {
+        let mut state = self.lock();
+        match state.sessions.get_mut(&character) {
+            Some(session) => session.clock.put_back(seconds),
+            None => state.keep_time(character, seconds),
+        }
+    }
+
     /// Whether `account` can enter the world, or did so too often lately. If it
     /// can, this counts as once.
     pub(crate) fn admit(&self, now: f64, account: &str) -> bool {
@@ -309,7 +337,14 @@ impl World {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
+        // Go on where the session before it stopped, so that every second
+        // counts once.
+        let replaced = state.sessions.get_mut(&character);
+        let mut clock = replaced
+            .map(|session| std::mem::take(&mut session.clock))
+            .unwrap_or_default();
         state.leave(character);
+        clock.put_back(state.unsaved_time.remove(&character).unwrap_or_default());
         state.last_token += 1;
         let token = state.last_token;
         state.sessions.insert(
@@ -337,6 +372,7 @@ impl World {
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
+                clock,
                 mailbox: sender,
                 has_players_news: false,
                 friends: friends::Friends::new(),
@@ -433,8 +469,17 @@ impl State {
         }
     }
 
+    /// Remember time that isn't stored, for when the character comes back.
+    fn keep_time(&mut self, character: u32, seconds: u32) {
+        if seconds > 0 {
+            let time = self.unsaved_time.entry(character).or_default();
+            *time = time.saturating_add(seconds);
+        }
+    }
+
     fn leave(&mut self, character: u32) {
-        if let Some(session) = self.sessions.remove(&character) {
+        if let Some(mut session) = self.sessions.remove(&character) {
+            self.keep_time(character, session.clock.take());
             self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
@@ -467,6 +512,24 @@ impl Presence {
     /// Whether this still is the connection that plays the character.
     pub(crate) fn is_current(&self) -> bool {
         self.world().is_some()
+    }
+
+    /// Count the time until `now` as played. Returns whether it's time to store
+    /// it.
+    pub(crate) fn count_time(&self, now: f64) -> bool {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        session.is_some_and(|session| session.clock.advance(now))
+    }
+
+    /// Take the seconds that were played and haven't been stored. Returns
+    /// `None` if another connection plays this character now.
+    pub(crate) fn take_time_played(&self) -> Option<u32> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        Some(session.clock.take())
     }
 
     /// Do something as this character.

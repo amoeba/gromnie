@@ -304,6 +304,7 @@ async fn connection_task(
     }
 
     idle.cancel();
+    conn.close().await;
 }
 
 fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, len: usize) {
@@ -519,6 +520,23 @@ mod tests {
         let Client { handle, id, .. } = friend;
         drop(handle);
         assert_eq!(leader.receive(0xA3).await, id.to_le_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_client_that_goes_silent_keeps_its_time_played() {
+        let ctx = ConnectionCtx {
+            now: Arc::new(|| {
+                let since_1970 = std::time::UNIX_EPOCH.elapsed();
+                since_1970.unwrap().as_secs_f64()
+            }),
+            ..test_ctx(Duration::from_millis(1500)).await
+        };
+        let client = Client::enter(&ctx, "silent").await;
+        tokio::time::timeout(Duration::from_secs(10), client.handle.tx.closed())
+            .await
+            .expect("the client should be dropped once it's idle");
+        let played = ctx.store.add_time_played(client.id, 0).await.unwrap();
+        assert!((1..10).contains(&played), "{played}");
     }
 
     /// Creating an account can take longer than the idle timeout on a slow disk.

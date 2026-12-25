@@ -5,12 +5,14 @@
 //! the experience/attribute/vital state machine in `training`, and the
 //! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
 //!
-//! Public surface: [`Connection::new`], [`Connection::handle_datagram`] and
-//! [`Connection::next_push`].
+//! Public surface: [`Connection::new`], [`Connection::handle_datagram`],
+//! [`Connection::next_push`], and [`Connection::close`], which a host has to
+//! await before it drops a connection.
 
 mod allegiance;
 mod builders;
 mod character_deletion;
+mod character_info;
 mod charter;
 mod fellowship;
 mod friends;
@@ -132,6 +134,13 @@ impl Connection {
         outputs
     }
 
+    /// Take the character out of the world, if there is one, and store how long
+    /// it was played. A host should call this before it drops a connection, or
+    /// up to a few minutes of that are lost.
+    pub async fn close(&mut self) {
+        self.leave_world().await;
+    }
+
     /// Auto-create an account on first login (any credentials accepted).
     /// It starts without characters, as players create and name their own.
     /// An existing account with a non-matching password is rejected — the
@@ -191,12 +200,17 @@ impl Connection {
 
         // DISCONNECT: the client is leaving the session, and so the world.
         // This comes first because clients can also ACK in the same datagram.
-        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
-            && header.flags.contains(PacketHeaderFlags::DISCONNECT)
-        {
+        let disconnects = PacketHeader::read(&mut Cursor::new(datagram))
+            .is_ok_and(|header| header.flags.contains(PacketHeaderFlags::DISCONNECT));
+        if disconnects {
             self.log("DISCONNECT received");
-            self.leave_world();
+            self.leave_world().await;
             return outputs;
+        }
+
+        if self.count_time() {
+            let (id, _) = self.actor_identity();
+            self.save_time_played(id, self.take_time_played()).await;
         }
 
         // Client-sent TIME_SYNC pings: ignore silently.
@@ -485,6 +499,7 @@ impl Connection {
                         };
                         self.flow.character_id = Some(parsed_enter.character_id);
                         self.flow.character_setup = character.setup();
+                        self.flow.created_at = character.created_at;
                         self.flow.character_name = Some(character.name);
 
                         if !self.flow.world_info_sent {
@@ -553,6 +568,7 @@ impl Connection {
                         let presence = self.world.enter(fellow, setup, account, stats.clone());
                         let friends = presence.meet_friends((self.now_fn)(), friends);
                         self.presence = Some(presence);
+                        self.count_time();
                         outputs.extend(self.build_friends(&friends));
                         outputs.extend(self.build_turbine_chat_enabled(parsed_enter.character_id));
                         let muted = &stats.muted_channels;
@@ -565,7 +581,16 @@ impl Connection {
                             outputs.extend(self.build_chat_room_tracker(parsed_enter.character_id));
                         }
                         outputs.extend(self.build_textbox_string("Welcome to gromnie."));
-                        outputs.extend(self.build_age_update(parsed_enter.character_id));
+                        // Another session can have played the character until
+                        // now.
+                        let now = (self.now_fn)();
+                        let played = self.world.take_time_played(parsed_enter.character_id, now);
+                        if let Some(age) = self
+                            .save_time_played(parsed_enter.character_id, Some(played))
+                            .await
+                        {
+                            outputs.extend(self.build_age_update(age));
+                        }
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
                         outputs.extend(self.build_player_create_object(
                             parsed_enter.character_id,

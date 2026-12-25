@@ -164,6 +164,10 @@ pub enum AddFriend {
     Full,
 }
 
+/// The most seconds that a character can have played: as many as fit in the
+/// client's property, which is 68 years.
+pub const MAX_TIME_PLAYED: u32 = i32::MAX as u32;
+
 /// World metadata (world database).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldInfo {
@@ -223,6 +227,15 @@ pub trait Store: Send + Sync + 'static {
         &'a self,
         key: CharacterKey<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
+
+    /// Add to how long a character has been played, up to `MAX_TIME_PLAYED`.
+    /// Returns the new total in seconds. This has to be atomic, so that no two
+    /// connections can lose each other's time.
+    fn add_time_played(
+        &self,
+        character_id: u32,
+        seconds: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
 
     /// List a character's friends in the order of their IDs.
     fn list_friends<'a>(
@@ -388,10 +401,24 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.character_friends"),
         None => "character_friends".to_string(),
     };
+    let time_table = time_played_table(prefix);
     let deletion = crate::shard_sql::deletion_schema(prefix);
     let oaths = crate::shard_sql::oath_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); {deletion} {oaths}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths}"
+    )
+}
+
+fn time_played_table(prefix: Option<&str>) -> String {
+    prefix.map_or_else(String::new, |p| format!("{p}.")) + "time_played"
+}
+
+/// The statement for `Store::add_time_played`. It takes the character's ID and
+/// the seconds to add, and returns the new `seconds`.
+pub fn add_time_played_sql(prefix: Option<&str>) -> String {
+    let table = time_played_table(prefix);
+    format!(
+        "INSERT INTO {table} (character_id, seconds) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED})) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}) RETURNING seconds"
     )
 }
 
@@ -414,6 +441,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
+    time_played: Arc<Mutex<HashMap<u32, u32>>>,
     friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
     moderation: Arc<Mutex<Tables>>,
     /// The highest ID that a removed character had. Lock `inner` first.
@@ -609,6 +637,19 @@ impl Store for MemoryStore {
         })
     }
 
+    fn add_time_played(
+        &self,
+        character_id: u32,
+        seconds: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.time_played)?;
+            let total = guard.entry(character_id).or_default();
+            *total = total.saturating_add(seconds).min(MAX_TIME_PLAYED);
+            Ok(*total)
+        })
+    }
+
     fn list_friends<'a>(
         &'a self,
         character_id: u32,
@@ -691,6 +732,7 @@ impl Store for MemoryStore {
             });
             charters.retain(|monarch, _| !removed.contains(monarch));
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
+            lock(&self.time_played)?.retain(|character, _| !removed.contains(character));
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));
             }

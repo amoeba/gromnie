@@ -32,8 +32,8 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo, auth_schema,
-    shard_schema, world_schema,
+    FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo,
+    add_time_played_sql, auth_schema, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension, Params, params_from_iter};
 
@@ -424,6 +424,19 @@ impl Store for SqliteStore {
                 ),
             };
             found.optional().map_err(err)
+        })
+    }
+
+    fn add_time_played(
+        &self,
+        character_id: u32,
+        seconds: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let sql = add_time_played_sql(Some("shard"));
+            self.lock()?
+                .query_row(&sql, [character_id, seconds], |row| row.get(0))
+                .map_err(err)
         })
     }
 
