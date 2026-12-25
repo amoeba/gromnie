@@ -741,6 +741,81 @@ async fn bans_outlast_the_last_vassal_and_a_restart() {
 }
 
 #[tokio::test]
+async fn a_monarch_without_vassals_can_still_end_bans_and_locks() {
+    let server = Server::new();
+    let (mut players, ids) = court(&server, 2).await;
+    let [monarch, b] = &mut players[..] else {
+        unreachable!()
+    };
+    monarch.order(&server, LOCK, &words(&[LOCK_IT])).await;
+    monarch.order(&server, BAN, &named("Char b")).await;
+    let told = monarch.order(&server, LIST_BANS, &[]).await;
+    assert_eq!(told, ["Banned from your allegiance:\nChar b"]);
+    // Nobody would see these.
+    let none = "You aren't in an allegiance.";
+    for (order, data) in [(SET_NAME, named("Solo")), (SET_MOTD, named("Hi"))] {
+        assert_eq!(monarch.order(&server, order, &data).await, [none]);
+    }
+    let told = b.order(&server, UNBAN, &named("Char b")).await;
+    assert!(told.contains(&none.to_string()));
+    let told = monarch.order(&server, UNBAN, &named("Char b")).await;
+    assert_eq!(told, ["Char b isn't banned from your allegiance anymore."]);
+    let told = monarch.order(&server, LOCK, &words(&[UNLOCK_IT])).await;
+    assert_eq!(told, ["Your allegiance isn't locked anymore."]);
+    sworn(b, monarch, ids[0]).await;
+}
+
+#[tokio::test]
+async fn a_boot_can_be_for_one_character_or_the_whole_account() {
+    for account in [false, true] {
+        let server = Server::new();
+        let (mut players, ids) = court(&server, 4).await;
+        // Another character of b's account, which has d as its vassal
+        let alt = server.add("b", "Alt").await;
+        players[1].log_off().await;
+        players[1].enter(alt).await;
+        let [monarch, b, c, d] = &mut players[..] else {
+            unreachable!()
+        };
+        sworn(b, c, ids[2]).await;
+        d.break_from(ids[0]).await;
+        b.pushed();
+        sworn(d, b, alt).await;
+        monarch.pushed();
+        let data = named_with("Char b", account.into());
+        let told = monarch.order(&server, BOOT, &data).await;
+        assert_eq!(told, ["Char b is booted from the allegiance."]);
+        let mut left = vec![(ids[2], ids[0]), (ids[3], alt)];
+        if !account {
+            left.push((alt, ids[2]));
+        }
+        left.sort_unstable();
+        assert_eq!(oaths(&*server.store).await, left);
+        let members = monarch.profile().await.members;
+        assert_eq!(members, if account { 2 } else { 4 });
+    }
+}
+
+#[tokio::test]
+async fn an_approval_ends_with_the_character() {
+    let server = Server::new();
+    let (mut players, ids) = court(&server, 2).await;
+    let e = server.add("e", "Char e").await;
+    players[0].order(&server, APPROVE, &named("Char e")).await;
+    let deleted = server.store.delete_character("e", e, server.now()).await;
+    assert!(deleted.unwrap());
+    server.wait(24 * 60 * 60);
+    server.log_in("z").await;
+    let show = words(&[SHOW_APPROVED]);
+    let nobody = "Nobody is approved to join your allegiance.";
+    assert_eq!(players[0].order(&server, LOCK, &show).await, [nobody]);
+    drop(players);
+    let server = Server::with_store(server.store.clone());
+    let mut monarch = server.enter("a", ids[0]).await;
+    assert_eq!(monarch.order(&server, LOCK, &show).await, [nobody]);
+}
+
+#[tokio::test]
 async fn a_locked_allegiance_only_lets_approved_players_in() {
     let server = Server::new();
     let (mut players, ids) = court(&server, 4).await;

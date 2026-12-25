@@ -613,7 +613,8 @@ impl Allegiances {
     /// Make the charters agree with the oaths: someone who left isn't an officer
     /// anymore, even if they come back. Returns the charters that changed, by
     /// monarch. They have to get to the store before any other oath does.
-    pub(crate) fn prune(&mut self) -> Vec<(u32, Charter)> {
+    /// `removed` are characters that don't exist anymore.
+    pub(crate) fn prune(&mut self, removed: &[u32]) -> Vec<(u32, Charter)> {
         let mut changed = Vec::new();
         let mut charters = std::mem::take(&mut self.charters);
         for (monarch, charter) in &mut charters {
@@ -624,7 +625,8 @@ impl Allegiances {
                 let is_member = |id: u32| self.monarch_of(id) == Some(*monarch);
                 charter.officers.retain(|id, _| is_member(*id));
                 let approved = charter.approved.take();
-                charter.approved = approved.filter(|approved| !is_member(approved.id));
+                charter.approved =
+                    approved.filter(|a| !is_member(a.id) && !removed.contains(&a.id));
                 // Nobody uses the name now, so another allegiance may.
                 if !is_member(*monarch) {
                     charter.name.clear();
@@ -691,8 +693,12 @@ impl Allegiances {
     /// Whether `actor` may give this order at all. Returns their monarch and
     /// level, or what to say if not.
     pub(crate) fn authorize(&self, actor: u32, order: &Order) -> Result<(u32, u32), String> {
-        let monarch = self.monarch_of(actor);
-        let monarch = monarch.ok_or("You aren't in an allegiance.")?;
+        let Some(monarch) = self.monarch_of(actor) else {
+            if order.works_alone() && self.charters.contains_key(&actor) {
+                return Ok((actor, MONARCH));
+            }
+            return Err("You aren't in an allegiance.".into());
+        };
         let level = self.level_of(actor);
         if level < order.level() {
             return Err(NO_AUTHORITY.into());

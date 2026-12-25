@@ -338,6 +338,16 @@ impl Order {
         }
     }
 
+    /// Whether a monarch who lost all vassals can still give this order. It's
+    /// about what still counts then: a ban of the only vassal has to end
+    /// somehow.
+    pub(crate) fn works_alone(&self) -> bool {
+        matches!(
+            self,
+            Self::Unban(_) | Self::ListBans | Self::SetLock(_) | Self::ShowLock
+        )
+    }
+
     /// Whom this is about, if they don't have to be a member.
     pub(crate) fn stranger(&self) -> Option<&str> {
         match self {
