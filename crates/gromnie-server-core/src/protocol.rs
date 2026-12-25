@@ -1019,40 +1019,39 @@ pub struct ParsedCharGenResult {
 }
 
 impl ParsedCharGenResult {
-    /// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
+    /// Parse a Character_SendCharGenResult in the layout of protocol.xml or
+    /// the one that ACE reads. asheron-rs can't read the skills: numbers that
+    /// aren't skills have class 0, which its `SkillAdvancementClass` lacks.
     pub fn parse(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        safe_parse(|| Self::from_standard(payload).or_else(|| Self::from_ace(payload)))
-    }
-
-    fn from_standard(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        let mut cursor = Cursor::new(payload);
-        let outer_account = read_string(&mut cursor).ok()?;
-        let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
-        let heritage_group = result.heritage_group as u32;
-        let gender = result.gender as u32;
-        let skills = result.skills.list.into_iter();
-        Some(ParsedCharGenResult {
-            account: outer_account,
-            name: result.name,
-            heritage_group,
-            gender,
-            setup_id: crate::appearance::setup_id_for(heritage_group, gender),
-            skills: skills.map(|class| class as u32).collect(),
+        safe_parse(|| {
+            let mut cursor = Cursor::new(payload);
+            let account = read_string(&mut cursor).ok()?;
+            // Only protocol.xml repeats the account.
+            let mut standard = cursor.clone();
+            if read_string(&mut standard).is_ok_and(|inner| inner == account)
+                && let Some(parsed) = Self::read(&account, standard, true)
+            {
+                return Some(parsed);
+            }
+            Self::read(&account, cursor, false)
         })
     }
 
-    /// ACE does not include the redundant inner account string and encodes
-    /// heritage/gender as u32. Read the known field layout so we can keep the
-    /// appearance setup fields and then read the name string.
-    fn from_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        let mut cursor = Cursor::new(payload);
-        let outer_account = read_string(&mut cursor).ok()?;
-
-        // one, heritage, gender, then 14 more u32 style/color fields
-        let one = read_u32(&mut cursor).ok()?;
-        let _ = one;
-        let heritage_group = read_u32(&mut cursor).ok()?;
-        let gender = read_u32(&mut cursor).ok()?;
+    /// Read what follows the account. The heritage and gender are bytes in
+    /// protocol.xml (`narrow`), and u32s for ACE.
+    fn read(account: &str, mut cursor: Cursor<&[u8]>, narrow: bool) -> Option<Self> {
+        let _one = read_u32(&mut cursor).ok()?;
+        let mut next = || {
+            if narrow {
+                asheron_rs::readers::read_u8(&mut cursor)
+                    .ok()
+                    .map(u32::from)
+            } else {
+                read_u32(&mut cursor).ok()
+            }
+        };
+        let (heritage_group, gender) = (next()?, next()?);
+        // 14 style/color fields
         for _ in 0..14 {
             let _ = read_u32(&mut cursor).ok()?;
         }
@@ -1074,7 +1073,7 @@ impl ParsedCharGenResult {
         let skills = skills.collect::<Option<_>>()?;
         let name = read_string(&mut cursor).ok()?;
         Some(ParsedCharGenResult {
-            account: outer_account,
+            account: account.to_string(),
             name,
             heritage_group,
             gender,

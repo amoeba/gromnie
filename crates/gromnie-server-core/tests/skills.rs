@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Barrier;
 
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
@@ -137,6 +138,8 @@ struct TestStore {
     read_only: AtomicBool,
     /// What someone else writes just before the next write.
     rival: Mutex<Option<CharacterStats>>,
+    /// Makes the next write wait here twice.
+    pause: Mutex<Option<Arc<Barrier>>>,
     writes: AtomicU64,
 }
 
@@ -165,6 +168,11 @@ impl Store for TestStore {
             self.writes.fetch_add(1, Ordering::Relaxed);
             if self.read_only.load(Ordering::Relaxed) {
                 return Err(StoreError::new("read-only"));
+            }
+            let pause = self.pause.lock().unwrap().take();
+            if let Some(barrier) = pause {
+                barrier.wait().await;
+                barrier.wait().await;
             }
             let rival = self.rival.lock().unwrap().take();
             if let Some(stats) = rival {
@@ -760,6 +768,37 @@ async fn only_whoever_plays_the_character_now_can_train() {
             assert_eq!(player.act(action, id, amount).await, []);
             assert_eq!(store.stats().await, before, "{action:#x}");
         }
+    }
+}
+
+#[tokio::test]
+async fn whoever_is_replaced_while_the_store_is_busy_cannot_train() {
+    let store: Arc<TestStore> = Arc::default();
+    let world = Arc::default();
+    let mut first = Player::connect(&store, &world).await;
+    assert_eq!(first.create(1, &choose(&[])).await, CREATED);
+    first.enter().await;
+
+    for (action, id, amount) in [
+        (TRAIN_SKILL, COOKING, 4),
+        (RAISE_SKILL, RUN, 100),
+        (TRAIN_ATTRIBUTE, 1, 100),
+        (TRAIN_VITAL, 1, 100),
+    ] {
+        let mut second = Player::connect(&store, &world).await;
+        let barrier = Arc::new(Barrier::new(2));
+        *store.pause.lock().unwrap() = Some(barrier.clone());
+        let replace = async {
+            barrier.wait().await;
+            second.enter().await;
+            let stats = store.stats().await;
+            barrier.wait().await;
+            stats
+        };
+        let (seen, before) = tokio::join!(first.act(action, id, amount), replace);
+        assert_eq!(seen, [], "{action:#x}");
+        assert_eq!(store.stats().await, before, "{action:#x}");
+        first = second;
     }
 }
 

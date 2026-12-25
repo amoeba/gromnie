@@ -58,15 +58,34 @@ impl Connection {
         None
     }
 
-    /// Whether this connection still plays its character. Someone who was
+    /// Whether this connection still plays its character.
+    fn is_playing(&self) -> bool {
+        self.presence.as_ref().is_some_and(|p| p.is_current())
+    }
+
+    /// `is_playing`, for a request to train something. Someone who was
     /// replaced or disconnected can't spend the character's experience.
     pub(crate) fn may_train(&self) -> bool {
-        let current = self.presence.as_ref().is_some_and(|p| p.is_current());
-        if !current {
+        let playing = self.is_playing();
+        if !playing {
             let (character, name) = self.actor_identity();
             self.log(&format!("TRAIN_IGNORED {name} ({character}) is gone"));
         }
-        current
+        playing
+    }
+
+    /// `update_stats` for a request to train something, unless the player is
+    /// replaced while the store is busy. Entering the world changes the stats
+    /// as well, so a write that began before that fails, and the next attempt
+    /// notices it here.
+    pub(crate) async fn train<T>(
+        &self,
+        character_id: u32,
+        change: impl Fn(&mut CharacterStats) -> T,
+    ) -> Option<(CharacterStats, T)> {
+        let change = |stats: &mut CharacterStats| self.is_playing().then(|| change(stats));
+        let (stats, outcome) = self.update_stats(character_id, change).await?;
+        Some((stats, outcome?))
     }
 
     /// Pure mapping: wire `AttributeId` value (1..6) -> attribute index.
@@ -209,7 +228,7 @@ impl Connection {
         }
         let character_id = self.flow.character_id.unwrap_or(1);
         let trained = self
-            .update_stats(character_id, |stats| stats.train_attribute(index, amount))
+            .train(character_id, |stats| stats.train_attribute(index, amount))
             .await;
         let Some((stats, outcome)) = trained else {
             return;
@@ -247,7 +266,7 @@ impl Connection {
         }
         let character_id = self.flow.character_id.unwrap_or(1);
         let trained = self
-            .update_stats(character_id, |stats| stats.train_vital(index, amount))
+            .train(character_id, |stats| stats.train_vital(index, amount))
             .await;
         let Some((stats, outcome)) = trained else {
             return;

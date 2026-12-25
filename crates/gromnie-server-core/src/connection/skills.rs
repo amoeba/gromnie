@@ -134,7 +134,7 @@ impl Connection {
     ) -> Vec<Vec<u8>> {
         let heritage = self.flow.character_setup.heritage_group;
         let trained = self
-            .update_stats(character, |stats| {
+            .train(character, |stats| {
                 stats.train_skill(skill, offered, heritage)
             })
             .await;
@@ -168,7 +168,7 @@ impl Connection {
         amount: u32,
     ) -> Vec<Vec<u8>> {
         let raised = self
-            .update_stats(character, |stats| stats.raise_skill(skill, amount))
+            .train(character, |stats| stats.raise_skill(skill, amount))
             .await;
         let Some((stats, result)) = raised else {
             return self.build_training_failure();
@@ -200,6 +200,9 @@ impl Connection {
     }
 
     fn build_training_failure(&mut self) -> Vec<Vec<u8>> {
+        if !self.may_train() {
+            return Vec::new();
+        }
         self.build_textbox_string("Your training couldn't be saved. Try again.")
     }
 
