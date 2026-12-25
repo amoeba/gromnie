@@ -1077,6 +1077,22 @@ async fn a_flood_of_recalls_is_not_passed_on() {
 }
 
 #[tokio::test]
+async fn a_recall_after_a_flood_still_shows_who_is_there() {
+    let server = Server::new();
+    let [mut runner, mut other] = server.two().await;
+    runner.run(&server, 250.0).await;
+    assert_eq!(other.pushed(), [Seen::Gone(runner.id)]);
+    for _ in 0..100 {
+        runner.press(RUNNING).await;
+    }
+    runner.pushed();
+    let mut seen = runner.act(RECALL, &[]).await;
+    seen.extend(runner.pushed());
+    let appeared = Seen::Appeared(other.id, other.place());
+    assert!(seen.contains(&appeared), "{seen:?}");
+}
+
+#[tokio::test]
 async fn other_motions_are_not_passed_on() {
     let server = Server::new();
     let [mut player, mut watcher] = server.two().await;

@@ -49,7 +49,7 @@ const JUMP_RATE: f64 = 2.0;
 const JUMP_BURST: f64 = 4.0;
 /// How long to wait before telling a client its position again, in seconds.
 const CORRECTION_INTERVAL: f64 = 2.0;
-/// How long others aren't told where a character in the air is. Their clients
+/// How long others aren't told where a jumping character is. Their clients
 /// work it out from the jump, and a position would interrupt it. The highest
 /// jump takes 4.3 seconds.
 const AIRBORNE_SILENCE: f64 = 4.5;
@@ -494,8 +494,8 @@ pub(crate) struct Body {
     corrected_at: f64,
     /// The position that others know about, or will.
     told: Position,
-    /// Since when it's been in the air.
-    airborne_since: Option<f64>,
+    /// When it jumped last.
+    jumped_at: f64,
 }
 
 impl Default for Body {
@@ -511,7 +511,7 @@ impl Default for Body {
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             told: Position::SPAWN,
-            airborne_since: None,
+            jumped_at: f64::NEG_INFINITY,
         }
     }
 }
@@ -566,17 +566,12 @@ impl Body {
             self.state.position = position;
             self.has_news = true;
         }
-        let silent =
-            report.airborne && now - *self.airborne_since.get_or_insert(now) < AIRBORNE_SILENCE;
-        let mut landed = false;
-        if !report.airborne {
-            landed = self.airborne_since.take().is_some();
+        let landed = !report.airborne && self.state.jump.take().is_some();
+        if landed {
             // Others saw the character stop for the jump.
-            if self.state.jump.take().is_some() {
-                bump(&mut self.state.sequences.movement);
-                self.has_news = true;
-            }
+            bump(&mut self.state.sequences.movement);
         }
+        let silent = self.state.jump.is_some() && now - self.jumped_at < AIRBORNE_SILENCE;
         // Someone who came during a jump saw the character in the air, so
         // landing counts even if it's where the jump started.
         if landed || self.told != position && !silent {
@@ -630,6 +625,7 @@ impl Body {
     }
 
     fn jump(&mut self, now: f64, velocity: [f32; 3]) {
+        self.state.motion.charging_jump = false;
         if !self.jumps.spend(now, 1.0) {
             return;
         }
@@ -643,14 +639,13 @@ impl Body {
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
         });
-        self.airborne_since = Some(now);
+        self.jumped_at = now;
         self.has_news = true;
     }
 
     fn stop(&mut self) {
         self.state.motion = Motion::default();
         self.state.jump = None;
-        self.airborne_since = None;
         bump(&mut self.state.sequences.movement);
         self.has_news = true;
     }
@@ -832,25 +827,52 @@ mod tests {
     }
 
     #[test]
-    fn a_position_in_the_air_is_only_told_after_a_while() {
+    fn a_position_in_a_jump_is_only_told_after_a_while() {
         let mut body = Body::default();
         body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 0.0]));
-        let told = body.state.sequences.position;
+        let jump = Kind::Jump([0.0, 5.0, 5.0]);
         // Long after the last position
-        body.follow(50.0, &airborne(2, 110.0));
+        body.follow(50.0, &report(2, jump, [109.0, 108.0, 0.0]));
+        let told = body.state.sequences.position;
+        body.follow(50.1, &airborne(3, 110.0));
         assert_eq!(body.state.sequences.position, told);
         assert_eq!(body.position().origin[0], 110.0, "but the server knows");
-        body.follow(55.0, &airborne(3, 111.0));
+        body.follow(55.0, &airborne(4, 111.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
-        body.follow(55.1, &airborne(4, 112.0));
+        body.follow(55.1, &airborne(5, 112.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(2));
-        // Landing in the same place, and falling again
-        body.follow(55.2, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
+        // Landing in the same place
+        body.follow(55.2, &report(6, Kind::Position, [112.0, 108.0, 5.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(3));
-        body.follow(55.3, &airborne(6, 113.0));
-        assert_eq!(body.state.sequences.position, told.wrapping_add(3));
-        body.follow(55.4, &report(7, Kind::Position, [113.0, 108.0, 5.0]));
-        assert_eq!(body.state.sequences.position, told.wrapping_add(4));
+    }
+
+    #[test]
+    fn a_fall_without_a_jump_is_told_at_once() {
+        let mut body = Body::default();
+        body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 5.0]));
+        let told = body.state.sequences.position;
+        body.follow(10.2, &airborne(2, 110.0));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+        body.follow(10.4, &airborne(3, 111.0));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(2));
+    }
+
+    #[test]
+    fn a_jump_ends_the_charging() {
+        let mut body = Body::default();
+        let charging = Motion {
+            charging_jump: true,
+            ..Motion::default()
+        };
+        body.follow(
+            10.0,
+            &report(1, Kind::Motion(charging), [108.0, 108.0, 0.0]),
+        );
+        assert!(body.state.motion.charging_jump);
+        let jump = Kind::Jump([0.0, 5.0, 5.0]);
+        body.follow(11.0, &report(2, jump, [108.0, 108.0, 0.0]));
+        body.follow(12.0, &report(3, Kind::Position, [109.0, 108.0, 0.0]));
+        assert!(!body.state.motion.charging_jump);
     }
 
     #[test]

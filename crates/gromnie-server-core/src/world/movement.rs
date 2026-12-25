@@ -87,6 +87,9 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         let correction = session.body.teleport(now, Position::SPAWN);
+        // The player has to see who's there, even if others are only told
+        // later. It's no more than the client asked for.
+        session.tell_about_players();
         state.announce(self.character, now);
         Some(correction)
     }

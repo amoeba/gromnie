@@ -167,8 +167,8 @@ impl World {
 
     /// Drop invitations that nobody answered in time, and tell the players.
     /// Also tell them about movement that was held back. Both also happen
-    /// when players do something, so a host only has to call this now and
-    /// then.
+    /// when players do something, so a host only has to call this a
+    /// few times per second.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
