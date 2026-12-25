@@ -150,12 +150,16 @@ impl Connection {
     /// An existing account with a non-matching password is rejected — the
     /// login proceeds without a reply, which leaves the client hanging.
     async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
-        if let Some(existing) = self.store.get_account(name).await? {
-            return Ok(existing.password == password);
+        let mut existing = self.store.get_account(name).await?;
+        if existing.is_none() {
+            let now = (self.now_fn)();
+            if self.store.create_account(name, password, now).await? {
+                return Ok(true);
+            }
+            // Another connection just registered the name.
+            existing = self.store.get_account(name).await?;
         }
-        let now = (self.now_fn)();
-        self.store.create_account(name, password, now).await?;
-        Ok(true)
+        Ok(existing.is_some_and(|account| account.password == password))
     }
 
     /// List the characters of an account (empty if the account is unknown).

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// These are below the ports that operating systems hand out, so they can't
 /// clash with a client's. On Windows, a client can be given the same port as a
 /// server that's only bound to 127.0.0.1, and then it never gets any replies.
-fn next_port() -> u16 {
+pub fn next_port() -> u16 {
     static USED: AtomicU16 = AtomicU16::new(0);
     // Keep test processes that run at the same time apart.
     let first = 20_000 + (std::process::id() % 600) as u16 * 20;

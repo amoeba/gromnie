@@ -1238,7 +1238,7 @@ impl Store for FlakyStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> StoreFuture<'a, ()> {
+    ) -> StoreFuture<'a, bool> {
         self.inner.create_account(name, password, created_at)
     }
 
