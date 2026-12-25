@@ -275,6 +275,13 @@ impl Connection {
             return Err(format!("{name} isn't {state}."));
         }
 
+        // All of this took time. Whoever asked may have lost the right to it.
+        if self.role_of(&record.moderator_account).await? < role {
+            return Err(CommandError::Unknown.to_string());
+        }
+        if let Some(notice) = self.gag_notice() {
+            return Err(notice);
+        }
         if let Err(err) = self.store.moderate(record).await {
             self.log(&format!("STORE_ERROR moderate({record:?}): {err}"));
             return Err(NOTHING_DONE.into());

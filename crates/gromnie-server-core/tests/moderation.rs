@@ -75,7 +75,7 @@ fn channel_chat(text: &str) -> Vec<u8> {
     let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     // Context, response, method and channel
     let mut body = [1u32, 2, 2, 2].map(u32::to_le_bytes).concat();
-    body.push(text.len() as u8);
+    body.push((units.len() / 2) as u8);
     body.extend(units);
     body.extend([12u32, 1, 0, 1].map(u32::to_le_bytes).concat());
     let mut payload = [body.len() as u32 + 32, 3, 2, 0, 0, 0, 0, 0]
@@ -626,9 +626,13 @@ async fn nobody_can_forge_a_log_line() {
     let mut player = staff.server.enter("bob", bob).await;
     player.send(talk("Hi\nMODERATION Record")).await;
     player.send(report("Mo\r\nMODERATION", "Mean")).await;
+    player
+        .send(channel_chat("Hi\u{2028}MODERATION\u{2029}"))
+        .await;
     let log = player.log();
     assert!(log.contains("MODERATION"));
     assert!(!log.lines().any(|line| line.starts_with("MODERATION")));
+    assert!(!log.contains(['\u{2028}', '\u{2029}']));
 }
 
 #[tokio::test]
@@ -640,6 +644,33 @@ async fn messages_outside_of_the_world_do_nothing() {
     }
     assert_eq!(staff.log(), []);
     assert!(staff.store.recent_reports().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_command_stops_if_the_moderator_loses_the_right_to_it() {
+    let (mut staff, bob) = staff().await;
+    let _player = staff.server.enter("bob", bob).await;
+    let ada = staff.store.find("Ada").await;
+    let mut admin = staff.server.enter("ada", ada).await;
+    settle(&mut staff.moderator);
+    let command_of_mo = talk("@boot Bob, rude");
+
+    // The command has checked the moderator, and now waits for Bob's role.
+    let boot = staff.moderator.send(command_of_mo.clone());
+    let boot = staff.store.start_after(1, boot);
+    command(&mut admin, "@gag Mo, 1h").await;
+    let notice = "Your chat privileges are suspended for 60 minutes.";
+    assert!(lines(&boot.await).contains(&notice.to_string()));
+    command(&mut admin, "@ungag Mo").await;
+    settle(&mut staff.moderator);
+
+    let boot = staff.moderator.send(command_of_mo);
+    let boot = staff.store.start_after(1, boot);
+    staff.store.inner.set_role("mo", Role::Player).unwrap();
+    assert_eq!(lines(&boot.await), [UNKNOWN]);
+
+    let actions: Vec<_> = staff.log().into_iter().map(|entry| entry.0).collect();
+    assert_eq!(actions, [Action::Gag, Action::Ungag]);
 }
 
 /// Only accounts that exist can have a role, so nobody can register one first.

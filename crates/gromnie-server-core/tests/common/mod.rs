@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::Cursor;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -108,6 +108,8 @@ pub struct FlakyStore {
     /// Only for reading who swore allegiance to whom.
     pub failing_oaths: AtomicBool,
     stuck: AtomicBool,
+    /// How many uses still work while it's stuck.
+    uses_left: AtomicUsize,
 }
 
 impl FlakyStore {
@@ -119,7 +121,13 @@ impl FlakyStore {
 
     fn unless_failing<'a, T: 'a>(&'a self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
         Box::pin(async move {
-            while self.stuck.load(Ordering::Relaxed) {
+            let use_one = |left: usize| left.checked_sub(1);
+            while self.stuck.load(Ordering::Relaxed)
+                && self
+                    .uses_left
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, use_one)
+                    .is_err()
+            {
                 tokio::task::yield_now().await;
             }
             if self.failing.load(Ordering::Relaxed) {
@@ -134,7 +142,17 @@ impl FlakyStore {
         &self,
         future: impl Future<Output = T> + 'a,
     ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        self.start_after(0, future)
+    }
+
+    /// The same, but it only waits after it used this store `uses` times.
+    pub fn start_after<'a, T>(
+        &self,
+        uses: usize,
+        future: impl Future<Output = T> + 'a,
+    ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
         let mut future = Box::pin(future);
+        self.uses_left.store(uses, Ordering::Relaxed);
         self.stuck.store(true, Ordering::Relaxed);
         let mut context = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut context).is_pending());

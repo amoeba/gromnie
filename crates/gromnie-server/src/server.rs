@@ -164,9 +164,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         };
         let (peer, from_world, datagram) = match received {
             Ok(received) => received,
-            // On Windows, this is how a socket learns that a client it wrote to
-            // is gone. It must not end the server for everyone else.
-            Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
+            Err(err) if is_about_a_client(&err) => continue,
             Err(err) => return Err(err),
         };
 
@@ -334,9 +332,24 @@ fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, l
     );
 }
 
+/// Whether an error from the socket only means that a client which the server
+/// wrote to is gone, as Windows reports it. That must not end the server for
+/// everyone else.
+fn is_about_a_client(err: &std::io::Error) -> bool {
+    err.kind() == ErrorKind::ConnectionReset
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_errors_about_the_socket_end_the_server() {
+        assert!(is_about_a_client(&ErrorKind::ConnectionReset.into()));
+        for kind in [ErrorKind::NotConnected, ErrorKind::PermissionDenied] {
+            assert!(!is_about_a_client(&kind.into()));
+        }
+    }
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
     use gromnie_server_core::appearance::CharacterSetup;
