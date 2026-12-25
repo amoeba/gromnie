@@ -211,8 +211,7 @@ client.run().await?;
 
 ## 8. Non-goals and constraints
 
-- No event bus, no `EventBusManager`, no `EventConsumer` fan-out. The dispatch
-  task is one stream, one task.
+- No `EventConsumer` fan-out. The dispatch task is one stream, one task.
 - No `Event` facade yet (see §7). Programs extract what they need from the
   raw `ClientEvent`.
 - No WASM scripting integration.
