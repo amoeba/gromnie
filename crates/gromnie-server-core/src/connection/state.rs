@@ -2,7 +2,12 @@
 //! scratch space that carries sequence numbers and identity across datagrams.
 
 use crate::appearance::CharacterSetup;
+use crate::throttle::Throttle;
 use asheron_rs::network::crypto::Isaac;
+
+/// How often a client can choose a title: this many times at once, and then
+/// once per interval, in seconds. Each one uses the store.
+const TITLE_CHANGES: (u32, f64) = (5, 5.0);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
@@ -61,6 +66,8 @@ pub(crate) struct FlowState {
     pub(crate) afk_sequence: u8,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// How often the player can choose a title.
+    pub(crate) title_changes: Throttle,
 }
 
 impl FlowState {
@@ -88,6 +95,7 @@ impl FlowState {
             int64_sequence: [0; 2],
             afk_sequence: 0,
             login_complete: false,
+            title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
         }
     }
 }

@@ -236,6 +236,53 @@ impl Store for D1Store {
         })
     }
 
+    fn replace_stats<'a>(
+        &'a self,
+        character_id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let id = JsValue::from_f64(character_id.into());
+            let new = JsValue::from_str(&serde_json::to_string(new).map_err(err)?);
+            let stmt = self
+                .shard
+                .prepare("SELECT stats FROM character_stats WHERE character_id = ?")
+                .bind(std::slice::from_ref(&id))
+                .map_err(err)?;
+            let stored: Option<StatsRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            // Older characters were stored without some fields, so this
+            // compares what the text means.
+            let parsed: Option<CharacterStats> = stored
+                .as_ref()
+                .map(|row| serde_json::from_str(&row.stats))
+                .transpose()
+                .map_err(err)?;
+            if parsed.as_ref() != old {
+                return Ok(false);
+            }
+            // Someone else can have written since, so this checks again.
+            let stmt = match stored {
+                Some(row) => self
+                    .shard
+                    .prepare(
+                        "UPDATE character_stats SET stats = ?2 WHERE character_id = ?1 AND stats = ?3 RETURNING character_id AS id",
+                    )
+                    .bind(&[id, new, JsValue::from_str(&row.stats)]),
+                None => self
+                    .shard
+                    .prepare(
+                        "INSERT OR IGNORE INTO character_stats (character_id, stats) VALUES (?1, ?2) RETURNING character_id AS id",
+                    )
+                    .bind(&[id, new]),
+            }
+            .map_err(err)?;
+            let written: Option<u32> =
+                SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
+            Ok(written.is_some())
+        })
+    }
+
     fn list_characters<'a>(
         &'a self,
         account: &'a str,

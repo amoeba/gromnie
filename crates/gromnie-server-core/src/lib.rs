@@ -35,7 +35,7 @@
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
 //! training (attribute/vital ranks), squelches and filters, AFK mode, and which
-//! channels a player listens to. Players whose connections share a `world` can form fellowships.
+//! channels and which title a player chooses. Players whose connections share a `world` can form fellowships.
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without
 //! characters: players have to create one, with a name that follows the retail
@@ -45,7 +45,8 @@
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `experience` the leveling/training math,
 //! `fellowship` the fellowship rules, `squelch` whom players don't want to hear,
-//! `world` what connections share, and `store` the persistence
+//! `titles` what characters can call themselves, `throttle` how often things may
+//! happen, `world` what connections share, and `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -59,6 +60,8 @@ mod name;
 pub mod protocol;
 pub mod squelch;
 pub mod store;
+mod throttle;
+pub mod titles;
 pub mod world;
 
 pub use connection::Connection;

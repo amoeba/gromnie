@@ -27,7 +27,7 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError` |
 | World entry | Action | `CharacterLoginCompleteNotification` |
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
-| World entry | Event | `LoginPlayerDescription`, `SocialFriendsUpdate`, `SocialCharacterTitleTable` |
+| World entry | Event | `LoginPlayerDescription`, `SocialFriendsUpdate` |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
@@ -45,6 +45,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Titles | Action | `SocialSetDisplayCharacterTitle` |
+| Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
@@ -69,8 +71,6 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
 | Friends list | C2S | `SocialSendFriendsCommand` |
 | Friends list | Action | `SocialRemoveFriend`, `SocialAddFriend`, `SocialClearFriends` |
-| Titles | Action | `SocialSetDisplayCharacterTitle` |
-| Titles | Event | `SocialAddOrSetCharacterTitle` |
 | Allegiances | Action | `AllegianceSwearAllegiance`, `AllegianceBreakAllegiance`, `AllegianceUpdateRequest`, `AllegianceQueryAllegianceName`, `AllegianceClearAllegianceName`, `AllegianceSetAllegianceName`, `AllegianceSetAllegianceOfficer`, `AllegianceSetAllegianceOfficerTitle`, `AllegianceListAllegianceOfficerTitles`, `AllegianceClearAllegianceOfficerTitles`, `AllegianceDoAllegianceLockAction`, `AllegianceSetAllegianceApprovedVassal`, `AllegianceAllegianceChatGag`, `AllegianceDoAllegianceHouseAction`, `AllegianceSetMotd`, `AllegianceQueryMotd`, `AllegianceClearMotd`, `AllegianceBreakAllegianceBoot`, `AllegianceAllegianceInfoRequest`, `AllegianceAllegianceChatBoot`, `AllegianceAddAllegianceBan`, `AllegianceRemoveAllegianceBan`, `AllegianceListAllegianceBans`, `AllegianceRemoveAllegianceOfficer`, `AllegianceListAllegianceOfficers`, `AllegianceClearAllegianceOfficers`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted`, `AllegianceAllegianceUpdate`, `AllegianceAllegianceUpdateDone`, `AllegianceAllegianceLoginNotificationEvent`, `AllegianceAllegianceInfoResponseEvent` |
 | Character deletion | C2S | `CharacterCharacterDelete`, `AdminSendAdminRestoreCharacter` |

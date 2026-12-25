@@ -24,7 +24,7 @@ use crate::protocol::{
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
     GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION,
-    GAME_ACTION_SET_CHARACTER_OPTIONS, GAME_ACTION_TRAIN_ATTRIBUTE,
+    GAME_ACTION_SET_CHARACTER_OPTIONS, GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE,
     GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
@@ -273,7 +273,7 @@ impl Connection {
         if let Some((squelches, filter)) = changed {
             outputs.extend(self.build_squelches(&squelches, filter));
             self.save(|stats| {
-                stats.squelches = squelches;
+                stats.squelches = squelches.clone();
                 stats.filter = filter;
             })
             .await;
@@ -283,14 +283,9 @@ impl Connection {
 
     /// Change what's stored about this character. If that fails, the change
     /// still lasts until the player leaves.
-    async fn save(&self, change: impl FnOnce(&mut CharacterStats)) {
+    async fn save(&self, change: impl Fn(&mut CharacterStats)) {
         let (id, _) = self.actor_identity();
-        if let Some(mut stats) = self.load_stats(id).await {
-            change(&mut stats);
-            if let Err(err) = self.store.save_stats(id, &stats).await {
-                self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
-            }
-        }
+        self.update_stats(id, change).await;
     }
 
     /// Change one option. Only those for chat channels do something. Returns
@@ -356,7 +351,8 @@ impl Connection {
         let Some(muted) = presence.and_then(|p| p.mute_channels(change)) else {
             return false;
         };
-        self.save(|stats| stats.muted_channels = muted).await;
+        self.save(|stats| stats.muted_channels = muted.clone())
+            .await;
         true
     }
 
@@ -399,7 +395,7 @@ impl Connection {
             return Vec::new();
         };
         match presence.set_afk_message(message.clone()) {
-            Ok(true) => self.save(|stats| stats.afk_message = message).await,
+            Ok(true) => self.save(|stats| stats.afk_message = message.clone()).await,
             Ok(false) => {}
             Err(MessageTooLong) => return self.build_textbox_string("That message is too long."),
         }
@@ -521,6 +517,8 @@ impl Connection {
                         parsed.gender,
                         parsed.setup_id
                     ));
+                    self.store_starting_title(id, parsed.heritage_group, parsed.template)
+                        .await;
                     outputs.extend(self.build_char_gen_verification_response(id, &name));
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
@@ -600,6 +598,9 @@ impl Connection {
                 }
                 GAME_ACTION_SET_CHARACTER_OPTIONS => {
                     self.handle_set_options(&action.action_data).await;
+                }
+                GAME_ACTION_SET_DISPLAY_TITLE => {
+                    outputs.extend(self.handle_set_title(&action.action_data).await);
                 }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));

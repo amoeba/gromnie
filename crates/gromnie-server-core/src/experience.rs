@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::squelch::{Kinds, Squelches};
+use crate::titles::Titles;
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
@@ -121,6 +122,9 @@ pub struct CharacterStats {
     /// The chat channels that the player doesn't listen to, by number.
     #[serde(default)]
     pub muted_channels: BTreeSet<u32>,
+    /// Older characters have none until they enter the world.
+    #[serde(default)]
+    pub titles: Titles,
 }
 
 impl CharacterStats {

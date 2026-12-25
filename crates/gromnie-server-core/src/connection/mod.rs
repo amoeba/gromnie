@@ -12,6 +12,7 @@ mod builders;
 mod fellowship;
 mod game_actions;
 mod state;
+mod titles;
 mod training;
 mod world_entry;
 
@@ -413,15 +414,20 @@ impl Connection {
 
                         // Experience gaining: welcome grant on world entry
                         // (before building PlayerDescription so it reflects it).
-                        let Some(mut stats) = self.load_stats(parsed_enter.character_id).await
-                        else {
+                        let heritage = self.flow.character_setup.heritage_group;
+                        let gained = self
+                            .update_stats(parsed_enter.character_id, |stats| {
+                                stats.titles.fill_in(heritage);
+                                stats.gain_experience(WELCOME_EXPERIENCE)
+                            })
+                            .await;
+                        let Some((stats, leveled)) = gained else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
                             );
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -435,16 +441,6 @@ impl Connection {
                             stats.available_experience,
                             stats.level
                         ));
-                        if let Err(err) = self
-                            .store
-                            .save_stats(parsed_enter.character_id, &stats)
-                            .await
-                        {
-                            self.log(&format!(
-                                "STORE_ERROR save_stats({}): {err}",
-                                parsed_enter.character_id
-                            ));
-                        }
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
@@ -454,7 +450,12 @@ impl Connection {
                             &stats,
                             setup,
                         ));
-                        outputs.extend(self.build_character_title_table(parsed_enter.character_id));
+                        outputs.extend(
+                            self.build_character_title_table(
+                                parsed_enter.character_id,
+                                &stats.titles,
+                            ),
+                        );
                         outputs.extend(self.build_friends_update(parsed_enter.character_id));
                         outputs.extend(self.build_turbine_chat_enabled(parsed_enter.character_id));
                         let muted = &stats.muted_channels;

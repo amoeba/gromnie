@@ -30,7 +30,7 @@ A mechanic that isn't listed is **undecided**.
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | An empty list | Adding, removing, online status |
-| Titles | An empty table | Choosing which title to show |
+| Titles | One title, from the template chosen at creation; choosing which one to show | |
 | Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
 | Character deletion | | Deleting and restoring characters |
 | Skill training | | Training skills and spending experience on them |

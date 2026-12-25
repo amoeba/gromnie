@@ -1001,8 +1001,8 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     // Retail GameEventCharacterTitle payload carries a version prefix (pcap).
     assert_eq!(
         events[1].2,
-        vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        "CharacterTitleTable version=1, display title=0, count=0"
+        [1u32, 1, 1, 1].map(u32::to_le_bytes).concat(),
+        "CharacterTitleTable version=1, display title=1, count=1, title 1"
     );
 
     // WeenieError(TurbineChatIsEnabled) and channel tracker payloads.
@@ -1255,6 +1255,15 @@ impl Store for FlakyStore {
 
     fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {
         self.inner.save_stats(id, stats)
+    }
+
+    fn replace_stats<'a>(
+        &'a self,
+        id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.replace_stats(id, old, new)
     }
 
     fn get_account<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Option<AccountRecord>> {
