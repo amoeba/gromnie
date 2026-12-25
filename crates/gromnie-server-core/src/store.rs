@@ -32,7 +32,7 @@
 //! handed and returns them unchanged. Any interpretation of that data is the
 //! caller's job.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -110,6 +110,23 @@ pub enum AddCharacter {
     NoAccount,
 }
 
+/// A friend on a character's list, as they were when they were added. They may
+/// not exist anymore, and then another character can have the same ID.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FriendRecord {
+    pub id: u32,
+    pub name: String,
+}
+
+/// What came of adding a friend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AddFriend {
+    Added,
+    AlreadyAdded,
+    /// The list already has as many friends as it can.
+    Full,
+}
+
 /// World metadata (world database).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldInfo {
@@ -169,6 +186,33 @@ pub trait Store: Send + Sync + 'static {
         key: CharacterKey<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
 
+    /// List a character's friends in the order of their IDs.
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>>;
+
+    /// Add a friend, unless the character has `limit` of them or more. The
+    /// check and the insertion have to be atomic.
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>>;
+
+    /// Remove a friend, if they're on the list.
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
     fn world_info(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
@@ -188,7 +232,7 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the shard database (characters).
+/// Canonical schema for the shard database (characters and their friends).
 /// Indexes are intentionally omitted: SQLite rejects schema-qualified table
 /// names in CREATE INDEX, and the prototype queries are small enough.
 pub fn shard_schema(prefix: Option<&str>) -> String {
@@ -200,8 +244,12 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.character_stats"),
         None => "character_stats".to_string(),
     };
+    let friends_table = match prefix {
+        Some(p) => format!("{p}.character_friends"),
+        None => "character_friends".to_string(),
+    };
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id));"
     )
 }
 
@@ -224,6 +272,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
+    friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -361,6 +410,65 @@ impl Store for MemoryStore {
         Box::pin(async move {
             let mut guard = lock(&self.stats)?;
             guard.insert(character_id, stats.clone());
+            Ok(())
+        })
+    }
+
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = lock(&self.friends)?;
+            let friends = guard.get(&character_id).into_iter().flatten();
+            Ok(friends
+                .map(|(id, name)| FriendRecord {
+                    id: *id,
+                    name: name.clone(),
+                })
+                .collect())
+        })
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.friends)?;
+            let friends = guard.entry(character_id).or_default();
+            if friends.contains_key(&friend.id) {
+                return Ok(AddFriend::AlreadyAdded);
+            }
+            if friends.len() >= limit as usize {
+                return Ok(AddFriend::Full);
+            }
+            friends.insert(friend.id, friend.name.clone());
+            Ok(AddFriend::Added)
+        })
+    }
+
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            if let Some(friends) = lock(&self.friends)?.get_mut(&character_id) {
+                friends.remove(&friend_id);
+            }
+            Ok(())
+        })
+    }
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.friends)?.remove(&character_id);
             Ok(())
         })
     }

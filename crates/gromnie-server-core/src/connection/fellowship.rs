@@ -114,6 +114,7 @@ impl Connection {
             News::Heard(speech) => self.build_heard(&speech),
             News::Told(tell) => self.build_told(&tell),
             News::Players => self.build_sightings(),
+            News::Friends => self.build_changed_friends(),
         }
     }
 

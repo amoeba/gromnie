@@ -13,8 +13,8 @@ use std::pin::Pin;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
-    auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, FriendRecord, Store,
+    StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
 };
 use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
@@ -66,6 +66,12 @@ struct StatsRow {
     stats: String,
 }
 
+#[derive(serde::Deserialize)]
+struct FriendRow {
+    friend_id: u32,
+    name: String,
+}
+
 /// Three D1 databases (auth, shard, world) on the same account.
 pub struct D1Store {
     auth: D1Database,
@@ -99,6 +105,19 @@ impl D1Store {
             .await
             .map_err(err)?;
         Ok(())
+    }
+
+    /// Run a statement on the shard database for its effect.
+    async fn run_on_shard(&self, sql: &str, values: &[JsValue]) -> Result<(), StoreError> {
+        let stmt = self.shard.prepare(sql).bind(values).map_err(err)?;
+        let result = SendFuture::new(stmt.run()).await.map_err(err)?;
+        if result.success() {
+            return Ok(());
+        }
+        let error = result.error();
+        Err(StoreError::new(
+            error.unwrap_or_else(|| "a statement failed".to_string()),
+        ))
     }
 }
 
@@ -274,6 +293,101 @@ impl Store for D1Store {
             let row: Option<CharacterRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             Ok(row.map(Into::into))
         })
+    }
+
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let stmt = self
+                .shard
+                .prepare(
+                    "SELECT friend_id, name FROM character_friends WHERE character_id = ? ORDER BY friend_id",
+                )
+                .bind(&[JsValue::from_f64(character_id.into())])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<FriendRow> = result.results().map_err(err)?;
+            let friends = rows.into_iter().map(|row| FriendRecord {
+                id: row.friend_id,
+                name: row.name,
+            });
+            Ok(friends.collect())
+        })
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            // Checking the limit in the same statement makes this atomic.
+            let stmt = self
+                .shard
+                .prepare(
+                    "INSERT OR IGNORE INTO character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM character_friends WHERE character_id = ?1) < ?4 RETURNING friend_id",
+                )
+                .bind(&[
+                    JsValue::from_f64(character_id.into()),
+                    JsValue::from_f64(friend.id.into()),
+                    JsValue::from_str(&friend.name),
+                    JsValue::from_f64(limit.into()),
+                ])
+                .map_err(err)?;
+            let added: Option<u32> = SendFuture::new(stmt.first(Some("friend_id")))
+                .await
+                .map_err(err)?;
+            if added.is_some() {
+                return Ok(AddFriend::Added);
+            }
+            let stmt = self
+                .shard
+                .prepare(
+                    "SELECT friend_id FROM character_friends WHERE character_id = ? AND friend_id = ?",
+                )
+                .bind(&[
+                    JsValue::from_f64(character_id.into()),
+                    JsValue::from_f64(friend.id.into()),
+                ])
+                .map_err(err)?;
+            let existing: Option<u32> = SendFuture::new(stmt.first(Some("friend_id")))
+                .await
+                .map_err(err)?;
+            Ok(existing.map_or(AddFriend::Full, |_| AddFriend::AlreadyAdded))
+        })
+    }
+
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(SendFuture::new(async move {
+            self.run_on_shard(
+                "DELETE FROM character_friends WHERE character_id = ? AND friend_id = ?",
+                &[
+                    JsValue::from_f64(character_id.into()),
+                    JsValue::from_f64(friend_id.into()),
+                ],
+            )
+            .await
+        }))
+    }
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(SendFuture::new(async move {
+            self.run_on_shard(
+                "DELETE FROM character_friends WHERE character_id = ?",
+                &[JsValue::from_f64(character_id.into())],
+            )
+            .await
+        }))
     }
 
     fn world_info(

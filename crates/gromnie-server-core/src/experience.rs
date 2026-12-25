@@ -121,6 +121,9 @@ pub struct CharacterStats {
     /// The chat channels that the player doesn't listen to, by number.
     #[serde(default)]
     pub muted_channels: BTreeSet<u32>,
+    /// Whether friends are told that the player isn't in the world.
+    #[serde(default)]
+    pub appear_offline: bool,
 }
 
 impl CharacterStats {

@@ -4,6 +4,8 @@
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
+mod friends;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +15,7 @@ use tokio::sync::mpsc;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
+pub(crate) use friends::Friend;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -45,6 +48,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Players came or went. Use `Presence::look` to find out who.
     Players,
+    /// Friends came or went. Use `Presence::changed_friends` to find out who.
+    Friends,
 }
 
 /// Chat that everyone here gets.
@@ -116,6 +121,7 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    watch: friends::Watch,
 }
 
 /// A character that's in the world, and the connection that plays it.
@@ -134,6 +140,11 @@ struct Session {
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
     has_players_news: bool,
+    friends: friends::Friends,
+    /// Whether friends are told that the player isn't here.
+    appears_offline: bool,
+    /// Whether `News::Friends` already waits in the mailbox.
+    has_friends_news: bool,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -148,6 +159,7 @@ impl Default for World {
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context),
+                watch: friends::Watch::default(),
             }),
         }
     }
@@ -159,12 +171,13 @@ impl World {
     }
 
     /// Drop invitations that nobody answered in time, and tell the players.
-    /// This also happens on every fellowship action, so a host only has to
-    /// call it now and then.
+    /// Also tell them about friends who came or went. Both of these happen at
+    /// other times too, so a host only has to call this now and then.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
+        state.tell_friends(now);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -205,11 +218,15 @@ impl World {
                 muted_channels: stats.muted_channels,
                 mailbox: sender,
                 has_players_news: false,
+                friends: friends::Friends::new(),
+                appears_offline: stats.appear_offline,
+                has_friends_news: false,
                 behind: false,
             },
         );
         state.fellowships.enter(fellow);
         state.tell_others(character);
+        state.watch.note(character);
         drop(state);
         Presence {
             world: self.clone(),
@@ -281,7 +298,8 @@ impl State {
     }
 
     fn leave(&mut self, character: u32) {
-        if self.sessions.remove(&character).is_some() {
+        if let Some(session) = self.sessions.remove(&character) {
+            self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
             self.tell_others(character);
@@ -542,6 +560,9 @@ impl Presence {
             && std::mem::take(&mut session.behind)
         {
             session.tell_about_players();
+            if session.misses_friends_news() {
+                session.tell_about_friends();
+            }
             let outbox = state.fellowships.resend(self.character);
             state.deliver(outbox);
         }

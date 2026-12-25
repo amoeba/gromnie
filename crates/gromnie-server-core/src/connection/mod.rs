@@ -10,6 +10,7 @@
 
 mod builders;
 mod fellowship;
+mod friends;
 mod game_actions;
 mod state;
 mod training;
@@ -34,8 +35,8 @@ use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_SEND_ENTER_WORLD,
-    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION, hex_preview,
-    name_of_c2s_opcode,
+    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION,
+    OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview, name_of_c2s_opcode,
 };
 use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
@@ -164,7 +165,9 @@ impl Connection {
             && header.flags.contains(PacketHeaderFlags::DISCONNECT)
         {
             self.log("DISCONNECT received");
-            self.presence = None;
+            if self.presence.take().is_some() {
+                self.world.expire((self.now_fn)()); // Tells friends
+            }
             return outputs;
         }
 
@@ -413,7 +416,9 @@ impl Connection {
 
                         // Experience gaining: welcome grant on world entry
                         // (before building PlayerDescription so it reflects it).
-                        let Some(mut stats) = self.load_stats(parsed_enter.character_id).await
+                        let id = parsed_enter.character_id;
+                        let (Some(mut stats), Some(friends)) =
+                            (self.load_stats(id).await, self.load_friends(id).await)
                         else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
@@ -455,7 +460,16 @@ impl Connection {
                             setup,
                         ));
                         outputs.extend(self.build_character_title_table(parsed_enter.character_id));
-                        outputs.extend(self.build_friends_update(parsed_enter.character_id));
+                        // Enter the world here, so that the client gets news about
+                        // its friends from when this list was made.
+                        let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
+                        let account = self.flow.account.clone().unwrap_or_default();
+                        let presence =
+                            self.world
+                                .enter(fellow, setup.setup_id, account, stats.clone());
+                        let friends = presence.meet_friends((self.now_fn)(), friends);
+                        self.presence = Some(presence);
+                        outputs.extend(self.build_friends(&friends));
                         outputs.extend(self.build_turbine_chat_enabled(parsed_enter.character_id));
                         let muted = &stats.muted_channels;
                         for (_, channel) in
@@ -486,14 +500,10 @@ impl Connection {
                             stats.available_experience as i64,
                         ));
 
-                        let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         if !(stats.squelches.is_empty() && stats.filter.is_empty()) {
                             outputs.extend(self.build_squelches(&stats.squelches, stats.filter));
                         }
                         self.flow.login_complete = false;
-                        let account = self.flow.account.clone().unwrap_or_default();
-                        self.presence =
-                            Some(self.world.enter(fellow, setup.setup_id, account, stats));
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {
@@ -516,6 +526,9 @@ impl Connection {
             Phase::Ready => match &parsed {
                 Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
                     self.handle_ordered_game_action(payload, &mut outputs).await;
+                }
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_SOCIAL_SEND_FRIENDS_COMMAND => {
+                    outputs.extend(self.handle_friends_command());
                 }
                 Some((_id, opcode, payload)) if *opcode == OPCODE_COMMUNICATION_TURBINE_CHAT => {
                     outputs.extend(self.handle_channel_chat(payload));
