@@ -123,9 +123,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners often take an hour to start, so pull requests don't wait
-        # for one. Main and releases are tested on macOS.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        # macOS has its own workflow, so that releases don't wait for a runner.
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout source
