@@ -142,6 +142,12 @@ impl Profile {
 /// Read an AllegianceUpdate the way that retail messages are laid out.
 /// asheron-rs can't: it expects the wrong size for the two ages.
 fn profile(data: &[u8]) -> Profile {
+    members_from(word(data, 0), &data[4..])
+}
+
+/// Read the part of it that an AllegianceInfoResponse also has. That one
+/// doesn't say the `rank`.
+fn members_from(rank: u32, data: &[u8]) -> Profile {
     let mut rest = data;
     let take = |rest: &mut &[u8], size: usize| {
         let (taken, left) = rest.split_at(size);
@@ -158,7 +164,7 @@ fn profile(data: &[u8]) -> Profile {
         take(rest, (2 + text.len()).next_multiple_of(4));
         text
     };
-    let (rank, members, followers) = (int(&mut rest), int(&mut rest), int(&mut rest));
+    let (members, followers) = (int(&mut rest), int(&mut rest));
     let count = short(&mut rest);
     assert_eq!(short(&mut rest), 0xB);
     assert_eq!((short(&mut rest), short(&mut rest)), (0, 256), "officers");
@@ -915,7 +921,7 @@ async fn only_the_monarch_can_look_up_members() {
     c.pushed();
     let info = events(&c.info("char A").await, INFO).remove(0);
     assert_eq!(word(&info, 0), ids[0]);
-    let found = profile(&info[4..]);
+    let found = members_from(0, &info[4..]);
     assert_eq!(found.names(), ["Char c", "Char b", "Char a"]);
     assert_eq!((found.members, found.followers), (3, 0));
 

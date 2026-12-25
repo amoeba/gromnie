@@ -124,13 +124,20 @@ fn from_client_options(all: CharacterOptions1) -> Options {
     }
 }
 
-/// The payload of Allegiance_AllegianceUpdate, or how Allegiance_InfoResponse
-/// ends. All of it is zero for a player without an allegiance, except for the
+/// The payload of Allegiance_AllegianceUpdate.
+fn encode_update(profile: Option<&Profile>, now: f64) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_u32s(&mut out, &[profile.map_or(0, |profile| profile.rank)]);
+    out.extend(encode_profile(profile, now));
+    out
+}
+
+/// An `AllegianceProfile`. All of it is zero for a player without an allegiance, except for the
 /// bindstone's rotation.
 fn encode_profile(profile: Option<&Profile>, now: f64) -> Vec<u8> {
     let listed = profile.map_or(&[][..], |profile| &profile.listed);
     let mut out = Vec::new();
-    let sizes = profile.map_or([0; 3], |p| [p.rank, p.members, p.followers]);
+    let sizes = profile.map_or([0; 2], |p| [p.members, p.followers]);
     write_u32s(&mut out, &sizes);
     push_u16(&mut out, listed.len() as u16);
     push_u16(&mut out, 0xB); // The version of this layout
@@ -260,7 +267,7 @@ impl Connection {
             }
             outputs.extend(self.build_chat_room_tracker(id));
         }
-        let payload = encode_profile(profile.as_ref(), (self.now_fn)());
+        let payload = encode_update(profile.as_ref(), (self.now_fn)());
         outputs.extend(self.build_ordered_game_event(id, EVENT_ALLEGIANCE_UPDATE, &payload));
         let no_error = 0u32.to_le_bytes();
         outputs.extend(self.build_ordered_game_event(id, EVENT_ALLEGIANCE_UPDATE_DONE, &no_error));
@@ -378,7 +385,7 @@ mod tests {
     #[test]
     fn nobody_has_an_empty_profile() {
         // Like in retail, whose message has 16 more bytes for its headers
-        let payload = encode_profile(None, 0.0);
+        let payload = encode_update(None, 0.0);
         assert_eq!(payload.len(), 100);
         let nonzero: Vec<usize> = (0..100).filter(|at| payload[*at] != 0).collect();
         assert_eq!(nonzero, [14, 19, 70, 71], "version, buckets and rotation");
