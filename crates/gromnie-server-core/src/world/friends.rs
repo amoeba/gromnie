@@ -7,8 +7,11 @@
 //! looks the same as someone who isn't here.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use super::{News, Presence, Session, State};
+use tokio::sync::OwnedMutexGuard;
+
+use super::{News, Presence, Session, State, World};
 use crate::store::FriendRecord;
 
 /// How often at most a character's friends are told about them, in seconds. If
@@ -20,6 +23,10 @@ const NOTICE_INTERVAL: f64 = 10.0;
 /// the store.
 const BURST: f64 = 20.0;
 const SECONDS_PER_USE: f64 = 2.0;
+
+/// How often to check whose friends should be told, in seconds, unless someone
+/// comes or goes. Hosts can call `World::expire` for every packet.
+const CHECK_INTERVAL: f64 = 1.0;
 
 /// A friend, as the client is told.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +47,32 @@ pub(super) struct Entry {
 
 pub(super) type Friends = BTreeMap<u32, Entry>;
 
+/// For each character whose friends are being loaded or changed, a lock that's
+/// held for as long as that takes.
+#[derive(Default)]
+pub(super) struct Locks(Mutex<HashMap<u32, Weak<tokio::sync::Mutex<()>>>>);
+
+impl World {
+    /// Wait until nobody else loads or changes the friends of `character`. A
+    /// session has to hold on to this while it changes them in the store and
+    /// then here, and also from when it loads them until it's in the world.
+    /// Otherwise, it could miss what the session that it replaces did last.
+    pub(crate) async fn lock_friends(&self, character: u32) -> OwnedMutexGuard<()> {
+        let lock = {
+            let locks = self.locks.0.lock();
+            let mut locks = locks.unwrap_or_else(PoisonError::into_inner);
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let existing = locks.get(&character).and_then(Weak::upgrade);
+            existing.unwrap_or_else(|| {
+                let lock = Arc::default();
+                locks.insert(character, Arc::downgrade(&lock));
+                lock
+            })
+        };
+        lock.lock_owned().await
+    }
+}
+
 /// What the world needs to tell players about their friends, without asking
 /// everyone about everyone.
 #[derive(Default)]
@@ -48,6 +81,10 @@ pub(super) struct Watch {
     watchers: HashMap<u32, BTreeSet<u32>>,
     /// Characters who may have come or gone since their friends were told.
     changed: BTreeSet<u32>,
+    /// Whether there are new ones among those.
+    has_news: bool,
+    /// When it was last checked who should be told, if ever.
+    checked: Option<f64>,
     /// When a character's friends were last told, if it's not long ago.
     told: HashMap<u32, f64>,
     /// How many times accounts could still use their lists, and when that was.
@@ -73,6 +110,7 @@ impl Watch {
     pub(super) fn note(&mut self, character: u32) {
         if self.watchers.contains_key(&character) {
             self.changed.insert(character);
+            self.has_news = true;
         }
     }
 
@@ -132,6 +170,12 @@ impl State {
     /// where they were told a moment ago. That has to wait for another call.
     pub(super) fn tell_friends(&mut self, now: f64) {
         let watch = &mut self.watch;
+        let has_news = std::mem::take(&mut watch.has_news);
+        let just_checked = |checked: f64| (now - checked).abs() < CHECK_INTERVAL;
+        if !has_news && watch.checked.is_some_and(just_checked) {
+            return;
+        }
+        watch.checked = Some(now);
         let recent = |told: f64| (now - told).abs() < NOTICE_INTERVAL;
         watch.told.retain(|_, told| recent(*told));
         watch
@@ -217,23 +261,19 @@ impl Presence {
         Some(seen)
     }
 
-    pub(crate) fn has_friend(&self, id: u32) -> bool {
-        self.world().is_some_and(|state| {
-            let session = state.sessions.get(&self.character);
-            session.is_some_and(|session| session.friends.contains_key(&id))
-        })
+    /// The name of the friend with this ID.
+    pub(crate) fn friend_name(&self, id: u32) -> Option<String> {
+        let state = self.world()?;
+        let friends = &state.sessions.get(&self.character)?.friends;
+        friends.get(&id).map(|friend| friend.name.clone())
     }
 
-    /// Add a friend who's in the store. Returns them, unless they already
-    /// were a friend.
+    /// Add a friend who's in the store, and return them.
     pub(crate) fn add_friend(&self, friend: FriendRecord) -> Option<Friend> {
         let FriendRecord { id, name } = friend;
         let mut state = self.world()?;
         let online = state.shows(id, &name);
         let friends = &mut state.sessions.get_mut(&self.character)?.friends;
-        if friends.contains_key(&id) {
-            return None;
-        }
         let entry = Entry {
             name: name.clone(),
             online,
@@ -346,6 +386,19 @@ mod tests {
         assert!(!watch.spend("account", f64::NAN));
         assert!(!watch.spend("account", 0.0));
         assert!(watch.spend("account", SECONDS_PER_USE));
+    }
+
+    #[test]
+    fn locks_are_forgotten() {
+        let world = World::new();
+        let runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = { runtime }.build().unwrap();
+        for id in 0..100 {
+            runtime.block_on(world.lock_friends(id));
+        }
+        let held = runtime.block_on(world.lock_friends(100));
+        assert_eq!(world.locks.0.lock().unwrap().len(), 1);
+        drop(held);
     }
 
     #[test]

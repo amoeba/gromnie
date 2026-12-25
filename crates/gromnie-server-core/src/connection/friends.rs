@@ -101,6 +101,8 @@ impl Connection {
     /// Add or remove a friend, or remove all of them. Returns what the client
     /// is told.
     pub(super) async fn handle_friends(&mut self, opcode: u32, data: &[u8]) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let _lock = self.world.lock_friends(id).await;
         // What the client wants, if it says so correctly.
         let (add, remove) = match opcode {
             GAME_ACTION_ADD_FRIEND => (protocol::parse_add_friend(data), None),
@@ -152,33 +154,46 @@ impl Connection {
             Ok(None) => return self.build_textbox_string(NOBODY),
             Err(err) => return self.friends_failed("find_character", &err),
         };
-        match self.store.add_friend(id, &friend, MAX_FRIENDS).await {
-            Ok(AddFriend::Full) => {
-                let payload = encode_weenie_error(LIST_IS_FULL);
+        let mut outputs = Vec::new();
+        let known = self.presence.as_ref();
+        if let Some(known) = known.and_then(|p| p.friend_name(friend.id)) {
+            if known == friend.name {
+                let payload = encode_weenie_error_with_string(ALREADY_A_FRIEND, &known);
                 return self.build_ordered_game_event(
                     id,
-                    EVENT_COMMUNICATION_WEENIE_ERROR,
+                    EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
                     &payload,
                 );
             }
-            // If it's only the store that knows already, another session of
-            // this character added them. This one still has to.
-            Ok(AddFriend::Added | AddFriend::AlreadyAdded) => {}
-            Err(err) => return self.friends_failed("add_friend", &err),
+            // Someone who doesn't exist anymore had this ID before.
+            match self.drop_friend(id, friend.id).await {
+                Ok(removed) => outputs.extend(removed),
+                Err(err) => return self.friends_failed("remove_friend", &err),
+            }
         }
-        self.log(&format!("{own_name} ({id}) has friend {}", friend.id));
-        let name = friend.name.clone();
-        let Some(friend) = self.presence.as_ref().and_then(|p| p.add_friend(friend)) else {
-            let payload = encode_weenie_error_with_string(ALREADY_A_FRIEND, &name);
-            return self.build_ordered_game_event(
-                id,
-                EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
-                &payload,
-            );
-        };
-        let mut outputs = self.build_friends_update(&[friend], FriendsUpdateType::ADDED);
-        let text = format!("{name} has been added to your friends list.");
-        outputs.extend(self.build_textbox_string(&text));
+        match self.store.add_friend(id, &friend, MAX_FRIENDS).await {
+            Ok(AddFriend::Full) => {
+                let payload = encode_weenie_error(LIST_IS_FULL);
+                outputs.extend(self.build_ordered_game_event(
+                    id,
+                    EVENT_COMMUNICATION_WEENIE_ERROR,
+                    &payload,
+                ));
+                return outputs;
+            }
+            Ok(AddFriend::Added | AddFriend::AlreadyAdded) => {}
+            Err(err) => {
+                outputs.extend(self.friends_failed("add_friend", &err));
+                return outputs;
+            }
+        }
+        self.log(&format!("{own_name} ({id}) added friend {}", friend.id));
+        let added = self.presence.as_ref().and_then(|p| p.add_friend(friend));
+        if let Some(friend) = added {
+            let text = format!("{} has been added to your friends list.", friend.name);
+            outputs.extend(self.build_friends_update(&[friend], FriendsUpdateType::ADDED));
+            outputs.extend(self.build_textbox_string(&text));
+        }
         outputs
     }
 
@@ -186,20 +201,30 @@ impl Connection {
         if let Err(outputs) = self.use_friends() {
             return outputs;
         }
-        let (id, name) = self.actor_identity();
-        let known = self.presence.as_ref().is_some_and(|p| p.has_friend(friend));
-        if known && let Err(err) = self.store.remove_friend(id, friend).await {
-            return self.friends_failed("remove_friend", &err);
-        }
-        let Some(friend) = self.presence.as_ref().and_then(|p| p.remove_friend(friend)) else {
+        let (id, own_name) = self.actor_identity();
+        let known = self.presence.as_ref();
+        let Some(name) = known.and_then(|p| p.friend_name(friend)) else {
             let payload = encode_weenie_error(NOT_A_FRIEND);
             return self.build_ordered_game_event(id, EVENT_COMMUNICATION_WEENIE_ERROR, &payload);
         };
-        self.log(&format!("{name} ({id}) removed friend {}", friend.id));
-        let text = format!("{} has been removed from your friends list.", friend.name);
-        let mut outputs = self.build_friends_update(&[friend], FriendsUpdateType::REMOVED);
+        let mut outputs = match self.drop_friend(id, friend).await {
+            Ok(outputs) => outputs,
+            Err(err) => return self.friends_failed("remove_friend", &err),
+        };
+        self.log(&format!("{own_name} ({id}) removed friend {friend}"));
+        let text = format!("{name} has been removed from your friends list.");
         outputs.extend(self.build_textbox_string(&text));
         outputs
+    }
+
+    /// Remove a friend from everywhere. Returns what the client is told.
+    async fn drop_friend(&mut self, id: u32, friend: u32) -> Result<Vec<Vec<u8>>, StoreError> {
+        self.store.remove_friend(id, friend).await?;
+        let removed = self.presence.as_ref();
+        let removed = removed.and_then(|p| p.remove_friend(friend));
+        Ok(removed.map_or_else(Vec::new, |friend| {
+            self.build_friends_update(&[friend], FriendsUpdateType::REMOVED)
+        }))
     }
 
     async fn clear_friends(&mut self) -> Vec<Vec<u8>> {
@@ -245,6 +270,8 @@ impl Connection {
     /// Set whether friends are told that the player isn't here. Returns what
     /// the client is told.
     pub(super) async fn handle_appear_offline(&mut self, on: bool) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let _lock = self.world.lock_friends(id).await;
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         if !presence.is_some_and(|p| p.appear_offline(now, on)) {

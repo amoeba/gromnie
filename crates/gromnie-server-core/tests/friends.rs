@@ -20,6 +20,7 @@ use gromnie_server_core::store::{
     MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
+use tokio::sync::Notify;
 
 const REMOVE_FRIEND: u32 = 0x17;
 const ADD_FRIEND: u32 = 0x18;
@@ -54,10 +55,17 @@ struct TestStore {
     failing: AtomicBool,
     /// How often someone was looked up, or a list was changed.
     uses: AtomicUsize,
+    /// Whether changes and lookups have to wait, and what they wait for.
+    paused: AtomicBool,
+    resumed: Notify,
 }
 
 impl TestStore {
-    fn check(&self) -> Result<(), StoreError> {
+    async fn check(&self) -> Result<(), StoreError> {
+        let resumed = self.resumed.notified();
+        if self.paused.load(Ordering::Relaxed) {
+            resumed.await;
+        }
         self.uses.fetch_add(1, Ordering::Relaxed);
         if self.failing.load(Ordering::Relaxed) {
             return Err(StoreError::new("unavailable"));
@@ -73,7 +81,7 @@ impl Store for TestStore {
 
     fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {
         Box::pin(async move {
-            self.check()?;
+            self.check().await?;
             self.inner.save_stats(id, stats).await
         })
     }
@@ -110,14 +118,16 @@ impl Store for TestStore {
         key: CharacterKey<'a>,
     ) -> StoreFuture<'a, Option<CharacterRecord>> {
         Box::pin(async move {
-            self.check()?;
+            self.check().await?;
             self.inner.find_character(key).await
         })
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
         Box::pin(async move {
-            self.check()?;
+            if self.failing.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
             self.inner.list_friends(id).await
         })
     }
@@ -129,21 +139,21 @@ impl Store for TestStore {
         limit: u32,
     ) -> StoreFuture<'a, AddFriend> {
         Box::pin(async move {
-            self.check()?;
+            self.check().await?;
             self.inner.add_friend(id, friend, limit).await
         })
     }
 
     fn remove_friend(&self, id: u32, friend: u32) -> StoreFuture<'_, ()> {
         Box::pin(async move {
-            self.check()?;
+            self.check().await?;
             self.inner.remove_friend(id, friend).await
         })
     }
 
     fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
         Box::pin(async move {
-            self.check()?;
+            self.check().await?;
             self.inner.clear_friends(id).await
         })
     }
@@ -711,7 +721,19 @@ async fn a_friend_who_does_not_exist_anymore_stays_offline() {
     let _other = other.relog(&server).await;
     server.wait(NOTICE_INTERVAL);
     assert_eq!(player.pushed(), []);
-    assert_eq!(player.remove(gone.id).await.len(), 2);
+
+    // Adding who has the ID now replaces whoever had it.
+    assert_eq!(
+        player.add("Other").await,
+        [
+            Seen::Removed(gone.id, "Gone".into()),
+            Seen::Added(gone.id, "Other".into(), true),
+            text("Other has been added to your friends list."),
+        ]
+    );
+    let list = Seen::List(vec![(gone.id, "Other".into(), true)]);
+    let (_player, seen) = player.relog(&server).await;
+    assert!(seen.contains(&list), "{seen:?}");
 }
 
 // ---------- players who hide ----------
@@ -886,16 +908,59 @@ async fn a_replaced_session_cannot_change_the_list() {
     assert_eq!(server.uses(), uses);
     assert_eq!(server.stored(new.id).await, [friend.id]);
 
-    // The old one's last change can still arrive when the new one is there.
-    let late = FriendRecord {
-        id: away,
-        name: "Away".into(),
+    assert_eq!(new.add("Away").await.len(), 2);
+    assert_eq!(server.stored(new.id).await, [friend.id, away]);
+}
+
+/// Start `old`, then `new`, while the store is busy. Then let them finish.
+async fn overlap<A, B>(
+    server: &Server,
+    old: impl Future<Output = A>,
+    new: impl Future<Output = B>,
+) -> (A, B) {
+    let (mut old, mut new) = (pin!(old), pin!(new));
+    let mut context = Context::from_waker(Waker::noop());
+    server.store.paused.store(true, Ordering::Relaxed);
+    assert!(old.as_mut().poll(&mut context).is_pending());
+    assert!(new.as_mut().poll(&mut context).is_pending());
+    server.store.paused.store(false, Ordering::Relaxed);
+    server.store.resumed.notify_waiters();
+    tokio::join!(old, new)
+}
+
+#[tokio::test]
+async fn a_new_session_knows_what_the_old_one_did_last() {
+    let server = Server::new();
+    let [mut old, friend] = server.friends().await;
+    let away = server.create("other", "Away").await;
+    let id = old.id;
+    let list = |ids: &[(u32, &str, bool)]| {
+        Seen::List(
+            ids.iter()
+                .map(|(id, name, on)| (*id, name.to_string(), *on))
+                .collect(),
+        )
     };
-    server.store.add_friend(new.id, &late, 50).await.unwrap();
-    assert_eq!(
-        new.add("Away").await[0],
-        Seen::Added(away, "Away".into(), false)
-    );
+
+    let mut new = server.log_in("Player", id, "Player").await;
+    let (done, seen) = overlap(&server, old.add("Away"), new.enter_world()).await;
+    assert_eq!(done[0], Seen::Added(away, "Away".into(), false));
+    let both = list(&[(friend.id, "Friend", true), (away, "Away", false)]);
+    assert!(seen.contains(&both), "{seen:?}");
+
+    let mut newer = server.log_in("Player", id, "Player").await;
+    let (done, seen) = overlap(&server, new.remove(friend.id), newer.enter_world()).await;
+    assert_eq!(done[0], Seen::Removed(friend.id, "Friend".into()));
+    assert!(seen.contains(&list(&[(away, "Away", false)])), "{seen:?}");
+
+    let mut newest = server.log_in("Player", id, "Player").await;
+    let (_, seen) = overlap(&server, newer.appear_offline(true), newest.enter_world()).await;
+    assert!(seen.contains(&Seen::AppearOffline(true)), "{seen:?}");
+
+    let mut last = server.log_in("Player", id, "Player").await;
+    let (done, seen) = overlap(&server, newest.clear(), last.enter_world()).await;
+    assert_eq!(done, [list(&[])]);
+    assert!(seen.contains(&list(&[])), "{seen:?}");
 }
 
 #[tokio::test]

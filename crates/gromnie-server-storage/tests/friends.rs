@@ -103,5 +103,6 @@ async fn databases_without_friends_still_open() {
     }
     let store = SqliteStore::open_file(&dir).unwrap();
     assert_eq!(store.list_friends(1).await.unwrap(), [friend(2, "Bob")]);
+    drop(store); // Windows can't delete open files
     std::fs::remove_dir_all(&dir).unwrap();
 }

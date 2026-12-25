@@ -28,6 +28,7 @@ const RESERVED: usize = MAILBOX_SIZE / 2;
 
 pub struct World {
     state: Mutex<State>,
+    locks: friends::Locks,
 }
 
 /// What others see of a character.
@@ -155,6 +156,7 @@ impl Default for World {
         // This is the standard library's only source of randomness.
         let context = RandomState::new().hash_one(0) as u32;
         Self {
+            locks: friends::Locks::default(),
             state: Mutex::new(State {
                 sessions: HashMap::new(),
                 last_token: 0,

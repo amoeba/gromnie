@@ -417,6 +417,7 @@ impl Connection {
                         // Experience gaining: welcome grant on world entry
                         // (before building PlayerDescription so it reflects it).
                         let id = parsed_enter.character_id;
+                        let _lock = self.world.lock_friends(id).await;
                         let (Some(mut stats), Some(friends)) =
                             (self.load_stats(id).await, self.load_friends(id).await)
                         else {
