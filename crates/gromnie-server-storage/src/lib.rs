@@ -27,11 +27,15 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
-    auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, Store, StoreError,
+    WorldInfo, auth_schema, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension};
+
+/// The alias of the shard database.
+const SHARD: Option<&str> = Some("shard");
 
 /// Three attached databases backed by a single SQLite connection.
 #[derive(Debug)]
@@ -160,6 +164,16 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    /// Run a statement that returns the ID of the character it changed, if any.
+    /// Returns whether it did.
+    fn change_character(&self, sql: &str, params: (&str, u32, f64)) -> Result<bool, StoreError> {
+        let conn = self.lock()?;
+        let changed = conn.query_row(sql, params, |_| Ok(())).optional();
+        Ok(changed.map_err(err)?.is_some())
+    }
+}
+
 /// Read a character from its columns, in the order of the table.
 fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
     Ok(CharacterRecord {
@@ -170,6 +184,7 @@ fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
         setup_id: row.get(4)?,
         heritage_group: row.get(5)?,
         gender: row.get(6)?,
+        delete_at: row.get(7)?,
     })
 }
 
@@ -231,34 +246,33 @@ impl Store for SqliteStore {
                 return Ok(AddCharacter::NoAccount);
             }
 
-            let next_id: u32 = conn
+            let added = conn
                 .query_row(
-                    "SELECT COALESCE(MAX(id), 0) + 1 FROM shard.characters",
-                    [],
+                    &shard_sql::add_character(SHARD),
+                    (
+                        account,
+                        name,
+                        created_at,
+                        setup.setup_id,
+                        setup.heritage_group,
+                        setup.gender,
+                    ),
                     |row| row.get(0),
                 )
+                .optional()
                 .map_err(err)?;
-
-            // Older databases can have the same name more than once, so this
-            // can't be a unique index.
-            let added = conn.execute(
-                "INSERT INTO shard.characters (id, account, name, created_at, setup_id, heritage_group, gender) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM shard.characters WHERE name = ?3 COLLATE NOCASE)",
-                (
-                    next_id,
-                    account,
-                    name,
-                    created_at,
-                    setup.setup_id,
-                    setup.heritage_group,
-                    setup.gender,
-                ),
-            )
-            .map_err(err)?;
-
-            Ok(if added == 0 {
-                AddCharacter::NameInUse
+            if let Some(id) = added {
+                return Ok(AddCharacter::Added(id));
+            }
+            let count: u32 = conn
+                .query_row(&shard_sql::count_characters(SHARD), [account], |row| {
+                    row.get(0)
+                })
+                .map_err(err)?;
+            Ok(if count as usize >= MAX_CHARACTERS {
+                AddCharacter::AccountFull
             } else {
-                AddCharacter::Added(next_id)
+                AddCharacter::NameInUse
             })
         })
     }
@@ -309,9 +323,10 @@ impl Store for SqliteStore {
         Box::pin(async move {
             let conn = self.lock()?;
             let mut stmt = conn
-                .prepare(
-                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters WHERE account = ?1 ORDER BY id",
-                )
+                .prepare(&format!(
+                    "{} WHERE c.account = ?1 ORDER BY c.id",
+                    shard_sql::select_characters(SHARD)
+                ))
                 .map_err(err)?;
             let rows = stmt.query_map([account], character).map_err(err)?;
             let mut out = Vec::new();
@@ -329,18 +344,56 @@ impl Store for SqliteStore {
     {
         Box::pin(async move {
             let conn = self.lock()?;
-            let select = "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters";
+            let select = shard_sql::select_characters(SHARD);
             let found = match key {
                 CharacterKey::Id(id) => {
-                    conn.query_row(&format!("{select} WHERE id = ?1"), [id], character)
+                    conn.query_row(&format!("{select} WHERE c.id = ?1"), [id], character)
                 }
                 CharacterKey::Name(name) => conn.query_row(
-                    &format!("{select} WHERE name = ?1 COLLATE NOCASE ORDER BY id LIMIT 1"),
+                    &format!("{select} WHERE c.name = ?1 COLLATE NOCASE ORDER BY c.id LIMIT 1"),
                     [name],
                     character,
                 ),
             };
             found.optional().map_err(err)
+        })
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let sql = shard_sql::delete_character(SHARD);
+            self.change_character(&sql, (account, character_id, delete_at))
+        })
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let sql = shard_sql::restore_character(SHARD);
+            self.change_character(&sql, (account, character_id, now))
+        })
+    }
+
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            for sql in shard_sql::remove_deleted(SHARD) {
+                transaction.execute(&sql, [now]).map_err(err)?;
+            }
+            transaction.commit().map_err(err)
         })
     }
 

@@ -52,7 +52,7 @@ pub fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
     v
 }
 
-fn login_request(account: &str) -> Vec<u8> {
+pub fn login_request(account: &str) -> Vec<u8> {
     let mut body = string_bytes("1.0");
     for value in [100u32, 2, 0, 0] {
         body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
@@ -97,20 +97,38 @@ pub fn train() -> Vec<u8> {
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
-/// A store that can be made to fail.
+/// A store that can be made to fail, or to take its time.
 #[derive(Default)]
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    stuck: AtomicBool,
 }
 
 impl FlakyStore {
-    fn unless_failing<'a, T: 'a>(&self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
-        if self.failing.load(Ordering::Relaxed) {
-            Box::pin(async { Err(StoreError::new("unavailable")) })
-        } else {
-            result
-        }
+    fn unless_failing<'a, T: 'a>(&'a self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
+        Box::pin(async move {
+            while self.stuck.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
+            if self.failing.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
+            result.await
+        })
+    }
+
+    /// Run `future` until it waits for this store, and return the rest of it.
+    pub fn start<'a, T>(
+        &self,
+        future: impl Future<Output = T> + 'a,
+    ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        let mut future = Box::pin(future);
+        self.stuck.store(true, Ordering::Relaxed);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        self.stuck.store(false, Ordering::Relaxed);
+        future
     }
 }
 
@@ -157,6 +175,28 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.find_character(key))
     }
 
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.delete_character(account, id, delete_at))
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.restore_character(account, id, now))
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, ()> {
+        self.unless_failing(self.inner.remove_deleted(now))
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.unless_failing(self.inner.world_info())
     }
@@ -200,8 +240,8 @@ impl Server {
         }
     }
 
-    /// Log in, up to character select.
-    pub async fn log_in(&self, account: &str) -> Player {
+    /// Someone who hasn't logged in to `account` yet.
+    pub fn connect(&self, account: &str) -> Player {
         let now = self.now.clone();
         let logs = Arc::new(Mutex::new(Vec::new()));
         let log = logs.clone();
@@ -210,12 +250,17 @@ impl Server {
             move |line| log.lock().unwrap().push(line.to_string()),
             self.store.clone(),
         );
-        let mut player = Player {
+        Player {
             conn: conn.with_world(self.world.clone()),
             account: account.to_string(),
             partial: HashMap::new(),
             logs,
-        };
+        }
+    }
+
+    /// Log in, up to character select.
+    pub async fn log_in(&self, account: &str) -> Player {
+        let mut player = self.connect(account);
         player.send(login_request(account)).await;
         player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
         let received = player.send(message(0xF7E6, &[])).await;

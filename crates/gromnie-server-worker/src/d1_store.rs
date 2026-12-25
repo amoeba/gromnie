@@ -12,9 +12,10 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
-    auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, Store, StoreError,
+    WorldInfo, auth_schema, shard_schema, world_schema,
 };
 use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
@@ -39,6 +40,7 @@ struct CharacterRow {
     setup_id: u32,
     heritage_group: u32,
     gender: u32,
+    delete_at: Option<f64>,
 }
 
 impl From<CharacterRow> for CharacterRecord {
@@ -51,6 +53,7 @@ impl From<CharacterRow> for CharacterRecord {
             setup_id: row.setup_id,
             heritage_group: row.heritage_group,
             gender: row.gender,
+            delete_at: row.delete_at,
         }
     }
 }
@@ -99,6 +102,28 @@ impl D1Store {
             .await
             .map_err(err)?;
         Ok(())
+    }
+
+    /// Run a statement that returns the ID of the character it changed, if any.
+    /// Returns whether it did.
+    async fn change_character(
+        &self,
+        sql: String,
+        account: &str,
+        character_id: u32,
+        time: f64,
+    ) -> Result<bool, StoreError> {
+        let stmt = self
+            .shard
+            .prepare(sql)
+            .bind(&[
+                JsValue::from_str(account),
+                JsValue::from_f64(character_id.into()),
+                JsValue::from_f64(time),
+            ])
+            .map_err(err)?;
+        let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
+        Ok(id.is_some())
     }
 }
 
@@ -166,14 +191,10 @@ impl Store for D1Store {
                 return Ok(AddCharacter::NoAccount);
             }
 
-            // Without an ID, SQLite assigns one that's unique across accounts.
-            // Checking the name in the same statement makes this atomic. Older
-            // databases can have duplicates, so it can't be a unique index.
+            // One statement checks everything, which makes this atomic.
             let stmt = self
                 .shard
-                .prepare(
-                    "INSERT INTO characters (account, name, created_at, setup_id, heritage_group, gender) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM characters WHERE name = ?2 COLLATE NOCASE) RETURNING id",
-                )
+                .prepare(shard_sql::add_character(None))
                 .bind(&[
                     JsValue::from_str(account),
                     JsValue::from_str(name),
@@ -184,7 +205,22 @@ impl Store for D1Store {
                 ])
                 .map_err(err)?;
             let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
-            Ok(id.map_or(AddCharacter::NameInUse, AddCharacter::Added))
+            if let Some(id) = id {
+                return Ok(AddCharacter::Added(id));
+            }
+            let stmt = self
+                .shard
+                .prepare(shard_sql::count_characters(None))
+                .bind(&[JsValue::from_str(account)])
+                .map_err(err)?;
+            let count: Option<usize> = SendFuture::new(stmt.first(Some("count")))
+                .await
+                .map_err(err)?;
+            Ok(if count.unwrap_or(0) >= MAX_CHARACTERS {
+                AddCharacter::AccountFull
+            } else {
+                AddCharacter::NameInUse
+            })
         })
     }
 
@@ -243,9 +279,10 @@ impl Store for D1Store {
         Box::pin(async move {
             let stmt = self
                 .shard
-                .prepare(
-                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM characters WHERE account = ? ORDER BY id",
-                )
+                .prepare(format!(
+                    "{} WHERE c.account = ? ORDER BY c.id",
+                    shard_sql::select_characters(None)
+                ))
                 .bind(&[JsValue::from_str(account)])
                 .map_err(err)?;
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
@@ -261,18 +298,63 @@ impl Store for D1Store {
     {
         Box::pin(async move {
             let (condition, value) = match key {
-                CharacterKey::Id(id) => ("id = ?", JsValue::from_f64(id.into())),
-                CharacterKey::Name(name) => ("name = ? COLLATE NOCASE", JsValue::from_str(name)),
+                CharacterKey::Id(id) => ("c.id = ?", JsValue::from_f64(id.into())),
+                CharacterKey::Name(name) => ("c.name = ? COLLATE NOCASE", JsValue::from_str(name)),
             };
             let stmt = self
                 .shard
                 .prepare(format!(
-                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM characters WHERE {condition} ORDER BY id LIMIT 1",
+                    "{} WHERE {condition} ORDER BY c.id LIMIT 1",
+                    shard_sql::select_characters(None)
                 ))
                 .bind(&[value])
                 .map_err(err)?;
             let row: Option<CharacterRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             Ok(row.map(Into::into))
+        })
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        let sql = shard_sql::delete_character(None);
+        Box::pin(self.change_character(sql, account, character_id, delete_at))
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        let sql = shard_sql::restore_character(None);
+        Box::pin(self.change_character(sql, account, character_id, now))
+    }
+
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let statements = shard_sql::remove_deleted(None).map(|sql| {
+                let stmt = self.shard.prepare(sql);
+                stmt.bind(&[JsValue::from_f64(now)]).map_err(err)
+            });
+            let statements = statements.into_iter().collect::<Result<_, _>>()?;
+            // D1 runs a batch as one transaction.
+            let results = SendFuture::new(self.shard.batch(statements)).await;
+            for result in results.map_err(err)? {
+                if !result.success() {
+                    let error = result.error();
+                    return Err(StoreError::new(
+                        error.unwrap_or_else(|| "remove_deleted failed".to_string()),
+                    ));
+                }
+            }
+            Ok(())
         })
     }
 

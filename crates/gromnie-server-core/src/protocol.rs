@@ -77,6 +77,10 @@ pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = C2SMessage::LoginSendEnterWorld a
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
     C2SMessage::LoginSendEnterWorldRequest as u32;
 /// Both ways.
+pub const OPCODE_CHARACTER_DELETE: u32 = C2SMessage::CharacterCharacterDelete as u32;
+/// asheron-rs calls this an admin message, but it's what players send too.
+pub const OPCODE_CHARACTER_RESTORE: u32 = C2SMessage::AdminSendAdminRestoreCharacter as u32;
+/// Both ways.
 pub const OPCODE_LOGIN_LOG_OFF_CHARACTER: u32 = C2SMessage::LoginLogOffCharacter as u32;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
 pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
@@ -801,6 +805,22 @@ impl ParsedSendEnterWorld {
             account: message.account,
         })
     }
+}
+
+/// Parse Character_CharacterDelete: the account, and a place in its list of
+/// characters.
+pub(crate) fn parse_character_delete(payload: &[u8]) -> Option<(String, u32)> {
+    safe_parse(|| {
+        let mut cursor = Cursor::new(payload);
+        let account = read_short_string(&mut cursor)?;
+        Some((account, read_u32(&mut cursor).ok()?))
+    })
+}
+
+/// Parse a request to restore a character: its ID. asheron-rs expects two names
+/// after it, but ACE doesn't, and they wouldn't matter.
+pub(crate) fn parse_character_restore(payload: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(payload)).ok()
 }
 
 /// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
