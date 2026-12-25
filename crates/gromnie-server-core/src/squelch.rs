@@ -38,9 +38,9 @@ const NAMES: [(u32, &str); 14] = [
 ];
 
 /// A set of kinds of messages, with one bit for each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct Kinds(pub(crate) u32);
+pub struct Kinds(pub(crate) u32);
 
 impl Kinds {
     /// Every kind that has a name.
@@ -48,7 +48,43 @@ impl Kinds {
         NAMES.iter().fold(0, |bits, (kind, _)| bits | 1 << kind)
     }
 
-    fn contains(self, other: Self) -> bool {
+    /// Find what a client's number stands for, with its name unless that's all
+    /// kinds.
+    fn parse(kind: u32) -> Result<(Self, Option<&'static str>), String> {
+        match NAMES.iter().find(|(number, _)| *number == kind) {
+            Some((_, name)) => Ok((Self(1 << kind), Some(name))),
+            None if kind == ALL => Ok((EVERYTHING, None)),
+            None => Err("That kind of message can't be squelched.".into()),
+        }
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Add or remove a kind, by the client's number, where these are what a
+    /// player doesn't want to hear from anyone. Returns what to tell the
+    /// player, as an error if nothing changed.
+    pub(crate) fn change(&mut self, add: bool, kind: u32) -> Result<String, String> {
+        let (kinds, name) = Self::parse(kind)?;
+        let changed = if add {
+            self.with(kinds)
+        } else {
+            self.without(kinds)
+        };
+        let done = if add { "squelched" } else { "unsquelched" };
+        let (what, has, is) = match name {
+            Some(name) => (format!("The {name} channel"), "has", "is"),
+            None => ("All messages".into(), "have", "are"),
+        };
+        if changed == *self {
+            return Err(format!("{what} {is} already {done}."));
+        }
+        *self = changed;
+        Ok(format!("{what} {has} been {done}."))
+    }
+
+    pub(crate) fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
@@ -168,7 +204,7 @@ impl Squelches {
     }
 
     /// Do what the player `owner` asked for. `target` is who it's about, if
-    /// they're here. Returns what to tell the player, as an error if nothing
+    /// they exist. Returns what to tell the player, as an error if nothing
     /// changed.
     pub(crate) fn change(
         &mut self,
@@ -178,11 +214,8 @@ impl Squelches {
     ) -> Result<String, String> {
         match change.scope {
             Scope::Character(kind) => {
-                let (kinds, channel) = match NAMES.iter().find(|(number, _)| *number == kind) {
-                    Some((_, name)) => (Kinds(1 << kind), format!(" on the {name} channel")),
-                    None if kind == ALL => (EVERYTHING, String::new()),
-                    None => return Err("That kind of message can't be squelched.".into()),
-                };
+                let (kinds, name) = Kinds::parse(kind)?;
+                let channel = name.map_or(String::new(), |name| format!(" on the {name} channel"));
                 if change.add {
                     self.add_character(find(change, target)?, owner, kinds, &channel)
                 } else {
@@ -258,7 +291,7 @@ impl Squelches {
         change: &Change,
         target: Option<Person>,
     ) -> Result<String, String> {
-        // It can be any character of the account, if they're here.
+        // It can be any character of the account.
         let index = self
             .0
             .iter()
@@ -383,6 +416,32 @@ mod tests {
             account: false,
         };
         assert_eq!(squelches.entries(), [entry]);
+    }
+
+    #[test]
+    fn a_filter_covers_the_kinds_that_were_added() {
+        let mut filter = Kinds::default();
+        let squelched = Ok("The Tell channel has been squelched.".into());
+        assert_eq!(filter.change(true, 3), squelched);
+        assert_eq!(filter, TELL);
+        let already = Err("The Tell channel is already squelched.".into());
+        assert_eq!(filter.change(true, 3), already);
+
+        let everything = Ok("All messages have been squelched.".into());
+        assert_eq!(filter.change(true, ALL), everything);
+        assert_eq!(filter, EVERYTHING);
+        filter.change(false, 3).unwrap();
+        assert!(!filter.contains(TELL) && filter.contains(SPEECH));
+
+        let nothing = Ok("All messages have been unsquelched.".into());
+        assert_eq!(filter.change(false, ALL), nothing);
+        assert_eq!(filter, Kinds::default());
+        let already = Err("All messages are already unsquelched.".into());
+        assert_eq!(filter.change(false, ALL), already);
+        for kind in [0, 5, 32, u32::MAX] {
+            assert!(filter.change(true, kind).is_err(), "{kind}");
+        }
+        assert_eq!(filter, Kinds::default());
     }
 
     #[test]
