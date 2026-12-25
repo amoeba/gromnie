@@ -46,8 +46,7 @@ wrangler d1 execute gromnie-auth --remote --command \
   "INSERT OR REPLACE INTO account_roles SELECT name, created_at, 'moderator' FROM accounts WHERE name = 'their-account'"
 ```
 
-If it's `admin` instead, they can act on moderators too. Delete the row to take
-the role away. The role counts from their next login. For the native server,
+If it's `admin` instead, they can act on moderators too. The role counts from their next login. For the native server,
 it's `gromnie-server set-role their-account moderator`.
 
 Advocates can only use some of the channels below. They're in another table,
@@ -58,8 +57,15 @@ wrangler d1 execute gromnie-auth --remote --command \
   "INSERT OR REPLACE INTO advocates SELECT name, created_at FROM accounts WHERE name = 'their-account'"
 ```
 
-Moderators type these in local chat, where nobody else sees them. All but the last are
-about the account of the character that they name:
+An account can be in both tables. To take every role away, delete it from both:
+
+```bash
+wrangler d1 execute gromnie-auth --remote --command \
+  "DELETE FROM account_roles WHERE account = 'their-account'; DELETE FROM advocates WHERE account = 'their-account'"
+```
+
+Moderators type these in local chat, where nobody else sees them. All but the
+last are about the account of the character that they name:
 
 | Command | |
 | --- | --- |
