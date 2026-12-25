@@ -85,6 +85,9 @@ impl Connection {
     ) -> Option<(CharacterStats, T)> {
         let change = |stats: &mut CharacterStats| self.is_playing().then(|| change(stats));
         let (stats, outcome) = self.update_stats(character_id, change).await?;
+        if let Some(presence) = &self.presence {
+            presence.set_run_rate(stats.run_rate());
+        }
         Some((stats, outcome?))
     }
 

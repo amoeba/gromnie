@@ -10,6 +10,9 @@
 //! The limits come from retail captures of January 2017, where fast
 //! characters ran 12.5 to 13.3 m/s, and from ACE's formulas.
 
+use crate::experience::CharacterStats;
+use crate::skills;
+
 /// How far speech and emotes carry, in meters. It's ACE's value.
 const HEARING_RANGE: f64 = 96.0;
 /// How close players have to be to deal with each other, in meters. In ACE,
@@ -209,6 +212,28 @@ impl Position {
     }
 }
 
+/// How much faster a character with this many points in Run is than one with
+/// none, who runs 4 m/s. The retail client works it out like this, and so
+/// does GDLE. Carrying too much slows players down, but they can't carry
+/// anything here.
+fn run_rate(skill: u32) -> f32 {
+    // Only at exactly 800. ACE does this from there up, but on retail servers,
+    // better runners were slower than that.
+    if skill == 800 {
+        return 4.5;
+    }
+    let skill = f64::from(skill);
+    ((skill / (skill + 200.0) * 11.0 + 4.0) / 4.0) as f32
+}
+
+impl CharacterStats {
+    /// How much faster the character runs than one without any skill.
+    pub(crate) fn run_rate(&self) -> f32 {
+        let level = skills::info(skills::RUN).and_then(|run| self.skill_level(run));
+        run_rate(level.unwrap_or_default())
+    }
+}
+
 /// How a character moves. It can't have any other motions than these.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Motion {
@@ -216,6 +241,9 @@ pub(crate) struct Motion {
     pub(crate) sidestep: Option<Sidestep>,
     /// To the right, if it's positive.
     pub(crate) turn: Option<f32>,
+    /// Whether the player holds the key to run. It also makes sidesteps and
+    /// walking backwards faster.
+    pub(crate) runs: bool,
     /// Whether the player holds the jump key while standing still.
     pub(crate) charging_jump: bool,
 }
@@ -260,6 +288,10 @@ pub(crate) struct Jump {
 pub(crate) struct Snapshot {
     pub(crate) position: Position,
     pub(crate) motion: Motion,
+    /// How fast the character runs, as a factor. It's what it was when
+    /// `motion` began: a client that raises a skill doesn't say so, and others
+    /// see the new speed with the next motion, like in retail.
+    pub(crate) run_rate: f32,
     pub(crate) jump: Option<Jump>,
     pub(crate) sequences: Sequences,
 }
@@ -269,6 +301,7 @@ impl Default for Snapshot {
         Self {
             position: Position::SPAWN,
             motion: Motion::default(),
+            run_rate: 1.0,
             jump: None,
             sequences: Sequences::default(),
         }
@@ -362,7 +395,7 @@ impl Reader<'_> {
             .filter(|speed| speed.is_finite() && *speed != 0.0)
             .map(|speed| speed.clamp(-MAX_TURN_SPEED, MAX_TURN_SPEED))
             .unwrap_or(if runs { MAX_TURN_SPEED } else { 1.0 });
-        Some(Motion {
+        let motion = Motion {
             forward: match forward {
                 Some(WALK_FORWARD) if !runs => Some(Forward::Walk),
                 Some(WALK_FORWARD | RUN_FORWARD) => Some(Forward::Run),
@@ -379,7 +412,12 @@ impl Reader<'_> {
                 Some(TURN_LEFT) => Some(-turn_speed),
                 _ => None,
             },
+            runs: false,
             charging_jump: false,
+        };
+        Some(Motion {
+            runs: runs && (motion.forward.is_some() || motion.sidestep.is_some()),
+            ..motion
         })
     }
 
@@ -406,6 +444,7 @@ impl Reader<'_> {
                 *motion = Motion {
                     forward: None,
                     sidestep: None,
+                    runs: false,
                     charging_jump: true,
                     ..*motion
                 };
@@ -489,6 +528,8 @@ pub(crate) enum Correction {
 #[derive(Debug)]
 pub(crate) struct Body {
     state: Snapshot,
+    /// How fast it runs from its next motion on, as a factor.
+    pub(crate) run_rate: f32,
     /// Where it was when others were last told about it.
     announced: Position,
     /// Whether others have to be told about it again.
@@ -511,6 +552,7 @@ impl Default for Body {
     fn default() -> Self {
         Self {
             state: Snapshot::default(),
+            run_rate: 1.0,
             announced: Position::SPAWN,
             has_news: false,
             travel: Budget::new(MAX_SPEED, MAX_SPEED * LAG),
@@ -593,6 +635,7 @@ impl Body {
             Kind::Position => {}
             Kind::Motion(motion) => {
                 self.state.motion = motion;
+                self.state.run_rate = self.run_rate;
                 bump(&mut self.state.sequences.movement);
                 self.has_news = true;
             }
@@ -734,6 +777,7 @@ mod tests {
             Kind::Motion(Motion {
                 forward: Some(Forward::Run),
                 turn: Some(1.5),
+                runs: true,
                 ..Motion::default()
             })
         );
@@ -786,6 +830,22 @@ mod tests {
         assert!(x.abs() < 0.001 && (y - 11.0).abs() < 0.001 && (z - 8.235).abs() < 0.001);
         assert_eq!(report.position.unwrap().cell, 0x01E0_0123);
         assert_eq!((report.teleport, report.force_position), (2, 1));
+    }
+
+    #[test]
+    fn run_rates_are_those_of_the_retail_client() {
+        for (skill, expected) in [
+            (0, 1.0),
+            (15, 1.19186),
+            (799, 3.19945),
+            (800, 4.5),
+            (801, 3.20055),
+            (930, 3.26327),
+            (u32::MAX, 3.75),
+        ] {
+            assert!((run_rate(skill) - expected).abs() < 1e-5, "{skill}");
+        }
+        assert_eq!(CharacterStats::new().run_rate(), run_rate(15));
     }
 
     #[test]
