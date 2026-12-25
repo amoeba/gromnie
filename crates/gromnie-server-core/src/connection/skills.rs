@@ -48,7 +48,9 @@ struct Limit {
 impl Limit {
     /// Whether another action is fine.
     fn allows(&mut self, now: f64) -> bool {
-        // Clocks can be set back.
+        // Hosts' clocks can be set back. Count from there on: when it's set
+        // forward again, that allows another burst, but waiting until it's
+        // caught up could stop the player from training for hours.
         let passed = (now - self.updated.unwrap_or(now)).max(0.0);
         self.updated = Some(now);
         self.actions = (self.actions + passed * ACTIONS_PER_SECOND).min(BURST);

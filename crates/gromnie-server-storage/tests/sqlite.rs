@@ -297,7 +297,8 @@ async fn characters_from_before_there_were_skills_can_be_loaded_and_changed() {
         healing,
         serde_json::json!({"advancement": "trained", "experience_spent": 0})
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    drop(store); // Windows can't delete files that are open
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -336,5 +337,6 @@ async fn a_character_is_not_created_if_its_stats_cannot_be_stored() {
     let created = store.create_character("bob", "Hero", setup, 0.0, Some(&stats));
     assert!(created.await.is_err());
     assert_eq!(store.list_characters("bob").await.unwrap(), []);
-    std::fs::remove_dir_all(dir).unwrap();
+    drop(store); // Windows can't delete files that are open
+    let _ = std::fs::remove_dir_all(dir);
 }
