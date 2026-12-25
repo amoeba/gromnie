@@ -29,8 +29,8 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, MemberRecord, Oath,
-    Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, Charters, MAX_CHARACTERS,
+    MemberRecord, Oath, Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension, Params};
 
@@ -191,15 +191,16 @@ fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
 /// Read a member of an allegiance from its columns, in the order that
 /// `shard_sql::allegiance_members` selects them.
 fn member(row: &rusqlite::Row) -> rusqlite::Result<MemberRecord> {
-    let level: Option<u32> = row.get(2)?;
-    let patron: Option<u32> = row.get(5)?;
-    let sworn_at: Option<f64> = row.get(6)?;
+    let level: Option<u32> = row.get(3)?;
+    let patron: Option<u32> = row.get(6)?;
+    let sworn_at: Option<f64> = row.get(7)?;
     Ok(MemberRecord {
         id: row.get(0)?,
-        name: row.get(1)?,
+        account: row.get(1)?,
+        name: row.get(2)?,
         level: level.unwrap_or(1),
-        heritage_group: row.get(3)?,
-        gender: row.get(4)?,
+        heritage_group: row.get(4)?,
+        gender: row.get(5)?,
         oath: patron.map(|patron| Oath {
             patron,
             sworn_at: sworn_at.unwrap_or_default(),
@@ -443,6 +444,52 @@ impl Store for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
         Box::pin(async move {
             self.change_character(&shard_sql::swear(SHARD), (vassal, patron, sworn_at))
+        })
+    }
+
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = shard_sql::allegiance_charters(SHARD);
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let charters = stmt.query_map([], |row| {
+                let json: String = row.get(1)?;
+                let charter = serde_json::from_str(&json);
+                Ok((
+                    row.get(0)?,
+                    charter.unwrap_or_else(|_| Charter::unreadable()),
+                ))
+            });
+            charters
+                .map_err(err)?
+                .collect::<Result<_, _>>()
+                .map_err(err)
+        })
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let json = serde_json::to_string(charter).map_err(err)?;
+            let ended = serde_json::to_string(ended).map_err(err)?;
+            let name = Some(charter.name()).filter(|name| !name.is_empty());
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let [change, end] = shard_sql::change_allegiance(SHARD);
+            let params = (monarch, name, &ended, &json);
+            let changed = transaction.query_row(&change, params, |_| Ok(()));
+            let changed = changed.optional().map_err(err)?.is_some();
+            transaction
+                .execute(&end, (monarch, name, &ended))
+                .map_err(err)?;
+            transaction.commit().map_err(err)?;
+            Ok(changed)
         })
     }
 

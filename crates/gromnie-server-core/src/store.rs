@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
+pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
 
 /// How many characters an account can have, as in retail. Deleted ones count
@@ -104,6 +105,7 @@ impl CharacterRecord {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemberRecord {
     pub id: u32,
+    pub account: String,
     pub name: String,
     pub level: u32,
     pub heritage_group: u32,
@@ -120,6 +122,9 @@ pub struct Oath {
     /// When, in seconds.
     pub sworn_at: f64,
 }
+
+/// Charters of allegiances, by monarch.
+pub type Charters = Vec<(u32, Charter)>;
 
 /// What to find a character by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,7 +225,8 @@ pub trait Store: Send + Sync + 'static {
 
     /// Remove the deleted characters whose time has come, and all that's stored
     /// about them, completely or not at all. That includes oaths from and to
-    /// them. Returns their IDs.
+    /// them, their charters, and that they're approved in others. Returns their
+    /// IDs.
     fn remove_deleted(
         &self,
         now: f64,
@@ -243,6 +249,23 @@ pub trait Store: Send + Sync + 'static {
         patron: u32,
         sworn_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+
+    /// The charters of allegiances, by monarch. One that can't be read has to be
+    /// `Charter::unreadable()`.
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>>;
+
+    /// Replace the charter of `monarch`, and end the oaths of these vassals to
+    /// these patrons, all at once. Returns whether it did: not if one of the
+    /// oaths doesn't exist, or if another charter has the same name, in any
+    /// case. Then nothing changes.
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// End the oath of `vassal` to `patron`. Returns whether there was one.
     fn break_oath(
@@ -312,6 +335,8 @@ pub struct MemoryStore {
     last_removed: Arc<Mutex<u32>>,
     /// By vassal. Lock the others first.
     oaths: Arc<Mutex<HashMap<u32, Oath>>>,
+    /// By monarch. Lock the others first.
+    charters: Arc<Mutex<HashMap<u32, Charter>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -532,6 +557,7 @@ impl Store for MemoryStore {
             let mut last_removed = lock(&self.last_removed)?;
             let mut stats = lock(&self.stats)?;
             let mut oaths = lock(&self.oaths)?;
+            let mut charters = lock(&self.charters)?;
             let mut removed = Vec::new();
             for account in guard.values_mut() {
                 account.characters.retain(|character| {
@@ -547,6 +573,10 @@ impl Store for MemoryStore {
             oaths.retain(|vassal, oath| {
                 !removed.contains(vassal) && !removed.contains(&oath.patron)
             });
+            charters.retain(|monarch, _| !removed.contains(monarch));
+            for charter in charters.values_mut() {
+                removed.iter().for_each(|id| charter.forget(*id));
+            }
             Ok(removed)
         })
     }
@@ -565,6 +595,7 @@ impl Store for MemoryStore {
             Ok(members
                 .map(|character| MemberRecord {
                     id: character.id,
+                    account: character.account.clone(),
                     name: character.name.clone(),
                     level: stats.get(&character.id).map_or(1, |stats| stats.level),
                     heritage_group: character.heritage_group,
@@ -603,6 +634,42 @@ impl Store for MemoryStore {
                 oaths.insert(vassal, Oath { patron, sworn_at });
             }
             Ok(allowed)
+        })
+    }
+
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let charters = lock(&self.charters)?;
+            Ok(charters.iter().map(|(id, c)| (*id, c.clone())).collect())
+        })
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut oaths = lock(&self.oaths)?;
+            let mut charters = lock(&self.charters)?;
+            let exists = |(vassal, patron): &(u32, u32)| {
+                oaths.get(vassal).is_some_and(|oath| oath.patron == *patron)
+            };
+            let name = charter.name();
+            let is_taken = |(id, other): (&u32, &Charter)| {
+                *id != monarch && !name.is_empty() && other.name().eq_ignore_ascii_case(name)
+            };
+            if !ended.iter().all(exists) || charters.iter().any(is_taken) {
+                return Ok(false);
+            }
+            for (vassal, _) in ended {
+                oaths.remove(vassal);
+            }
+            charters.insert(monarch, charter.clone());
+            Ok(true)
         })
     }
 

@@ -5,15 +5,20 @@
 //! one after the other, and each is checked against the result of the last. If
 //! the store fails, nobody knows what it did, so the copy is loaded again
 //! before anything else changes.
+//!
+//! The same goes for the charters. When an oath changes, some of them have to
+//! change too, which is another step. No oath changes before that's done, even
+//! if the world ends in between, because loading everything does it too.
 
 use std::ops::{Deref, DerefMut};
 
 use tokio::sync::MutexGuard;
 
 use super::{News, Presence, SpeechKind, State, World};
-use crate::allegiance::{Affected, Event, Options, Outbox, Profile};
+use crate::allegiance::{Affected, Event, Options, Outbox, Plan, Profile};
+use crate::charter::{NO_AUTHORITY, Order, SENESCHAL};
 use crate::squelch;
-use crate::store::{MemberRecord, Store, StoreError};
+use crate::store::{CharacterKey, MemberRecord, Store, StoreError};
 
 /// What the client has to know about its player's allegiance.
 #[derive(Debug, PartialEq)]
@@ -69,14 +74,27 @@ impl World {
         let mut known = self.turn().await;
         if !*known {
             let members = store.allegiance_members().await?;
+            let charters = store.allegiance_charters().await?;
+            self.lock().allegiances.load(members, charters);
+            self.prune_charters(store).await?;
             let mut state = self.lock();
-            state.allegiances.load(members);
             state.doubts_oaths = false;
             let everyone = state.sessions.keys().copied().collect();
             state.tell_affected(&everyone);
             *known = true;
         }
         Ok(known)
+    }
+
+    /// Make the charters agree with the oaths, here and in the store.
+    async fn prune_charters(&self, store: &dyn Store) -> Result<(), StoreError> {
+        let changed = self.lock().allegiances.prune();
+        for (monarch, charter) in changed {
+            if !store.change_allegiance(monarch, &charter, &[]).await? {
+                return Err(StoreError::new("couldn't change a charter"));
+            }
+        }
+        Ok(())
     }
 
     /// Load the oaths unless the world knows them already.
@@ -95,12 +113,9 @@ impl World {
         let before = std::mem::take(&mut *known);
         let removed = store.remove_deleted(now).await?;
         // Otherwise, the next one to need the oaths loads them without these.
-        if before {
-            let mut state = self.lock();
-            for character in removed {
-                let affected = state.allegiances.remove(character);
-                state.tell_affected(&affected);
-            }
+        if !removed.is_empty() && before {
+            self.lock().remove_members(&removed);
+            self.prune_charters(store).await?;
         }
         *known = before;
         Ok(())
@@ -143,6 +158,33 @@ impl State {
     fn name_of(&self, character: u32) -> String {
         let session = self.sessions.get(&character);
         session.map_or_else(String::new, |session| session.avatar.name.clone())
+    }
+
+    /// These characters don't exist anymore.
+    fn remove_members(&mut self, removed: &[u32]) {
+        for character in removed {
+            let affected = self.allegiances.remove(*character);
+            self.tell_affected(&affected);
+        }
+    }
+
+    /// The store has this oath now.
+    fn swear(&mut self, vassal: MemberRecord, patron: MemberRecord, now: f64) {
+        let to_vassal = format!("{} has accepted your oath of Allegiance!", patron.name);
+        let to_patron = format!("{} has sworn Allegiance to you.", vassal.name);
+        self.deliver_allegiance(vec![
+            (vassal.id, Event::Text(to_vassal)),
+            (patron.id, Event::Text(to_patron)),
+        ]);
+        let affected = self.allegiances.swear(vassal, patron, now);
+        self.tell_affected(&affected);
+    }
+
+    /// The store has done what's in the plan, if that `changes` anything.
+    fn follow(&mut self, plan: Plan, changes: bool) {
+        let affected = changes.then(|| self.allegiances.follow(&plan));
+        self.deliver_allegiance(plan.outbox);
+        self.tell_affected(&affected.unwrap_or_default());
     }
 
     fn tell_affected(&mut self, affected: &Affected) {
@@ -212,7 +254,15 @@ impl State {
 
     /// Whether `listener` can hear `speaker` say this kind of thing.
     pub(super) fn reaches(&self, speaker: u32, kind: SpeechKind, listener: u32) -> bool {
+        let is_gagged = |id| self.allegiances.is_gagged(id);
+        let is_booted = |id| self.allegiances.is_booted_from_chat(id);
         match kind {
+            SpeechKind::Allegiance(_) | SpeechKind::Kin(_)
+                if is_gagged(speaker) || is_gagged(listener) =>
+            {
+                false
+            }
+            SpeechKind::Allegiance(_) if is_booted(speaker) || is_booted(listener) => false,
             SpeechKind::Allegiance(room) => {
                 let room_of = |id| self.allegiances.room_of(id);
                 let session = self.sessions.get(&speaker);
@@ -259,6 +309,7 @@ impl State {
         if !self.offers.allow(now, account) {
             return Err(TOO_OFTEN.into());
         }
+        self.allegiances.check_charter(vassal, account, patron)?;
         let context = self.allegiances.offer(now, vassal, account, patron);
         let name = from.avatar.name.clone();
         self.deliver_allegiance(vec![(patron, Event::Offer { context, name })]);
@@ -285,7 +336,12 @@ impl State {
             return None;
         }
         // A lot can have changed since the offer.
-        match self.check_oath(vassal, patron) {
+        let allowed = self.check_oath(vassal, patron).and_then(|both| {
+            let account = &both.0.account;
+            self.allegiances.check_charter(vassal, account, patron)?;
+            Ok(both)
+        });
+        match allowed {
             Ok(both) => Some(both),
             Err(text) => {
                 let name = self.name_of(vassal);
@@ -350,22 +406,14 @@ impl Presence {
         };
         *known = false;
         let stored = store.swear(vassal.id, patron.id, now).await;
-        let mut state = self.world.lock();
         if !matches!(stored, Ok(true)) {
-            state.deliver_allegiance(vec![
-                (vassal.id, Event::Text(NOT_SAVED.into())),
-                (patron.id, Event::Text(NOT_SAVED.into())),
-            ]);
+            let ids = [vassal.id, patron.id];
+            let texts = ids.map(|id| (id, Event::Text(NOT_SAVED.into())));
+            self.world.lock().deliver_allegiance(texts.into());
             return stored.map(|_| ());
         }
-        let to_vassal = format!("{} has accepted your oath of Allegiance!", patron.name);
-        let to_patron = format!("{} has sworn Allegiance to you.", vassal.name);
-        state.deliver_allegiance(vec![
-            (vassal.id, Event::Text(to_vassal)),
-            (patron.id, Event::Text(to_patron)),
-        ]);
-        let affected = state.allegiances.swear(vassal, patron, now);
-        state.tell_affected(&affected);
+        self.world.lock().swear(vassal, patron, now);
+        self.world.prune_charters(store).await?;
         *known = true;
         Ok(())
     }
@@ -390,17 +438,90 @@ impl Presence {
             self.tell_self(NOT_SAVED);
             return stored.map(|_| ());
         }
-        let mut state = self.world.lock();
-        let to_other = format!("{own_name} has broken their Allegiance to you!");
-        let to_self = format!("You have broken your Allegiance to {other_name}!");
-        state.deliver_allegiance(vec![
-            (self.character, Event::Text(to_self)),
-            (other, Event::Text(to_other)),
-        ]);
-        let affected = state.allegiances.break_oath(vassal);
-        state.tell_affected(&affected);
+        {
+            let mut state = self.world.lock();
+            let to_other = format!("{own_name} has broken their Allegiance to you!");
+            let to_self = format!("You have broken your Allegiance to {other_name}!");
+            state.deliver_allegiance(vec![
+                (self.character, Event::Text(to_self)),
+                (other, Event::Text(to_other)),
+            ]);
+            let affected = state.allegiances.break_oath(vassal);
+            state.tell_affected(&affected);
+        }
+        self.world.prune_charters(store).await?;
         *known = true;
         Ok(())
+    }
+
+    /// Ask for something about the allegiance, or change how it's run. The
+    /// player is told how that went.
+    pub(crate) async fn order(
+        &self,
+        store: &dyn Store,
+        now: f64,
+        order: &Order,
+    ) -> Result<(), StoreError> {
+        if !self.may_look_up(now) {
+            self.tell_self(TOO_OFTEN);
+            return Ok(());
+        }
+        let known = self.world.oaths(store).await;
+        let mut known = known.map_err(|err| self.blame_store(err))?;
+        // Only those with the authority get to look for other players.
+        let allowed = self.world();
+        let allowed = allowed.map(|state| state.allegiances.authorize(self.character, order));
+        if let Some(Err(text)) = allowed {
+            self.tell_self(&text);
+            return Ok(());
+        }
+        let stranger = match order.stranger() {
+            Some(name) => store.find_character(CharacterKey::Name(name)).await,
+            None => Ok(None),
+        };
+        let stranger = stranger.map_err(|err| self.blame_store(err))?;
+        let plan = self.world().map(|mut state| {
+            state.expire_offers(now);
+            let allegiances = &state.allegiances;
+            let plan = allegiances.plan(now, self.character, order, stranger.as_ref())?;
+            let changes = allegiances.changes(&plan);
+            if changes {
+                let account = state.sessions.get(&self.character);
+                let account = account.map_or_else(String::new, |s| s.account.clone());
+                if !state.orders.allow(now, &account) {
+                    return Err(TOO_OFTEN.to_string());
+                }
+            }
+            Ok((plan, changes))
+        });
+        let (plan, changes) = match plan {
+            None => return Ok(()),
+            Some(Err(text)) => {
+                self.tell_self(&text);
+                return Ok(());
+            }
+            Some(Ok(plan)) => plan,
+        };
+        if changes {
+            *known = false;
+            let stored = store.change_allegiance(plan.monarch, &plan.charter, &plan.ended);
+            let stored = stored.await;
+            if !matches!(stored, Ok(true)) {
+                self.tell_self(NOT_SAVED);
+                return stored.map(|_| ());
+            }
+        }
+        self.world.lock().follow(plan, changes);
+        if changes {
+            self.world.prune_charters(store).await?;
+            *known = true;
+        }
+        Ok(())
+    }
+
+    /// The message of the day of this character's allegiance.
+    pub(crate) fn motd(&self) -> Option<String> {
+        self.world()?.allegiances.charter_of(self.character)?.motd()
     }
 
     /// Whether this player may ask for something about the allegiance, or did so
@@ -433,14 +554,15 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         session.has_allegiance_news = false;
-        let listens = !session.allegiance_options.mute_chat;
+        let mutes = session.allegiance_options.mute_chat;
+        let listens = !mutes && !state.allegiances.is_booted_from_chat(self.character);
         let is_online = |id| state.sessions.contains_key(&id);
         let profile = state.allegiances.profile(self.character, is_online);
         Some(Standing { profile, listens })
     }
 
-    /// Look up a member of the allegiance that this character leads. Returns
-    /// its ID and what it sees, or what to say instead.
+    /// Look up a member of the allegiance that this character helps to lead.
+    /// Returns its ID and what it sees, or what to say instead.
     pub(crate) async fn look_up(
         &self,
         store: &dyn Store,
@@ -457,14 +579,20 @@ impl Presence {
     fn find(&self, name: &str) -> Result<(u32, Profile), &'static str> {
         const NOBODY: &str = "That player isn't in your allegiance.";
         let state = self.world().ok_or(NOBODY)?;
-        if state.allegiances.monarch_of(self.character) != Some(self.character) {
-            return Err("Only your monarch can do that.");
+        if state.allegiances.level_of(self.character) < SENESCHAL {
+            return Err(NO_AUTHORITY);
         }
-        let found = state.allegiances.find(self.character, name.trim());
+        let monarch = state.allegiances.monarch_of(self.character);
+        let found = monarch.and_then(|m| state.allegiances.find(m, name.trim()));
         let found = found.ok_or(NOBODY)?;
         let is_online = |id| state.sessions.contains_key(&id);
         let profile = state.allegiances.profile(found, is_online);
         Ok((found, profile.ok_or(NOBODY)?))
+    }
+
+    pub(crate) fn is_booted_from_chat(&self) -> bool {
+        self.world()
+            .is_some_and(|state| state.allegiances.is_booted_from_chat(self.character))
     }
 
     /// Change what the player chose about allegiances. Returns the new choice,
@@ -584,7 +712,7 @@ mod tests {
             let (id, presence) = enter(&world, &store, account).await;
             players.push((id, account, presence));
         }
-        let (mut random, mut sworn) = (1u64, 0);
+        let (mut random, mut sworn, mut officers) = (1u64, 0, 0);
         let mut roll = |sides: usize| {
             random = random
                 .wrapping_mul(6364136223846793005)
@@ -595,7 +723,7 @@ mod tests {
             let now = f64::from(step) * 20.0;
             let (one, other) = (roll(6), roll(6));
             let target = players[other].0;
-            match roll(10) {
+            match roll(12) {
                 0..7 => {
                     let offered = players[one].2.offer_oath(&store, now, target).await;
                     offered.unwrap();
@@ -609,13 +737,32 @@ mod tests {
                     }
                 }
                 7..9 => players[one].2.break_oath(&store, target).await.unwrap(),
-                _ => {
+                9 => {
                     let (id, account, _) = players[one];
                     players[one].2 = enter_again(&world, id, account);
                 }
+                _ => {
+                    let name = players[other].1.to_string();
+                    let order = match roll(6) {
+                        0 => Order::Boot {
+                            name,
+                            account: true,
+                        },
+                        1 => Order::RemoveOfficer(name),
+                        2 => Order::SetName(name),
+                        _ => Order::SetOfficer {
+                            name,
+                            level: 1 + roll(3) as u32,
+                        },
+                    };
+                    let presence = &players[one].2;
+                    presence.order(&store, now, &order).await.unwrap();
+                }
             }
             let mut fresh = crate::allegiance::Allegiances::default();
-            fresh.load(store.allegiance_members().await.unwrap());
+            let charters = store.allegiance_charters().await.unwrap();
+            fresh.load(store.allegiance_members().await.unwrap(), charters);
+            assert!(fresh.prune().is_empty(), "the store is behind");
             for (id, ..) in &players {
                 let sorted = |allegiances: &crate::allegiance::Allegiances| {
                     let mut profile = allegiances.profile(*id, |_| true)?;
@@ -623,8 +770,12 @@ mod tests {
                     Some(profile)
                 };
                 assert_eq!(sorted(&world.lock().allegiances), sorted(&fresh));
+                let level = fresh.level_of(*id);
+                assert_eq!(world.lock().allegiances.level_of(*id), level);
+                officers += u32::from((1..=3).contains(&level));
             }
         }
         assert!(sworn > 100, "only {sworn} oaths");
+        assert!(officers > 100, "only {officers} times an officer");
     }
 }

@@ -41,6 +41,8 @@ const DELETIONS: (u32, f64) = (15, 10.0);
 const OFFERS: (u32, f64) = (5, 10.0);
 /// The same for asking about the allegiance.
 const LOOKUPS: (u32, f64) = (20, 0.5);
+/// The same for changing how an allegiance is run.
+const ORDERS: (u32, f64) = (10, 5.0);
 
 pub struct World {
     state: Mutex<State>,
@@ -152,6 +154,8 @@ struct State {
     /// By account.
     lookups: Throttle,
     /// By account.
+    orders: Throttle,
+    /// By account.
     entries: Throttle,
     /// By account.
     deletions: Throttle,
@@ -198,6 +202,7 @@ impl Default for World {
                 doubts_oaths: false,
                 offers: Throttle::new(OFFERS.0, OFFERS.1),
                 lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
+                orders: Throttle::new(ORDERS.0, ORDERS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
@@ -282,6 +287,7 @@ impl World {
                 },
                 member: MemberRecord {
                     id: character,
+                    account: account.clone(),
                     name: fellow.name.clone(),
                     level: fellow.level,
                     heritage_group: setup.heritage_group,

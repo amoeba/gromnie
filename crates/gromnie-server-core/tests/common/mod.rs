@@ -1,6 +1,8 @@
 //! A server whose clock, store and world tests control, and players who
 //! connect to it.
 
+pub mod allegiance;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Cursor;
@@ -15,8 +17,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemberRecord, MemoryStore, Store,
-    StoreError, WorldInfo,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, MemberRecord, MemoryStore,
+    Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -208,6 +210,19 @@ impl Store for FlakyStore {
 
     fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
         self.unless_failing(self.inner.swear(vassal, patron, now))
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.unless_failing(self.inner.allegiance_charters())
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.change_allegiance(monarch, charter, ended))
     }
 
     fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
