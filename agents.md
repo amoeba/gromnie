@@ -101,6 +101,11 @@ cycles.
   where the value comes from, such as an ACE file or a packet capture.
 - Never guess a value. If you can't find a source for it, ask.
 - Test the value itself, not only the text or event that comes with it.
+- Never add a decoder to gromnie to work around a message that asheron-rs can't
+  read. Fix the layout in
+  [amoeba/ACProtocol](https://github.com/amoeba/ACProtocol), or the generator or
+  readers in [amoeba/asheron-rs](https://github.com/amoeba/asheron-rs), and depend
+  on that commit until it's released.
 
 ## gromnie-server scope
 
