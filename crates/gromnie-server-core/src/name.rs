@@ -18,6 +18,13 @@ pub(crate) fn format_character_name(name: &str) -> Option<String> {
     String::from_utf8(name).ok()
 }
 
+/// Whether `name` could be one for something else than a character: it follows
+/// the same rules, except for the case.
+pub(crate) fn has_valid_characters(name: &str, max_length: usize) -> bool {
+    let name = name.as_bytes();
+    !name.is_empty() && name.len() <= max_length && separators_are_valid(name)
+}
+
 /// Whether `name` is letters, and separators that are where they can be.
 fn separators_are_valid(name: &[u8]) -> bool {
     let is_letter = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphabetic);

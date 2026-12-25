@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemberRecord, MemoryStore, Store,
-    StoreError, WorldInfo,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, MemberRecord, MemoryStore,
+    Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
@@ -1322,6 +1322,19 @@ impl Store for FlakyStore {
 
     fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
         self.inner.swear(vassal, patron, now)
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.inner.allegiance_charters()
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.inner.change_allegiance(monarch, charter, ended)
     }
 
     fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {

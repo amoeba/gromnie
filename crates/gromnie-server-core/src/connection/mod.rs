@@ -11,6 +11,7 @@
 mod allegiance;
 mod builders;
 mod character_deletion;
+mod charter;
 mod fellowship;
 mod game_actions;
 mod log_off;

@@ -10,8 +10,10 @@ use asheron_rs::enums::{Channel, CharacterOptions1, ConfirmationType};
 use asheron_rs::readers::{read_bool, read_u32};
 
 use super::Connection;
+use super::charter::parse_order;
 use super::world_entry::{push_u16, write_string16l, write_u32s};
 use crate::allegiance::{Event, Kin, Listed, Options, Profile};
+use crate::charter::Order;
 use crate::protocol::{
     GAME_ACTION_ALLEGIANCE_BREAK, GAME_ACTION_ALLEGIANCE_INFO_REQUEST,
     GAME_ACTION_ALLEGIANCE_SWEAR, GAME_ACTION_ALLEGIANCE_UPDATE_REQUEST,
@@ -40,6 +42,7 @@ pub(super) enum Action {
     RequestUpdate(bool),
     LookUp { name: String },
     Say(Kin, String),
+    Order(Order),
 }
 
 /// Parse an allegiance game action. `None` if it isn't one or is malformed.
@@ -68,11 +71,17 @@ pub(super) fn parse_action(opcode: u32, data: &[u8]) -> Option<Action> {
         }
         GAME_ACTION_CHANNEL_BROADCAST => {
             let channel = read_u32(&mut cursor).ok()?;
-            let all = [Kin::Vassals, Kin::Patron, Kin::Monarch, Kin::CoVassals];
+            let all = [
+                Kin::Vassals,
+                Kin::Patron,
+                Kin::Monarch,
+                Kin::CoVassals,
+                Kin::Everyone,
+            ];
             let kin = all.into_iter().find(|kin| channel_of(*kin) == channel)?;
             Action::Say(kin, read_short_string(&mut cursor)?)
         }
-        _ => return None,
+        _ => Action::Order(parse_order(opcode, data)?),
     })
 }
 
@@ -82,6 +91,7 @@ fn channel_of(kin: Kin) -> u32 {
         Kin::Patron => Channel::PATRON,
         Kin::Monarch => Channel::MONARCH,
         Kin::CoVassals => Channel::CO_VASSALS,
+        Kin::Everyone => Channel::ALLEGIANCE_BROADCAST,
     };
     channel.bits()
 }
@@ -132,7 +142,8 @@ fn encode_update(profile: Option<&Profile>, now: f64) -> Vec<u8> {
     out
 }
 
-/// An `AllegianceProfile`. All of it is zero for a player without an allegiance, except for the
+/// An `AllegianceProfile`. Like in retail, it doesn't say anything about
+/// officers, the message of the day or the lock. All of it is zero for a player without an allegiance, except for the
 /// bindstone's rotation.
 fn encode_profile(profile: Option<&Profile>, now: f64) -> Vec<u8> {
     let listed = profile.map_or(&[][..], |profile| &profile.listed);
@@ -152,8 +163,9 @@ fn encode_profile(profile: Option<&Profile>, now: f64) -> Vec<u8> {
     for value in [1f32, 0.0, 0.0, 0.0] {
         out.extend_from_slice(&value.to_le_bytes());
     }
-    write_string16l(&mut out, ""); // The allegiance's name, if it has one
-    write_u32s(&mut out, &[0; 3]); // When it got it, the lock, an approved vassal
+    write_string16l(&mut out, profile.map_or("", |profile| &profile.name));
+    let named_at = profile.map_or(0.0, |profile| profile.named_at);
+    write_u32s(&mut out, &[named_at as u32, 0, 0]); // Also the lock, and an approved vassal
     for (index, member) in listed.iter().enumerate() {
         if index > 0 {
             write_u32s(&mut out, &[member.parent]);
@@ -201,6 +213,7 @@ impl Connection {
             Action::Answer { context, accept } => {
                 presence.answer_offer(&*store, now, context, accept).await
             }
+            Action::Order(order) => presence.order(&*store, now, &order).await,
             Action::Break { other } => presence.break_oath(&*store, other).await,
             Action::RequestUpdate(true) if presence.may_look_up(now) => {
                 let loaded = self.world.load_oaths(&*store).await;
@@ -240,7 +253,11 @@ impl Connection {
     /// Tell the client about its allegiance after entering the world, if it has
     /// one.
     pub(super) fn build_first_standing(&mut self) -> Vec<Vec<u8>> {
-        self.build_standing(false)
+        let mut outputs = self.build_standing(false);
+        if let Some(motd) = self.presence.as_ref().and_then(Presence::motd) {
+            outputs.extend(self.build_textbox_string(&motd));
+        }
+        outputs
     }
 
     /// Tell the client what its player sees of the allegiance now, and in which
@@ -287,6 +304,15 @@ impl Connection {
                 };
             }
             Event::Text(text) => return self.build_textbox_string(&text),
+            Event::BootedFromChat => {
+                let (id, _) = self.actor_identity();
+                let mut outputs = self.build_textbox_string(BOOTED_FROM_CHAT);
+                if self.flow.allegiance_room != 0 {
+                    outputs.extend(self.build_left_chat_channel(id, CHANNEL_NAME));
+                    outputs.extend(self.build_chat_room_tracker(id));
+                }
+                return outputs;
+            }
             Event::Offer { context, name } => {
                 write_u32s(&mut payload, &[CONFIRMATION_TYPE_OATH, context]);
                 write_string16l(&mut payload, &name);
@@ -362,6 +388,11 @@ impl Connection {
 
 /// What the client calls the channel for allegiance chat.
 const CHANNEL_NAME: &str = "Allegiance";
+
+/// As in retail, except for the officer's reason. That would be a way to say
+/// something to someone who squelched the officer.
+const BOOTED_FROM_CHAT: &str =
+    "You have been booted from your allegiance chat room. Use \"@allegiance chat on\" to rejoin.";
 
 #[cfg(test)]
 mod tests {

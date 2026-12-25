@@ -14,10 +14,15 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, MemberRecord, Oath,
-    Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, Charters, MAX_CHARACTERS,
+    MemberRecord, Oath, Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
 };
-use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
+use worker::{
+    Env,
+    d1::{D1Database, D1PreparedStatement},
+    send::SendFuture,
+    wasm_bindgen::JsValue,
+};
 
 /// Expected binding names in `wrangler.toml` (`[[d1_databases]]`).
 pub const BINDING_AUTH: &str = "AUTH";
@@ -66,6 +71,7 @@ struct IdRow {
 #[derive(serde::Deserialize)]
 struct MemberRow {
     id: u32,
+    account: String,
     name: String,
     level: Option<u32>,
     heritage_group: u32,
@@ -78,6 +84,7 @@ impl From<MemberRow> for MemberRecord {
     fn from(row: MemberRow) -> Self {
         Self {
             id: row.id,
+            account: row.account,
             name: row.name,
             level: row.level.unwrap_or(1),
             heritage_group: row.heritage_group,
@@ -88,6 +95,12 @@ impl From<MemberRow> for MemberRecord {
             }),
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct CharterRow {
+    monarch_id: u32,
+    charter: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -142,6 +155,29 @@ impl D1Store {
         let stmt = self.shard.prepare(sql).bind(params).map_err(err)?;
         let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
         Ok(id.is_some())
+    }
+
+    /// Run statements completely or not at all: D1 runs a batch as one
+    /// transaction. Returns the IDs that the first one does.
+    async fn change_all(
+        &self,
+        statements: Vec<D1PreparedStatement>,
+    ) -> Result<Vec<u32>, StoreError> {
+        let results = SendFuture::new(self.shard.batch(statements)).await;
+        let results = results.map_err(err)?;
+        for result in &results {
+            if !result.success() {
+                let error = result.error();
+                return Err(StoreError::new(
+                    error.unwrap_or_else(|| "a batch failed".to_string()),
+                ));
+            }
+        }
+        let first = results
+            .first()
+            .ok_or_else(|| StoreError::new("a batch returned nothing"))?;
+        let rows: Vec<IdRow> = first.results().map_err(err)?;
+        Ok(rows.into_iter().map(|row| row.id).collect())
     }
 }
 
@@ -378,22 +414,7 @@ impl Store for D1Store {
                 stmt.bind(&[JsValue::from_f64(now)]).map_err(err)
             });
             let statements = statements.collect::<Result<_, _>>()?;
-            // D1 runs a batch as one transaction.
-            let results = SendFuture::new(self.shard.batch(statements)).await;
-            let results = results.map_err(err)?;
-            for result in &results {
-                if !result.success() {
-                    let error = result.error();
-                    return Err(StoreError::new(
-                        error.unwrap_or_else(|| "remove_deleted failed".to_string()),
-                    ));
-                }
-            }
-            let removed = results
-                .first()
-                .ok_or_else(|| StoreError::new("remove_deleted returned nothing"))?;
-            let removed: Vec<IdRow> = removed.results().map_err(err)?;
-            Ok(removed.into_iter().map(|row| row.id).collect())
+            self.change_all(statements).await
         })
     }
 
@@ -418,6 +439,51 @@ impl Store for D1Store {
             let params = [vassal.into(), patron.into(), sworn_at].map(JsValue::from_f64);
             self.change_character(shard_sql::swear(None), &params).await
         }))
+    }
+
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(shard_sql::allegiance_charters(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<CharterRow> = result.results().map_err(err)?;
+            let charter =
+                |json: &str| serde_json::from_str(json).unwrap_or_else(|_| Charter::unreadable());
+            let charters = rows
+                .iter()
+                .map(|row| (row.monarch_id, charter(&row.charter)));
+            Ok(charters.collect())
+        })
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let json = serde_json::to_string(charter).map_err(err)?;
+            let ended = serde_json::to_string(ended).map_err(err)?;
+            let statements = {
+                let name = match charter.name() {
+                    "" => JsValue::NULL,
+                    name => name.into(),
+                };
+                let params = [
+                    JsValue::from_f64(monarch.into()),
+                    name,
+                    ended.into(),
+                    json.into(),
+                ];
+                let [change, end] = shard_sql::change_allegiance(None);
+                let change = self.shard.prepare(change).bind(&params).map_err(err)?;
+                let end = self.shard.prepare(end).bind(&params[..3]).map_err(err)?;
+                vec![change, end]
+            };
+            Ok(!self.change_all(statements).await?.is_empty())
+        })
     }
 
     fn break_oath(

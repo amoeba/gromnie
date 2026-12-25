@@ -2,7 +2,7 @@
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::store::{AddCharacter, MemoryStore, Oath, Store};
+use gromnie_server_core::store::{AddCharacter, Charter, MemoryStore, Oath, Store};
 use gromnie_server_storage::SqliteStore;
 
 fn stores() -> [Box<dyn Store>; 2] {
@@ -168,6 +168,68 @@ async fn removed_characters_leave_no_oaths_behind() {
     }
 }
 
+/// A charter that a server stored. Only the allegiance's name can be seen here.
+fn charter(name: &str) -> Charter {
+    let json = serde_json::json!({ "name": name, "officers": { "3": 2 } });
+    serde_json::from_value(json).unwrap()
+}
+
+async fn charters(store: &dyn Store) -> Vec<(u32, Charter)> {
+    let mut charters = store.allegiance_charters().await.unwrap();
+    charters.sort_by_key(|(monarch, _)| *monarch);
+    charters
+}
+
+#[tokio::test]
+async fn charters_change_with_oaths_or_not_at_all() {
+    for store in stores() {
+        let ids = add(&*store, 4).await;
+        for vassal in [ids[1], ids[2]] {
+            assert!(swear(&*store, vassal, ids[0]).await);
+        }
+        assert_eq!(charters(&*store).await, []);
+        let [first, second] = ["First", "Second"].map(charter);
+        let change = async |monarch, charter: &Charter, ended: &[(u32, u32)]| {
+            let changed = store.change_allegiance(monarch, charter, ended).await;
+            changed.unwrap()
+        };
+        assert!(change(ids[0], &first, &[]).await);
+        assert_eq!(charters(&*store).await, [(ids[0], first.clone())]);
+        // One of these isn't an oath.
+        let ended = [(ids[1], ids[0]), (ids[3], ids[0])];
+        assert!(!change(ids[0], &second, &ended).await);
+        assert_eq!(charters(&*store).await, [(ids[0], first.clone())]);
+        assert_eq!(oaths(&*store).await.len(), 2);
+        // Another allegiance has the name.
+        assert!(!change(ids[3], &charter("FIRST"), &[(ids[1], ids[0])]).await);
+        assert_eq!(oaths(&*store).await.len(), 2);
+        // Any number can have none.
+        assert!(change(ids[3], &charter(""), &[]).await);
+        assert!(change(ids[2], &Charter::default(), &[]).await);
+
+        let ended = [(ids[1], ids[0]), (ids[2], ids[0])];
+        assert!(change(ids[0], &second, &ended).await);
+        assert_eq!(oaths(&*store).await, []);
+        assert_eq!(charters(&*store).await[0], (ids[0], second));
+        assert!(change(ids[3], &first, &[]).await, "it's free");
+    }
+}
+
+#[tokio::test]
+async fn removed_characters_leave_no_charter_behind() {
+    for store in stores() {
+        let ids = add(&*store, 2).await;
+        for (id, name) in ids.iter().zip(["First", "Second"]) {
+            let changed = store.change_allegiance(*id, &charter(name), &[]).await;
+            assert!(changed.unwrap());
+        }
+        let deleted = store.delete_character("account 0", ids[0], 5.0).await;
+        assert!(deleted.unwrap());
+        store.remove_deleted(5.0).await.unwrap();
+        assert_eq!(charters(&*store).await, [(ids[1], charter("Second"))]);
+    }
+}
+
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {
@@ -213,4 +275,11 @@ async fn databases_that_exist_already_get_oaths() {
     let sql = "INSERT INTO allegiance_oaths VALUES (8, 7, 0); INSERT INTO characters (id, account, name, created_at) VALUES (9, 'cy', 'Cy', 1.0);";
     shard().execute_batch(sql).unwrap();
     assert!(!swear(&open(), 9, 8).await);
+
+    // A charter that can't be read doesn't keep the others from it, but it keeps
+    // everyone out.
+    let sql = "INSERT INTO allegiance_charters VALUES (7, NULL, 'not JSON'), (8, NULL, '{}')";
+    shard().execute(sql, []).unwrap();
+    let expected = [(7, Charter::unreadable()), (8, Charter::default())];
+    assert_eq!(charters(&open()).await, expected);
 }

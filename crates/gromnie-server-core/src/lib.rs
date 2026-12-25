@@ -55,6 +55,7 @@
 
 mod allegiance;
 pub mod appearance;
+mod charter;
 mod connection;
 pub mod experience;
 mod fellowship;

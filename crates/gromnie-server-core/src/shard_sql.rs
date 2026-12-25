@@ -18,6 +18,8 @@ struct Tables {
     last_removed: String,
     /// Who swore allegiance to whom.
     oaths: String,
+    /// What each monarch's allegiance decided, as JSON.
+    charters: String,
 }
 
 impl Tables {
@@ -29,6 +31,7 @@ impl Tables {
             deletions: format!("{prefix}character_deletions"),
             last_removed: format!("{prefix}last_removed_character"),
             oaths: format!("{prefix}allegiance_oaths"),
+            charters: format!("{prefix}allegiance_charters"),
         }
     }
 }
@@ -45,9 +48,11 @@ pub(crate) fn deletion_schema(prefix: Option<&str>) -> String {
 }
 
 pub(crate) fn oath_schema(prefix: Option<&str>) -> String {
-    let oaths = Tables::new(prefix).oaths;
+    let Tables {
+        oaths, charters, ..
+    } = Tables::new(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {oaths} (vassal_id INTEGER PRIMARY KEY, patron_id INTEGER NOT NULL, sworn_at REAL NOT NULL); CREATE INDEX IF NOT EXISTS {oaths}_by_patron ON allegiance_oaths (patron_id);"
+        "CREATE TABLE IF NOT EXISTS {charters} (monarch_id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, charter TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {oaths} (vassal_id INTEGER PRIMARY KEY, patron_id INTEGER NOT NULL, sworn_at REAL NOT NULL); CREATE INDEX IF NOT EXISTS {oaths}_by_patron ON allegiance_oaths (patron_id);"
     )
 }
 
@@ -62,7 +67,7 @@ pub fn allegiance_members(prefix: Option<&str>) -> String {
         ..
     } = Tables::new(prefix);
     format!(
-        "SELECT c.id, c.name, CASE WHEN json_valid(s.stats) THEN json_extract(s.stats, '$.level') END AS level, c.heritage_group, c.gender, o.patron_id, o.sworn_at FROM {characters} c LEFT JOIN {oaths} o ON o.vassal_id = c.id LEFT JOIN {stats} s ON s.character_id = c.id WHERE o.vassal_id IS NOT NULL OR c.id IN (SELECT patron_id FROM {oaths})"
+        "SELECT c.id, c.account, c.name, CASE WHEN json_valid(s.stats) THEN json_extract(s.stats, '$.level') END AS level, c.heritage_group, c.gender, o.patron_id, o.sworn_at FROM {characters} c LEFT JOIN {oaths} o ON o.vassal_id = c.id LEFT JOIN {stats} s ON s.character_id = c.id WHERE o.vassal_id IS NOT NULL OR c.id IN (SELECT patron_id FROM {oaths})"
     )
 }
 
@@ -80,6 +85,34 @@ pub fn swear(prefix: Option<&str>) -> String {
     format!(
         "WITH RECURSIVE above (id, level) AS (SELECT ?2, 1 UNION ALL SELECT o.patron_id, level + 1 FROM above JOIN {oaths} o ON o.vassal_id = above.id WHERE level <= {MAX_DEPTH}),          below (id, level) AS (SELECT ?1, 1 UNION SELECT o.vassal_id, level + 1 FROM below JOIN {oaths} o ON o.patron_id = below.id WHERE level <= {MAX_DEPTH})          INSERT INTO {oaths} (vassal_id, patron_id, sworn_at) SELECT ?1, ?2, ?3          WHERE NOT EXISTS (SELECT 1 FROM {oaths} WHERE vassal_id = ?1)          AND (SELECT COUNT(*) FROM {oaths} WHERE patron_id = ?2) < {MAX_VASSALS}          AND EXISTS (SELECT 1 FROM {characters} v JOIN {characters} p ON p.account <> v.account WHERE v.id = ?1 AND p.id = ?2)          AND NOT EXISTS (SELECT 1 FROM {deletions} WHERE character_id IN (?1, ?2))          AND NOT EXISTS (SELECT 1 FROM above WHERE id = ?1)          AND (SELECT MAX(level) FROM above) + (SELECT MAX(level) FROM below) <= {MAX_DEPTH}          RETURNING vassal_id AS id"
     )
+}
+
+/// Selects monarchs and their charters.
+pub fn allegiance_charters(prefix: Option<&str>) -> String {
+    let charters = Tables::new(prefix).charters;
+    format!("SELECT monarch_id, charter FROM {charters}")
+}
+
+/// Statements that have to run in one transaction, in this order. Either both
+/// do something or neither does. Parameters: the monarch, the allegiance's name
+/// or NULL, and the vassals and patrons whose oaths end, as JSON like
+/// `[[1,2],[3,4]]`. The first statement also has the charter, and returns the
+/// monarch's ID if it did something.
+pub fn change_allegiance(prefix: Option<&str>) -> [String; 2] {
+    let Tables {
+        oaths, charters, ..
+    } = Tables::new(prefix);
+    let ended =
+        "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?3)";
+    let allowed = format!(
+        "NOT EXISTS (SELECT 1 FROM {charters} WHERE name = ?2 COLLATE NOCASE AND monarch_id <> ?1) AND (SELECT COUNT(*) FROM {oaths} WHERE (vassal_id, patron_id) IN ({ended})) = json_array_length(?3)"
+    );
+    [
+        format!(
+            "INSERT INTO {charters} (monarch_id, name, charter) SELECT ?1, ?2, ?4 WHERE {allowed} ON CONFLICT (monarch_id) DO UPDATE SET name = excluded.name, charter = excluded.charter RETURNING monarch_id AS id"
+        ),
+        format!("DELETE FROM {oaths} WHERE (vassal_id, patron_id) IN ({ended}) AND {allowed}"),
+    ]
 }
 
 /// Parameters: vassal and patron. Returns the vassal's ID if it did something.
@@ -157,13 +190,14 @@ pub fn removable_characters(prefix: Option<&str>) -> String {
 
 /// Statements that have to run in one transaction, in this order. Parameter of
 /// each: the time.
-pub fn remove_deleted(prefix: Option<&str>) -> [String; 5] {
+pub fn remove_deleted(prefix: Option<&str>) -> [String; 6] {
     let Tables {
         characters,
         stats,
         deletions,
         last_removed,
         oaths,
+        charters,
     } = Tables::new(prefix);
     let removed = removable_characters(prefix);
     [
@@ -171,6 +205,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 5] {
             "INSERT INTO {last_removed} (only_row, id) SELECT 1, character_id FROM {deletions} WHERE delete_at <= ?1 ON CONFLICT (only_row) DO UPDATE SET id = MAX(id, excluded.id)"
         ),
         format!("DELETE FROM {oaths} WHERE vassal_id IN ({removed}) OR patron_id IN ({removed})"),
+        format!("DELETE FROM {charters} WHERE monarch_id IN ({removed})"),
         format!("DELETE FROM {stats} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {characters} WHERE id IN ({removed})"),
         format!("DELETE FROM {deletions} WHERE delete_at <= ?1"),
