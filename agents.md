@@ -93,6 +93,27 @@ cycles.
 - Treat a surprise failure (wrong message, wrong location) as information:
   re-read it, adjust your understanding, then proceed.
 
+## gromnie-server scope
+
+gromnie-server deliberately supports only part of the game. Before you plan,
+propose or build server work, check:
+
+- [`docs/server/mechanics.md`](docs/server/mechanics.md): which game mechanics
+  are in, undecided or out.
+- [`docs/server/protocol.md`](docs/server/protocol.md): which protocol messages
+  belong to each mechanic, and which are supported. Search it by message name.
+
+Rules:
+
+- **In:** go ahead.
+- **Undecided or not listed:** ask the maintainer before you start.
+- **Out:** don't build it, stub it or suggest it as a next step.
+- Only the maintainer changes a mechanic's status.
+- When you add support for a message or mechanic, update both files in the same
+  pull request.
+
+This applies only to the `gromnie-server*` crates, not to the clients.
+
 ## Crate-specific notes
 
 - **gromnie-web** — see [`crates/gromnie-web/agents.md`](crates/gromnie-web/agents.md) for WASM build and browser testing instructions.
