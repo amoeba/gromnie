@@ -116,9 +116,12 @@ impl Connection {
     /// it was played. A host should call this before it drops a connection, or
     /// up to a few minutes of that are lost.
     pub async fn close(&mut self) {
-        self.count_time().await;
-        self.save_time_played().await;
+        self.count_time();
+        let played = self.take_time_played();
+        // The store can be slow, and others shouldn't see the character until
+        // it's done.
         self.presence = None;
+        self.save_time_played(played).await;
     }
 
     /// Auto-create an account on first login (any credentials accepted).
@@ -169,8 +172,6 @@ impl Connection {
             datagram.len()
         ));
 
-        self.count_time().await;
-
         // DISCONNECT: the client is leaving the session, and so the world.
         // This comes first because clients can also ACK in the same datagram.
         let disconnects = PacketHeader::read(&mut Cursor::new(datagram))
@@ -179,6 +180,10 @@ impl Connection {
             self.log("DISCONNECT received");
             self.close().await;
             return outputs;
+        }
+
+        if self.count_time() {
+            self.save_time_played(self.take_time_played()).await;
         }
 
         // Client-sent TIME_SYNC pings: ignore silently.
@@ -481,9 +486,13 @@ impl Connection {
                             outputs.extend(self.build_chat_room_tracker(parsed_enter.character_id));
                         }
                         outputs.extend(self.build_textbox_string("Welcome to gromnie."));
-                        // Without the store, it's unknown for now.
-                        let age = self.add_time_played(parsed_enter.character_id, 0).await;
-                        outputs.extend(self.build_age_update(age.unwrap_or_default()));
+                        // Another session can have played the character until
+                        // now.
+                        let now = (self.now_fn)();
+                        let played = self.world.take_time_played(parsed_enter.character_id, now);
+                        if let Some(age) = self.save_time_played(Some(played)).await {
+                            outputs.extend(self.build_age_update(age));
+                        }
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
                         outputs.extend(self.build_player_create_object(
                             parsed_enter.character_id,
@@ -510,7 +519,7 @@ impl Connection {
                         let account = self.flow.account.clone().unwrap_or_default();
                         self.presence =
                             Some(self.world.enter(fellow, setup.setup_id, account, stats));
-                        self.count_time().await;
+                        self.count_time();
                         outputs.extend(self.build_sightings());
                         self.flow.phase = Phase::Ready;
                     } else {

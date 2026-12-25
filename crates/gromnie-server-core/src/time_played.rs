@@ -15,7 +15,7 @@ const DAY: u32 = 24 * HOUR;
 const MONTH: u32 = 30 * DAY;
 
 /// Counts the time since a character entered the world.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Clock {
     /// The time when this last counted.
     seen: Option<f64>,

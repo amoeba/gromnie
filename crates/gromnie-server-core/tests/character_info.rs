@@ -3,8 +3,10 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::task::{Context, Waker};
 
 use common::*;
 use gromnie_server_core::store::MAX_TIME_PLAYED;
@@ -229,6 +231,62 @@ async fn a_store_that_fails_does_not_lose_time() {
     store.failing.store(false, Ordering::Relaxed);
     assert_eq!(age(&mut player).await, "6m 40s");
     assert_eq!(age(&mut player).await, "6m 40s", "counted once");
+}
+
+#[tokio::test]
+async fn time_that_could_not_be_stored_waits_for_the_character() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let id = server.add("one", "Ari").await;
+    let mut player = server.enter("one", id).await;
+    server.wait(100);
+    store.failing.store(true, Ordering::Relaxed);
+    player.send(packet(DISCONNECT, &[])).await;
+    store.failing.store(false, Ordering::Relaxed);
+    server.wait(1000);
+
+    let mut player = server.enter("one", id).await;
+    assert_eq!(stored(&server, id).await, 100);
+    // A host can fail to close a connection.
+    server.wait(10);
+    player.send(packet(KEEP_ALIVE, &[0; 4])).await;
+    drop(player);
+    server.enter("one", id).await;
+    assert_eq!(stored(&server, id).await, 110);
+}
+
+#[tokio::test]
+async fn a_slow_store_does_not_keep_a_character_in_the_world() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let ari = server.add("one", "Ari").await;
+    let bo = server.add("two", "Bo").await;
+    let mut watcher = server.enter("two", bo).await;
+    let mut player = server.enter("one", ari).await;
+    // Leaving when it's time to store it anyway makes no difference.
+    server.wait(300);
+    watcher.pushed();
+    store.hanging.store(true, Ordering::Relaxed);
+    let disconnect = packet(DISCONNECT, &[]);
+    let mut leaving = pin!(player.send(disconnect));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(leaving.as_mut().poll(&mut context).is_pending());
+    assert_eq!(opcodes(&watcher.pushed()), [DELETE_OBJECT]);
+    store.hanging.store(false, Ordering::Relaxed);
+    leaving.await;
+    assert_eq!(stored(&server, ari).await, 300);
+}
+
+#[tokio::test]
+async fn a_session_that_takes_over_is_told_the_whole_age() {
+    let server = Server::new();
+    let id = server.add("one", "Ari").await;
+    let mut old = server.enter("one", id).await;
+    play(&server, &mut old, 125).await;
+    let mut new = server.log_in("one").await;
+    let received = new.enter(id).await;
+    assert_eq!(only(&received, UPDATE_INT)[5..], 125u32.to_le_bytes());
+    assert_eq!(age(&mut new).await, "2m 5s");
 }
 
 #[tokio::test]

@@ -102,6 +102,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Whether to wait before storing time played.
+    pub hanging: AtomicBool,
 }
 
 impl FlakyStore {
@@ -158,7 +160,15 @@ impl Store for FlakyStore {
     }
 
     fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
-        self.unless_failing(self.inner.add_time_played(id, seconds))
+        let result = self.unless_failing(self.inner.add_time_played(id, seconds));
+        Box::pin(async move {
+            std::future::poll_fn(|_| match self.hanging.load(Ordering::Relaxed) {
+                true => Poll::Pending,
+                false => Poll::Ready(()),
+            })
+            .await;
+            result.await
+        })
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

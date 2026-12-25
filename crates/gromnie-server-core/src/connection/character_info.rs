@@ -11,33 +11,33 @@ use crate::world::Presence;
 const EVENT_CHARACTER_QUERY_AGE_RESPONSE: u32 = 0x01C3;
 
 impl Connection {
-    /// Count the time until now as played, and store it now and then.
-    pub(super) async fn count_time(&self) {
+    /// Count the time until now as played. Returns whether it's time to store
+    /// it.
+    pub(super) fn count_time(&self) -> bool {
         let now = (self.now_fn)();
-        if self.presence.as_ref().is_some_and(|p| p.count_time(now)) {
-            self.save_time_played().await;
-        }
+        self.presence.as_ref().is_some_and(|p| p.count_time(now))
     }
 
-    /// Store what was played since the last time. Returns how many seconds that
-    /// is in total, unless the store fails or this connection doesn't play the
-    /// character.
-    pub(super) async fn save_time_played(&self) -> Option<u32> {
-        let seconds = self.presence.as_ref()?.take_time_played()?;
+    /// Take what was played since the last time, in order to store it. Returns
+    /// `None` if this connection doesn't play a character.
+    pub(super) fn take_time_played(&self) -> Option<u32> {
+        self.presence.as_ref()?.take_time_played()
+    }
+
+    /// Store what `take_time_played` returned. Returns how many seconds the
+    /// character has been played in total, or `None` if the store fails. Then
+    /// the time is stored later.
+    pub(super) async fn save_time_played(&self, played: Option<u32>) -> Option<u32> {
+        let seconds = played?;
         let (id, _) = self.actor_identity();
-        let total = self.add_time_played(id, seconds).await;
-        if total.is_none() {
-            self.world.return_time_played(id, seconds);
+        match self.store.add_time_played(id, seconds).await {
+            Ok(total) => Some(total),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR add_time_played({id}): {err}"));
+                self.world.return_time_played(id, seconds);
+                None
+            }
         }
-        total
-    }
-
-    /// Returns the new total, or `None` if the store fails.
-    pub(super) async fn add_time_played(&self, id: u32, seconds: u32) -> Option<u32> {
-        let added = self.store.add_time_played(id, seconds).await;
-        added
-            .inspect_err(|err| self.log(&format!("STORE_ERROR add_time_played({id}): {err}")))
-            .ok()
     }
 
     /// Answer `/age` or `/birth`. Returns what the client is told.
@@ -72,7 +72,7 @@ impl Connection {
             };
             return self.build_textbox_string(&text);
         }
-        let Some(age) = self.save_time_played().await else {
+        let Some(age) = self.save_time_played(self.take_time_played()).await else {
             return self.build_textbox_string("Couldn't look that up. Try again later.");
         };
         let payload = protocol::encode_message(&CharacterQueryAgeResponse {

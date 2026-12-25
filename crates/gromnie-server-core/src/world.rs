@@ -117,6 +117,9 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    /// The seconds that characters who left were played and that aren't stored,
+    /// by character. They count when the character comes back.
+    unsaved_time: HashMap<u32, u32>,
 }
 
 /// A character that's in the world, and the connection that plays it.
@@ -150,6 +153,7 @@ impl Default for World {
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context),
+                unsaved_time: HashMap::new(),
             }),
         }
     }
@@ -175,11 +179,25 @@ impl World {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Give back time that `Presence::take_time_played` returned and that
-    /// couldn't be stored, to whoever plays the character now.
+    /// Take the seconds that a character was played until `now`, by anyone, and
+    /// that haven't been stored.
+    pub(crate) fn take_time_played(&self, character: u32, now: f64) -> u32 {
+        let mut state = self.lock();
+        let kept = state.unsaved_time.remove(&character).unwrap_or_default();
+        let session = state.sessions.get_mut(&character);
+        kept.saturating_add(session.map_or(0, |session| {
+            session.clock.advance(now);
+            session.clock.take()
+        }))
+    }
+
+    /// Give back time that `take_time_played` returned and that
+    /// couldn't be stored, to whoever plays the character now or next.
     pub(crate) fn return_time_played(&self, character: u32, seconds: u32) {
-        if let Some(session) = self.lock().sessions.get_mut(&character) {
-            session.clock.put_back(seconds);
+        let mut state = self.lock();
+        match state.sessions.get_mut(&character) {
+            Some(session) => session.clock.put_back(seconds),
+            None => state.keep_time(character, seconds),
         }
     }
 
@@ -197,9 +215,12 @@ impl World {
         let mut state = self.lock();
         // Go on where the session before it stopped, so that every second
         // counts once.
-        let replaced = state.sessions.get(&character);
-        let clock = replaced.map(|s| s.clock.clone()).unwrap_or_default();
+        let replaced = state.sessions.get_mut(&character);
+        let mut clock = replaced
+            .map(|session| std::mem::take(&mut session.clock))
+            .unwrap_or_default();
         state.leave(character);
+        clock.put_back(state.unsaved_time.remove(&character).unwrap_or_default());
         state.last_token += 1;
         let token = state.last_token;
         state.sessions.insert(
@@ -295,8 +316,17 @@ impl State {
         }
     }
 
+    /// Remember time that isn't stored, for when the character comes back.
+    fn keep_time(&mut self, character: u32, seconds: u32) {
+        if seconds > 0 {
+            let time = self.unsaved_time.entry(character).or_default();
+            *time = time.saturating_add(seconds);
+        }
+    }
+
     fn leave(&mut self, character: u32) {
-        if self.sessions.remove(&character).is_some() {
+        if let Some(mut session) = self.sessions.remove(&character) {
+            self.keep_time(character, session.clock.take());
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
             self.tell_others(character);
