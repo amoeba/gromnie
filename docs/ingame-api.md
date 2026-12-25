@@ -17,7 +17,7 @@ your program
     ▼
 GromnieClient ──► driver loop (protocol, scene, reconnect)
     │                  │
-    │                  └─► broadcast channel: ClientEvent
+    │                  └─► event queue: ClientEvent
     ▼
 dispatch task ──► handlers in registration order
                       │
@@ -80,6 +80,8 @@ client.run().await?;
 - A handler is `FnMut` and can capture mutable state, e.g. `move |event,
   ctx| async move { last_cast.await; ... }`. Each handler is called in
   registration order, one event at a time.
+- Handlers get every event. Events wait for a slow handler, and gromnie logs a
+  warning if very many are waiting.
 - `Ctx` (see §4) is the handler's only channel back to the client.
 - A handler that returns `Err` is logged and skipped; the next handler and
   the next event proceed. A handler that panics kills the dispatch task

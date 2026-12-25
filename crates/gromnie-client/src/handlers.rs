@@ -17,12 +17,11 @@ use std::pin::Pin;
 
 use asheron_rs::gameactions::{CommunicationTalk, CommunicationTalkDirectByName};
 use asheron_rs::message::GameActionMessage;
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
-use tracing::{error, warn};
+use tracing::error;
 
 use crate::api::ApiError;
-use crate::client::{ClientEvent, InWorldScene, LoopExit, Scene};
+use crate::client::{ClientEvent, EventReceiver, InWorldScene, LoopExit, Scene};
 
 /// Boxed handler future.
 type HandlerFuture = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send + 'static>>;
@@ -161,23 +160,14 @@ impl ClientControls {
 ///
 /// Handlers are called in registration order, one event at a time. A handler
 /// error is logged and skipped; a handler panic aborts this task (the
-/// client itself keeps running). Handlers that fall too far behind miss the
-/// oldest events, which is logged, and carry on with the rest.
+/// client itself keeps running). Events wait in `rx` for slow handlers.
 pub(crate) async fn dispatch_loop(
     mut handlers: Vec<EventHandler>,
-    mut rx: tokio::sync::broadcast::Receiver<ClientEvent>,
+    mut rx: EventReceiver,
     game_actions: mpsc::UnboundedSender<GameActionMessage>,
     scene: watch::Receiver<Scene>,
 ) {
-    loop {
-        let event = match rx.recv().await {
-            Ok(event) => event,
-            Err(RecvError::Lagged(missed)) => {
-                warn!("event handlers are too slow and missed {missed} events");
-                continue;
-            }
-            Err(RecvError::Closed) => return,
-        };
+    while let Some(event) = rx.recv().await {
         let ctx = Ctx::new(game_actions.clone(), scene.clone());
         for handler in handlers.iter_mut() {
             let ctx = ctx.clone();
@@ -236,7 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_loop_calls_handlers_in_registration_order() {
-        let (tx, rx) = tokio::sync::broadcast::channel::<ClientEvent>(8);
+        let (tx, rx) = crate::client::event_queue();
         let (game_actions, _actions) = mpsc::unbounded_channel();
         let scene = scene_watch(Scene::CharacterSelect(
             crate::client::CharacterSelectScene {
@@ -270,10 +260,10 @@ mod tests {
         let dispatch = tokio::spawn(dispatch_loop(handlers, rx, game_actions, scene));
 
         // Send two events from the "client" side.
-        let _ = tx.send(ClientEvent::State(
+        tx.send(ClientEvent::State(
             crate::client::ClientStateEvent::Connected,
         ));
-        let _ = tx.send(ClientEvent::State(
+        tx.send(ClientEvent::State(
             crate::client::ClientStateEvent::Connected,
         ));
 
@@ -292,7 +282,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_loop_skips_failed_handler_and_keeps_going() {
-        let (tx, rx) = tokio::sync::broadcast::channel::<ClientEvent>(8);
+        let (tx, rx) = crate::client::event_queue();
         let (game_actions, _actions) = mpsc::unbounded_channel();
         let scene = scene_watch(Scene::CharacterSelect(
             crate::client::CharacterSelectScene {
@@ -318,7 +308,7 @@ mod tests {
         ];
 
         let dispatch = tokio::spawn(dispatch_loop(handlers, rx, game_actions, scene));
-        let _ = tx.send(ClientEvent::State(
+        tx.send(ClientEvent::State(
             crate::client::ClientStateEvent::Connected,
         ));
 
@@ -331,39 +321,5 @@ mod tests {
 
         dispatch.abort();
         assert!(*ran.lock().unwrap());
-    }
-
-    #[tokio::test]
-    async fn dispatch_loop_keeps_going_after_missing_events() {
-        let (tx, rx) = tokio::sync::broadcast::channel::<ClientEvent>(2);
-        let (game_actions, _actions) = mpsc::unbounded_channel();
-        let scene = scene_watch(Scene::CharacterSelect(
-            crate::client::CharacterSelectScene {
-                account_name: "acct".to_string(),
-                characters: Vec::new(),
-                entering_world: None,
-            },
-        ));
-
-        let handled = std::sync::Arc::new(std::sync::Mutex::new(0));
-        let handlers: Vec<EventHandler> = vec![Box::new({
-            let handled = handled.clone();
-            move |_event, _ctx| {
-                *handled.lock().unwrap() += 1;
-                Box::pin(async { Ok(()) })
-            }
-        })];
-
-        // Three events don't fit in the channel, so the loop misses the first.
-        for _ in 0..3 {
-            let _ = tx.send(ClientEvent::State(
-                crate::client::ClientStateEvent::Connected,
-            ));
-        }
-        drop(tx);
-
-        // The loop ends by itself, now that the channel is closed.
-        dispatch_loop(handlers, rx, game_actions, scene).await;
-        assert_eq!(*handled.lock().unwrap(), 2);
     }
 }

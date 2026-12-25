@@ -109,13 +109,15 @@ impl ClientHandle {
     #[cfg(test)]
     pub(crate) fn detached() -> (Self, mpsc::UnboundedReceiver<GameActionMessage>) {
         let (game_actions, sent) = mpsc::unbounded_channel();
+        let (exit_tx, exit) = watch::channel(None);
         let handle = Self {
             commands: mpsc::unbounded_channel().0,
             game_actions,
             scene: watch::channel(Scene::Connecting(crate::client::ConnectingScene::new())).1,
-            exit: watch::channel(None).1,
+            exit,
             shutdown: watch::channel(false).0,
-            join: tokio::spawn(async {}),
+            // Holds the sender, as a loop that never exits would
+            join: tokio::spawn(async move { exit_tx.closed().await }),
         };
         (handle, sent)
     }
