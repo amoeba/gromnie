@@ -39,7 +39,7 @@ use asheron_rs::readers::ACDataType;
 use crate::experience::WELCOME_EXPERIENCE;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
-use crate::moderation::Login;
+use crate::moderation::{Login, is_break};
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
@@ -176,8 +176,8 @@ impl Connection {
 
     pub(crate) fn log(&self, message: &str) {
         // Some of it is from clients. It mustn't look like other lines.
-        if message.contains(char::is_control) {
-            (self.log_fn)(&message.replace(char::is_control, "\u{FFFD}"));
+        if message.contains(is_break) {
+            (self.log_fn)(&message.replace(is_break, "\u{FFFD}"));
         } else {
             (self.log_fn)(message);
         }
