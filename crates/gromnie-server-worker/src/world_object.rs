@@ -124,5 +124,8 @@ async fn relay_datagrams(
         for datagram in datagrams {
             socket.send_with_bytes(datagram)?;
         }
+        if connection.is_over() {
+            return Ok(());
+        }
     }
 }

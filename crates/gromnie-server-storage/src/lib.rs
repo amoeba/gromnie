@@ -27,11 +27,18 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
+use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
+use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
+    FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo,
     add_time_played_sql, auth_schema, shard_schema, world_schema,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Params, params_from_iter};
+
+/// The alias of the shard database.
+const SHARD: Option<&str> = Some("shard");
 
 /// Three attached databases backed by a single SQLite connection.
 #[derive(Debug)]
@@ -153,10 +160,65 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Give `account` a role, for the operator. Returns whether there's such an
+    /// account.
+    pub fn set_role(&self, account: &str, role: Role) -> Result<bool, StoreError> {
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM auth.accounts WHERE name = ?1)",
+                [account],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        let changed = if role == Role::Player {
+            conn.execute(&moderation_store::remove_role(DATABASE), [account])
+        } else {
+            let sql = moderation_store::set_role(DATABASE);
+            conn.execute(&sql, [account, role.as_str()])
+        };
+        changed.map_err(err)?;
+        Ok(exists)
+    }
+
+    /// Run all of `statements`, or none.
+    fn run(&self, statements: Vec<Statement>) -> Result<(), StoreError> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for (sql, values) in statements {
+            let values = values.into_iter().map(parameter);
+            transaction
+                .execute(&sql, params_from_iter(values))
+                .map_err(err)?;
+        }
+        transaction.commit().map_err(err)
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
         self.conn
             .lock()
             .map_err(|_| StoreError::new("a panic interrupted an earlier use of the database"))
+    }
+}
+
+/// The alias of the database with accounts and what moderators do.
+const DATABASE: Option<&str> = Some("auth");
+
+fn parameter(value: Value) -> rusqlite::types::Value {
+    match value {
+        Value::Null => rusqlite::types::Value::Null,
+        Value::Number(number) => number.into(),
+        Value::Text(text) => text.to_string().into(),
+    }
+}
+
+impl SqliteStore {
+    /// Run a statement that returns the ID of the character it changed, if any.
+    /// Returns whether it did.
+    fn change_character(&self, sql: &str, params: impl Params) -> Result<bool, StoreError> {
+        let conn = self.lock()?;
+        let changed = conn.query_row(sql, params, |_| Ok(())).optional();
+        Ok(changed.map_err(err)?.is_some())
     }
 }
 
@@ -170,6 +232,27 @@ fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
         setup_id: row.get(4)?,
         heritage_group: row.get(5)?,
         gender: row.get(6)?,
+        delete_at: row.get(7)?,
+    })
+}
+
+/// Read a member of an allegiance from its columns, in the order that
+/// `shard_sql::allegiance_members` selects them.
+fn member(row: &rusqlite::Row) -> rusqlite::Result<MemberRecord> {
+    let level: Option<u32> = row.get(3)?;
+    let patron: Option<u32> = row.get(6)?;
+    let sworn_at: Option<f64> = row.get(7)?;
+    Ok(MemberRecord {
+        id: row.get(0)?,
+        account: row.get(1)?,
+        name: row.get(2)?,
+        level: level.unwrap_or(1),
+        heritage_group: row.get(4)?,
+        gender: row.get(5)?,
+        oath: patron.map(|patron| Oath {
+            patron,
+            sworn_at: sworn_at.unwrap_or_default(),
+        }),
     })
 }
 
@@ -231,34 +314,33 @@ impl Store for SqliteStore {
                 return Ok(AddCharacter::NoAccount);
             }
 
-            let next_id: u32 = conn
+            let added = conn
                 .query_row(
-                    "SELECT COALESCE(MAX(id), 0) + 1 FROM shard.characters",
-                    [],
+                    &shard_sql::add_character(SHARD),
+                    (
+                        account,
+                        name,
+                        created_at,
+                        setup.setup_id,
+                        setup.heritage_group,
+                        setup.gender,
+                    ),
                     |row| row.get(0),
                 )
+                .optional()
                 .map_err(err)?;
-
-            // Older databases can have the same name more than once, so this
-            // can't be a unique index.
-            let added = conn.execute(
-                "INSERT INTO shard.characters (id, account, name, created_at, setup_id, heritage_group, gender) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM shard.characters WHERE name = ?3 COLLATE NOCASE)",
-                (
-                    next_id,
-                    account,
-                    name,
-                    created_at,
-                    setup.setup_id,
-                    setup.heritage_group,
-                    setup.gender,
-                ),
-            )
-            .map_err(err)?;
-
-            Ok(if added == 0 {
-                AddCharacter::NameInUse
+            if let Some(id) = added {
+                return Ok(AddCharacter::Added(id));
+            }
+            let count: u32 = conn
+                .query_row(&shard_sql::count_characters(SHARD), [account], |row| {
+                    row.get(0)
+                })
+                .map_err(err)?;
+            Ok(if count as usize >= MAX_CHARACTERS {
+                AddCharacter::AccountFull
             } else {
-                AddCharacter::Added(next_id)
+                AddCharacter::NameInUse
             })
         })
     }
@@ -309,9 +391,10 @@ impl Store for SqliteStore {
         Box::pin(async move {
             let conn = self.lock()?;
             let mut stmt = conn
-                .prepare(
-                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters WHERE account = ?1 ORDER BY id",
-                )
+                .prepare(&format!(
+                    "{} WHERE c.account = ?1 ORDER BY c.id",
+                    shard_sql::select_characters(SHARD)
+                ))
                 .map_err(err)?;
             let rows = stmt.query_map([account], character).map_err(err)?;
             let mut out = Vec::new();
@@ -329,13 +412,13 @@ impl Store for SqliteStore {
     {
         Box::pin(async move {
             let conn = self.lock()?;
-            let select = "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters";
+            let select = shard_sql::select_characters(SHARD);
             let found = match key {
                 CharacterKey::Id(id) => {
-                    conn.query_row(&format!("{select} WHERE id = ?1"), [id], character)
+                    conn.query_row(&format!("{select} WHERE c.id = ?1"), [id], character)
                 }
                 CharacterKey::Name(name) => conn.query_row(
-                    &format!("{select} WHERE name = ?1 COLLATE NOCASE ORDER BY id LIMIT 1"),
+                    &format!("{select} WHERE c.name = ?1 COLLATE NOCASE ORDER BY c.id LIMIT 1"),
                     [name],
                     character,
                 ),
@@ -355,6 +438,217 @@ impl Store for SqliteStore {
                 .query_row(&sql, [character_id, seconds], |row| row.get(0))
                 .map_err(err)
         })
+    }
+
+    fn list_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT friend_id, name FROM shard.character_friends WHERE character_id = ?1 ORDER BY friend_id",
+                )
+                .map_err(err)?;
+            let friends = stmt
+                .query_map([character_id], |row| {
+                    Ok(FriendRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                    })
+                })
+                .map_err(err)?;
+            friends.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<AddFriend, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            // One statement, because another process can use the same files.
+            let added = conn
+                .execute(
+                    "INSERT INTO shard.character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM shard.character_friends WHERE character_id = ?1 AND friend_id <> ?2) < ?4 ON CONFLICT (character_id, friend_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name",
+                    (character_id, friend.id, &friend.name, limit),
+                )
+                .map_err(err)?;
+            if added > 0 {
+                return Ok(AddFriend::Added);
+            }
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shard.character_friends WHERE character_id = ?1 AND friend_id = ?2)",
+                    (character_id, friend.id),
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            Ok(if exists {
+                AddFriend::AlreadyAdded
+            } else {
+                AddFriend::Full
+            })
+        })
+    }
+
+    fn remove_friend<'a>(
+        &'a self,
+        character_id: u32,
+        friend_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.lock()?
+                .execute(
+                    "DELETE FROM shard.character_friends WHERE character_id = ?1 AND friend_id = ?2",
+                    (character_id, friend_id),
+                )
+                .map_err(err)?;
+            Ok(())
+        })
+    }
+
+    fn clear_friends<'a>(
+        &'a self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.lock()?
+                .execute(
+                    "DELETE FROM shard.character_friends WHERE character_id = ?1",
+                    [character_id],
+                )
+                .map_err(err)?;
+            Ok(())
+        })
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let sql = shard_sql::delete_character(SHARD);
+            self.change_character(&sql, (account, character_id, delete_at))
+        })
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let sql = shard_sql::restore_character(SHARD);
+            self.change_character(&sql, (account, character_id, now))
+        })
+    }
+
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let removed = {
+                let sql = shard_sql::removable_characters(SHARD);
+                let mut stmt = transaction.prepare(&sql).map_err(err)?;
+                let ids = stmt.query_map([now], |row| row.get(0)).map_err(err)?;
+                ids.collect::<Result<_, _>>().map_err(err)?
+            };
+            for sql in shard_sql::remove_deleted(SHARD) {
+                transaction.execute(&sql, [now]).map_err(err)?;
+            }
+            transaction.commit().map_err(err)?;
+            Ok(removed)
+        })
+    }
+
+    fn allegiance_members(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<MemberRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = shard_sql::allegiance_members(SHARD);
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let members = stmt.query_map([], member).map_err(err)?;
+            members.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn swear(
+        &self,
+        vassal: u32,
+        patron: u32,
+        sworn_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            self.change_character(&shard_sql::swear(SHARD), (vassal, patron, sworn_at))
+        })
+    }
+
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = shard_sql::allegiance_charters(SHARD);
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let charters = stmt.query_map([], |row| {
+                let json: String = row.get(1)?;
+                let charter = serde_json::from_str(&json);
+                Ok((
+                    row.get(0)?,
+                    charter.unwrap_or_else(|_| Charter::unreadable()),
+                ))
+            });
+            charters
+                .map_err(err)?
+                .collect::<Result<_, _>>()
+                .map_err(err)
+        })
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let json = serde_json::to_string(charter).map_err(err)?;
+            let ended = serde_json::to_string(ended).map_err(err)?;
+            let name = Some(charter.name()).filter(|name| !name.is_empty());
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let [change, end] = shard_sql::change_allegiance(SHARD);
+            let params = (monarch, name, &ended, &json);
+            let changed = transaction.query_row(&change, params, |_| Ok(()));
+            let changed = changed.optional().map_err(err)?.is_some();
+            transaction
+                .execute(&end, (monarch, name, &ended))
+                .map_err(err)?;
+            transaction.commit().map_err(err)?;
+            Ok(changed)
+        })
+    }
+
+    fn break_oath(
+        &self,
+        vassal: u32,
+        patron: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(
+            async move { self.change_character(&shard_sql::break_oath(SHARD), (vassal, patron)) },
+        )
     }
 
     fn world_info(
@@ -387,6 +681,83 @@ impl Store for SqliteStore {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let name: Option<String> = conn
+                .query_row(&moderation_store::get_role(DATABASE), [account], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(err)?;
+            let Some(name) = name else {
+                return Ok(Role::Player);
+            };
+            Role::from_name(&name)
+                .ok_or_else(|| StoreError::new(format!("there's no role {name:?}")))
+        })
+    }
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn
+                .prepare(&moderation_store::get_sanctions(DATABASE))
+                .map_err(err)?;
+            let rows = stmt.query_map([account], |row| {
+                let sanction = Sanction {
+                    until: row.get(1)?,
+                    reason: row.get(2)?,
+                };
+                Ok((row.get::<_, String>(0)?, sanction))
+            });
+            let rows: Result<Vec<_>, _> = rows.map_err(err)?.collect();
+            Ok(moderation_store::to_sanctions(rows.map_err(err)?))
+        })
+    }
+
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.run(moderation_store::moderate(DATABASE, record)) })
+    }
+
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.run(moderation_store::add_report(DATABASE, report)) })
+    }
+
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn
+                .prepare(&moderation_store::recent_reports(DATABASE))
+                .map_err(err)?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Report {
+                    at: row.get(0)?,
+                    account: row.get(1)?,
+                    character: row.get(2)?,
+                    reported_account: row.get(3)?,
+                    reported: row.get(4)?,
+                    complaint: row.get(5)?,
+                })
+            });
+            rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)
         })
     }
 }

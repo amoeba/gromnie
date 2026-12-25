@@ -22,6 +22,7 @@ const KEEP_ALIVE: u32 = 0x4000;
 const TOO_OFTEN: &str = "You're asking too often. Try again in a moment.";
 const NOT_YOURS: &str = "You can only ask about your own character.";
 const HOUR: u32 = 3600;
+const LOG_OFF: u32 = 0xF653;
 
 fn read_string(data: &[u8]) -> (String, &[u8]) {
     let length = u16::from_le_bytes([data[0], data[1]]) as usize;
@@ -185,6 +186,22 @@ async fn closing_a_connection_stores_the_time() {
 }
 
 #[tokio::test]
+async fn logging_off_to_character_select_stores_the_time() {
+    let server = Server::new();
+    let id = server.add("one", "Ari").await;
+    let mut player = server.enter("one", id).await;
+    server.wait(90);
+    player.send(message(LOG_OFF, &id.to_le_bytes())).await;
+    assert_eq!(stored(&server, id).await, 90);
+
+    // Time at character select doesn't count.
+    server.wait(200);
+    player.enter(id).await;
+    server.wait(5);
+    assert_eq!(age(&mut player).await, "1m 35s");
+}
+
+#[tokio::test]
 async fn two_connections_do_not_count_twice() {
     let server = Server::new();
     let id = server.add("one", "Ari").await;
@@ -196,6 +213,8 @@ async fn two_connections_do_not_count_twice() {
         new.send(packet(KEEP_ALIVE, &[0; 4])).await;
         old.send(packet(KEEP_ALIVE, &[0; 4])).await;
     }
+    let replaced = "Your character has entered the world from somewhere else.";
+    assert_eq!(text(&ask(&mut old, QUERY_AGE, 0).await), replaced);
     assert_eq!(ask(&mut old, QUERY_AGE, 0).await, []);
     assert_eq!(ask(&mut old, QUERY_BIRTH, 0).await, []);
     old.conn.close().await;
@@ -211,10 +230,10 @@ async fn logging_in_again_and_again_neither_gains_nor_loses_time() {
     let id = server.add("one", "Ari").await;
     for _ in 0..50 {
         let mut player = server.enter("one", id).await;
-        server.wait(7);
+        server.wait(10); // The world doesn't let anyone in more often.
         player.send(packet(DISCONNECT, &[])).await;
     }
-    assert_eq!(stored(&server, id).await, 350);
+    assert_eq!(stored(&server, id).await, 500);
 }
 
 #[tokio::test]

@@ -219,7 +219,13 @@ async fn characters_are_found_by_id_or_name() {
 #[tokio::test]
 async fn chat_settings_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
-    for field in ["squelches", "filter", "afk_message", "muted_channels"] {
+    for field in [
+        "squelches",
+        "filter",
+        "afk_message",
+        "muted_channels",
+        "appear_offline",
+    ] {
         assert!(old.as_object_mut().unwrap().remove(field).is_some());
     }
     let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
@@ -233,6 +239,7 @@ async fn chat_settings_are_stored_and_older_characters_have_none() {
     stats.filter = serde_json::from_value(8.into()).unwrap();
     stats.afk_message = Some("Lunch".into());
     stats.muted_channels = [2, 5].into();
+    stats.appear_offline = true;
     let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();
     store.save_stats(1, &stats).await.unwrap();
     let loaded = store.get_stats(1).await.unwrap().unwrap();

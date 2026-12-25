@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
-    WorldInfo,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
+    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
@@ -732,7 +733,7 @@ async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-unhandled", 1).await;
 
-    let replies = t.handle(&c2s_fragment(0xF653, &[])).await; // Login_LogOffCharacter
+    let replies = t.handle(&c2s_fragment(0xF7E3, &[])).await; // DDD_RequestDataMessage
     assert!(replies.is_empty());
     assert!(t.log_contains("UNHANDLED_MESSAGE"));
 }
@@ -1298,8 +1299,96 @@ impl Store for FlakyStore {
         self.inner.add_time_played(id, seconds)
     }
 
+    fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
+        self.inner.list_friends(id)
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> StoreFuture<'a, AddFriend> {
+        self.inner.add_friend(id, friend, limit)
+    }
+
+    fn remove_friend(&self, id: u32, friend: u32) -> StoreFuture<'_, ()> {
+        self.inner.remove_friend(id, friend)
+    }
+
+    fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
+        self.inner.clear_friends(id)
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.delete_character(account, id, delete_at)
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.restore_character(account, id, now)
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
+        self.inner.remove_deleted(now)
+    }
+
+    fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
+        self.inner.allegiance_members()
+    }
+
+    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
+        self.inner.swear(vassal, patron, now)
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.inner.allegiance_charters()
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.inner.change_allegiance(monarch, charter, ended)
+    }
+
+    fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
+        self.inner.break_oath(vassal, patron)
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.inner.get_role(account)
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.inner.get_sanctions(account)
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.inner.moderate(record)
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.inner.add_report(report)
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.inner.recent_reports()
     }
 }
 

@@ -24,12 +24,11 @@ impl Connection {
         self.presence.as_ref()?.take_time_played()
     }
 
-    /// Store what `take_time_played` returned. Returns how many seconds the
-    /// character has been played in total, or `None` if the store fails. Then
+    /// Store what `take_time_played` returned for the character `id`. Returns
+    /// how many seconds it has been played in total, or `None` if the store fails. Then
     /// the time is stored later.
-    pub(super) async fn save_time_played(&self, played: Option<u32>) -> Option<u32> {
+    pub(super) async fn save_time_played(&self, id: u32, played: Option<u32>) -> Option<u32> {
         let seconds = played?;
-        let (id, _) = self.actor_identity();
         match self.store.add_time_played(id, seconds).await {
             Ok(total) => Some(total),
             Err(err) => {
@@ -72,7 +71,7 @@ impl Connection {
             };
             return self.build_textbox_string(&text);
         }
-        let Some(age) = self.save_time_played(self.take_time_played()).await else {
+        let Some(age) = self.save_time_played(id, self.take_time_played()).await else {
             return self.build_textbox_string("Couldn't look that up. Try again later.");
         };
         let payload = protocol::encode_message(&CharacterQueryAgeResponse {

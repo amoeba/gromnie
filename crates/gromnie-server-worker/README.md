@@ -36,6 +36,35 @@ its D1 and on-disk storage experimental, so back that directory up.
 
 If you don't need Cloudflare's runtime, the native `gromnie-server` is simpler.
 
+## Moderators
+
+Nobody is a moderator until you say so. Have them log in once, then run this
+with the exact name of their account:
+
+```bash
+wrangler d1 execute gromnie-auth --remote --command \
+  "INSERT OR REPLACE INTO account_roles SELECT name, created_at, 'moderator' FROM accounts WHERE name = 'their-account'"
+```
+
+If it's `admin` instead, they can act on moderators too. Delete the row to take
+the role away. The role counts from their next login. For the native server,
+it's `gromnie-server set-role their-account moderator`.
+
+They type these in local chat, where nobody else sees them. All but the last are
+about the account of the character that they name:
+
+| Command | |
+| --- | --- |
+| `@boot character[, reason]` | End their connections |
+| `@ban character, time[, reason]` | Keep them out for a time like `30m`, `12h` or `7d`, or `forever` |
+| `@unban character` | |
+| `@gag character[, time[, reason]]` | Keep them from talking and using commands, for 5 minutes by default |
+| `@ungag character` | |
+| `@reports` | Read the latest reports by players |
+
+What moderators did is in the table `moderation_log`, and `sanctions` has the
+bans and gags. Changes that you make there count from the next login.
+
 ## Test it
 
 ```bash
