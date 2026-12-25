@@ -43,9 +43,8 @@
 //! the configured `Store` (SQLite locally, D1 on the Worker).
 //!
 //! `connection` holds the per-connection state machine and its helpers;
-//! `protocol` owns the wire types, `crypto` the outgoing-seed/ISAAC,
-//! `experience` the leveling/training math, `fellowship` the fellowship rules,
-//! `squelch` whom players don't want to hear,
+//! `protocol` owns the wire types, `experience` the leveling/training math,
+//! `fellowship` the fellowship rules, `squelch` whom players don't want to hear,
 //! `world` what connections share, and `store` the persistence
 //! contract.
 
@@ -53,7 +52,6 @@
 
 pub mod appearance;
 mod connection;
-pub mod crypto;
 pub mod experience;
 mod fellowship;
 mod fragments;

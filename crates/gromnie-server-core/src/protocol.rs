@@ -9,6 +9,7 @@ use asheron_rs::enums::{
     C2SMessage, Channel, ConfirmationType, GameAction, GameMessageGroup, PacketHeaderFlags,
     S2CMessage,
 };
+use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
 use asheron_rs::readers::{
@@ -193,32 +194,6 @@ pub fn hex_preview(payload: &[u8]) -> String {
         let _ = write!(out, " ... (+{} more bytes)", payload.len() - 32);
     }
     out
-}
-
-/// AC's checksum is not exposed by asheron-rs 0.2.0. Keep only this small
-/// compatibility calculation here; packet layout and serialization are owned
-/// by asheron-rs types below.
-fn ac_checksum(buffer: &[u8], size: usize) -> u32 {
-    let mut magic: u32 = 0;
-    magic += (size as u32) << 16;
-    let mut i: i32 = 0;
-    for _ in 0..(size / 4) {
-        let start = (i * 4) as usize;
-        magic = magic.wrapping_add(u32::from_le_bytes([
-            buffer[start],
-            buffer[start + 1],
-            buffer[start + 2],
-            buffer[start + 3],
-        ]));
-        i += 1;
-    }
-    let mut shift = 3;
-    i *= 4;
-    for j in i..(size as i32) {
-        magic = magic.wrapping_add((buffer[j as usize] as u32) << (shift * 8));
-        shift -= 1;
-    }
-    magic
 }
 
 // ACE's ServerPacket.MaxPacketSize / PacketFragment.MaxFragmentDataSize.
@@ -421,14 +396,14 @@ pub fn build_s2c_fragment_packet_from_fragments(
     buf.extend_from_slice(&meta.table.to_le_bytes());
     buf.extend_from_slice(&body);
 
-    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
     let mut payload_checksum = 0u32;
     let mut offset = PACKET_HEADER_SIZE;
     for frag in fragments {
         let size = frag.size as usize;
         payload_checksum = payload_checksum
-            .wrapping_add(ac_checksum(&buf[offset..offset + 16], 16))
-            .wrapping_add(ac_checksum(&buf[offset + 16..offset + size], size - 16));
+            .wrapping_add(checksum(&buf[offset..offset + 16]))
+            .wrapping_add(checksum(&buf[offset + 16..offset + size]));
         offset += size;
     }
     let total = match meta.encrypted_key {
@@ -459,8 +434,8 @@ pub fn build_c2s_packet(
     buf.extend_from_slice(&size.to_le_bytes());
     buf.extend_from_slice(&iteration.to_le_bytes());
 
-    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let payload_checksum = ac_checksum(payload, payload.len());
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let payload_checksum = checksum(payload);
     let checksum = header_checksum.wrapping_add(payload_checksum);
     buf[8..12].copy_from_slice(&checksum.to_le_bytes());
     buf.extend_from_slice(payload);
@@ -513,13 +488,9 @@ pub fn build_c2s_fragment_packet(
     };
     let mut buf = encode_message(&packet);
 
-    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let fragment_header_checksum =
-        ac_checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16], 16);
-    let fragment_data_checksum = ac_checksum(
-        &buf[PACKET_HEADER_SIZE + 16..],
-        buf.len() - PACKET_HEADER_SIZE - 16,
-    );
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let fragment_header_checksum = checksum(&buf[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + 16]);
+    let fragment_data_checksum = checksum(&buf[PACKET_HEADER_SIZE + 16..]);
     let total = header_checksum.wrapping_add(fragment_header_checksum);
     let total = total.wrapping_add(fragment_data_checksum);
     buf[8..12].copy_from_slice(&total.to_le_bytes());
@@ -567,8 +538,8 @@ pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
         fragments: None,
     };
     let mut buf = encode_message(&packet);
-    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], buf.len() - PACKET_HEADER_SIZE);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
     buf[8..12].copy_from_slice(&header_checksum.wrapping_add(body_checksum).to_le_bytes());
     buf
 }
@@ -603,8 +574,8 @@ pub fn build_s2c_ack_packet(
         fragments: None,
     };
     let mut buf = encode_message(&packet);
-    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], buf.len() - PACKET_HEADER_SIZE);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
     let total = match encrypted_key {
         Some(key) => header_checksum.wrapping_add(body_checksum ^ key),
         None => header_checksum.wrapping_add(body_checksum),
@@ -641,8 +612,8 @@ pub fn build_s2c_time_sync_packet(
     };
     let mut buf = encode_message(&packet);
     buf.extend_from_slice(&server_time.to_le_bytes());
-    let header_checksum = ac_checksum(&buf[..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE);
-    let body_checksum = ac_checksum(&buf[PACKET_HEADER_SIZE..], 8);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
     buf[8..12].copy_from_slice(
         &header_checksum
             .wrapping_add(body_checksum ^ encrypted_key)
