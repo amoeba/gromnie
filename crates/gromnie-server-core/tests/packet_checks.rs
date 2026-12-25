@@ -246,6 +246,30 @@ async fn a_plain_goodbye_counts_unless_the_player_is_still_there() {
     assert!(player.conn.is_over());
 }
 
+/// A client that crashed or lost its network can come back from the same port,
+/// before anyone noticed that it was gone.
+#[tokio::test]
+async fn a_player_who_went_silent_can_log_in_again() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let login = forge(&login_request("one"));
+    let mut wrong_password = login_request("one");
+    let password = wrong_password.windows(2).rposition(|w| w == b"pw");
+    wrong_password[password.unwrap()] = b'q';
+    server.wait(4);
+    player.deliver(&login).await;
+    assert!(!player.conn.is_over(), "it could be an old one");
+    assert!(player.talks().await);
+    server.wait(5);
+    for other in [forge(&login_request("two")), forge(&wrong_password)] {
+        player.deliver(&other).await;
+        assert!(!player.conn.is_over());
+    }
+    player.deliver(&login).await;
+    // The client repeats it, which starts a new connection.
+    assert!(player.conn.is_over());
+}
+
 /// Retail clients sent these with a plain checksum all the time.
 #[tokio::test]
 async fn plain_pings_are_fine_but_do_not_count() {
@@ -276,4 +300,33 @@ async fn several_messages_after_an_odd_header() {
     assert!(sequence(&sealed) > 2);
     let replies = player.conn.handle_datagram(&sealed).await;
     assert_eq!(replies.len(), 2);
+}
+
+/// Works out a checksum without the code that the server uses. The header, the
+/// optional headers together, and each fragment's header and data are summed up
+/// on their own.
+#[test]
+fn checksums_cover_each_part_of_a_packet() {
+    fn sum(bytes: &[u8]) -> u32 {
+        let (words, rest) = bytes.split_at(bytes.len() / 4 * 4);
+        let words = words
+            .chunks(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+        let mut last = [0; 4];
+        last[..rest.len()].copy_from_slice(rest);
+        words.fold((bytes.len() as u32) << 16, u32::wrapping_add) + u32::from_be_bytes(last)
+    }
+    let optional = [7, 0, 0, 0, 1, 2, 3, 4, 5, 6]; // ACK and Flow
+    let mut body = optional.to_vec();
+    let mut expected = sum(&optional);
+    for data in [&b"abcde"[..], b"abcdefgh", b"abc"] {
+        let fragment = fragment(1, 0, data);
+        expected = expected.wrapping_add(sum(&fragment[..16]));
+        expected = expected.wrapping_add(sum(data));
+        body.extend(fragment);
+    }
+    let mut packet = packet(0x0800_4004, &body);
+    set_u32(&mut packet, 8, 0xBADD_70DD);
+    expected = expected.wrapping_add(sum(&packet[..20]));
+    assert_eq!(forge(&packet)[8..12], expected.to_le_bytes());
 }

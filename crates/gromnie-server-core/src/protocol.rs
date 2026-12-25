@@ -737,8 +737,9 @@ pub fn is_login_request(datagram: &[u8]) -> bool {
 /// Whether this is the packet of the handshake that has only `flag`. Clients
 /// send them without anything else.
 fn is_handshake(datagram: &[u8], flag: PacketHeaderFlags) -> bool {
-    ClientPacket::read(datagram)
-        .is_some_and(|packet| packet.is_plain() && packet.header.flags == flag)
+    // Hosts ask this about every datagram, so don't read all of it for nothing.
+    datagram.get(4..8) == Some(&flag.bits().to_le_bytes())
+        && ClientPacket::read(datagram).is_some_and(|packet| packet.is_plain())
 }
 
 /// Parse a ConnectResponse packet. Payload is a single u64 cookie.

@@ -33,7 +33,7 @@ mod world_entry;
 use admission::Admission;
 use game_actions::OPEN_CHANNELS;
 use moderation::Refusal;
-use state::{FirstReply, FlowState, Phase};
+use state::{Credentials, FlowState, Phase};
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -221,6 +221,7 @@ impl Connection {
             }
         };
         self.trusts_sender = true;
+        self.flow.last_heard = (self.now_fn)();
 
         self.log(&format!(
             "INBOUND phase={} len={}",
@@ -367,10 +368,10 @@ impl Connection {
                     } else {
                         self.start_session(&mut outputs);
                     }
-                    self.flow.first_reply = Some(FirstReply {
+                    self.flow.credentials = Some(Credentials {
                         account: req.account,
                         password,
-                        datagrams: outputs.clone(),
+                        reply: outputs.clone(),
                     });
                 } else {
                     self.log_unhandled(
@@ -392,7 +393,7 @@ impl Connection {
                         return outputs;
                     }
                     self.log("CONNECT_RESPONSE received");
-                    self.flow.first_reply = None;
+                    self.forget_first_reply();
                     self.start_session(&mut outputs);
                 } else {
                     self.log_unhandled(

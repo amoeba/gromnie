@@ -15,6 +15,10 @@ use crate::protocol::{ClientPacket, ParsedLoginRequest};
 /// send something encrypted every few seconds.
 const GOODBYE_SECONDS: f64 = 10.0;
 
+/// How long a client has to be silent before it can be replaced. Those of retail
+/// sent something at least every 5 seconds 99.98% of the time.
+const SILENT_SECONDS: f64 = 5.0;
+
 pub(super) enum Admission {
     /// It's from the client, or it's a step of the handshake that fits.
     Accepted(ClientPacket),
@@ -69,7 +73,7 @@ impl Connection {
         if !keys.is_some_and(|keys| keys.use_up(packet.header.sequence, packet.key())) {
             return self.drop_datagram("wrong key, or received before");
         }
-        self.flow.first_reply = None;
+        self.forget_first_reply();
         self.flow.leaves_at = None;
         Admission::Accepted(packet)
     }
@@ -89,7 +93,7 @@ impl Connection {
             return self.drop_datagram("not encrypted");
         }
         if flags == PacketHeaderFlags::LOGIN_REQUEST {
-            return self.repeat_first_reply(datagram);
+            return self.log_in_again(datagram);
         }
         if flags.contains(PacketHeaderFlags::DISCONNECT) && self.flow.leaves_at.is_none() {
             self.log("DISCONNECT received, but it isn't encrypted");
@@ -100,13 +104,33 @@ impl Connection {
 
     /// Clients repeat their login until they get an answer. Like ACE, send the
     /// same one again, as a new one could cross with the client's reply to it.
-    fn repeat_first_reply(&self, datagram: &[u8]) -> Admission {
-        let reply = self.flow.first_reply.as_ref().filter(|reply| {
+    ///
+    /// Once the client has it, a login can only mean that the player is back
+    /// after losing this connection. End it, so that the next repeat starts a
+    /// new one. That takes the password, or anyone could do it, and some
+    /// silence, as a repeat can also arrive late.
+    fn log_in_again(&mut self, datagram: &[u8]) -> Admission {
+        let same = self.flow.credentials.as_ref().filter(|known| {
             ParsedLoginRequest::parse(datagram).is_some_and(|login| {
-                login.account == reply.account && login.password.as_ref() == Some(&reply.password)
+                login.account == known.account && login.password.as_ref() == Some(&known.password)
             })
         });
-        Admission::Answered(reply.map(|r| r.datagrams.clone()).unwrap_or_default())
+        let Some(credentials) = same else {
+            return Admission::Answered(Vec::new());
+        };
+        let reply = credentials.reply.clone();
+        let now = (self.now_fn)();
+        if reply.is_empty() && now - self.flow.last_heard >= SILENT_SECONDS {
+            self.log("the player logs in again; ending this connection");
+            self.flow.leaves_at = Some(now);
+        }
+        Admission::Answered(reply)
+    }
+
+    pub(super) fn forget_first_reply(&mut self) {
+        if let Some(credentials) = &mut self.flow.credentials {
+            credentials.reply.clear();
+        }
     }
 
     /// Someone can send lots of these, so they aren't all logged.

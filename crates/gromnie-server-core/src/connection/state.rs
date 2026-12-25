@@ -41,11 +41,13 @@ impl Phase {
     }
 }
 
-/// What the server answered to a login, for if that gets lost.
-pub(crate) struct FirstReply {
+/// How the client logged in, for if it does that again.
+pub(crate) struct Credentials {
     pub(crate) account: String,
     pub(crate) password: String,
-    pub(crate) datagrams: Vec<Vec<u8>>,
+    /// What the server answered. It's kept until the client shows that it
+    /// arrived.
+    pub(crate) reply: Vec<Vec<u8>>,
 }
 
 pub(crate) struct FlowState {
@@ -76,8 +78,9 @@ pub(crate) struct FlowState {
     pub(crate) isaac: Option<Isaac>,
     /// What the client's packets are verified with, once it got the seed.
     pub(crate) client_keys: Option<PacketKeys>,
-    /// Kept until the client shows that it arrived.
-    pub(crate) first_reply: Option<FirstReply>,
+    pub(crate) credentials: Option<Credentials>,
+    /// When the client last sent something that's surely from it.
+    pub(crate) last_heard: f64,
     /// When the client is gone, unless we hear from it until then.
     pub(crate) leaves_at: Option<f64>,
     /// How many datagrams were dropped because they can't be from the client.
@@ -133,7 +136,8 @@ impl FlowState {
             outgoing_seed: 0,
             isaac: None,
             client_keys: None,
-            first_reply: None,
+            credentials: None,
+            last_heard: 0.0,
             leaves_at: None,
             dropped: 0,
             attribute_sequence: [0; 6],
