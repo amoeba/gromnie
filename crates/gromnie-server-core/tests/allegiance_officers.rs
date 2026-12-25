@@ -472,6 +472,25 @@ async fn a_gag_that_is_over_does_not_come_back_with_a_restart() {
 }
 
 #[tokio::test]
+async fn a_gag_that_is_over_does_not_come_back_with_a_store_failure() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let (mut players, _) = court(&server, 2).await;
+    let [monarch, b] = &mut players[..] else {
+        unreachable!()
+    };
+    let room = monarch.profile().await.room;
+    monarch.order(&server, GAG, &named_with("Char b", 1)).await;
+    server.wait(300);
+    server.world.expire(server.now());
+    store.failing.store(true, Ordering::Relaxed);
+    monarch.order(&server, LOCK, &words(&[LOCK_IT])).await;
+    store.failing.store(false, Ordering::Relaxed);
+    monarch.info("Char b").await;
+    assert_eq!(heard(&b.say(room, "Hello").await).len(), 1);
+}
+
+#[tokio::test]
 async fn a_gag_covers_all_channels_of_the_allegiance() {
     let server = Server::new();
     let (mut players, _) = line(&server, 4).await;
@@ -982,6 +1001,8 @@ async fn a_failing_store_changes_no_charter() {
         let told = monarch.order(&server, order, &data).await;
         assert_eq!(told, [NOT_SAVED], "{order:x}");
         store.failing.store(false, Ordering::Relaxed);
+        // Otherwise, the next one would already fail to load the oaths.
+        assert_eq!(monarch.profile().await.members, 3);
     }
     assert_eq!(texts(&a.pushed()), [""; 0]);
     assert_eq!(oaths(&*store).await.len(), 2);

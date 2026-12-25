@@ -173,6 +173,8 @@ pub(crate) struct Allegiances {
     cooldowns: HashMap<(String, u32), f64>,
     /// By monarch, or by character that isn't in an allegiance now.
     charters: HashMap<u32, Charter>,
+    /// The time of the last call to `expire`.
+    expired_at: f64,
 }
 
 impl Allegiances {
@@ -188,6 +190,10 @@ impl Allegiances {
     /// in any allegiance. Call `prune` afterwards.
     pub(crate) fn load(&mut self, mut records: Vec<MemberRecord>, charters: Vec<(u32, Charter)>) {
         self.charters = charters.into_iter().collect();
+        // The store can still have gags that ended here already.
+        for charter in self.charters.values_mut() {
+            charter.expire(self.expired_at);
+        }
         let since = |record: &MemberRecord| record.oath.map_or(0.0, |oath| oath.sworn_at);
         records.sort_by(|a, b| since(a).total_cmp(&since(b)).then(a.id.cmp(&b.id)));
         let ids: Vec<u32> = records.iter().map(|record| record.id).collect();
@@ -557,6 +563,7 @@ impl Allegiances {
     /// vassals and contexts.
     pub(crate) fn expire(&mut self, now: f64) -> Vec<(u32, u32, u32)> {
         self.cooldowns.retain(|_, until| now < *until);
+        self.expired_at = now;
         for charter in self.charters.values_mut() {
             charter.expire(now);
         }
