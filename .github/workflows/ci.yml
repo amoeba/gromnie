@@ -146,8 +146,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-test-
 
-      - name: Run unit tests
-        run: cargo test --workspace --lib --all-features
-
-      - name: Run integration tests
-        run: cargo test --workspace --test '*' --all-features
+      - name: Run tests
+        shell: bash
+        run: scripts/test.sh
