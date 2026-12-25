@@ -757,86 +757,79 @@ async fn world_entry_grants_welcome_experience() {
     assert!(t.log_contains("level=2"), "1000 welcome XP -> level 2");
 }
 
+/// Ask to put experience into an attribute (0x45) or a vital (0x44). Returns
+/// the opcodes and payloads of the replies.
+async fn raise(t: &mut TestConn, action: u32, id: u32, amount: u32) -> Vec<(u32, Vec<u8>)> {
+    let data = [id, amount].map(u32::to_le_bytes).concat();
+    let payload = ordered_game_action_payload(action, data);
+    let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
+    let codes = t.codes(&replies);
+    let payloads = replies.iter().map(|reply| t.payload_of(reply));
+    codes.into_iter().zip(payloads).collect()
+}
+
+/// QualitiesPrivateUpdateInt64 with the experience that's left.
+fn experience_left(sequence: u8, left: i64) -> (u32, Vec<u8>) {
+    let payload = [&[sequence][..], &2u32.to_le_bytes(), &left.to_le_bytes()].concat();
+    (0x2CF, payload)
+}
+
+/// An update of an attribute or a vital, with its number, ranks, innate points,
+/// experience, and what a vital is at now.
+fn raised(opcode: u32, sequence: u8, values: &[u32]) -> (u32, Vec<u8>) {
+    let values = values.iter().flat_map(|value| value.to_le_bytes());
+    (opcode, [sequence].into_iter().chain(values).collect())
+}
+
+/// The text of a line in the chat window about an advancement.
+fn advancement((opcode, payload): &(u32, Vec<u8>)) -> &str {
+    assert_eq!(*opcode, 0xF7E0);
+    let length = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
+    assert_eq!(payload[payload.len() - 4..], 13u32.to_le_bytes());
+    std::str::from_utf8(&payload[2..2 + length]).unwrap()
+}
+
+/// The amounts are those that the retail client asks for.
 #[tokio::test]
-async fn attribute_training_spends_experience_and_replies() {
+async fn raising_an_attribute_costs_what_the_client_shows() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-attr", 1).await;
+    let seen = raise(&mut t, 0x45, 1, 110).await;
+    assert_eq!(seen[0], experience_left(2, 890));
+    assert_eq!(seen[1], raised(0x2E3, 1, &[1, 1, 10, 110]));
+    assert_eq!(advancement(&seen[2]), "Your base Strength is now 11!");
+    assert_eq!(seen.len(), 3);
 
-    let mut action_data = Vec::new();
-    action_data.extend_from_slice(&1u32.to_le_bytes()); // Strength
-    action_data.extend_from_slice(&500u32.to_le_bytes()); // spend up to 500
-    let replies = t
-        .handle(&c2s_fragment(
-            0xF7B1,
-            &ordered_game_action_payload(0x45, action_data),
-        ))
-        .await;
-
-    assert_eq!(
-        t.codes(&replies),
-        vec![0x2E3, 0x2CF],
-        "attribute update + available int64"
-    );
-    assert!(t.log_contains("ATTR_UP Strength"), "strength rank gained");
-
-    // Rank 0 costs 100, rank 1 costs 200: 2 ranks for 300; available 700.
-    // The second int64 reply carries the remaining spendable experience.
-    assert!(t.log_contains("total=1000"));
+    let seen = raise(&mut t, 0x45, 1, 167).await;
+    assert_eq!(seen[0], experience_left(3, 723));
+    assert_eq!(seen[1], raised(0x2E3, 2, &[1, 2, 10, 277]));
 }
 
 #[tokio::test]
-async fn vital_training_spends_experience_and_replies() {
+async fn raising_a_vital_costs_what_the_client_shows() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-vital", 1).await;
-
-    let mut action_data = Vec::new();
-    action_data.extend_from_slice(&1u32.to_le_bytes()); // MaximumHealth
-    action_data.extend_from_slice(&150u32.to_le_bytes()); // spend up to 150 (rank 0 = 100)
-    let replies = t
-        .handle(&c2s_fragment(
-            0xF7B1,
-            &ordered_game_action_payload(0x44, action_data),
-        ))
-        .await;
-
-    assert_eq!(
-        t.codes(&replies),
-        vec![0x2E7, 0x2CF],
-        "vital update + available int64"
-    );
-    assert!(t.log_contains("VITAL_UP Health"));
+    let seen = raise(&mut t, 0x44, 1, 73).await;
+    assert_eq!(seen[0], experience_left(2, 927));
+    // Only the maximum is higher.
+    assert_eq!(seen[1], raised(0x2E7, 1, &[1, 1, 50, 73, 50]));
+    // Endurance adds 5.
+    assert_eq!(advancement(&seen[2]), "Your base Maximum Health is now 56!");
+    assert_eq!(seen.len(), 3);
 }
 
+/// The retail client asks for 10 ranks even if there's only enough for one.
 #[tokio::test]
-async fn training_denied_without_experience() {
+async fn nothing_is_raised_without_enough_experience() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-denied", 1).await;
-
-    // Drain the welcome experience with one big training action...
-    let mut drain = Vec::new();
-    drain.extend_from_slice(&1u32.to_le_bytes());
-    drain.extend_from_slice(&1000u32.to_le_bytes());
-    t.handle(&c2s_fragment(
-        0xF7B1,
-        &ordered_game_action_payload(0x45, drain.clone()),
-    ))
-    .await;
-
-    // ...then try again; available must be zero and nothing is gained.
-    let replies = t
-        .handle(&c2s_fragment(
-            0xF7B1,
-            &ordered_game_action_payload(0x45, drain),
-        ))
-        .await;
-    assert!(t.log_contains("ATTR_TRAIN_DENIED"));
-    let available = {
-        let payload = t.payload_of(&replies[1]);
-        // PrivateUpdateInt64: sequence u8, key u32, value i64
-        assert!(payload.len() >= 13);
-        i64::from_le_bytes(payload[5..13].try_into().unwrap())
-    };
-    assert_eq!(available, 0, "no experience left to spend");
+    let seen = raise(&mut t, 0x44, 1, 2472).await;
+    let same = raised(0x2E7, 1, &[1, 0, 50, 0, 50]);
+    assert_eq!(seen, [experience_left(2, 1000), same]);
+    let seen = raise(&mut t, 0x45, 2, u32::MAX).await;
+    let same = raised(0x2E3, 1, &[2, 0, 10, 0]);
+    assert_eq!(seen, [experience_left(3, 1000), same]);
+    assert!(t.log_contains("NotEnoughExperience"));
 }
 
 #[tokio::test]
@@ -1245,7 +1238,7 @@ impl Store for FlakyStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> StoreFuture<'a, ()> {
+    ) -> StoreFuture<'a, bool> {
         self.inner.create_account(name, password, created_at)
     }
 

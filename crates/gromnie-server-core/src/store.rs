@@ -209,12 +209,15 @@ pub trait Store: Send + Sync + 'static {
         name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>>;
 
+    /// Add an account, unless there's one with this name. Returns whether it was
+    /// added. The check and the insertion have to be atomic, or two connections
+    /// could register the same name.
     fn create_account<'a>(
         &'a self,
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Add a character with its stats to `account`, unless any account has one
     /// with this name. Case doesn't matter. An account can have
@@ -551,11 +554,11 @@ impl Store for MemoryStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
             if guard.contains_key(name) {
-                return Ok(());
+                return Ok(false);
             }
             guard.insert(
                 name.to_string(),
@@ -568,7 +571,7 @@ impl Store for MemoryStore {
                     characters: Vec::new(),
                 },
             );
-            Ok(())
+            Ok(true)
         })
     }
 

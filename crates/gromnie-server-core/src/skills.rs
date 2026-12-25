@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::experience::CharacterStats;
+use crate::experience::{CharacterStats, rank_for, spend};
 
 /// How many skills a new character has to list. The first is number 0, which
 /// isn't a skill.
@@ -210,9 +210,7 @@ impl SkillStat {
     }
 
     pub fn ranks(&self) -> u16 {
-        let table = self.experience_table();
-        let reached = table.partition_point(|needed| *needed <= self.experience_spent);
-        reached.saturating_sub(1) as u16
+        rank_for(self.experience_table(), self.experience_spent) as u16
     }
 
     pub fn is_at_maximum(&self) -> bool {
@@ -391,28 +389,20 @@ impl CharacterStats {
     pub fn raise_skill(&mut self, skill: &SkillInfo, amount: u32) -> Result<u16, RaiseError> {
         let stat = self.skills.0.get_mut(&skill.id);
         let stat = stat.ok_or(RaiseError::Untrained)?;
-        if amount == 0 {
-            return Err(RaiseError::Nothing);
-        }
-        if amount > stat.experience_left() {
-            return Err(RaiseError::TooMuch);
-        }
-        let left = self.available_experience.checked_sub(amount.into());
-        let left = left.ok_or(RaiseError::NotEnoughExperience)?;
         let ranks = stat.ranks();
-        // It can't overflow: the sum is at most the last number in the table.
-        stat.experience_spent = stat.experience_spent.saturating_add(amount);
-        self.available_experience = left;
+        spend(
+            stat.experience_table(),
+            &mut stat.experience_spent,
+            &mut self.available_experience,
+            amount,
+        )?;
         Ok(stat.ranks() - ranks)
     }
 
     /// How good the character is at a skill that it has trained.
     pub fn skill_level(&self, skill: &SkillInfo) -> Option<u32> {
         let stat = self.skills.get(skill.id)?;
-        let attribute = |index: &usize| {
-            let attribute = &self.attributes[*index];
-            attribute.innate.saturating_add(attribute.ranks)
-        };
+        let attribute = |index: &usize| self.attributes[*index].base();
         let sum = skill.attributes.iter().map(attribute);
         let sum = sum.fold(0, u32::saturating_add);
         // Rounded to the nearest, and halves up
