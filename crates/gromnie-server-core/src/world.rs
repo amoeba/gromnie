@@ -12,19 +12,22 @@ use tokio::sync::mpsc;
 
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::moderation::Accounts;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
 /// What others are told about a player who's away and didn't choose a message.
 /// It's the retail client's default.
-const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
+pub(crate) const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
 /// How much of a mailbox is only for other events than chat, so that
 /// strangers who flood it can't keep those out.
 const RESERVED: usize = MAILBOX_SIZE / 2;
 
 pub struct World {
     state: Mutex<State>,
+    /// Who's logged in. It has its own lock, so don't use it with `state` locked.
+    pub(crate) accounts: Arc<Accounts>,
 }
 
 /// What others see of a character.
@@ -149,6 +152,7 @@ impl Default for World {
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context),
             }),
+            accounts: Arc::default(),
         }
     }
 }
@@ -165,6 +169,24 @@ impl World {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
+    }
+
+    /// The names and accounts of the characters here that are called `name`, in
+    /// any case. Older databases can have the same name more than once.
+    pub(crate) fn find(&self, name: &str) -> Vec<(String, String)> {
+        let state = self.lock();
+        let sessions = state.sessions.values();
+        sessions
+            .filter(|session| session.avatar.name.eq_ignore_ascii_case(name))
+            .map(|session| (session.avatar.name.clone(), session.account.clone()))
+            .collect()
+    }
+
+    /// Whether the character called `name`, in any case, can't talk.
+    pub(crate) fn is_gagged(&self, name: &str, now: f64) -> bool {
+        let characters = self.find(name);
+        let mut accounts = characters.iter().map(|(_, account)| account);
+        accounts.any(|account| self.accounts.is_gagged(account, now))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

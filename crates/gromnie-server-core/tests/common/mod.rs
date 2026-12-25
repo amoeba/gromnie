@@ -1,0 +1,372 @@
+//! A server whose clock, store and world tests control, and players who
+//! connect to it.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io::Cursor;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use asheron_rs::messages::s2c::LoginLoginCharacterSet;
+use asheron_rs::readers::ACDataType;
+use gromnie_server_core::Connection;
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::store::{
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
+    WorldInfo,
+};
+use gromnie_server_core::world::World;
+
+pub const CREATE_OBJECT: u32 = 0xF745;
+pub const DELETE_OBJECT: u32 = 0xF747;
+pub const ENTER_WORLD: u32 = 0xF657;
+pub const ENTER_WORLD_REQUEST: u32 = 0xF7C8;
+/// Both ways.
+pub const LOG_OFF: u32 = 0xF653;
+pub const CHARACTER_LIST: u32 = 0xF658;
+pub const CHARACTER_ERROR: u32 = 0xF659;
+pub const WORLD_INFO: u32 = 0xF7E1;
+pub const GAME_EVENT: u32 = 0xF7B0;
+pub const HEAR_SPEECH: u32 = 0x2BB;
+
+pub const TALK: u32 = 0x15;
+pub const TRAIN_ATTRIBUTE: u32 = 0x45;
+
+pub fn string_bytes(s: &str) -> Vec<u8> {
+    let mut v = (s.len() as i16).to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v.resize(v.len().next_multiple_of(4), 0);
+    v
+}
+
+pub fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut v = 2u32.to_le_bytes().to_vec(); // sequence
+    v.extend_from_slice(&flags.to_le_bytes());
+    v.extend_from_slice(&[0; 8]); // checksum, id, time
+    v.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    v.extend_from_slice(body);
+    v
+}
+
+fn login_request(account: &str) -> Vec<u8> {
+    let mut body = string_bytes("1.0");
+    for value in [100u32, 2, 0, 0] {
+        body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
+    }
+    body.extend_from_slice(&string_bytes(account));
+    body.extend_from_slice(&0u32.to_le_bytes()); // account to log in as
+    body.extend_from_slice(&3u32.to_le_bytes());
+    body.extend_from_slice(b"\x02pw\0"); // packed length + password + padding
+    packet(0x0001_0000, &body)
+}
+
+/// Fragment `index` of `count`, header included.
+pub fn fragment(count: u16, index: u16, data: &[u8]) -> Vec<u8> {
+    let mut v = 1u32.to_le_bytes().to_vec(); // fragment sequence
+    v.extend_from_slice(&0u32.to_le_bytes()); // id
+    v.extend_from_slice(&count.to_le_bytes());
+    v.extend_from_slice(&((16 + data.len()) as u16).to_le_bytes());
+    v.extend_from_slice(&index.to_le_bytes());
+    v.extend_from_slice(&0xAu16.to_le_bytes()); // group
+    v.extend_from_slice(data);
+    v
+}
+
+pub fn message(opcode: u32, payload: &[u8]) -> Vec<u8> {
+    let data = [&opcode.to_le_bytes(), payload].concat();
+    packet(4, &fragment(1, 0, &data))
+}
+
+pub fn game_action(opcode: u32, data: &[u8]) -> Vec<u8> {
+    let payload = [&[0; 4], &opcode.to_le_bytes()[..], data].concat();
+    message(0xF7B1, &payload)
+}
+
+pub fn talk(text: &str) -> Vec<u8> {
+    game_action(TALK, &string_bytes(text))
+}
+
+/// Spend 100 experience on strength.
+pub fn train() -> Vec<u8> {
+    game_action(TRAIN_ATTRIBUTE, &[1u32, 100].map(u32::to_le_bytes).concat())
+}
+
+type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
+
+/// A store that can be made to fail.
+#[derive(Default)]
+pub struct FlakyStore {
+    pub inner: MemoryStore,
+    pub failing: AtomicBool,
+}
+
+impl FlakyStore {
+    /// The ID of the character with this name.
+    pub async fn find(&self, name: &str) -> u32 {
+        let found = self.inner.find_character(CharacterKey::Name(name)).await;
+        found.unwrap().unwrap().id
+    }
+
+    fn unless_failing<'a, T: 'a>(&self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
+        if self.failing.load(Ordering::Relaxed) {
+            Box::pin(async { Err(StoreError::new("unavailable")) })
+        } else {
+            result
+        }
+    }
+}
+
+impl Store for FlakyStore {
+    fn get_stats(&self, id: u32) -> StoreFuture<'_, Option<CharacterStats>> {
+        self.unless_failing(self.inner.get_stats(id))
+    }
+
+    fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.save_stats(id, stats))
+    }
+
+    fn get_account<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Option<AccountRecord>> {
+        self.unless_failing(self.inner.get_account(name))
+    }
+
+    fn create_account<'a>(
+        &'a self,
+        name: &'a str,
+        password: &'a str,
+        now: f64,
+    ) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.create_account(name, password, now))
+    }
+
+    fn add_character<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        setup: CharacterSetup,
+        now: f64,
+    ) -> StoreFuture<'a, AddCharacter> {
+        self.unless_failing(self.inner.add_character(account, name, setup, now))
+    }
+
+    fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
+        self.unless_failing(self.inner.list_characters(account))
+    }
+
+    fn find_character<'a>(
+        &'a self,
+        key: CharacterKey<'a>,
+    ) -> StoreFuture<'a, Option<CharacterRecord>> {
+        self.unless_failing(self.inner.find_character(key))
+    }
+
+    fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
+        self.unless_failing(self.inner.world_info())
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.unless_failing(self.inner.get_role(account))
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.unless_failing(self.inner.get_sanctions(account))
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.moderate(record))
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.add_report(report))
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.unless_failing(self.inner.recent_reports())
+    }
+}
+
+pub struct Server {
+    pub store: Arc<dyn Store>,
+    now: Arc<AtomicU64>,
+    world: Arc<World>,
+}
+
+impl Server {
+    pub fn new() -> Self {
+        Self::with_store(Arc::new(MemoryStore::new()))
+    }
+
+    pub fn with_store(store: Arc<dyn Store>) -> Self {
+        Self {
+            store,
+            now: Arc::new(AtomicU64::new(1_700_000_000)),
+            world: Arc::new(World::new()),
+        }
+    }
+
+    pub fn now(&self) -> f64 {
+        self.now.load(Ordering::Relaxed) as f64
+    }
+
+    pub fn wait(&self, seconds: u64) {
+        self.now.fetch_add(seconds, Ordering::Relaxed);
+    }
+
+    /// Give `account` a character, and return its ID.
+    pub async fn add(&self, account: &str, name: &str) -> u32 {
+        self.store.create_account(account, "pw", 0.0).await.unwrap();
+        let setup = CharacterSetup::default();
+        let added = self.store.add_character(account, name, setup, self.now());
+        match added.await {
+            Ok(AddCharacter::Added(id)) => id,
+            other => panic!("couldn't add {name}: {other:?}"),
+        }
+    }
+
+    /// Log in, up to character select.
+    pub async fn log_in(&self, account: &str) -> Player {
+        let mut player = self.connect(account);
+        player.log_in().await;
+        player.start().await;
+        player
+    }
+
+    /// Connect without logging in.
+    pub fn connect(&self, account: &str) -> Player {
+        let now = self.now.clone();
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let log = logs.clone();
+        let conn = Connection::new(
+            move || now.load(Ordering::Relaxed) as f64,
+            move |line| log.lock().unwrap().push(line.to_string()),
+            self.store.clone(),
+        );
+        Player {
+            conn: conn.with_world(self.world.clone()),
+            account: account.to_string(),
+            partial: HashMap::new(),
+            logs,
+        }
+    }
+
+    /// Log in and enter the world.
+    pub async fn enter(&self, account: &str, id: u32) -> Player {
+        let mut player = self.log_in(account).await;
+        assert!(entered(&player.enter(id).await));
+        player
+    }
+}
+
+/// Something that the server sent: its opcode and payload.
+pub type Received = (u32, Vec<u8>);
+
+pub fn opcodes(received: &[Received]) -> Vec<u32> {
+    received.iter().map(|(opcode, _)| *opcode).collect()
+}
+
+/// The payload of the only message with this opcode.
+pub fn only(received: &[Received], opcode: u32) -> &[u8] {
+    let mut found = received.iter().filter(|(other, _)| *other == opcode);
+    match (found.next(), found.next()) {
+        (Some((_, payload)), None) => payload,
+        _ => panic!("not one 0x{opcode:04x}: {:04x?}", opcodes(received)),
+    }
+}
+
+pub fn roster(received: &[Received]) -> LoginLoginCharacterSet {
+    let payload = only(received, CHARACTER_LIST);
+    let mut cursor = Cursor::new(payload);
+    let list = LoginLoginCharacterSet::read(&mut cursor).unwrap();
+    assert_eq!(cursor.position(), payload.len() as u64);
+    list
+}
+
+pub fn names(list: &LoginLoginCharacterSet) -> Vec<&str> {
+    let characters = list.characters.list.iter();
+    characters.map(|c| c.name.as_str()).collect()
+}
+
+pub fn entered(received: &[Received]) -> bool {
+    received.iter().any(|(opcode, _)| *opcode == CREATE_OBJECT)
+}
+
+/// The reason in the only message, if that's a Character_CharacterError.
+pub fn error(received: &[Received]) -> u32 {
+    assert_eq!(opcodes(received), [CHARACTER_ERROR]);
+    u32::from_le_bytes(received[0].1[..].try_into().unwrap())
+}
+
+pub struct Player {
+    pub conn: Connection,
+    pub account: String,
+    partial: HashMap<u32, Vec<u8>>,
+    logs: Arc<Mutex<Vec<String>>>,
+}
+
+impl Player {
+    pub async fn send(&mut self, datagram: Vec<u8>) -> Vec<Received> {
+        let replies = self.conn.handle_datagram(&datagram).await;
+        self.read(replies)
+    }
+
+    pub async fn log_in(&mut self) -> Vec<Received> {
+        self.send(login_request(&self.account)).await
+    }
+
+    /// Go from the login to character select.
+    pub async fn start(&mut self) {
+        self.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
+        let received = self.send(message(0xF7E6, &[])).await;
+        roster(&received);
+    }
+
+    pub async fn enter(&mut self, id: u32) -> Vec<Received> {
+        self.send(message(ENTER_WORLD_REQUEST, &[])).await;
+        let data = [&id.to_le_bytes()[..], &string_bytes(&self.account)].concat();
+        self.send(message(ENTER_WORLD, &data)).await
+    }
+
+    pub async fn log_off(&mut self) -> Vec<Received> {
+        self.send(message(LOG_OFF, &[])).await
+    }
+
+    /// What the server sends without being asked. Polls once and gives up.
+    pub fn pushed(&mut self) -> Vec<Received> {
+        let mut context = Context::from_waker(Waker::noop());
+        let next = pin!(self.conn.next_push()).poll(&mut context);
+        match next {
+            Poll::Ready(datagrams) => self.read(datagrams),
+            Poll::Pending => Vec::new(),
+        }
+    }
+
+    pub fn log(&self) -> String {
+        self.logs.lock().unwrap().join("\n")
+    }
+
+    fn read(&mut self, datagrams: Vec<Vec<u8>>) -> Vec<Received> {
+        let mut received = Vec::new();
+        for datagram in datagrams {
+            let flags = u32::from_le_bytes(datagram[4..8].try_into().unwrap());
+            let mut rest = if flags & 4 == 0 { &[] } else { &datagram[20..] };
+            while !rest.is_empty() {
+                let u16_at = |at: usize| u16::from_le_bytes([rest[at], rest[at + 1]]);
+                let sequence = u32::from_le_bytes(rest[..4].try_into().unwrap());
+                let (count, size, index) = (u16_at(8), u16_at(10) as usize, u16_at(12));
+                let data = self.partial.entry(sequence).or_default();
+                data.extend_from_slice(&rest[16..size]); // The server sends them in order
+                if index + 1 == count {
+                    let data = self.partial.remove(&sequence).unwrap();
+                    let opcode = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    received.push((opcode, data[4..].to_vec()));
+                }
+                rest = &rest[size..];
+            }
+        }
+        received
+    }
+}

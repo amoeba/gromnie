@@ -85,6 +85,12 @@ fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
 impl Connection {
     /// Do what the client asked for. Returns what it's told, in order.
     pub(crate) fn handle_fellowship_action(&mut self, action: Action) -> Vec<Vec<u8>> {
+        // Members see the name, and so does everyone who's invited.
+        if let Action::Create { .. } | Action::Say(_) = action
+            && let Some(refusal) = self.refuse_gagged()
+        {
+            return refusal;
+        }
         self.log(&format!("Fellowship: {action:?}"));
         let now = (self.now_fn)();
         if let Some(presence) = &self.presence {

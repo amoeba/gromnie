@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
     WorldInfo,
@@ -1296,6 +1297,26 @@ impl Store for FlakyStore {
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.inner.get_role(account)
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.inner.get_sanctions(account)
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.inner.moderate(record)
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.inner.add_report(report)
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.inner.recent_reports()
     }
 }
 

@@ -49,6 +49,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
+| Admin and moderation | Action | `CharacterAbuseLogRequest` |
+| Admin and moderation | S2C | `LoginAccountBanned`, `LoginAccountBooted` |
 
 ## In scope, not supported yet
 
@@ -80,8 +82,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
 | Character info | Event | `CharacterQueryAgeResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
-| Admin and moderation | Action | `AdvocateTeleport`, `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
-| Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `LoginAccountBanned`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData`, `LoginAccountBooted` |
+| Admin and moderation | Action | `AdvocateTeleport`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
+| Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
 | Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 
 ## Out

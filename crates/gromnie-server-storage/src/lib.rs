@@ -27,11 +27,13 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
+use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
     auth_schema, shard_schema, world_schema,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 /// Three attached databases backed by a single SQLite connection.
 #[derive(Debug)]
@@ -153,10 +155,55 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Give `account` a role, for the operator. Returns whether there's such an
+    /// account.
+    pub fn set_role(&self, account: &str, role: Role) -> Result<bool, StoreError> {
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM auth.accounts WHERE name = ?1)",
+                [account],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        let changed = if role == Role::Player {
+            conn.execute(&moderation_store::remove_role(DATABASE), [account])
+        } else {
+            let sql = moderation_store::set_role(DATABASE);
+            conn.execute(&sql, [account, role.as_str()])
+        };
+        changed.map_err(err)?;
+        Ok(exists)
+    }
+
+    /// Run all of `statements`, or none.
+    fn run(&self, statements: Vec<Statement>) -> Result<(), StoreError> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for (sql, values) in statements {
+            let values = values.into_iter().map(parameter);
+            transaction
+                .execute(&sql, params_from_iter(values))
+                .map_err(err)?;
+        }
+        transaction.commit().map_err(err)
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
         self.conn
             .lock()
             .map_err(|_| StoreError::new("a panic interrupted an earlier use of the database"))
+    }
+}
+
+/// The alias of the database with accounts and what moderators do.
+const DATABASE: Option<&str> = Some("auth");
+
+fn parameter(value: Value) -> rusqlite::types::Value {
+    match value {
+        Value::Null => rusqlite::types::Value::Null,
+        Value::Number(number) => number.into(),
+        Value::Text(text) => text.to_string().into(),
     }
 }
 
@@ -374,6 +421,83 @@ impl Store for SqliteStore {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let name: Option<String> = conn
+                .query_row(&moderation_store::get_role(DATABASE), [account], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(err)?;
+            let Some(name) = name else {
+                return Ok(Role::Player);
+            };
+            Role::from_name(&name)
+                .ok_or_else(|| StoreError::new(format!("there's no role {name:?}")))
+        })
+    }
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn
+                .prepare(&moderation_store::get_sanctions(DATABASE))
+                .map_err(err)?;
+            let rows = stmt.query_map([account], |row| {
+                let sanction = Sanction {
+                    until: row.get(1)?,
+                    reason: row.get(2)?,
+                };
+                Ok((row.get::<_, String>(0)?, sanction))
+            });
+            let rows: Result<Vec<_>, _> = rows.map_err(err)?.collect();
+            Ok(moderation_store::to_sanctions(rows.map_err(err)?))
+        })
+    }
+
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.run(moderation_store::moderate(DATABASE, record)) })
+    }
+
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.run(moderation_store::add_report(DATABASE, report)) })
+    }
+
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn
+                .prepare(&moderation_store::recent_reports(DATABASE))
+                .map_err(err)?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Report {
+                    at: row.get(0)?,
+                    account: row.get(1)?,
+                    character: row.get(2)?,
+                    reported_account: row.get(3)?,
+                    reported: row.get(4)?,
+                    complaint: row.get(5)?,
+                })
+            });
+            rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)
         })
     }
 }

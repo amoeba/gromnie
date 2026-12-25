@@ -276,6 +276,9 @@ async fn connection_task(
 
                 let replies = conn.handle_datagram(&datagram).await;
                 ctx.send(replies, client).await;
+                if conn.is_over() {
+                    break;
+                }
 
                 // Handling the datagram can outlast the timeout, and that time
                 // isn't the client's.
@@ -283,7 +286,12 @@ async fn connection_task(
             }
             // This says nothing about the client, so it doesn't count as
             // activity.
-            pushes = conn.next_push() => ctx.send(pushes, client).await,
+            pushes = conn.next_push() => {
+                ctx.send(pushes, client).await;
+                if conn.is_over() {
+                    break;
+                }
+            }
             _ = &mut idle.child => {
                 info!("connection {peer} idle > {:?}; shutting down", ctx.idle_timeout);
                 break;
