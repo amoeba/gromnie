@@ -6,6 +6,7 @@ pub use self::constants::UI_DELAY_MS;
 pub use self::driver::{
     ClientCommand, ClientHandle, ClientLoopStopped, LoopExit, spawn_client_loop,
 };
+pub use self::event_queue::{EventReceiver, EventSender, event_queue};
 pub use self::messages::{OutgoingMessage, OutgoingMessageContent};
 pub use self::protocol::{C2SPacketExt, CustomLoginRequest};
 pub use self::pump::{Pump, PumpError, Step};
@@ -32,6 +33,7 @@ mod constants;
 // loop, which shares `pump` with this one.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod driver;
+mod event_queue;
 pub mod game_event_handler;
 pub mod message_handler;
 mod message_handlers;

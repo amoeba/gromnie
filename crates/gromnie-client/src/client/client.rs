@@ -19,6 +19,8 @@ use asheron_rs::message::{C2SMessage, GameActionMessage};
 use asheron_rs::messages::c2s::{LoginSendEnterWorld, LoginSendEnterWorldRequest};
 use tokio::sync::mpsc;
 
+use crate::client::event_queue::EventSender;
+
 // Import from our new modules
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
@@ -81,7 +83,7 @@ pub struct Client {
     pending_fragments: HashMap<u32, PendingMessage>,    // Track incomplete fragment sequences
     message_queue: VecDeque<RawMessage>,                // Queue of parsed messages to process
     pub(crate) outgoing_message_queue: VecDeque<OutgoingMessage>, // Queue of messages to send with optional delays
-    pub(crate) raw_event_tx: mpsc::Sender<ClientEvent>,           // Raw event sender to runner
+    pub(crate) raw_event_tx: EventSender,                         // Raw event sender to runner
     action_rx: mpsc::UnboundedReceiver<gromnie_events::SimpleClientAction>, // Receive actions from handlers
     pub game_action_tx: mpsc::UnboundedSender<GameActionMessage>, // Direct game action sender for scripting
     game_action_rx: mpsc::UnboundedReceiver<GameActionMessage>,   // Receive direct game actions
@@ -169,7 +171,7 @@ impl Client {
         name: String,
         password: String,
         character: Option<String>,
-        raw_event_tx: mpsc::Sender<ClientEvent>, // Raw event sender to runner
+        raw_event_tx: EventSender, // Raw event sender to runner
         reconnect: bool,
     ) -> (
         Client,
@@ -194,7 +196,7 @@ impl Client {
         name: String,
         password: String,
         character: Option<String>,
-        raw_event_tx: mpsc::Sender<ClientEvent>, // Raw event sender to runner
+        raw_event_tx: EventSender, // Raw event sender to runner
         reconnect_enabled: bool,
     ) -> (
         Client,
@@ -223,7 +225,7 @@ impl Client {
         name: String,
         password: String,
         character: Option<String>,
-        raw_event_tx: mpsc::Sender<ClientEvent>,
+        raw_event_tx: EventSender,
         reconnect_enabled: bool,
         transport: Box<dyn ClientTransport>,
     ) -> (
@@ -495,7 +497,7 @@ impl Client {
         }
 
         // Notify observers that we are entering the world (auto-login path included)
-        let _ = self.raw_event_tx.try_send(ClientEvent::State(
+        self.raw_event_tx.send(ClientEvent::State(
             crate::client::ClientStateEvent::EnteringWorld,
         ));
 
@@ -505,11 +507,10 @@ impl Client {
 
     /// Emit a strongly-typed protocol event on the raw event channel.
     ///
-    /// Dropped silently when no consumer is attached.
+    /// Dropped silently once nothing is reading events.
     pub(crate) fn emit_protocol(&self, event: gromnie_events::S2CEvent) {
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
+        self.raw_event_tx
+            .send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
     }
 
     /// Emit a successfully parsed message that has no dedicated typed event.
@@ -523,9 +524,8 @@ impl Client {
             "Parsed message opcode=0x{:08X} type={} seq={}",
             parsed.opcode, parsed.message_type, parsed.sequence
         );
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
+        self.raw_event_tx
+            .send(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
     }
 
     /// Surface a wire message that has no typed handler (or failed to parse).
@@ -546,14 +546,13 @@ impl Client {
             data: message.data.clone(),
             reason,
         };
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
+        self.raw_event_tx
+            .send(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
     }
 
     /// Emit a client lifecycle event (progress reporting and friends).
     pub(crate) fn emit_progress(&self, event: ClientSystemEvent) {
-        let _ = self.raw_event_tx.try_send(ClientEvent::System(event));
+        self.raw_event_tx.send(ClientEvent::System(event));
     }
 
     /// Send LoginComplete notification to server after receiving initial world state
@@ -587,12 +586,11 @@ impl Client {
         let character_name = entering.character_name.clone();
 
         // Emit LoginSucceeded event to update UI
-        let _ =
-            self.raw_event_tx
-                .try_send(ClientEvent::System(ClientSystemEvent::LoginSucceeded {
-                    character_id,
-                    character_name: character_name.clone(),
-                }));
+        self.raw_event_tx
+            .send(ClientEvent::System(ClientSystemEvent::LoginSucceeded {
+                character_id,
+                character_name: character_name.clone(),
+            }));
 
         // Mark login as complete in scene
         if let Some(char_select) = self.scene.as_character_select_mut() {
@@ -835,7 +833,7 @@ impl Client {
                 self.transition_to_error(error, false);
 
                 // Emit authentication failed system event
-                let _ = self.raw_event_tx.try_send(ClientEvent::System(
+                self.raw_event_tx.send(ClientEvent::System(
                     ClientSystemEvent::AuthenticationFailed {
                         reason: "Connection timeout - server not responding".to_string(),
                     },
@@ -949,9 +947,8 @@ impl Client {
 
         // Emit reconnection event
         let delay_secs: u64 = delay.as_secs();
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::System(ClientSystemEvent::Reconnecting {
+        self.raw_event_tx
+            .send(ClientEvent::System(ClientSystemEvent::Reconnecting {
                 attempt: self.reconnect_attempt_count,
                 delay_secs,
             }));
@@ -1003,9 +1000,8 @@ impl Client {
         self.next_game_action_sequence = 0;
 
         // Emit disconnected event
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::System(ClientSystemEvent::Disconnected {
+        self.raw_event_tx
+            .send(ClientEvent::System(ClientSystemEvent::Disconnected {
                 will_reconnect: self.reconnect_config.enabled,
                 reconnect_attempt: self.reconnect_attempt_count,
                 delay_secs: delay.as_secs(),
@@ -1576,12 +1572,9 @@ impl Client {
                 .transition_to(SessionState::AuthConnectResponse);
 
             // Emit authentication success system event
-            let _ = self
-                .raw_event_tx
-                .send(ClientEvent::System(
-                    ClientSystemEvent::AuthenticationSucceeded,
-                ))
-                .await;
+            self.raw_event_tx.send(ClientEvent::System(
+                ClientSystemEvent::AuthenticationSucceeded,
+            ));
 
             info!(target: "net", "Authentication succeeded - received ConnectRequest from server");
 
@@ -1609,7 +1602,7 @@ impl Client {
             }
 
             // Emit Connected event to notify UI/scripts that connection is established
-            let _ = self.raw_event_tx.try_send(ClientEvent::State(
+            self.raw_event_tx.send(ClientEvent::State(
                 crate::client::ClientStateEvent::Connected,
             ));
             info!(target: "net", "Emitted Connected event - connection handshake complete");
@@ -1963,19 +1956,18 @@ impl Client {
         // Emit appropriate event based on new scene
         match &self.scene {
             Scene::Connecting(_) => {
-                let _ = self.raw_event_tx.try_send(ClientEvent::State(
+                self.raw_event_tx.send(ClientEvent::State(
                     crate::client::ClientStateEvent::Connecting,
                 ));
             }
             Scene::CharacterSelect(_) => {
-                let _ = self.raw_event_tx.try_send(ClientEvent::State(
+                self.raw_event_tx.send(ClientEvent::State(
                     crate::client::ClientStateEvent::CharacterSelect,
                 ));
             }
             Scene::InWorld(_) => {
-                let _ = self
-                    .raw_event_tx
-                    .try_send(ClientEvent::State(crate::client::ClientStateEvent::InWorld));
+                self.raw_event_tx
+                    .send(ClientEvent::State(crate::client::ClientStateEvent::InWorld));
             }
             Scene::Error(error) => {
                 use crate::client::ClientStateEvent;
@@ -1993,7 +1985,7 @@ impl Client {
                         }
                     }
                 };
-                let _ = self.raw_event_tx.try_send(ClientEvent::State(event));
+                self.raw_event_tx.send(ClientEvent::State(event));
             }
             Scene::CharacterCreate(_) => {
                 // No specific event for character create yet
@@ -2174,6 +2166,7 @@ fn parse_turbine_chat(d: &[u8]) -> Option<Option<(u32, String, String, u32, u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::event_queue::{EventReceiver, event_queue};
     use crate::client::message_handlers::parse_boot_reason;
     use crate::transport::TransportFuture;
     use asheron_rs::message::GameEventMessage;
@@ -2203,7 +2196,7 @@ mod tests {
         for (trailing_bytes, invalid_trailing_size) in
             [(0, false), (8, false), (18, false), (16, true)]
         {
-            let (event_tx, _event_rx) = mpsc::channel(8);
+            let (event_tx, _event_rx) = event_queue();
             let (mut client, _action_tx) = Client::new_with_transport(
                 1,
                 "127.0.0.1:9000".to_string(),
@@ -2258,7 +2251,7 @@ mod tests {
     }
 
     async fn fragment_test_client() -> Client {
-        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = event_queue();
         let (client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2398,7 +2391,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordered_game_event_reads_opcode_metadata_and_payload_at_correct_offsets() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2456,7 +2449,7 @@ mod tests {
 
     #[tokio::test]
     async fn unparseable_s2c_message_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2489,7 +2482,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_s2c_opcode_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2517,7 +2510,7 @@ mod tests {
 
     #[tokio::test]
     async fn unparseable_game_event_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2548,7 +2541,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_game_event_opcode_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2592,7 +2585,7 @@ mod tests {
 
     #[tokio::test]
     async fn custom_s2c_handler_still_emits_its_typed_event() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2619,10 +2612,10 @@ mod tests {
 
     async fn test_client() -> (
         Client,
-        mpsc::Receiver<ClientEvent>,
+        EventReceiver,
         mpsc::UnboundedSender<gromnie_events::SimpleClientAction>,
     ) {
-        let (event_tx, event_rx) = mpsc::channel(8);
+        let (event_tx, event_rx) = event_queue();
         let (client, action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2827,7 +2820,7 @@ mod tests {
     }
 
     /// A client in a trade the server has just opened.
-    async fn trading_client() -> (Client, mpsc::Receiver<ClientEvent>) {
+    async fn trading_client() -> (Client, EventReceiver) {
         let (mut client, event_rx, _action_tx) = test_client().await;
         client.handle_message(game_event_wire_message(
             GameEventMessage::TradeRegisterTrade(TradeRegisterTrade {
@@ -3356,7 +3349,7 @@ mod tests {
 
     #[tokio::test]
     async fn login_account_booted_fails_authentication_and_stops_retries() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -3425,7 +3418,7 @@ mod tests {
 
     #[tokio::test]
     async fn error_scenes_emit_phase_specific_state_events() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -3502,7 +3495,7 @@ mod tests {
 
     #[tokio::test]
     async fn login_retry_is_off_by_default_and_opt_in() {
-        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),

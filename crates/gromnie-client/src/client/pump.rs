@@ -161,7 +161,7 @@ mod tests {
             "acct".to_string(),
             "pw".to_string(),
             None,
-            mpsc::channel(256).0,
+            crate::client::event_queue().0,
             false,
             Box::new(FakeTransport {
                 incoming: incoming_rx,

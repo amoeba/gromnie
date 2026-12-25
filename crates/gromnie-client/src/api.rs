@@ -52,7 +52,7 @@ use asheron_rs::gameactions::{
 };
 use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::{CharacterIdentity, ObjectId};
-use tokio::sync::{RwLock, broadcast, mpsc, watch};
+use tokio::sync::{RwLock, broadcast, watch};
 use tokio::task::JoinHandle;
 
 use gromnie_events::{ProtocolEvent, S2CEvent};
@@ -60,17 +60,11 @@ use gromnie_events::{ProtocolEvent, S2CEvent};
 use crate::client::ace_protocol::{AceCharGenConfig, AceCharGenResult};
 use crate::client::{
     Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientStateEvent,
-    ClientSystemEvent, ErrorScene, InWorldScene, LoopExit, Scene, spawn_client_loop,
+    ClientSystemEvent, ErrorScene, EventReceiver, InWorldScene, LoopExit, Scene, event_queue,
+    spawn_client_loop,
 };
 use crate::handlers::{ClientControls, Ctx, EventHandler, dispatch_loop};
 use crate::transport::ClientTransport;
-
-/// Capacity of the internal `ClientEvent` channel.
-///
-/// `Client::emit_protocol` uses `try_send`, which **silently drops** events when
-/// the channel is full. The runner always has `EventWrapper` draining it. This
-/// facade owns the receiver and republishes to a broadcast, so nothing is lost.
-const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
 const CREATE_CHARACTER_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -317,7 +311,7 @@ impl GromnieClientBuilder {
         let account = self.account.clone().ok_or(ApiError::MissingAccount)?;
         let password = self.password.ok_or(ApiError::MissingPassword)?;
 
-        let (raw_event_tx, raw_event_rx) = mpsc::channel::<ClientEvent>(EVENT_CHANNEL_CAPACITY);
+        let (raw_event_tx, raw_event_rx) = event_queue();
 
         let (mut client, _legacy_actions) = match self.transport {
             Some(transport) => {
@@ -1017,10 +1011,6 @@ fn find_character<'a>(
 
 /// Drain the client's event channel, republish it, and record terminal errors.
 ///
-/// Owning this receiver is what keeps `Client::emit_protocol`'s `try_send` from
-/// dropping events: with no reader attached the channel fills and events are
-/// discarded.
-///
 /// Only `Disconnected` is turned into a terminal error here. Login rejections
 /// are **not**: `ClientSystemEvent::AuthenticationFailed` is overloaded — the
 /// client emits it both for a real rejection (`message_handlers.rs:153`) and for
@@ -1028,7 +1018,7 @@ fn find_character<'a>(
 /// report as `Authentication("Connection timeout")`. Both paths set the scene
 /// to `Scene::Error`, so [`error_from_scene`] is authoritative and unambiguous.
 async fn pump_events(
-    mut rx: mpsc::Receiver<ClientEvent>,
+    mut rx: EventReceiver,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     terminal_tx: watch::Sender<Option<ApiError>>,
     characters: Arc<Mutex<Vec<CharacterIdentity>>>,

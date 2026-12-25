@@ -1,7 +1,7 @@
 use std::sync::Arc;
-use tokio::sync::mpsc;
 
 use crate::event_bus::{EventContext, EventEnvelope, EventSource, EventType, SystemEvent};
+use gromnie_client::client::EventReceiver;
 use gromnie_events::{ClientEvent, ClientSystemEvent};
 
 /// Wraps raw events from client and enriches them with context
@@ -22,7 +22,7 @@ impl EventWrapper {
 
     /// Run the event wrapper task
     /// Receives raw events and publishes enriched envelopes to the event bus
-    pub async fn run(mut self, mut raw_rx: mpsc::Receiver<ClientEvent>) {
+    pub async fn run(mut self, mut raw_rx: EventReceiver) {
         let sender = self.event_bus.create_sender(self.client_id);
         tracing::info!(target: "event_wrapper", "EventWrapper started for client {}", self.client_id);
         while let Some(raw_event) = raw_rx.recv().await {

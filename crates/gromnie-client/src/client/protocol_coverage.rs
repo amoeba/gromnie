@@ -6,6 +6,7 @@
 
 use std::io::Cursor;
 
+use crate::client::event_queue::EventSender;
 use asheron_rs::enums::{C2SMessage, CharGenResponseType, GameEvent, S2CMessage};
 use asheron_rs::message::{GameEventMessage, S2CMessage as S2CMessageData};
 use asheron_rs::network::RawMessage;
@@ -14,7 +15,6 @@ use gromnie_events::{
     OrderedGameEvent, ParsedGameEventContext, ParsedProtocolMessage, ProtocolEvent, S2CEvent,
 };
 use serde::Serialize;
-use tokio::sync::mpsc;
 
 use crate::client::Client;
 use crate::client::ClientEvent;
@@ -33,7 +33,7 @@ use crate::client::protocol_conversions::{
 use tracing::debug;
 
 pub type S2cHandler = fn(&mut Client, RawMessage);
-pub type GameEventHandlerFn = fn(&mut Client, &RawMessage, u32, u32, &mpsc::Sender<ClientEvent>);
+pub type GameEventHandlerFn = fn(&mut Client, &RawMessage, u32, u32, &EventSender);
 
 /// How an incoming S2C message is handled.
 #[derive(Clone, Copy, Debug)]
@@ -139,7 +139,7 @@ fn parse_game_event_message(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    _tx: &mpsc::Sender<ClientEvent>,
+    _tx: &EventSender,
 ) {
     if message.data.len() < 16 {
         emit_parse_failure(client, message, "short OrderedGameEvent header".to_string());
@@ -297,7 +297,7 @@ fn dispatch_game<T, F>(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
     convert: F,
 ) where
     T: ACDataType + Clone,
@@ -323,7 +323,7 @@ fn communication_hear_direct_speech_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::CommunicationHearDirectSpeech, _>(
         client,
@@ -340,7 +340,7 @@ fn communication_transient_string_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::CommunicationTransientString, _>(
         client,
@@ -357,7 +357,7 @@ fn communication_pop_up_string_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::CommunicationPopUpString, _>(
         client,
@@ -374,7 +374,7 @@ fn magic_remove_enchantment_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::MagicRemoveEnchantment, _>(
         client,
@@ -391,7 +391,7 @@ fn magic_update_enchantment_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::MagicUpdateEnchantment, _>(
         client,
@@ -408,7 +408,7 @@ fn trade_accept_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeAcceptTrade, _>(
         client,
@@ -425,7 +425,7 @@ fn trade_add_to_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeAddToTrade, _>(
         client,
@@ -442,7 +442,7 @@ fn trade_close_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeCloseTrade, _>(
         client,
@@ -459,7 +459,7 @@ fn trade_decline_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeDeclineTrade, _>(
         client,
@@ -476,7 +476,7 @@ fn trade_open_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeOpenTrade, _>(
         client,
@@ -493,7 +493,7 @@ fn trade_register_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeRegisterTrade, _>(
         client,
@@ -510,7 +510,7 @@ fn trade_remove_from_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeRemoveFromTrade, _>(
         client,
@@ -527,7 +527,7 @@ fn trade_reset_trade_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeResetTrade, _>(
         client,
@@ -544,7 +544,7 @@ fn trade_trade_failure_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     dispatch_game::<asheron_rs::gameevents::TradeTradeFailure, _>(
         client,
@@ -563,7 +563,7 @@ fn wire_decoded_game_handler(
     message: &RawMessage,
     object_id: u32,
     sequence: u32,
-    tx: &mpsc::Sender<ClientEvent>,
+    tx: &EventSender,
 ) {
     let mut cursor = Cursor::new(&message.data[12..]);
     let decoded = GameEvent::read(&mut cursor)
@@ -572,7 +572,7 @@ fn wire_decoded_game_handler(
     match decoded {
         Ok(event) => {
             debug!(target: "net", "Game event: {:?}", event);
-            let _ = tx.try_send(ClientEvent::Protocol(ProtocolEvent::GameEvent(
+            tx.send(ClientEvent::Protocol(ProtocolEvent::GameEvent(
                 OrderedGameEvent {
                     object_id,
                     sequence,

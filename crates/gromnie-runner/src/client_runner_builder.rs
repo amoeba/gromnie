@@ -7,6 +7,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::client_runner::TransportFactory;
 use crate::event_consumer::EventConsumer;
+use gromnie_client::client::event_queue;
 use gromnie_events::SimpleClientAction;
 
 // Re-export types
@@ -429,7 +430,7 @@ impl ClientRunner {
         }
 
         // Create raw event channel
-        let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+        let (raw_event_tx, raw_event_rx) = event_queue();
 
         // Spawn EventWrapper to bridge client events to event bus
         let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());

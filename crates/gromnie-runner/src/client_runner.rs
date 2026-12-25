@@ -7,7 +7,7 @@ use tracing::{error, info};
 use crate::event_bus::{EventBus, EventEnvelope};
 use crate::event_consumer::EventConsumer;
 use crate::event_wrapper::EventWrapper;
-use gromnie_client::client::Client;
+use gromnie_client::client::{Client, EventSender, event_queue};
 use gromnie_client::transport::ClientTransport;
 
 // Re-export ClientConfig from gromnie-client
@@ -17,7 +17,7 @@ pub type TransportFactory = Arc<dyn Fn(&ClientConfig) -> Box<dyn ClientTransport
 
 pub(crate) async fn create_client_from_config(
     config: &ClientConfig,
-    raw_event_tx: mpsc::Sender<gromnie_events::ClientEvent>,
+    raw_event_tx: EventSender,
     transport_factory: Option<&TransportFactory>,
 ) -> (
     Client,
@@ -331,7 +331,7 @@ pub async fn run_client<C, F>(
     F: FnOnce(mpsc::UnboundedSender<gromnie_events::SimpleClientAction>) -> C,
 {
     // Create a channel for raw events from client to EventWrapper
-    let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+    let (raw_event_tx, raw_event_rx) = event_queue();
 
     // Spawn EventWrapper to bridge client events to event bus
     let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
@@ -371,7 +371,7 @@ pub async fn run_client_with_consumers<F>(
     use crate::event_bus::{EventEnvelope, EventSource, EventType, SystemEvent};
 
     // Create a channel for raw events from client to EventWrapper
-    let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+    let (raw_event_tx, raw_event_rx) = event_queue();
 
     // Spawn EventWrapper to bridge client events to event bus
     let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
@@ -458,7 +458,7 @@ pub async fn run_client_with_action_channel<C, F>(
     F: FnOnce(mpsc::UnboundedSender<gromnie_events::SimpleClientAction>) -> C,
 {
     // Create a channel for raw events from client to EventWrapper
-    let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+    let (raw_event_tx, raw_event_rx) = event_queue();
 
     // Spawn EventWrapper to bridge client events to event bus
     let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
@@ -677,7 +677,7 @@ where
             }
 
             // Create the consumer for this client
-            let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+            let (raw_event_tx, raw_event_rx) = event_queue();
 
             // Spawn EventWrapper to bridge client events to event bus
             let event_wrapper =
@@ -850,7 +850,7 @@ where
         RunConfig::Single { client } => {
             let event_bus_manager = Arc::new(EventBusManager::new(100));
 
-            let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+            let (raw_event_tx, raw_event_rx) = event_queue();
 
             let event_wrapper = EventWrapper::new(client.id, event_bus_manager.event_bus.clone());
             tokio::spawn(async move {
@@ -970,7 +970,7 @@ mod tests {
 
     #[tokio::test]
     async fn runner_does_not_stop_the_client_immediately() {
-        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (raw_event_tx, _raw_event_rx) = event_queue();
         let (client, _action_tx) = Client::new_with_transport(
             0,
             "127.0.0.1:9000".to_string(),
@@ -1004,5 +1004,126 @@ mod tests {
             .await
             .expect("runner did not stop after the shutdown signal")
             .expect("runner task panicked");
+    }
+
+    /// Delivers its packets as fast as the client reads them, then goes quiet.
+    struct BurstTransport(std::collections::VecDeque<Vec<u8>>);
+
+    impl ClientTransport for BurstTransport {
+        fn send<'a>(
+            &'a mut self,
+            _server: &'a gromnie_client::client::ServerInfo,
+            _channel: TransportChannel,
+            _bytes: Vec<u8>,
+        ) -> TransportFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(&'a mut self, buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+            Box::pin(async move {
+                let Some(packet) = self.0.pop_front() else {
+                    return std::future::pending().await;
+                };
+                buf[..packet.len()].copy_from_slice(&packet);
+                Ok((packet.len(), "127.0.0.1:9000".parse().unwrap()))
+            })
+        }
+    }
+
+    /// A packet of system messages that each say their number.
+    fn numbered_messages(numbers: std::ops::Range<u32>) -> Vec<u8> {
+        use asheron_rs::enums::{ChatFragmentType, GameMessageGroup, PacketHeaderFlags};
+        use asheron_rs::message::S2CMessage;
+        use asheron_rs::messages::s2c::CommunicationTextboxString;
+        use asheron_rs::network::packet::PacketHeader;
+        use asheron_rs::types::BlobFragments;
+        use asheron_rs::writers::ACWritable;
+        use std::io::Cursor;
+
+        let mut body = Cursor::new(Vec::new());
+        for number in numbers {
+            let mut data = Vec::new();
+            S2CMessage::CommunicationTextboxString(CommunicationTextboxString {
+                text: number.to_string(),
+                type_: ChatFragmentType::System,
+            })
+            .write(&mut Cursor::new(&mut data))
+            .unwrap();
+            BlobFragments {
+                sequence: number + 1,
+                id: 0x8000_0000,
+                count: 1,
+                size: 16 + data.len() as u16,
+                index: 0,
+                group: GameMessageGroup::UIQueue,
+                data,
+            }
+            .write(&mut body)
+            .unwrap();
+        }
+        let body = body.into_inner();
+        let mut header = PacketHeader::with_flags(PacketHeaderFlags::BLOB_FRAGMENTS);
+        header.size = body.len() as u16;
+        let mut packet = Cursor::new(Vec::new());
+        header.write(&mut packet).unwrap();
+        let mut packet = packet.into_inner();
+        packet.extend(body);
+        packet
+    }
+
+    struct Collect(mpsc::UnboundedSender<gromnie_events::ProtocolEvent>);
+
+    impl EventConsumer for Collect {
+        fn handle_event(&mut self, envelope: EventEnvelope) {
+            if let crate::event_bus::EventType::Protocol(event) = envelope.event {
+                let _ = self.0.send(event);
+            }
+        }
+    }
+
+    async fn burst_reaches_the_consumer() {
+        const MESSAGES: u32 = 2_500;
+        let packets = (0..MESSAGES)
+            .step_by(10)
+            .map(|first| numbered_messages(first..first + 10))
+            .collect();
+
+        let manager = EventBusManager::new(100);
+        let (raw_event_tx, raw_event_rx) = event_queue();
+        tokio::spawn(EventWrapper::new(0, manager.event_bus.clone()).run(raw_event_rx));
+        let event_rx = manager.subscribe();
+        let (client, _action_tx) = Client::new_with_transport(
+            0,
+            "127.0.0.1:9000".to_string(),
+            "account".to_string(),
+            "password".to_string(),
+            None,
+            raw_event_tx,
+            false,
+            Box::new(BurstTransport(packets)),
+        )
+        .await;
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let runner = tokio::spawn(run_client_internal(
+            Arc::new(RwLock::new(client)),
+            event_rx,
+            Box::new(Collect(seen_tx)),
+            Some(shutdown_rx),
+        ));
+
+        let mut seen = Vec::new();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_secs(3), seen_rx.recv()).await
+        {
+            seen.push(event);
+        }
+        runner.abort();
+        assert_eq!(seen.len() as u32, MESSAGES, "events that arrived");
+    }
+
+    #[tokio::test]
+    async fn no_event_is_lost_in_a_burst_on_one_thread() {
+        burst_reaches_the_consumer().await;
     }
 }

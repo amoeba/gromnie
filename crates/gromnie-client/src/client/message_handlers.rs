@@ -170,7 +170,7 @@ impl Client {
 
         // Surface the failure with the server's reason so UIs return to the
         // server-select screen instead of staying stuck on "Connecting…".
-        let _ = self.raw_event_tx.try_send(ClientEvent::System(
+        self.raw_event_tx.send(ClientEvent::System(
             ClientSystemEvent::AuthenticationFailed { reason },
         ));
     }
@@ -344,9 +344,7 @@ impl MessageHandler<asheron_rs::messages::s2c::CharacterCharGenVerificationRespo
                 use_turbine_chat: false,
                 has_throneof_destiny: false,
             });
-            if raw_tx.send(ClientEvent::Protocol(event)).await.is_err() {
-                error!(target: "net", "Failed to send character list after character creation");
-            }
+            raw_tx.send(ClientEvent::Protocol(event));
         });
     }
 }

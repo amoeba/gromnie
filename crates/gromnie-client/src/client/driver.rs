@@ -493,7 +493,7 @@ mod tests {
     }
 
     async fn spawn_test_handle() -> ClientHandle {
-        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (raw_event_tx, _raw_event_rx) = crate::client::event_queue();
         let (client, _action_tx) = Client::new_with_transport(
             0,
             "127.0.0.1:9000".to_string(),
@@ -512,7 +512,7 @@ mod tests {
     /// The TUI logs in and chats through this channel.
     #[tokio::test]
     async fn handles_actions_while_the_server_is_quiet() {
-        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (raw_event_tx, _raw_event_rx) = crate::client::event_queue();
         let (mut client, action_tx) = Client::new_with_transport(
             0,
             "127.0.0.1:9000".to_string(),
