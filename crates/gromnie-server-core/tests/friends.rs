@@ -673,6 +673,25 @@ async fn adding_friends_has_rules() {
 }
 
 #[tokio::test]
+async fn deleted_characters_can_be_added_until_they_are_gone() {
+    let server = Server::new();
+    let mut ann = server.enter("Ann").await;
+    let bob = server.create("bob", "Bob").await;
+    let cat = server.create("cat", "Cat").await;
+    let now = server.now.load(Ordering::Relaxed) as f64;
+    for (account, id, delete_at) in [("bob", bob, now), ("cat", cat, now + 100.0)] {
+        let deleted = server.store.inner.delete_character(account, id, delete_at);
+        assert!(deleted.await.unwrap());
+    }
+    assert_eq!(
+        ann.add("Bob").await,
+        [text("That character does not exist.")]
+    );
+    ann.add("Cat").await;
+    assert_eq!(server.stored(ann.id).await, [cat]);
+}
+
+#[tokio::test]
 async fn ids_that_are_not_on_the_list_cannot_be_removed() {
     let server = Server::new();
     let [mut player, friend] = server.friends().await;
