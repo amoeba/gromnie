@@ -1,6 +1,8 @@
 //! A server whose clock, store and world tests control, and players who
 //! connect to it.
 
+pub mod allegiance;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Cursor;
@@ -16,8 +18,8 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
-    WorldInfo,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, MemberRecord, MemoryStore,
+    Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -53,7 +55,7 @@ pub fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
     v
 }
 
-fn login_request(account: &str) -> Vec<u8> {
+pub fn login_request(account: &str) -> Vec<u8> {
     let mut body = string_bytes("1.0");
     for value in [100u32, 2, 0, 0] {
         body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
@@ -98,11 +100,14 @@ pub fn train() -> Vec<u8> {
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
-/// A store that can be made to fail.
+/// A store that can be made to fail, or to take its time.
 #[derive(Default)]
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Only for reading who swore allegiance to whom.
+    pub failing_oaths: AtomicBool,
+    stuck: AtomicBool,
 }
 
 impl FlakyStore {
@@ -112,12 +117,29 @@ impl FlakyStore {
         found.unwrap().unwrap().id
     }
 
-    fn unless_failing<'a, T: 'a>(&self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
-        if self.failing.load(Ordering::Relaxed) {
-            Box::pin(async { Err(StoreError::new("unavailable")) })
-        } else {
-            result
-        }
+    fn unless_failing<'a, T: 'a>(&'a self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
+        Box::pin(async move {
+            while self.stuck.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
+            if self.failing.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
+            result.await
+        })
+    }
+
+    /// Run `future` until it waits for this store, and return the rest of it.
+    pub fn start<'a, T>(
+        &self,
+        future: impl Future<Output = T> + 'a,
+    ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        let mut future = Box::pin(future);
+        self.stuck.store(true, Ordering::Relaxed);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        self.stuck.store(false, Ordering::Relaxed);
+        future
     }
 }
 
@@ -164,10 +186,6 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.find_character(key))
     }
 
-    fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
-        self.unless_failing(self.inner.world_info())
-    }
-
     fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
         self.unless_failing(self.inner.get_role(account))
     }
@@ -187,12 +205,66 @@ impl Store for FlakyStore {
     fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
         self.unless_failing(self.inner.recent_reports())
     }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.delete_character(account, id, delete_at))
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.restore_character(account, id, now))
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
+        self.unless_failing(self.inner.remove_deleted(now))
+    }
+
+    fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
+        if self.failing_oaths.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.allegiance_members())
+    }
+
+    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.swear(vassal, patron, now))
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.unless_failing(self.inner.allegiance_charters())
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.change_allegiance(monarch, charter, ended))
+    }
+
+    fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.break_oath(vassal, patron))
+    }
+
+    fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
+        self.unless_failing(self.inner.world_info())
+    }
 }
 
 pub struct Server {
     pub store: Arc<dyn Store>,
     now: Arc<AtomicU64>,
-    world: Arc<World>,
+    pub world: Arc<World>,
 }
 
 impl Server {

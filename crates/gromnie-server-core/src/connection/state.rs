@@ -1,6 +1,8 @@
 //! The connection's internal state: the phase state machine, and the
 //! scratch space that carries sequence numbers and identity across datagrams.
 
+use std::collections::BTreeSet;
+
 use crate::appearance::CharacterSetup;
 use crate::moderation::Role;
 use asheron_rs::network::crypto::Isaac;
@@ -66,8 +68,17 @@ pub(crate) struct FlowState {
     pub(crate) int64_sequence: [u8; 2],
     /// Update sequence number of the property that says the player is away.
     pub(crate) afk_sequence: u8,
+    /// The room for allegiance chat that the client was told, or 0.
+    pub(crate) allegiance_room: u32,
+    /// Whether the player still has to get the allegiance's message of the day.
+    pub(crate) awaits_motd: bool,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// The characters that got their experience for entering the world. They
+    /// get it once per session.
+    pub(crate) welcomed: BTreeSet<u32>,
+    /// The IDs and names in the character list that the client has, in order.
+    pub(crate) roster: Vec<(u32, String)>,
 }
 
 impl FlowState {
@@ -95,7 +106,26 @@ impl FlowState {
             vital_sequence: [0; 3],
             int64_sequence: [0; 2],
             afk_sequence: 0,
+            allegiance_room: 0,
+            awaits_motd: false,
             login_complete: false,
+            welcomed: BTreeSet::new(),
+            roster: Vec::new(),
         }
+    }
+
+    /// Go back to how it was before a character entered the world. The client
+    /// also starts over with the next one, sequence numbers included.
+    pub(crate) fn forget_character(&mut self) {
+        self.character_id = None;
+        self.character_name = None;
+        self.character_setup = CharacterSetup::default();
+        self.game_event_sequence = 0;
+        self.attribute_sequence = [0; 6];
+        self.vital_sequence = [0; 3];
+        self.int64_sequence = [0; 2];
+        self.afk_sequence = 0;
+        self.allegiance_room = 0;
+        self.login_complete = false;
     }
 }

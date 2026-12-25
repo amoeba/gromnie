@@ -23,6 +23,9 @@ const SET_AFK_MESSAGE: u32 = 0x10;
 const CREATE_FELLOWSHIP: u32 = 0xA2;
 const CHANNEL_BROADCAST: u32 = 0x147;
 const REPORT: u32 = 0x140;
+const SET_ALLEGIANCE_NAME: u32 = 0x33;
+const SET_ALLEGIANCE_MOTD: u32 = 0x254;
+const SET_OFFICER_TITLE: u32 = 0x3C;
 const ADVOCATE_TELEPORT: u32 = 0xD6;
 const ADD_TO_CHANNEL: u32 = 0x145;
 
@@ -438,6 +441,8 @@ async fn a_gagged_player_has_no_way_to_talk() {
     }
     let fellowship = [string_bytes("Rude"), vec![1, 0, 0, 0]].concat();
     let fellowship_chat = [&0x800u32.to_le_bytes()[..], &string_bytes("Rude")].concat();
+    let vassal_chat = [&0x1000u32.to_le_bytes()[..], &string_bytes("Rude")].concat();
+    let officer_title = [&1u32.to_le_bytes()[..], &string_bytes("Rude")].concat();
     let everything = [
         talk("Rude"),
         game_action(EMOTE, &string_bytes("Rude")),
@@ -447,6 +452,11 @@ async fn a_gagged_player_has_no_way_to_talk() {
         game_action(CREATE_FELLOWSHIP, &fellowship),
         game_action(CHANNEL_BROADCAST, &fellowship_chat),
         game_action(SET_AFK_MESSAGE, &string_bytes("Ruder")),
+        // These reach the members of an allegiance.
+        game_action(CHANNEL_BROADCAST, &vassal_chat),
+        game_action(SET_ALLEGIANCE_NAME, &string_bytes("Rude")),
+        game_action(SET_ALLEGIANCE_MOTD, &string_bytes("Rude")),
+        game_action(SET_OFFICER_TITLE, &officer_title),
     ];
 
     let answer = staff.command("@gag Bob, 1h, rude").await;

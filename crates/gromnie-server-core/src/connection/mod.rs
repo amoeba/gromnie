@@ -8,9 +8,13 @@
 //! Public surface: [`Connection::new`], [`Connection::handle_datagram`] and
 //! [`Connection::next_push`].
 
+mod allegiance;
 mod builders;
+mod character_deletion;
+mod charter;
 mod fellowship;
 mod game_actions;
+mod log_off;
 mod moderation;
 mod state;
 mod training;
@@ -35,8 +39,9 @@ use crate::fragments::FragmentAssembler;
 use crate::moderation::Login;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
-    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
+    OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_LOGIN_SEND_ENTER_WORLD,
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION, hex_preview,
     name_of_c2s_opcode,
 };
@@ -189,7 +194,7 @@ impl Connection {
             && header.flags.contains(PacketHeaderFlags::DISCONNECT)
         {
             self.log("DISCONNECT received");
-            self.presence = None;
+            self.leave_world();
             return outputs;
         }
 
@@ -242,6 +247,17 @@ impl Connection {
         {
             self.handle_char_gen_result(payload, &mut outputs).await;
             return outputs;
+        }
+
+        // So can these, but only on that screen.
+        if let Some((_id, opcode, payload)) = &parsed
+            && let Phase::AwaitEnterWorldRequest | Phase::AwaitEnterWorld = self.flow.phase
+        {
+            match *opcode {
+                OPCODE_CHARACTER_DELETE => return self.handle_character_delete(payload).await,
+                OPCODE_CHARACTER_RESTORE => return self.handle_character_restore(payload).await,
+                _ => {}
+            }
         }
 
         let phase_name = self.flow.phase;
@@ -431,12 +447,33 @@ impl Connection {
                         // Use the account that logged in, not the one that the
                         // client names here.
                         let account = self.flow.account.clone().unwrap_or_default();
+                        if !self.world.admit((self.now_fn)(), &account) {
+                            self.log(&format!(
+                                "ENTER_WORLD_REJECTED account={account}: too often"
+                            ));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCouldntPlaceCharacter,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
+                        // Until this is dropped, no character of the account can
+                        // be deleted.
+                        let Some(_hold) = self.world.hold(&account) else {
+                            self.log(&format!("ENTER_WORLD_REJECTED account={account}: busy"));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         let Some(character) = self
                             .character_record_for(&account, parsed_enter.character_id)
                             .await
+                            .filter(|character| character.delete_at.is_none())
                         else {
                             self.log(&format!(
-                                "ENTER_WORLD_REJECTED account={account} has no character {}",
+                                "ENTER_WORLD_REJECTED account={account} has no character {} that isn't deleted",
                                 parsed_enter.character_id
                             ));
                             outputs.extend(self.build_character_error(
@@ -465,7 +502,12 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
+                        let welcome = if self.flow.welcomed.insert(parsed_enter.character_id) {
+                            WELCOME_EXPERIENCE
+                        } else {
+                            0
+                        };
+                        let leveled = stats.gain_experience(welcome);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -530,14 +572,18 @@ impl Connection {
                             stats.available_experience as i64,
                         ));
 
+                        let knows_oaths = self.load_oaths().await;
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         if !(stats.squelches.is_empty() && stats.filter.is_empty()) {
                             outputs.extend(self.build_squelches(&stats.squelches, stats.filter));
                         }
                         self.flow.login_complete = false;
                         let account = self.flow.account.clone().unwrap_or_default();
-                        self.presence =
-                            Some(self.world.enter(fellow, setup.setup_id, account, stats));
+                        self.presence = Some(self.world.enter(fellow, setup, account, stats));
+                        self.flow.awaits_motd = true;
+                        if knows_oaths {
+                            outputs.extend(self.build_first_standing());
+                        }
                         outputs.extend(self.build_sightings());
                         if let Some(notice) = self.gag_notice() {
                             outputs.extend(self.build_textbox_string(&notice));
@@ -561,6 +607,11 @@ impl Connection {
                 None => self.log_unhandled(phase_name, datagram, None),
             },
             Phase::Ready => match &parsed {
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_LOGIN_LOG_OFF_CHARACTER => {
+                    outputs.extend(self.handle_log_off().await);
+                }
+                // This tells the client if another one plays its character now.
+                Some(_) if !self.is_in_world() => outputs.extend(self.drain_mailbox()),
                 Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
                     self.handle_ordered_game_action(payload, &mut outputs).await;
                 }
