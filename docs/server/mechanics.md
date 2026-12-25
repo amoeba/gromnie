@@ -16,7 +16,7 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
-| Character select | List, create and enter with characters | Log off to character select (#163) |
+| Character select | List, create and enter with characters; logging off to character select | |
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for each other | Appearance changes |
 | Local chat | Speech and emotes, heard by everyone in the world | Hearing by distance (#166) |
