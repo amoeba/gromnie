@@ -4,7 +4,7 @@
 //! patron loses theirs. This is only the rules: `crate::world` stores the
 //! charters, and tells the players.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,8 @@ pub struct Charter {
     bans: Vec<Ban>,
     /// Who can't use allegiance chat, and until when.
     gags: BTreeMap<u32, f64>,
+    /// Who can't use it until they ask to rejoin.
+    pub(crate) chat_boots: BTreeSet<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -208,6 +210,11 @@ impl Charter {
         self.bans.iter().any(|ban| ban.account == account)
     }
 
+    /// Whether it keeps anyone out, even if the monarch has no members now.
+    pub(crate) fn restricts(&self) -> bool {
+        self.locked || self.has_bans()
+    }
+
     pub(crate) fn has_bans(&self) -> bool {
         !self.bans.is_empty()
     }
@@ -215,7 +222,9 @@ impl Charter {
     /// Ban the account of a character. Says nothing about other characters of
     /// that account, even if one of them is banned already.
     pub(crate) fn ban(&mut self, account: &str, name: &str) -> Result<(), String> {
-        if self.bans.iter().any(|ban| ban.name == name) {
+        let mut bans = self.bans.iter();
+        // Another account can have had a character with this name before.
+        if bans.any(|ban| ban.account == account && ban.name == name) {
             return Err("That player is banned already.".into());
         }
         if self.bans.len() >= MAX_BANS {
@@ -228,14 +237,14 @@ impl Charter {
         Ok(())
     }
 
-    /// End the ban of the character called `name`, in any case. Returns its
-    /// name.
+    /// End the ban of the character called `name`, in any case, and of others
+    /// that had this name before. Returns the name.
     pub(crate) fn unban(&mut self, name: &str) -> Result<String, String> {
         let name = name.trim();
-        let mut bans = self.bans.iter();
-        let index = bans.position(|ban| ban.name.eq_ignore_ascii_case(name));
-        let index = index.ok_or("That player isn't banned from your allegiance.")?;
-        Ok(self.bans.remove(index).name)
+        let has_name = |ban: &mut Ban| ban.name.eq_ignore_ascii_case(name);
+        let ended = self.bans.extract_if(.., has_name).last();
+        let ended = ended.ok_or("That player isn't banned from your allegiance.")?;
+        Ok(ended.name)
     }
 
     pub(crate) fn describe_bans(&self) -> String {
@@ -303,6 +312,8 @@ pub(crate) enum Order {
         on: bool,
     },
     BootFromChat(String),
+    /// Return to allegiance chat after being booted from it.
+    RejoinChat,
     /// With all other characters of the account, if `account`.
     Boot {
         name: String,
@@ -323,7 +334,8 @@ impl Order {
             | Self::ListTitles
             | Self::ShowLock
             | Self::ShowApproved
-            | Self::ListBans => 0,
+            | Self::ListBans
+            | Self::RejoinChat => 0,
             Self::SetMotd(_) | Self::ClearMotd | Self::Gag { .. } | Self::BootFromChat(_) => {
                 SPEAKER
             }
@@ -381,6 +393,14 @@ mod tests {
             charter.ban("b", &format!("Char {index}")).unwrap();
         }
         assert!(charter.ban("c", "One more").is_err());
+
+        // Another account can get the name of a character that was removed.
+        let mut charter = Charter::default();
+        charter.ban("a", "Bob").unwrap();
+        charter.ban("b", "Bob").unwrap();
+        assert!(charter.is_banned("b"));
+        charter.unban("Bob").unwrap();
+        assert!(!charter.has_bans(), "nobody can tell them apart");
     }
 
     #[test]

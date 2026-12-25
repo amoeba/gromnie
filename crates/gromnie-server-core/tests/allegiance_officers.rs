@@ -384,8 +384,8 @@ async fn the_message_of_the_day_waits_for_the_store() {
     store.failing_oaths.store(false, Ordering::Relaxed);
     // One asks, and the other is told without asking.
     let request = || game_action(UPDATE_REQUEST, &words(&[1]));
-    assert_eq!(texts(&a.send(request()).await), [motd.clone()]);
-    assert_eq!(texts(&b.pushed()), [motd]);
+    assert_eq!(texts(&a.send(request()).await).concat(), motd);
+    assert_eq!(texts(&b.pushed()).concat(), motd);
     // Once is enough.
     for player in [&mut a, &mut b] {
         assert_eq!(texts(&player.send(request()).await), [""; 0]);
@@ -557,7 +557,7 @@ async fn leaving_and_coming_back_does_not_end_a_gag() {
 #[tokio::test]
 async fn someone_booted_from_chat_can_only_rejoin_themselves() {
     let server = Server::new();
-    let (mut players, _) = court(&server, 3).await;
+    let (mut players, ids) = court(&server, 3).await;
     let room = players[0].profile().await.room;
     let [monarch, b, c] = &mut players[..] else {
         unreachable!()
@@ -586,6 +586,21 @@ async fn someone_booted_from_chat_can_only_rejoin_themselves() {
     assert!(heard(&b.pushed()).is_empty());
     let told = monarch.order(&server, CHAT_BOOT, &data).await;
     assert_eq!(told, ["That player isn't in allegiance chat."]);
+    // Clients also send all options when something else changes. This one still
+    // has the one to listen on.
+    let options = words(&[0x40, 0x4000_0000, 0, 0]);
+    c.send(game_action(0xA1, &[])).await; // Done loading
+    c.send(game_action(0x1A1, &options)).await;
+    b.say(room, "Really?").await;
+    assert!(heard(&c.pushed()).is_empty());
+    // Logging in again doesn't help either, even if the server restarts.
+    drop(players.pop());
+    let server = Server::with_store(server.store.clone());
+    let mut c = server.enter("c", ids[2]).await;
+    let mut b = server.enter("b", ids[1]).await;
+    c.pushed();
+    b.say(room, "Gone?").await;
+    assert!(heard(&c.pushed()).is_empty());
     c.option(LISTEN, true).await;
     b.say(room, "Oh no").await;
     assert_eq!(heard(&c.pushed()).len(), 1);
@@ -824,6 +839,22 @@ async fn a_monarch_without_vassals_can_still_end_bans_and_locks() {
     let told = monarch.order(&server, LOCK, &words(&[UNLOCK_IT])).await;
     assert_eq!(told, ["Your allegiance isn't locked anymore."]);
     sworn(b, monarch, ids[0]).await;
+}
+
+#[tokio::test]
+async fn an_old_name_leaves_no_allegiance_behind() {
+    let server = Server::new();
+    let (mut players, ids) = court(&server, 2).await;
+    let [monarch, b] = &mut players[..] else {
+        unreachable!()
+    };
+    monarch.order(&server, SET_NAME, &named("Us")).await;
+    b.break_from(ids[0]).await;
+    monarch.pushed();
+    for order in [LOCK_IT, CHECK_LOCK] {
+        let told = monarch.order(&server, LOCK, &words(&[order])).await;
+        assert_eq!(told, ["You aren't in an allegiance."]);
+    }
 }
 
 #[tokio::test]

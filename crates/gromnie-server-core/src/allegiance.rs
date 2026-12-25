@@ -89,8 +89,6 @@ pub(crate) struct Plan {
     pub(crate) charter: Charter,
     /// The vassals and patrons whose oaths end.
     pub(crate) ended: Vec<(u32, u32)>,
-    /// Who no longer listens to allegiance chat.
-    pub(crate) muted: Option<u32>,
     /// What everyone is told once it's done. Without a change, that's only the
     /// answer to who gave the order.
     pub(crate) outbox: Outbox,
@@ -621,6 +619,12 @@ impl Allegiances {
         self.charter_of(id).is_some_and(|c| c.is_gagged(id))
     }
 
+    /// Whether an officer booted this member from chat, and it didn't rejoin.
+    pub(crate) fn is_booted_from_chat(&self, id: u32) -> bool {
+        self.charter_of(id)
+            .is_some_and(|c| c.chat_boots.contains(&id))
+    }
+
     /// Make the charters agree with the oaths: someone who left isn't an officer
     /// anymore, even if they come back. Returns the charters that changed, by
     /// monarch. They have to get to the store before any other oath does.
@@ -634,6 +638,7 @@ impl Allegiances {
             } else {
                 let is_member = |id: u32| self.monarch_of(id) == Some(*monarch);
                 charter.officers.retain(|id, _| is_member(*id));
+                charter.chat_boots.retain(|id| is_member(*id));
                 let approved = charter.approved.take();
                 charter.approved = approved.filter(|a| !is_member(a.id));
                 // Nobody uses the name now, so another allegiance may.
@@ -703,7 +708,8 @@ impl Allegiances {
     /// level, or what to say if not.
     pub(crate) fn authorize(&self, actor: u32, order: &Order) -> Result<(u32, u32), String> {
         let Some(monarch) = self.monarch_of(actor) else {
-            if order.works_alone() && self.charters.contains_key(&actor) {
+            let charter = self.charters.get(&actor);
+            if order.works_alone() && charter.is_some_and(Charter::restricts) {
                 return Ok((actor, MONARCH));
             }
             return Err("You aren't in an allegiance.".into());
@@ -727,7 +733,6 @@ impl Allegiances {
         let (monarch, level) = self.authorize(actor, order)?;
         let mut charter = self.charters.get(&monarch).cloned().unwrap_or_default();
         let mut ended = Vec::new();
-        let mut muted = None;
         let mut outbox = Vec::new();
         // The member that an order is about, who has to be of a lower level.
         let inferior = |name: &str| {
@@ -855,9 +860,15 @@ impl Allegiances {
             }
             Order::BootFromChat(name) => {
                 let (id, name) = inferior(name)?;
-                muted = Some(id);
+                if !charter.chat_boots.insert(id) {
+                    return Err("That player isn't in allegiance chat.".into());
+                }
                 outbox.push((id, Event::BootedFromChat));
                 format!("{name} is booted from allegiance chat.")
+            }
+            Order::RejoinChat => {
+                charter.chat_boots.remove(&actor);
+                "You can use allegiance chat again.".into()
             }
             Order::Boot { name, account } => {
                 let (id, name) = inferior(name)?;
@@ -887,7 +898,6 @@ impl Allegiances {
             monarch,
             charter,
             ended,
-            muted,
             outbox,
         })
     }

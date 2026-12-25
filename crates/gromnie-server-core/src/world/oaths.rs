@@ -182,9 +182,6 @@ impl State {
 
     /// The store has done what's in the plan, if that `changes` anything.
     fn follow(&mut self, plan: Plan, changes: bool) {
-        if let Some(session) = plan.muted.and_then(|id| self.sessions.get_mut(&id)) {
-            session.allegiance_options.mute_chat = true;
-        }
         let affected = changes.then(|| self.allegiances.follow(&plan));
         self.deliver_allegiance(plan.outbox);
         self.tell_affected(&affected.unwrap_or_default());
@@ -258,12 +255,14 @@ impl State {
     /// Whether `listener` can hear `speaker` say this kind of thing.
     pub(super) fn reaches(&self, speaker: u32, kind: SpeechKind, listener: u32) -> bool {
         let is_gagged = |id| self.allegiances.is_gagged(id);
+        let is_booted = |id| self.allegiances.is_booted_from_chat(id);
         match kind {
             SpeechKind::Allegiance(_) | SpeechKind::Kin(_)
                 if is_gagged(speaker) || is_gagged(listener) =>
             {
                 false
             }
+            SpeechKind::Allegiance(_) if is_booted(speaker) || is_booted(listener) => false,
             SpeechKind::Allegiance(room) => {
                 let room_of = |id| self.allegiances.room_of(id);
                 let session = self.sessions.get(&speaker);
@@ -486,14 +485,7 @@ impl Presence {
             let allegiances = &state.allegiances;
             let plan = allegiances.plan(now, self.character, order, stranger.as_ref())?;
             let changes = allegiances.changes(&plan);
-            let listens = |id| {
-                let session = state.sessions.get(&id);
-                session.is_some_and(|session| !session.allegiance_options.mute_chat)
-            };
-            if plan.muted.is_some_and(|id| !listens(id)) {
-                return Err("That player isn't in allegiance chat.".to_string());
-            }
-            if changes || plan.muted.is_some() {
+            if changes {
                 let account = state.sessions.get(&self.character);
                 let account = account.map_or_else(String::new, |s| s.account.clone());
                 if !state.orders.allow(now, &account) {
@@ -562,7 +554,8 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         session.has_allegiance_news = false;
-        let listens = !session.allegiance_options.mute_chat;
+        let mutes = session.allegiance_options.mute_chat;
+        let listens = !mutes && !state.allegiances.is_booted_from_chat(self.character);
         let is_online = |id| state.sessions.contains_key(&id);
         let profile = state.allegiances.profile(self.character, is_online);
         Some(Standing { profile, listens })
@@ -595,6 +588,11 @@ impl Presence {
         let is_online = |id| state.sessions.contains_key(&id);
         let profile = state.allegiances.profile(found, is_online);
         Ok((found, profile.ok_or(NOBODY)?))
+    }
+
+    pub(crate) fn is_booted_from_chat(&self) -> bool {
+        self.world()
+            .is_some_and(|state| state.allegiances.is_booted_from_chat(self.character))
     }
 
     /// Change what the player chose about allegiances. Returns the new choice,

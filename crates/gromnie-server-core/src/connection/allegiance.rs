@@ -368,15 +368,26 @@ impl Connection {
         if ![IGNORE_REQUESTS, SHOW_LOGONS, LISTEN_TO_CHAT].contains(&option) {
             return None;
         }
+        let mut outputs = Vec::new();
+        let is_booted = |presence: &Option<Presence>| {
+            let presence = presence.as_ref();
+            presence.is_some_and(Presence::is_booted_from_chat)
+        };
+        if on && option == LISTEN_TO_CHAT && is_booted(&self.presence) {
+            let rejoin = Action::Order(Order::RejoinChat);
+            outputs = self.handle_allegiance_action(rejoin).await;
+            if is_booted(&self.presence) {
+                return Some(outputs);
+            }
+        }
         let changed = self.choose(|options| set_option(options, option, on)).await;
         let (id, _) = self.actor_identity();
-        let mut outputs = Vec::new();
         if changed && option == LISTEN_TO_CHAT && self.flow.allegiance_room != 0 {
-            outputs = if on {
+            outputs.extend(if on {
                 self.build_joined_chat_channel(id, CHANNEL_NAME)
             } else {
                 self.build_left_chat_channel(id, CHANNEL_NAME)
-            };
+            });
             outputs.extend(self.build_chat_room_tracker(id));
         }
         Some(outputs)
