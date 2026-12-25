@@ -6,7 +6,8 @@ use asheron_rs::types::{ObjectId, Vector3};
 use super::Connection;
 use super::world_entry::{align4, push_u16, write_u32s};
 use crate::movement::{
-    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Report, Sequences, Sidestep, Snapshot,
+    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
+    Snapshot,
 };
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
@@ -217,7 +218,10 @@ impl Connection {
     ) -> Vec<Vec<u8>> {
         let movement = state.sequences.movement;
         // From anywhere else, the jump would go too far.
-        let jump = state.jump.filter(|jump| jump.takeoff == state.position);
+        let place = |position: &Position| (position.cell, position.origin);
+        let jump = state
+            .jump
+            .filter(|jump| place(&jump.takeoff) == place(&state.position));
         let first = jump.map_or(movement, |jump| jump.movement_sequence);
         let changes = Changes {
             state,

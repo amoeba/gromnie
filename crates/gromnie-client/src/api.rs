@@ -637,8 +637,8 @@ impl GromnieClient {
             .map_err(|_| ApiError::ConnectionLost)
     }
 
-    /// Teleport the actor. The server responds with a PositionAndMovementEvent
-    /// and an EffectsPlayerTeleport event.
+    /// Teleport the actor. The server responds with an EffectsPlayerTeleport
+    /// and then a MovementPositionEvent.
     pub async fn teleport_to(&self, target: TeleportTarget) -> Result<(), ApiError> {
         let action = match target {
             TeleportTarget::PKLArena => {

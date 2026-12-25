@@ -9,7 +9,9 @@
 //! close, and the clients have to log in again.
 
 use std::panic::AssertUnwindSafe;
+use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use gromnie_server_core::Connection;
@@ -19,8 +21,8 @@ use tokio::sync::OnceCell;
 use worker::wasm_bindgen; // `durable_object` needs it in scope
 use worker::wasm_bindgen_futures::spawn_local;
 use worker::{
-    Date, DurableObject, Env, Error, Request, Response, Result, State, WebSocket, WebSocketPair,
-    WebsocketEvent, console_log, durable_object,
+    Date, Delay, DurableObject, Env, Error, Request, Response, Result, State, WebSocket,
+    WebSocketPair, WebsocketEvent, console_log, durable_object,
 };
 
 use crate::d1_store::D1Store;
@@ -30,6 +32,10 @@ pub(crate) const BINDING: &str = "WORLD_OBJECT";
 
 /// There is one world, so there is one object.
 pub(crate) const NAME: &str = "world";
+
+/// How long movement that was held back can stay unseen if nobody does
+/// anything.
+const WORLD_INTERVAL: Duration = Duration::from_millis(500);
 
 fn now() -> f64 {
     Date::now().as_millis() as f64 / 1000.0
@@ -96,13 +102,13 @@ async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> 
         // Cloudflare only gives most plans one UDP port, and a second one would
         // be a separate flow that can't share this connection.
         .without_world_port();
+    // Each connection does this for the whole world, so that no timer keeps the
+    // object awake once everyone has left.
+    let mut upkeep = pin!(Delay::from(WORLD_INTERVAL));
     loop {
         let datagrams = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(WebsocketEvent::Message(message))) => {
-                    // Clients send something every few seconds, so this takes
-                    // care of everyone's invitations without a timer.
-                    world.expire(now());
                     let datagram = relay::datagram(&message)?;
                     connection.handle_datagram(&datagram).await
                 }
@@ -110,6 +116,11 @@ async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> 
                 Some(Err(err)) => return Err(err),
             },
             pushes = connection.next_push() => pushes,
+            () = &mut upkeep => {
+                world.expire(now());
+                upkeep.set(Delay::from(WORLD_INTERVAL));
+                Vec::new()
+            }
         };
         for datagram in datagrams {
             socket.send_with_bytes(datagram)?;
