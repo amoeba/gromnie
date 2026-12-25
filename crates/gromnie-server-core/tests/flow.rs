@@ -884,30 +884,49 @@ async fn training_with_unknown_attribute_id_logs_invalid() {
     assert!(t.log_contains("INVALID_TRAIN_ATTRIBUTE"));
 }
 
+/// A login request of a type that doesn't come with a password.
+fn login_without_password(login_type: u32, account: &str) -> Vec<u8> {
+    let mut body = string_bytes("1802");
+    body.extend_from_slice(&0u32.to_le_bytes()); // length
+    body.extend_from_slice(&login_type.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes()); // flags
+    body.extend_from_slice(&0u32.to_le_bytes()); // timestamp
+    body.extend_from_slice(&string_bytes(account));
+    body.extend_from_slice(&string_bytes("")); // account to log in as
+    packet(0x0001_0000, &body)
+}
+
 #[tokio::test]
-async fn thwarg_launcher_ping_gets_pong_and_leaves_no_state() {
-    let mut t = TestConn::new();
-    let replies = t
-        .handle(&login_request_datagram(
-            "acservertracker:jj9h26hcsggc",
-            "pw",
-        ))
-        .await;
+async fn logins_without_a_password_are_refused() {
+    use asheron_rs::enums::CharacterErrorType::{self, AccountInvalid, ServerCrash};
 
-    assert_eq!(
-        replies.len(),
-        2,
-        "sentinel login should answer with ConnectRequest + CharacterError Pong"
-    );
-    assert!(t.log_contains("launcher ping"), "logged the Pong");
+    // Launchers and server lists check that servers are up by logging in as
+    // this account. Some use login type 0, and others 1.
+    let ping = "acservertracker:jj9h26hcsggc";
+    for (login_type, account, reason) in [
+        (0, ping, ServerCrash),
+        (1, ping, ServerCrash),
+        (1, "flow-no-password", AccountInvalid),
+    ] {
+        let store = Arc::new(MemoryStore::new());
+        let mut t = TestConn::with_store(store.clone());
+        let replies = t.handle(&login_without_password(login_type, account)).await;
+        assert_eq!(replies.len(), 2, "ConnectRequest and the error");
+        let flags = u32::from_le_bytes(replies[0][4..8].try_into().unwrap());
+        assert_eq!(flags, 0x0004_0000, "ConnectRequest");
+        let (_, opcode, payload) = protocol::parse_fragment(&replies[1]).expect("an error");
+        assert_eq!(opcode, 0xF659, "Character_CharacterError");
+        let sent = u32::from_le_bytes(payload[..4].try_into().unwrap());
+        assert_eq!(
+            CharacterErrorType::try_from(sent).unwrap(),
+            reason,
+            "{account}"
+        );
 
-    // No account was created/authenticated and the phase never advanced,
-    // so a connect response is ignored.
-    let replies = t.handle(&connect_response_datagram(1)).await;
-    assert!(
-        replies.is_empty(),
-        "no account was created; nothing should happen"
-    );
+        assert!(store.get_account(account).await.unwrap().is_none());
+        let replies = t.handle(&connect_response_datagram(1)).await;
+        assert!(replies.is_empty(), "not logged in");
+    }
 }
 
 #[tokio::test]
