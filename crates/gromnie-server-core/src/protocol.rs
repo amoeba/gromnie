@@ -18,7 +18,7 @@ use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
 use asheron_rs::readers::{
     ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64, read_wstring,
 };
-use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
+use asheron_rs::types::{BlobFragments, ConnectRequestHeader, EchoResponseHeader};
 use asheron_rs::writers::{ACWritable, write_string, write_wstring};
 
 use crate::fellowship::Action;
@@ -110,6 +110,7 @@ pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
     action_opcode!(CommunicationTalkDirectByName);
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
     action_opcode!(CharacterLoginCompleteNotification);
+pub const GAME_ACTION_CHARACTER_REQUEST_PING: u32 = action_opcode!(CharacterRequestPing);
 pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = action_opcode!(CommunicationEmote);
 pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = action_opcode!(CommunicationSoulEmote);
 pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(CharacterTeleToPKLArena);
@@ -665,6 +666,49 @@ pub fn build_s2c_time_sync_packet(
     buf
 }
 
+/// Build the answer to a client's echo request, which the client measures its
+/// ping with: `now - client_time - holding_time`. So `holding_time` is how
+/// many seconds we had the request for, as in ACE and on retail servers.
+pub fn build_s2c_echo_response_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    time: u16,
+    client_time: f32,
+    holding_time: f32,
+    encrypted_key: u32,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::ECHO_RESPONSE | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: time,
+        size: 8,
+        iteration: table,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: Some(EchoResponseHeader {
+            local_time: client_time,
+            holding_time,
+        }),
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
+    buf[8..12].copy_from_slice(
+        &header_checksum
+            .wrapping_add(body_checksum ^ encrypted_key)
+            .to_le_bytes(),
+    );
+    buf
+}
+
 /// Encode a message payload using asheron-rs writers.
 #[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
@@ -761,6 +805,16 @@ fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
     }
     let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
     packet.connect_response
+}
+
+/// The client's time in a packet with an echo request, which can come with
+/// anything else that a packet holds.
+pub fn parse_echo_request(datagram: &[u8]) -> Option<f32> {
+    safe_parse(|| {
+        C2SPacket::read(&mut Cursor::new(datagram))
+            .ok()
+            .and_then(|packet| packet.echo_time)
+    })
 }
 
 /// Parse a received BlobFragments packet that holds one whole message.

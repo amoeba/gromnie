@@ -33,6 +33,7 @@ const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
 const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
+const EVENT_CHARACTER_RETURN_PING: u32 = 0x01EA;
 
 // WeenieError / WeenieErrorWithString / TurbineChatChannel values from ACE.
 const WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED: u32 = 0x051D;
@@ -354,6 +355,10 @@ impl Connection {
             EVENT_COMMUNICATION_CHAT_ROOM_TRACKER,
             &payload,
         )
+    }
+
+    pub(crate) fn build_ping_response(&mut self, character_id: u32) -> Vec<Vec<u8>> {
+        self.build_ordered_game_event(character_id, EVENT_CHARACTER_RETURN_PING, &[])
     }
 
     pub(crate) fn build_textbox_string(&mut self, text: &str) -> Vec<Vec<u8>> {
