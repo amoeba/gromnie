@@ -76,6 +76,8 @@ pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = C2SMessage::LoginSendEnterWorld as u32;
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
     C2SMessage::LoginSendEnterWorldRequest as u32;
+/// Both ways.
+pub const OPCODE_LOGIN_LOG_OFF_CHARACTER: u32 = C2SMessage::LoginLogOffCharacter as u32;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
 pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;

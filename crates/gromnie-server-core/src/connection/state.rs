@@ -1,6 +1,8 @@
 //! The connection's internal state: the phase state machine, and the
 //! scratch space that carries sequence numbers and identity across datagrams.
 
+use std::collections::BTreeSet;
+
 use crate::appearance::CharacterSetup;
 use asheron_rs::network::crypto::Isaac;
 
@@ -61,6 +63,9 @@ pub(crate) struct FlowState {
     pub(crate) afk_sequence: u8,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// The characters that got their experience for entering the world. They
+    /// get it once per session.
+    pub(crate) welcomed: BTreeSet<u32>,
 }
 
 impl FlowState {
@@ -88,6 +93,21 @@ impl FlowState {
             int64_sequence: [0; 2],
             afk_sequence: 0,
             login_complete: false,
+            welcomed: BTreeSet::new(),
         }
+    }
+
+    /// Go back to how it was before a character entered the world. The client
+    /// also starts over with the next one, sequence numbers included.
+    pub(crate) fn forget_character(&mut self) {
+        self.character_id = None;
+        self.character_name = None;
+        self.character_setup = CharacterSetup::default();
+        self.game_event_sequence = 0;
+        self.attribute_sequence = [0; 6];
+        self.vital_sequence = [0; 3];
+        self.int64_sequence = [0; 2];
+        self.afk_sequence = 0;
+        self.login_complete = false;
     }
 }
