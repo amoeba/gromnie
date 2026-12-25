@@ -734,6 +734,28 @@ async fn looking_up_members_asks_the_store_after_a_failure() {
 }
 
 #[tokio::test]
+async fn clients_only_get_updates_that_are_certain() {
+    let store = Arc::new(FlakyStore::default());
+    let (server, mut players, ids) = after_a_failure(&store).await;
+    let gone = store.inner.break_oath(ids[0], ids[1]).await;
+    assert!(gone.unwrap());
+    store.failing_oaths.store(true, Ordering::Relaxed);
+    let request = || game_action(UPDATE_REQUEST, &words(&[1]));
+    let told = players[1].send(request()).await;
+    assert!(events(&told, UPDATE).is_empty());
+    assert_eq!(texts(&told), ["Couldn't look that up. Try again later."]);
+    players[0].log_off().await;
+    let told = players[0].enter(ids[0]).await;
+    assert!(events(&told, UPDATE).is_empty());
+
+    store.failing_oaths.store(false, Ordering::Relaxed);
+    server.wait(60);
+    for player in &mut players {
+        assert_eq!(player.profile().await.members, 0);
+    }
+}
+
+#[tokio::test]
 async fn nobody_is_told_about_members_that_may_not_be_ones() {
     let store = Arc::new(FlakyStore::default());
     let (server, mut players, ids) = after_a_failure(&store).await;
