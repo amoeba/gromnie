@@ -75,6 +75,11 @@ async fn deleted_characters_are_removed_with_all_they_had() {
             let added = store.add_friend(id, &friend, 50).await.unwrap();
             assert_eq!(added, AddFriend::Added);
         }
+        let gone = FriendRecord {
+            id: first,
+            name: "Cy".to_string(),
+        };
+        store.add_friend(kept, &gone, 50).await.unwrap();
         store.delete_character("alice", later, 101.0).await.unwrap();
         store.delete_character("bob", first, 90.0).await.unwrap();
         store.delete_character("alice", last, 100.0).await.unwrap();
@@ -86,8 +91,12 @@ async fn deleted_characters_are_removed_with_all_they_had() {
             let stats = store.get_stats(id).await.unwrap();
             assert_eq!(stats.is_some(), exists);
             let friends = store.list_friends(id).await.unwrap();
-            assert_eq!(friends.is_empty(), id != later, "{id}");
+            assert_eq!(friends.is_empty(), !exists, "{id}");
         }
+        // Someone else's friend stays on their list until they remove it.
+        assert_eq!(store.list_friends(kept).await.unwrap(), [gone]);
+        store.remove_friend(kept, first).await.unwrap();
+        assert!(store.list_friends(kept).await.unwrap().is_empty());
 
         // IDs aren't used again, even if none are left.
         store.delete_character("alice", kept, 102.0).await.unwrap();
