@@ -114,5 +114,8 @@ async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> 
         for datagram in datagrams {
             socket.send_with_bytes(datagram)?;
         }
+        if connection.is_over() {
+            return Ok(());
+        }
     }
 }

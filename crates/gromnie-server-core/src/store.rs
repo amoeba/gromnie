@@ -32,13 +32,21 @@
 //! handed and returns them unchanged. Any interpretation of that data is the
 //! caller's job.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
+pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::moderation::store::{self as moderation_store, Tables};
+use crate::moderation::{Record, Report, Role, Sanctions};
+
+/// How many characters an account can have, as in retail. Deleted ones count
+/// until they're removed.
+pub const MAX_CHARACTERS: usize = 11;
 
 /// Any error surfaced by a storage adapter.
 #[derive(Debug, Clone)]
@@ -81,6 +89,8 @@ pub struct CharacterRecord {
     pub setup_id: u32,
     pub heritage_group: u32,
     pub gender: u32,
+    /// When it's removed for good, in seconds, if the player deleted it.
+    pub delete_at: Option<f64>,
 }
 
 impl CharacterRecord {
@@ -92,6 +102,31 @@ impl CharacterRecord {
         }
     }
 }
+
+/// A character in an allegiance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberRecord {
+    pub id: u32,
+    pub account: String,
+    pub name: String,
+    pub level: u32,
+    pub heritage_group: u32,
+    pub gender: u32,
+    /// `None` for the monarch.
+    pub oath: Option<Oath>,
+}
+
+/// An oath of allegiance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Oath {
+    /// The character that it was sworn to.
+    pub patron: u32,
+    /// When, in seconds.
+    pub sworn_at: f64,
+}
+
+/// Charters of allegiances, by monarch.
+pub type Charters = Vec<(u32, Charter)>;
 
 /// What to find a character by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +143,8 @@ pub enum AddCharacter {
     Added(u32),
     NameInUse,
     NoAccount,
+    /// It has `MAX_CHARACTERS` already.
+    AccountFull,
 }
 
 /// A friend on a character's list, as they were when they were added. They may
@@ -165,7 +202,8 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
     /// Add a character to `account`, unless any account has one with this name.
-    /// Case doesn't matter. The check and the insertion have to be atomic.
+    /// Case doesn't matter. An account can have `MAX_CHARACTERS`. The checks and
+    /// the insertion have to be atomic. IDs are never used again.
     fn add_character<'a>(
         &'a self,
         account: &'a str,
@@ -214,12 +252,112 @@ pub trait Store: Send + Sync + 'static {
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
+    /// Have a character of `account` removed at `delete_at`. Returns whether it
+    /// did: not if it's someone else's, or deleted already.
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Keep a deleted character of `account`, unless it should have been
+    /// removed by now. Returns whether it did.
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Remove the deleted characters whose time has come, and all that's stored
+    /// about them, completely or not at all. That includes oaths from and to
+    /// them, their charters, and that they're approved in others. Returns their
+    /// IDs.
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + '_>>;
+
+    /// Everyone who swore allegiance to someone, or was sworn to.
+    fn allegiance_members(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<MemberRecord>, StoreError>> + Send + '_>>;
+
+    /// Have the character `vassal` swear allegiance to `patron`. Returns
+    /// whether it did: not if either is deleted, both are of one account, the
+    /// vassal has a patron already, the patron has `MAX_VASSALS`, or the patron
+    /// is below the vassal. The vassal's own followers come along, and there
+    /// can't be more than `MAX_DEPTH` members between the monarch and the lowest
+    /// of them, both included. The checks and the change have to be atomic.
+    fn swear(
+        &self,
+        vassal: u32,
+        patron: u32,
+        sworn_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+
+    /// The charters of allegiances, by monarch. One that can't be read has to be
+    /// `Charter::unreadable()`.
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>>;
+
+    /// Replace the charter of `monarch`, and end the oaths of these vassals to
+    /// these patrons, all at once. Returns whether it did: not if one of the
+    /// oaths doesn't exist, or if another charter has the same name, in any
+    /// case. Then nothing changes.
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// End the oath of `vassal` to `patron`. Returns whether there was one.
+    fn break_oath(
+        &self,
+        vassal: u32,
+        patron: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+
     fn world_info(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
+
+    /// What an account may do. There's no way to change this here, as only the
+    /// operator can, outside of the game. A role that the store doesn't know is
+    /// an error.
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>>;
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>>;
+
+    /// Change an account's sanctions as `record` says and log that, completely
+    /// or not at all. Only the latest records are kept.
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// Keep a report. Only the latest are kept, and even fewer by one account.
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// The latest reports, newest first.
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>>;
 }
 
-/// Canonical schema for the auth database (accounts).
+/// Canonical schema for the auth database (accounts, and what moderators do).
 ///
 /// `prefix` is the SQLite attach alias ("auth"); pass `None` for a bare
 /// database (Cloudflare D1 has no alias).
@@ -228,8 +366,9 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.accounts"),
         None => "accounts".to_string(),
     };
+    let moderation = moderation_store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
     )
 }
 
@@ -249,8 +388,10 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.character_friends"),
         None => "character_friends".to_string(),
     };
+    let deletion = crate::shard_sql::deletion_schema(prefix);
+    let oaths = crate::shard_sql::oath_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id));"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); {deletion} {oaths}"
     )
 }
 
@@ -274,6 +415,13 @@ pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
     friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
+    moderation: Arc<Mutex<Tables>>,
+    /// The highest ID that a removed character had. Lock `inner` first.
+    last_removed: Arc<Mutex<u32>>,
+    /// By vassal. Lock the others first.
+    oaths: Arc<Mutex<HashMap<u32, Oath>>>,
+    /// By monarch. Lock the others first.
+    charters: Arc<Mutex<HashMap<u32, Charter>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -286,6 +434,47 @@ impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Give `account` a role, for the operator. Returns whether there's such an
+    /// account.
+    pub fn set_role(&self, account: &str, role: Role) -> Result<bool, StoreError> {
+        if !lock(&self.inner)?.contains_key(account) {
+            return Ok(false);
+        }
+        lock(&self.moderation)?.roles.insert(account.into(), role);
+        Ok(true)
+    }
+
+    /// What moderators did, oldest first.
+    pub fn moderation_log(&self) -> Result<Vec<Record>, StoreError> {
+        Ok(lock(&self.moderation)?.log.iter().cloned().collect())
+    }
+}
+
+/// How many levels of members there are from the monarch down to `member`. More
+/// than `MAX_DEPTH` are too many to count.
+fn levels_above(oaths: &HashMap<u32, Oath>, member: u32) -> usize {
+    let above = |id: &u32| oaths.get(id).map(|oath| oath.patron);
+    std::iter::successors(Some(member), above)
+        .take(MAX_DEPTH + 1)
+        .count()
+}
+
+/// The same from `member` down to the lowest of its followers. Returns the
+/// followers too.
+fn levels_below(oaths: &HashMap<u32, Oath>, member: u32) -> (usize, HashSet<u32>) {
+    let mut found = HashSet::from([member]);
+    let mut level = found.clone();
+    let mut levels = 0;
+    while !level.is_empty() && levels <= MAX_DEPTH {
+        levels += 1;
+        let vassals = oaths
+            .iter()
+            .filter(|(_, oath)| level.contains(&oath.patron));
+        level = vassals.map(|(vassal, _)| *vassal).collect();
+        found.extend(&level);
+    }
+    (levels, found)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, StoreError> {
@@ -343,11 +532,15 @@ impl Store for MemoryStore {
             // Stats are stored by character ID alone, so IDs can't repeat
             // between accounts.
             let characters = guard.values().flat_map(|s| &s.characters);
-            let id = characters.clone().map(|c| c.id).max().unwrap_or(0) + 1;
+            let highest = characters.clone().map(|c| c.id).max().unwrap_or(0);
+            let id = highest.max(*lock(&self.last_removed)?) + 1;
             let name_in_use = { characters }.any(|c| c.name.eq_ignore_ascii_case(name));
             let Some(stored) = guard.get_mut(account) else {
                 return Ok(AddCharacter::NoAccount);
             };
+            if stored.characters.len() >= MAX_CHARACTERS {
+                return Ok(AddCharacter::AccountFull);
+            }
             if name_in_use {
                 return Ok(AddCharacter::NameInUse);
             }
@@ -359,6 +552,7 @@ impl Store for MemoryStore {
                 setup_id: setup.setup_id,
                 heritage_group: setup.heritage_group,
                 gender: setup.gender,
+                delete_at: None,
             });
             Ok(AddCharacter::Added(id))
         })
@@ -431,6 +625,104 @@ impl Store for MemoryStore {
         })
     }
 
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        delete_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut characters = guard
+                .get_mut(account)
+                .into_iter()
+                .flat_map(|s| &mut s.characters);
+            let character = characters.find(|c| c.id == character_id && c.delete_at.is_none());
+            Ok(character
+                .map(|character| character.delete_at = Some(delete_at))
+                .is_some())
+        })
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        character_id: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut characters = guard
+                .get_mut(account)
+                .into_iter()
+                .flat_map(|s| &mut s.characters);
+            let character =
+                characters.find(|c| c.id == character_id && c.delete_at.is_some_and(|at| at > now));
+            Ok(character
+                .map(|character| character.delete_at = None)
+                .is_some())
+        })
+    }
+
+    fn remove_deleted(
+        &self,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut last_removed = lock(&self.last_removed)?;
+            let mut stats = lock(&self.stats)?;
+            let mut oaths = lock(&self.oaths)?;
+            let mut charters = lock(&self.charters)?;
+            let mut removed = Vec::new();
+            for account in guard.values_mut() {
+                account.characters.retain(|character| {
+                    let stays = character.delete_at.is_none_or(|at| at > now);
+                    if !stays {
+                        removed.push(character.id);
+                        stats.remove(&character.id);
+                        *last_removed = character.id.max(*last_removed);
+                    }
+                    stays
+                });
+            }
+            oaths.retain(|vassal, oath| {
+                !removed.contains(vassal) && !removed.contains(&oath.patron)
+            });
+            charters.retain(|monarch, _| !removed.contains(monarch));
+            lock(&self.friends)?.retain(|character, _| !removed.contains(character));
+            for charter in charters.values_mut() {
+                removed.iter().for_each(|id| charter.forget(*id));
+            }
+            Ok(removed)
+        })
+    }
+
+    fn allegiance_members(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<MemberRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let guard = lock(&self.inner)?;
+            let stats = lock(&self.stats)?;
+            let oaths = lock(&self.oaths)?;
+            let patrons: HashSet<u32> = oaths.values().map(|oath| oath.patron).collect();
+            let characters = guard.values().flat_map(|s| &s.characters);
+            let members =
+                characters.filter(|c| oaths.contains_key(&c.id) || patrons.contains(&c.id));
+            Ok(members
+                .map(|character| MemberRecord {
+                    id: character.id,
+                    account: character.account.clone(),
+                    name: character.name.clone(),
+                    level: stats.get(&character.id).map_or(1, |stats| stats.level),
+                    heritage_group: character.heritage_group,
+                    gender: character.gender,
+                    oath: oaths.get(&character.id).copied(),
+                })
+                .collect())
+        })
+    }
+
     fn add_friend<'a>(
         &'a self,
         character_id: u32,
@@ -475,6 +767,88 @@ impl Store for MemoryStore {
         })
     }
 
+    fn swear(
+        &self,
+        vassal: u32,
+        patron: u32,
+        sworn_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let guard = lock(&self.inner)?;
+            let mut oaths = lock(&self.oaths)?;
+            let account = |id| {
+                let mut characters = guard.values().flat_map(|s| &s.characters);
+                let character = characters.find(|c| c.id == id && c.delete_at.is_none());
+                character.map(|c| &c.account)
+            };
+            let (Some(from), Some(to)) = (account(vassal), account(patron)) else {
+                return Ok(false);
+            };
+            let vassals = oaths.values().filter(|oath| oath.patron == patron).count();
+            let (levels, followers) = levels_below(&oaths, vassal);
+            let allowed = from != to
+                && !oaths.contains_key(&vassal)
+                && vassals < MAX_VASSALS
+                && !followers.contains(&patron)
+                && levels + levels_above(&oaths, patron) <= MAX_DEPTH;
+            if allowed {
+                oaths.insert(vassal, Oath { patron, sworn_at });
+            }
+            Ok(allowed)
+        })
+    }
+
+    fn allegiance_charters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Charters, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let charters = lock(&self.charters)?;
+            Ok(charters.iter().map(|(id, c)| (*id, c.clone())).collect())
+        })
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut oaths = lock(&self.oaths)?;
+            let mut charters = lock(&self.charters)?;
+            let exists = |(vassal, patron): &(u32, u32)| {
+                oaths.get(vassal).is_some_and(|oath| oath.patron == *patron)
+            };
+            let name = charter.name();
+            let is_taken = |(id, other): (&u32, &Charter)| {
+                *id != monarch && !name.is_empty() && other.name().eq_ignore_ascii_case(name)
+            };
+            if !ended.iter().all(exists) || charters.iter().any(is_taken) {
+                return Ok(false);
+            }
+            for (vassal, _) in ended {
+                oaths.remove(vassal);
+            }
+            charters.insert(monarch, charter.clone());
+            Ok(true)
+        })
+    }
+
+    fn break_oath(
+        &self,
+        vassal: u32,
+        patron: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut oaths = lock(&self.oaths)?;
+            let broken = oaths.get(&vassal).is_some_and(|oath| oath.patron == patron);
+            if broken {
+                oaths.remove(&vassal);
+            }
+            Ok(broken)
+        })
+    }
+
     fn world_info(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
@@ -484,5 +858,51 @@ impl Store for MemoryStore {
                 max_connections: 1,
             })
         })
+    }
+
+    fn get_role<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Role, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = lock(&self.moderation)?;
+            Ok(guard.roles.get(account).copied().unwrap_or_default())
+        })
+    }
+
+    fn get_sanctions<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sanctions, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = lock(&self.moderation)?;
+            Ok(guard.sanctions.get(account).cloned().unwrap_or_default())
+        })
+    }
+
+    fn moderate<'a>(
+        &'a self,
+        record: &'a Record,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.moderation)?.moderate(record);
+            Ok(())
+        })
+    }
+
+    fn add_report<'a>(
+        &'a self,
+        report: &'a Report,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.moderation)?.add_report(report);
+            Ok(())
+        })
+    }
+
+    fn recent_reports(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.moderation)?.recent_reports()) })
     }
 }

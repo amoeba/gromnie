@@ -16,7 +16,7 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
-| Character select | List, create and enter with characters | Log off to character select (#163) |
+| Character select | List, create and enter with characters; logging off to character select | |
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for each other | Appearance changes |
 | Local chat | Speech and emotes, heard by everyone in the world | Hearing by distance (#166) |
@@ -31,11 +31,11 @@ A mechanic that isn't listed is **undecided**.
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
 | Titles | An empty table | Choosing which title to show |
-| Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
-| Character deletion | | Deleting and restoring characters |
+| Allegiances | Swear with the patron's consent, break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | Swearing by distance |
+| Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |
 | Character info | | `/age` and `/birth` |
-| Admin and moderation | | Bans, boots, abuse reports, advocates, admin channels |
+| Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log | Advocates, admin channels |
 
 ## Out
 

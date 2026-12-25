@@ -8,15 +8,21 @@
 //! Public surface: [`Connection::new`], [`Connection::handle_datagram`] and
 //! [`Connection::next_push`].
 
+mod allegiance;
 mod builders;
+mod character_deletion;
+mod charter;
 mod fellowship;
 mod friends;
 mod game_actions;
+mod log_off;
+mod moderation;
 mod state;
 mod training;
 mod world_entry;
 
 use game_actions::OPEN_CHANNELS;
+use moderation::Refusal;
 use state::{FlowState, Phase};
 
 use std::io::Cursor;
@@ -31,10 +37,12 @@ use asheron_rs::readers::ACDataType;
 use crate::experience::WELCOME_EXPERIENCE;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
+use crate::moderation::Login;
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
-    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
+    OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_LOGIN_SEND_ENTER_WORLD,
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION,
     OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview, name_of_c2s_opcode,
 };
@@ -53,6 +61,8 @@ pub struct Connection {
     world: Arc<World>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
+    /// The account's place among those that are logged in.
+    login: Option<Login>,
 }
 
 impl Connection {
@@ -72,6 +82,7 @@ impl Connection {
             now_fn: Arc::new(now),
             world: Arc::default(),
             presence: None,
+            login: None,
         }
     }
 
@@ -99,12 +110,22 @@ impl Connection {
     /// Wait for something that this client didn't ask for, like a fellowship
     /// invitation or another player who enters the world. Returns the datagrams to send to it.
     ///
-    /// It's safe to cancel this. It never finishes outside of the world.
+    /// It's safe to cancel this. Outside of the world, it only finishes if a
+    /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
-        let Some(presence) = &mut self.presence else {
+        let Some(login) = &self.login else {
             return std::future::pending().await;
         };
-        let event = presence.next().await;
+        let news = async {
+            match &mut self.presence {
+                Some(presence) => presence.next().await,
+                None => std::future::pending().await,
+            }
+        };
+        let event = tokio::select! {
+            () = login.wait() => return self.follow_order(),
+            event = news => event,
+        };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
         outputs.extend(self.drain_mailbox());
@@ -145,13 +166,22 @@ impl Connection {
     }
 
     pub(crate) fn log(&self, message: &str) {
-        (self.log_fn)(message);
+        // Some of it is from clients. It mustn't look like other lines.
+        if message.contains(char::is_control) {
+            (self.log_fn)(&message.replace(char::is_control, "\u{FFFD}"));
+        } else {
+            (self.log_fn)(message);
+        }
     }
 
     /// Handle one inbound datagram; returns the outbound datagrams to send
     /// back on the same connection.
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
-        let mut outputs = Vec::new();
+        // This comes first, so that nobody can do anything once they're booted.
+        let mut outputs = self.follow_order();
+        if self.is_over() {
+            return outputs;
+        }
 
         self.log(&format!(
             "INBOUND phase={} len={}",
@@ -165,9 +195,7 @@ impl Connection {
             && header.flags.contains(PacketHeaderFlags::DISCONNECT)
         {
             self.log("DISCONNECT received");
-            if self.presence.take().is_some() {
-                self.world.expire((self.now_fn)()); // Tells friends
-            }
+            self.leave_world();
             return outputs;
         }
 
@@ -190,7 +218,8 @@ impl Connection {
         }
 
         let Some(fragments) = protocol::parse_fragments(datagram) else {
-            return self.handle_message(datagram, None).await;
+            outputs.extend(self.handle_message(datagram, None).await);
+            return outputs;
         };
         for fragment in fragments {
             let id = fragment.id;
@@ -219,6 +248,17 @@ impl Connection {
         {
             self.handle_char_gen_result(payload, &mut outputs).await;
             return outputs;
+        }
+
+        // So can these, but only on that screen.
+        if let Some((_id, opcode, payload)) = &parsed
+            && let Phase::AwaitEnterWorldRequest | Phase::AwaitEnterWorld = self.flow.phase
+        {
+            match *opcode {
+                OPCODE_CHARACTER_DELETE => return self.handle_character_delete(payload).await,
+                OPCODE_CHARACTER_RESTORE => return self.handle_character_restore(payload).await,
+                _ => {}
+            }
         }
 
         let phase_name = self.flow.phase;
@@ -251,6 +291,24 @@ impl Connection {
                     if !authenticated {
                         self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
                         return outputs;
+                    }
+                    match self.log_in(&req.account).await {
+                        Ok(()) => {}
+                        Err(Refusal::Banned(ban)) => {
+                            self.log(&format!("LOGIN_FAILED {} (banned)", req.account));
+                            // The client can only read the reason with the seed
+                            // in here.
+                            outputs.push(self.build_connect_request((self.now_fn)()));
+                            outputs.extend(self.refuse_banned(&ban));
+                            return outputs;
+                        }
+                        Err(Refusal::Unavailable(err)) => {
+                            self.log(&format!(
+                                "STORE_ERROR get_sanctions({}): {err}",
+                                req.account
+                            ));
+                            return outputs;
+                        }
                     }
                     self.log(&format!(
                         "LOGIN_REQUEST account={} client_version={} len={}",
@@ -390,12 +448,33 @@ impl Connection {
                         // Use the account that logged in, not the one that the
                         // client names here.
                         let account = self.flow.account.clone().unwrap_or_default();
+                        if !self.world.admit((self.now_fn)(), &account) {
+                            self.log(&format!(
+                                "ENTER_WORLD_REJECTED account={account}: too often"
+                            ));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCouldntPlaceCharacter,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
+                        // Until this is dropped, no character of the account can
+                        // be deleted.
+                        let Some(_hold) = self.world.hold(&account) else {
+                            self.log(&format!("ENTER_WORLD_REJECTED account={account}: busy"));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         let Some(character) = self
                             .character_record_for(&account, parsed_enter.character_id)
                             .await
+                            .filter(|character| character.delete_at.is_none())
                         else {
                             self.log(&format!(
-                                "ENTER_WORLD_REJECTED account={account} has no character {}",
+                                "ENTER_WORLD_REJECTED account={account} has no character {} that isn't deleted",
                                 parsed_enter.character_id
                             ));
                             outputs.extend(self.build_character_error(
@@ -427,7 +506,12 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
+                        let welcome = if self.flow.welcomed.insert(parsed_enter.character_id) {
+                            WELCOME_EXPERIENCE
+                        } else {
+                            0
+                        };
+                        let leveled = stats.gain_experience(welcome);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -463,11 +547,10 @@ impl Connection {
                         outputs.extend(self.build_character_title_table(parsed_enter.character_id));
                         // Enter the world here, so that the client gets news about
                         // its friends from when this list was made.
+                        let knows_oaths = self.load_oaths().await;
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         let account = self.flow.account.clone().unwrap_or_default();
-                        let presence =
-                            self.world
-                                .enter(fellow, setup.setup_id, account, stats.clone());
+                        let presence = self.world.enter(fellow, setup, account, stats.clone());
                         let friends = presence.meet_friends((self.now_fn)(), friends);
                         self.presence = Some(presence);
                         outputs.extend(self.build_friends(&friends));
@@ -505,7 +588,14 @@ impl Connection {
                             outputs.extend(self.build_squelches(&stats.squelches, stats.filter));
                         }
                         self.flow.login_complete = false;
+                        self.flow.awaits_motd = true;
+                        if knows_oaths {
+                            outputs.extend(self.build_first_standing());
+                        }
                         outputs.extend(self.build_sightings());
+                        if let Some(notice) = self.gag_notice() {
+                            outputs.extend(self.build_textbox_string(&notice));
+                        }
                         self.flow.phase = Phase::Ready;
                     } else {
                         self.log_unhandled(
@@ -525,6 +615,11 @@ impl Connection {
                 None => self.log_unhandled(phase_name, datagram, None),
             },
             Phase::Ready => match &parsed {
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_LOGIN_LOG_OFF_CHARACTER => {
+                    outputs.extend(self.handle_log_off().await);
+                }
+                // This tells the client if another one plays its character now.
+                Some(_) if !self.is_in_world() => outputs.extend(self.drain_mailbox()),
                 Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
                     self.handle_ordered_game_action(payload, &mut outputs).await;
                 }
@@ -543,6 +638,7 @@ impl Connection {
                 }
                 None => self.log_unhandled(phase_name, datagram, None),
             },
+            Phase::Over => {}
         }
 
         outputs
