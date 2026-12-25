@@ -369,7 +369,7 @@ fn forward_event(
             if let Some(chat) = protocol.as_chat_message() {
                 emitter.emit(BridgeEventKind::Chat {
                     message: chat.text,
-                    message_type: chat.message_type,
+                    message_type: chat.message_type.code(),
                 });
             }
         }

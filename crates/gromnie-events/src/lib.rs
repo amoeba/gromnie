@@ -18,8 +18,8 @@ use instant::Instant;
 // Re-export key types for convenience
 pub use client_events::{ClientEvent, ClientStateEvent, ClientSystemEvent};
 pub use protocol_events::{
-    CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP, ChatMessage, FellowInfo, FellowshipInfo,
-    GameEventMsg, IntoGameEventMsg, OrderedGameEvent, ParsedGameEventContext,
+    CHANNEL_FELLOW, CONFIRMATION_TYPE_FELLOWSHIP, ChatMessage, ChatType, FellowInfo,
+    FellowshipInfo, GameEventMsg, IntoGameEventMsg, OrderedGameEvent, ParsedGameEventContext,
     ParsedProtocolMessage, ProtocolEvent, S2CEvent, UnhandledMessage,
 };
 pub use script_events::ScriptEventType;

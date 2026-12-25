@@ -93,6 +93,15 @@ cycles.
 - Treat a surprise failure (wrong message, wrong location) as information:
   re-read it, adjust your understanding, then proceed.
 
+## Protocol values
+
+- Use asheron-rs's enums and flags for opcodes, message types, error codes and
+  other protocol values, not numbers: `ChatFragmentType::Emote`, not `0x0C`.
+- If asheron-rs has no name for a value, define one constant and say in a comment
+  where the value comes from, such as an ACE file or a packet capture.
+- Never guess a value. If you can't find a source for it, ask.
+- Test the value itself, not only the text or event that comes with it.
+
 ## gromnie-server scope
 
 gromnie-server deliberately supports only part of the game. Before you plan,

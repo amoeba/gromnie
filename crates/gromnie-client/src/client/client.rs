@@ -1311,8 +1311,9 @@ impl Client {
         let mut message_data = Vec::new();
         {
             let mut cursor = Cursor::new(&mut message_data);
-            // Write opcode first (0xF656 = Character_SendCharGenResult)
-            write_u32(&mut cursor, 0xF656)
+            // Write opcode first
+            let opcode = asheron_rs::enums::C2SMessage::CharacterSendCharGenResult;
+            write_u32(&mut cursor, opcode as u32)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
             // Write account string (outer wrapper field)
             write_string(&mut cursor, &account)
@@ -1764,7 +1765,7 @@ impl Client {
 
         // Write packet header (sequence will be overwritten by send_packet, but we need placeholder)
         buffer.extend_from_slice(&0u32.to_le_bytes()); // sequence (4) - will be set by send_packet
-        buffer.extend_from_slice(&0x00010000u32.to_le_bytes()); // flags: LOGIN_REQUEST (4)
+        buffer.extend_from_slice(&PacketHeaderFlags::LOGIN_REQUEST.bits().to_le_bytes()); // flags (4)
         buffer.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder (4)
         buffer.extend_from_slice(&0u16.to_le_bytes()); // recipient_id (2)
         buffer.extend_from_slice(&0u16.to_le_bytes()); // time_since_last_packet (2)

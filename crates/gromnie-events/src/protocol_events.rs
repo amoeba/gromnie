@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 
+use asheron_rs::enums::{
+    Channel, ChatFragmentType, ConfirmationType, WeenieError, WeenieErrorWithString,
+};
 use asheron_rs::types::FellowshipLockData;
 use serde::{Deserialize, Serialize};
 
@@ -378,10 +381,10 @@ pub enum GameEventMsg {
 }
 
 /// `ConfirmationType::Fellowship` on the wire.
-pub const CONFIRMATION_TYPE_FELLOWSHIP: u32 = 4;
+pub const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 /// `Channel::FELLOW` on the wire.
-pub const CHANNEL_FELLOW: u32 = 0x800;
+pub const CHANNEL_FELLOW: u32 = Channel::FELLOW.bits();
 
 /// A fellowship as the server last described it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -428,22 +431,54 @@ pub struct FellowInfo {
 /// some carry raw text, and one carries a channel rather than a sender. UIs and
 /// log consumers want the same rendered form from all of them, so this
 /// normalization lives next to the types themselves.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChatMessage {
     /// Fully rendered text, e.g. `Bob says, "hi"` or `You have 3 new items`.
     pub text: String,
-    /// The server's chat message type.
-    pub message_type: u32,
+    pub message_type: ChatType,
 }
 
-/// Message type used for `TransientString` (system/error notices).
-const TRANSIENT_STRING_TYPE: u32 = 0x05;
+/// What kind of chat a line is.
+///
+/// This isn't a number, so that code has to name the type it means. Only
+/// numbers that a server sent should go through [`ChatType::from_wire`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatType {
+    Fragment(ChatFragmentType),
+    /// A TurbineChat channel's `chat_type`; see [`turbine_channel_name`].
+    TurbineChannel(u32),
+    /// A type from the server that isn't a [`ChatFragmentType`].
+    Unknown(u32),
+}
 
-/// `ChatFragmentType::Fellowship`, for the fellowship channel.
-const FELLOWSHIP_MESSAGE_TYPE: u32 = 0x13;
+impl ChatType {
+    /// The type that a server sent as `code`.
+    pub fn from_wire(code: u32) -> Self {
+        ChatFragmentType::try_from(code).map_or(Self::Unknown(code), Self::Fragment)
+    }
 
-/// Message type used for emote text, which has no server `ChatFragmentType`.
-const EMOTE_MESSAGE_TYPE: u32 = 0x06;
+    /// The type as a number, for logs and for apps that aren't in Rust.
+    /// TurbineChat channels start at 0x1000, clear of the server's types.
+    pub fn code(&self) -> u32 {
+        match self {
+            Self::Fragment(fragment_type) => fragment_type.clone() as u32,
+            Self::TurbineChannel(channel) => 0x1000 + channel,
+            Self::Unknown(code) => *code,
+        }
+    }
+}
+
+impl From<ChatFragmentType> for ChatType {
+    fn from(fragment_type: ChatFragmentType) -> Self {
+        Self::Fragment(fragment_type)
+    }
+}
+
+impl std::fmt::Display for ChatType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.code().fmt(f)
+    }
+}
 
 impl ProtocolEvent {
     /// Render this event as a chat line, if it carries player-visible text.
@@ -478,14 +513,14 @@ impl S2CEvent {
                 ..
             } => Some(ChatMessage {
                 text: format!("{} says, \"{}\"", sender_name, message),
-                message_type: *message_type,
+                message_type: ChatType::from_wire(*message_type),
             }),
             S2CEvent::TextboxChatMessage {
                 message,
                 message_type,
             } => Some(ChatMessage {
                 text: message.clone(),
-                message_type: *message_type,
+                message_type: ChatType::from_wire(*message_type),
             }),
             S2CEvent::TurbineChat {
                 sender_name,
@@ -499,7 +534,7 @@ impl S2CEvent {
                     sender_name,
                     message
                 ),
-                message_type: 0x1000 + *chat_type,
+                message_type: ChatType::TurbineChannel(*chat_type),
             }),
             S2CEvent::HearEmote {
                 sender_name,
@@ -510,7 +545,7 @@ impl S2CEvent {
                 message,
             } => Some(ChatMessage {
                 text: format!("{} {}", sender_name, message),
-                message_type: EMOTE_MESSAGE_TYPE,
+                message_type: ChatFragmentType::Emote.into(),
             }),
             _ => None,
         }
@@ -545,15 +580,15 @@ impl GameEventMsg {
                 ..
             } => Some(ChatMessage {
                 text: format!("{} tells you, \"{}\"", sender_name, message),
-                message_type: *message_type,
+                message_type: ChatType::from_wire(*message_type),
             }),
             GameEventMsg::TransientString { message } => Some(ChatMessage {
                 text: message.clone(),
-                message_type: TRANSIENT_STRING_TYPE,
+                message_type: ChatFragmentType::System.into(),
             }),
             GameEventMsg::PopUpString { message } => Some(ChatMessage {
                 text: message.clone(),
-                message_type: TRANSIENT_STRING_TYPE,
+                message_type: ChatFragmentType::System.into(),
             }),
             GameEventMsg::ConfirmationRequested {
                 confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
@@ -561,11 +596,11 @@ impl GameEventMsg {
                 ..
             } => Some(ChatMessage {
                 text: format!("{text} invites you to join a fellowship."),
-                message_type: TRANSIENT_STRING_TYPE,
+                message_type: ChatFragmentType::System.into(),
             }),
             GameEventMsg::FellowshipDisbanded => Some(ChatMessage {
                 text: "Your fellowship has been disbanded.".to_string(),
-                message_type: TRANSIENT_STRING_TYPE,
+                message_type: ChatFragmentType::System.into(),
             }),
             GameEventMsg::ChannelBroadcast {
                 channel: CHANNEL_FELLOW,
@@ -577,16 +612,16 @@ impl GameEventMsg {
                 } else {
                     format!("[Fellowship] {sender_name} says, \"{message}\"")
                 },
-                message_type: FELLOWSHIP_MESSAGE_TYPE,
+                message_type: ChatFragmentType::Fellowship.into(),
             }),
             GameEventMsg::WeenieError { code } => error_text(*code).map(|text| ChatMessage {
                 text: text.to_string(),
-                message_type: TRANSIENT_STRING_TYPE,
+                message_type: ChatFragmentType::System.into(),
             }),
             GameEventMsg::WeenieErrorWithString { code, text } => {
                 error_with_string_text(*code, text).map(|text| ChatMessage {
                     text,
-                    message_type: TRANSIENT_STRING_TYPE,
+                    message_type: ChatFragmentType::System.into(),
                 })
             }
             _ => None,
@@ -596,29 +631,37 @@ impl GameEventMsg {
 
 /// Text for the `WeenieError` codes about fellowships and tells.
 fn error_text(code: u32) -> Option<&'static str> {
-    Some(match code {
-        0x41A => "Already a member of a fellowship.",
-        0x41C => "That character is busy.",
-        0x41D => "You must be the leader of the fellowship to do that.",
-        0x41E => "The fellowship is full.",
-        0x41F => "That fellowship name is not permitted.",
-        0x4DB => "The fellowship invitation was declined.",
-        0x4DC => "The fellowship invitation expired.",
-        0x50F => "You do not belong to a fellowship.",
-        0x52B => "That character is not available.",
+    Some(match WeenieError::try_from(code).ok()? {
+        WeenieError::FellowshipMember => "Already a member of a fellowship.",
+        WeenieError::FellowshipRecruitBusy => "That character is busy.",
+        WeenieError::YouMustBeLeaderOfFellowship => {
+            "You must be the leader of the fellowship to do that."
+        }
+        WeenieError::YourFellowshipIsFull => "The fellowship is full.",
+        WeenieError::FellowshipNameIsNotPermitted => "That fellowship name is not permitted.",
+        WeenieError::FellowshipDeclined => "The fellowship invitation was declined.",
+        WeenieError::FellowshipTimeout => "The fellowship invitation expired.",
+        WeenieError::YouDoNotBelongToAFellowship => "You do not belong to a fellowship.",
+        WeenieError::CharacterNotAvailable => "That character is not available.",
         _ => return None,
     })
 }
 
 /// Text for the `WeenieErrorWithString` codes about fellowships and tells.
 fn error_with_string_text(code: u32, text: &str) -> Option<String> {
-    Some(match code {
-        0x50B => format!("{text} is now an open fellowship."),
-        0x50C => format!("{text} is now a closed fellowship."),
-        0x50D => format!("{text} is now the leader of the fellowship."),
-        0x50E => format!("You have passed fellowship leadership to {text}."),
-        0x51F => format!("Message blocked: {text}"),
-        0x55E => text.to_string(), // Away
+    Some(match WeenieErrorWithString::try_from(code).ok()? {
+        WeenieErrorWithString::IsNowOpenFellowship => format!("{text} is now an open fellowship."),
+        WeenieErrorWithString::IsNowClosedFellowship => {
+            format!("{text} is now a closed fellowship.")
+        }
+        WeenieErrorWithString::IsNowLeaderOfFellowship => {
+            format!("{text} is now the leader of the fellowship.")
+        }
+        WeenieErrorWithString::YouHavePassedFellowshipLeadershipTo => {
+            format!("You have passed fellowship leadership to {text}.")
+        }
+        WeenieErrorWithString::MessageBlocked => format!("Message blocked: {text}"),
+        WeenieErrorWithString::AFK => text.to_string(),
         _ => return None,
     })
 }
@@ -644,6 +687,38 @@ mod tests {
 
     fn text(event: GameEventMsg) -> Option<String> {
         event.as_chat_message().map(|chat| chat.text)
+    }
+
+    #[test]
+    fn emotes_have_the_emote_type() {
+        let (sender_name, message) = ("Bob".to_string(), "waves".to_string());
+        for event in [
+            S2CEvent::HearEmote {
+                sender_name: sender_name.clone(),
+                message: message.clone(),
+            },
+            S2CEvent::HearSoulEmote {
+                sender_name,
+                message,
+            },
+        ] {
+            let chat = event.as_chat_message().unwrap();
+            assert_eq!(chat.text, "Bob waves");
+            assert_eq!(chat.message_type, ChatFragmentType::Emote.into());
+        }
+    }
+
+    #[test]
+    fn chat_types_keep_the_servers_number() {
+        for (code, expected) in [
+            (0x05, ChatType::Fragment(ChatFragmentType::System)),
+            (0x01, ChatType::Unknown(0x01)),
+        ] {
+            let chat_type = ChatType::from_wire(code);
+            assert_eq!(chat_type, expected);
+            assert_eq!(chat_type.code(), code);
+        }
+        assert_eq!(ChatType::TurbineChannel(2).code(), 0x1002);
     }
 
     #[test]

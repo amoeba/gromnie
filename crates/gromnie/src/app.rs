@@ -156,7 +156,7 @@ pub enum NetworkMessage {
 #[derive(Debug, Clone)]
 pub struct ChatMessage {
     pub text: String,
-    pub message_type: u32,
+    pub message_type: gromnie_events::ChatType,
     pub timestamp: chrono::DateTime<chrono::Utc>,
 }
 
@@ -431,7 +431,7 @@ impl App {
             // Add chat message to the list
             self.add_chat_message(ChatMessage {
                 text: chat.text.clone(),
-                message_type: chat.message_type,
+                message_type: chat.message_type.clone(),
                 timestamp: chrono::Utc::now(),
             });
 
