@@ -14,14 +14,14 @@ async fn accounts_are_created_once_and_remembered() {
         Box::new(MemoryStore::new()) as Box<dyn Store>,
     ] {
         let store: Box<dyn Store> = store; // dyn, to keep both branches equal
-        store.create_account("alice", "secret", 1.0).await.unwrap();
+        assert!(store.create_account("alice", "secret", 1.0).await.unwrap());
         let acct = store.get_account("alice").await.unwrap().unwrap();
         assert_eq!(acct.name, "alice");
         assert_eq!(acct.password, "secret");
         assert_eq!(acct.created_at, 1.0);
 
         // INSERT OR IGNORE: the original password is kept.
-        store.create_account("alice", "changed", 2.0).await.unwrap();
+        assert!(!store.create_account("alice", "changed", 2.0).await.unwrap());
         let acct = store.get_account("alice").await.unwrap().unwrap();
         assert_eq!(acct.password, "secret");
 

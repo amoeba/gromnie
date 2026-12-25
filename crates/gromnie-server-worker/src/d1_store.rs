@@ -276,12 +276,12 @@ impl Store for D1Store {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .auth
                 .prepare(
-                    "INSERT OR IGNORE INTO accounts (name, password, created_at) VALUES (?, ?, ?)",
+                    "INSERT OR IGNORE INTO accounts (name, password, created_at) VALUES (?, ?, ?) RETURNING name",
                 )
                 .bind(&[
                     JsValue::from_str(name),
@@ -289,15 +289,10 @@ impl Store for D1Store {
                     JsValue::from_f64(created_at),
                 ])
                 .map_err(err)?;
-            let result = SendFuture::new(stmt.run()).await.map_err(err)?;
-            if !result.success() {
-                return Err(StoreError::new(
-                    result
-                        .error()
-                        .unwrap_or_else(|| "create_account failed".to_string()),
-                ));
-            }
-            Ok(())
+            let added: Option<String> = SendFuture::new(stmt.first(Some("name")))
+                .await
+                .map_err(err)?;
+            Ok(added.is_some())
         })
     }
 
