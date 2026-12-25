@@ -193,6 +193,17 @@ pub trait Store: Send + Sync + 'static {
         stats: &'a CharacterStats,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
+    /// Persist `new` if the stored state is still `old`, where `None` means
+    /// that there isn't any. Returns whether it was. The check and the write
+    /// have to be atomic, so that two connections can't spend the same
+    /// experience.
+    fn replace_stats<'a>(
+        &'a self,
+        character_id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
     fn get_account<'a>(
         &'a self,
         name: &'a str,
@@ -634,6 +645,22 @@ impl Store for MemoryStore {
             let mut guard = lock(&self.stats)?;
             guard.insert(character_id, stats.clone());
             Ok(())
+        })
+    }
+
+    fn replace_stats<'a>(
+        &'a self,
+        character_id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.stats)?;
+            if guard.get(&character_id) != old {
+                return Ok(false);
+            }
+            guard.insert(character_id, new.clone());
+            Ok(true)
         })
     }
 

@@ -110,6 +110,7 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(Characte
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
 pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
 pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);
+pub const GAME_ACTION_SET_DISPLAY_TITLE: u32 = action_opcode!(SocialSetDisplayCharacterTitle);
 pub const GAME_ACTION_SET_AFK_MODE: u32 = action_opcode!(CommunicationSetAFKMode);
 pub const GAME_ACTION_SET_AFK_MESSAGE: u32 = action_opcode!(CommunicationSetAFKMessage);
 pub const GAME_ACTION_MODIFY_CHARACTER_SQUELCH: u32 =
@@ -1075,6 +1076,8 @@ pub struct ParsedCharGenResult {
     pub heritage_group: u32,
     pub gender: u32,
     pub setup_id: u32,
+    /// Which template the character started from, by number.
+    pub template: u32,
 }
 
 impl ParsedCharGenResult {
@@ -1094,6 +1097,7 @@ impl ParsedCharGenResult {
             name: result.name,
             heritage_group,
             gender,
+            template: result.template_num,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
         })
     }
@@ -1117,8 +1121,9 @@ impl ParsedCharGenResult {
         for _ in 0..6 {
             let _ = read_u64(&mut cursor).ok()?;
         }
-        // nine attribute/class u32s
-        for _ in 0..9 {
+        let template = read_u32(&mut cursor).ok()?;
+        // eight attribute/class u32s
+        for _ in 0..8 {
             let _ = read_u32(&mut cursor).ok()?;
         }
         // skills: u32 count + u32 per skill. A sane character has a few skills;
@@ -1136,9 +1141,15 @@ impl ParsedCharGenResult {
             name,
             heritage_group,
             gender,
+            template,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
         })
     }
+}
+
+/// Parse `SocialSetDisplayCharacterTitle`: the number of a title.
+pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(action_data)).ok()
 }
 
 /// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for

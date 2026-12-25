@@ -231,6 +231,18 @@ impl Store for TestStore {
         self.inner.recent_reports()
     }
 
+    fn replace_stats<'a>(
+        &'a self,
+        id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> StoreFuture<'a, bool> {
+        Box::pin(async move {
+            self.check().await?;
+            self.inner.replace_stats(id, old, new).await
+        })
+    }
+
     fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
         self.inner.add_time_played(id, seconds)
     }

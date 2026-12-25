@@ -29,10 +29,10 @@ use crate::protocol::{
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_QUERY_AGE,
     GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE,
     GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
-    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
-    name_of_game_action_opcode,
+    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
+    OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
+    OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::squelch::{Kinds, Person, Squelches};
@@ -291,7 +291,7 @@ impl Connection {
         if let Some((squelches, filter)) = changed {
             outputs.extend(self.build_squelches(&squelches, filter));
             self.save(|stats| {
-                stats.squelches = squelches;
+                stats.squelches = squelches.clone();
                 stats.filter = filter;
             })
             .await;
@@ -301,17 +301,9 @@ impl Connection {
 
     /// Change what's stored about this character. If that fails, the change
     /// still lasts until the player leaves. Returns whether it worked.
-    pub(super) async fn save(&self, change: impl FnOnce(&mut CharacterStats)) -> bool {
+    pub(super) async fn save(&self, change: impl Fn(&mut CharacterStats)) -> bool {
         let (id, _) = self.actor_identity();
-        let Some(mut stats) = self.load_stats(id).await else {
-            return false;
-        };
-        change(&mut stats);
-        if let Err(err) = self.store.save_stats(id, &stats).await {
-            self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
-            return false;
-        }
-        true
+        self.update_stats(id, change).await.is_some()
     }
 
     /// Change one option. Only those for chat channels, allegiances and
@@ -386,7 +378,8 @@ impl Connection {
         let Some(muted) = presence.and_then(|p| p.mute_channels(change)) else {
             return false;
         };
-        self.save(|stats| stats.muted_channels = muted).await;
+        self.save(|stats| stats.muted_channels = muted.clone())
+            .await;
         true
     }
 
@@ -433,7 +426,7 @@ impl Connection {
         };
         match presence.set_afk_message(message.clone()) {
             Ok(true) => {
-                self.save(|stats| stats.afk_message = message).await;
+                self.save(|stats| stats.afk_message = message.clone()).await;
             }
             Ok(false) => {}
             Err(MessageTooLong) => return self.build_textbox_string("That message is too long."),
@@ -568,6 +561,8 @@ impl Connection {
                         parsed.gender,
                         parsed.setup_id
                     ));
+                    self.store_starting_title(id, parsed.heritage_group, parsed.template)
+                        .await;
                     outputs.extend(self.build_char_gen_verification_response(id, &name));
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
@@ -660,6 +655,9 @@ impl Connection {
                 | GAME_ACTION_REMOVE_FRIEND
                 | GAME_ACTION_CLEAR_FRIENDS) => {
                     outputs.extend(self.handle_friends(opcode, &action.action_data).await);
+                }
+                GAME_ACTION_SET_DISPLAY_TITLE => {
+                    outputs.extend(self.handle_set_title(&action.action_data).await);
                 }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));

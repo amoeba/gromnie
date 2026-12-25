@@ -384,6 +384,48 @@ impl Store for SqliteStore {
         })
     }
 
+    fn replace_stats<'a>(
+        &'a self,
+        character_id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let new = serde_json::to_string(new).map_err(err)?;
+            let conn = self.lock()?;
+            let stored: Option<String> = conn
+                .query_row(
+                    "SELECT stats FROM shard.character_stats WHERE character_id = ?1",
+                    [character_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            // Older characters were stored without some fields, so this
+            // compares what the text means.
+            let parsed: Option<CharacterStats> = stored
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(err)?;
+            if parsed.as_ref() != old {
+                return Ok(false);
+            }
+            // Another process can use the same files, so check again.
+            let changed = match stored {
+                Some(stored) => conn.execute(
+                    "UPDATE shard.character_stats SET stats = ?2 WHERE character_id = ?1 AND stats = ?3",
+                    (character_id, new, stored),
+                ),
+                None => conn.execute(
+                    "INSERT OR IGNORE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
+                    (character_id, new),
+                ),
+            };
+            Ok(changed.map_err(err)? == 1)
+        })
+    }
+
     fn list_characters<'a>(
         &'a self,
         account: &'a str,

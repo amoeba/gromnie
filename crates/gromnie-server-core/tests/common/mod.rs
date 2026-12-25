@@ -105,6 +105,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Whether to wait before replacing stats.
+    pub hanging_stats: AtomicBool,
     /// Whether to wait before storing time played.
     pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
@@ -170,6 +172,23 @@ impl Store for FlakyStore {
 
     fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {
         self.unless_failing(self.inner.save_stats(id, stats))
+    }
+
+    fn replace_stats<'a>(
+        &'a self,
+        id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> StoreFuture<'a, bool> {
+        let result = self.unless_failing(self.inner.replace_stats(id, old, new));
+        Box::pin(async move {
+            std::future::poll_fn(|_| match self.hanging_stats.load(Ordering::Relaxed) {
+                true => Poll::Pending,
+                false => Poll::Ready(()),
+            })
+            .await;
+            result.await
+        })
     }
 
     fn get_account<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Option<AccountRecord>> {
