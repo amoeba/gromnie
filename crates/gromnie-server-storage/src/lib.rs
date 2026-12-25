@@ -279,15 +279,14 @@ impl Store for SqliteStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            conn.execute(
+            let added = conn.execute(
                 "INSERT OR IGNORE INTO auth.accounts (name, password, created_at) VALUES (?1, ?2, ?3)",
                 (name, password, created_at),
-            )
-            .map_err(err)?;
-            Ok(())
+            );
+            Ok(added.map_err(err)? > 0)
         })
     }
 
