@@ -426,3 +426,17 @@ async fn a_character_is_not_created_if_its_stats_cannot_be_stored() {
     drop(store); // Windows can't delete files that are open
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_database_with_another_schema_is_refused() {
+    let dir = std::env::temp_dir().join(format!("gromnie-other-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    other
+        .execute_batch("CREATE VIEW characters AS SELECT 1 AS id")
+        .unwrap();
+    drop(other);
+    gromnie_server_storage::SqliteStore::open_file(&dir).unwrap_err();
+    std::fs::remove_dir_all(dir).unwrap();
+}
