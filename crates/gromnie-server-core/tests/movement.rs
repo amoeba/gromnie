@@ -735,6 +735,47 @@ async fn landing_puts_a_jumper_back_on_the_ground_and_on_their_way() {
 }
 
 #[tokio::test]
+async fn new_arrivals_see_a_jump_that_just_started() {
+    let server = Server::new();
+    let [mut jumper, _other] = server.two().await;
+    jumper.press(RUNNING).await;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    let (_, seen) = server.enter("third").await;
+    let appeared = Seen::Appeared(jumper.id, jumper.place());
+    let at = seen.iter().position(|seen| *seen == appeared).unwrap();
+    assert_eq!(
+        seen[at + 1..][..2],
+        [
+            Seen::Moves(jumper.id, Moves::default()),
+            Seen::Jumps(jumper.id, [0.0, 0.0, 10.0])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_highest_jump_is_not_interrupted() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.jump(1.0, [0.0, 0.0, 21.0]).await;
+    watcher.pushed();
+    for height in [16.0, 22.0, 18.0, 5.0] {
+        server.wait(1.0);
+        jumper.origin[2] = height;
+        let data = [jumper.position(), jumper.stamps(Some(0))].concat();
+        jumper.act(AUTONOMOUS_POSITION, &data).await;
+        assert_eq!(watcher.pushed(), [], "{height}");
+    }
+    server.wait(0.3);
+    jumper.origin = SPAWN;
+    jumper.report().await;
+    assert!(
+        watcher
+            .pushed()
+            .contains(&Seen::At(jumper.id, jumper.place()))
+    );
+}
+
+#[tokio::test]
 async fn a_recall_moves_the_player_to_the_spawn_point() {
     let server = Server::new();
     let [mut runner, mut watcher] = server.two().await;

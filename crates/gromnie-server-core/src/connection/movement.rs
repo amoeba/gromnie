@@ -210,14 +210,25 @@ impl Connection {
         setup_id: u32,
         mut state: Snapshot,
     ) -> Vec<Vec<u8>> {
-        let (motion, movement) = (state.motion, state.sequences.movement);
-        if motion == Motion::default() {
-            return self.build_player_create_object(id, name, setup_id, &state);
+        let movement = state.sequences.movement;
+        // From anywhere else, the jump would go too far.
+        let jump = state.jump.filter(|jump| jump.takeoff == state.position);
+        let first = jump.map_or(movement, |jump| jump.movement_sequence);
+        let changes = Changes {
+            state,
+            position: false,
+            jump: jump.is_some(),
+            motion: state.motion != Motion::default() && (jump.is_none() || first != movement),
+        };
+        // The client only accepts these if they're newer than the character.
+        if changes.jump {
+            state.sequences.vector = state.sequences.vector.wrapping_sub(1);
         }
-        // The client only accepts the motion if it's newer than the character.
-        state.sequences.movement = movement.wrapping_sub(1);
+        if changes.jump || changes.motion {
+            state.sequences.movement = first.wrapping_sub(1);
+        }
         let mut outputs = self.build_player_create_object(id, name, setup_id, &state);
-        outputs.extend(self.build_motion(id, &motion, movement, &state.sequences));
+        outputs.extend(self.build_changes(id, changes));
         outputs
     }
 

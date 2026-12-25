@@ -50,8 +50,9 @@ const JUMP_BURST: f64 = 4.0;
 /// How long to wait before telling a client its position again, in seconds.
 const CORRECTION_INTERVAL: f64 = 2.0;
 /// How long others aren't told where a character in the air is. Their clients
-/// work it out from the jump, and a position would interrupt it.
-const AIRBORNE_SILENCE: f64 = 2.0;
+/// work it out from the jump, and a position would interrupt it. The highest
+/// jump takes 4.3 seconds.
+const AIRBORNE_SILENCE: f64 = 4.5;
 
 /// The number of a character's incarnation. Nothing changes it yet.
 pub(crate) const INSTANCE_SEQUENCE: u16 = 1;
@@ -238,6 +239,7 @@ pub(crate) struct Sequences {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Jump {
+    pub(crate) takeoff: Position,
     /// East, north and up, in m/s.
     pub(crate) velocity: [f32; 3],
     /// The number of the message that stops the character first.
@@ -637,6 +639,7 @@ impl Body {
         bump(&mut self.state.sequences.movement);
         bump(&mut self.state.sequences.vector);
         self.state.jump = Some(Jump {
+            takeoff: self.state.position,
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
         });
@@ -837,16 +840,16 @@ mod tests {
         body.follow(50.0, &airborne(2, 110.0));
         assert_eq!(body.state.sequences.position, told);
         assert_eq!(body.position().origin[0], 110.0, "but the server knows");
-        body.follow(52.5, &airborne(3, 111.0));
+        body.follow(55.0, &airborne(3, 111.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
-        body.follow(52.6, &airborne(4, 112.0));
+        body.follow(55.1, &airborne(4, 112.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(2));
         // Landing in the same place, and falling again
-        body.follow(53.0, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
+        body.follow(55.2, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(3));
-        body.follow(53.1, &airborne(6, 113.0));
+        body.follow(55.3, &airborne(6, 113.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(3));
-        body.follow(53.2, &report(7, Kind::Position, [113.0, 108.0, 5.0]));
+        body.follow(55.4, &report(7, Kind::Position, [113.0, 108.0, 5.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(4));
     }
 
