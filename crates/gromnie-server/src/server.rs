@@ -6,6 +6,7 @@
 //! children (write-behind, cache refresh, …).
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,14 +140,12 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     reaper.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        let (peer, from_world, datagram) = tokio::select! {
+        let received = tokio::select! {
             res = login_socket.recv_from(&mut login_buf) => {
-                let (len, peer) = res?;
-                (peer, false, login_buf[..len].to_vec())
+                res.map(|(len, peer)| (peer, false, login_buf[..len].to_vec()))
             }
             res = world_socket.recv_from(&mut world_buf) => {
-                let (len, peer) = res?;
-                (peer, true, world_buf[..len].to_vec())
+                res.map(|(len, peer)| (peer, true, world_buf[..len].to_vec()))
             }
             _ = reaper.tick() => {
                 let mut dead = Vec::new();
@@ -162,6 +161,13 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                 world.expire(now());
                 continue;
             }
+        };
+        let (peer, from_world, datagram) = match received {
+            Ok(received) => received,
+            // On Windows, this is how a socket learns that a client it wrote to
+            // is gone. It must not end the server for everyone else.
+            Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
+            Err(err) => return Err(err),
         };
 
         debug_inbound_datagram(&datagram, from_world, peer, datagram.len());
