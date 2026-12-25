@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A new commit on a pull request cancels the runs for older ones. Every other
+# run is in a group of its own, so it always finishes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -117,7 +123,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS runners often take an hour to start, so pull requests don't wait
+        # for one. Main and releases are tested on macOS.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
 
     steps:
       - name: Checkout source
