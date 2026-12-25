@@ -18,8 +18,8 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, MemberRecord, MemoryStore,
-    Store, StoreError, WorldInfo,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
+    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -272,6 +272,27 @@ impl Store for FlakyStore {
 
     fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
         self.unless_failing(self.inner.break_oath(vassal, patron))
+    }
+
+    fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
+        self.unless_failing(self.inner.list_friends(id))
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> StoreFuture<'a, AddFriend> {
+        self.unless_failing(self.inner.add_friend(id, friend, limit))
+    }
+
+    fn remove_friend(&self, id: u32, friend: u32) -> StoreFuture<'_, ()> {
+        self.unless_failing(self.inner.remove_friend(id, friend))
+    }
+
+    fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
+        self.unless_failing(self.inner.clear_friends(id))
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

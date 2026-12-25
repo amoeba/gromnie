@@ -2,7 +2,9 @@
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::store::{AddCharacter, CharacterKey, MAX_CHARACTERS, MemoryStore, Store};
+use gromnie_server_core::store::{
+    AddCharacter, AddFriend, CharacterKey, FriendRecord, MAX_CHARACTERS, MemoryStore, Store,
+};
 use gromnie_server_storage::SqliteStore;
 
 async fn add(store: &dyn Store, account: &str, name: &str) -> AddCharacter {
@@ -65,6 +67,19 @@ async fn deleted_characters_are_removed_with_all_they_had() {
         let later = add_with_stats(&*store, "alice", "Bo").await;
         let first = add_with_stats(&*store, "bob", "Cy").await;
         let last = add_with_stats(&*store, "alice", "Di").await;
+        let friend = FriendRecord {
+            id: kept,
+            name: "Ari".to_string(),
+        };
+        for id in [later, first, last] {
+            let added = store.add_friend(id, &friend, 50).await.unwrap();
+            assert_eq!(added, AddFriend::Added);
+        }
+        let gone = FriendRecord {
+            id: first,
+            name: "Cy".to_string(),
+        };
+        store.add_friend(kept, &gone, 50).await.unwrap();
         store.delete_character("alice", later, 101.0).await.unwrap();
         store.delete_character("bob", first, 90.0).await.unwrap();
         store.delete_character("alice", last, 100.0).await.unwrap();
@@ -75,7 +90,13 @@ async fn deleted_characters_are_removed_with_all_they_had() {
             assert_eq!(found.is_some(), exists);
             let stats = store.get_stats(id).await.unwrap();
             assert_eq!(stats.is_some(), exists);
+            let friends = store.list_friends(id).await.unwrap();
+            assert_eq!(friends.is_empty(), !exists, "{id}");
         }
+        // Someone else's friend stays on their list until they remove it.
+        assert_eq!(store.list_friends(kept).await.unwrap(), [gone]);
+        store.remove_friend(kept, first).await.unwrap();
+        assert!(store.list_friends(kept).await.unwrap().is_empty());
 
         // IDs aren't used again, even if none are left.
         store.delete_character("alice", kept, 102.0).await.unwrap();

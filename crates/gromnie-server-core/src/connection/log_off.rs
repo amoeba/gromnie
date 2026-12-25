@@ -19,7 +19,9 @@ impl Connection {
     /// Take the character out of the world. This connection can't act for it
     /// anymore, not even with a message that had only arrived in part.
     pub(super) fn leave_world(&mut self) {
-        self.presence = None;
+        if self.presence.take().is_some() {
+            self.world.expire((self.now_fn)()); // Tells friends
+        }
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {

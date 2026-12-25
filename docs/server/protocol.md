@@ -29,7 +29,7 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Character deletion | S2C | `CharacterCharacterDelete` |
 | World entry | Action | `CharacterLoginCompleteNotification` |
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
-| World entry | Event | `LoginPlayerDescription`, `SocialFriendsUpdate`, `SocialCharacterTitleTable` |
+| World entry | Event | `LoginPlayerDescription`, `SocialCharacterTitleTable` |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
@@ -43,6 +43,9 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Squelches | Event | `CommunicationSetSquelchDB` |
 | AFK | Action | `CommunicationSetAFKMode`, `CommunicationSetAFKMessage` |
 | AFK | S2C | `QualitiesPrivateUpdateBool` |
+| Friends list | C2S | `SocialSendFriendsCommand` |
+| Friends list | Action | `SocialRemoveFriend`, `SocialAddFriend`, `SocialClearFriends` |
+| Friends list | Event | `SocialFriendsUpdate` |
 | Fellowships | Action | `FellowshipCreate`, `FellowshipQuit`, `FellowshipDismiss`, `FellowshipRecruit`, `FellowshipUpdateRequest`, `FellowshipAssignNewLeader`, `FellowshipChangeFellowOpeness`, `CharacterConfirmationResponse`, `CommunicationChannelBroadcast` |
 | Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
 | Allegiances | Action | `AllegianceSwearAllegiance`, `AllegianceBreakAllegiance`, `AllegianceUpdateRequest`, `AllegianceAllegianceInfoRequest`, `AllegianceQueryAllegianceName`, `AllegianceClearAllegianceName`, `AllegianceSetAllegianceName`, `AllegianceSetAllegianceOfficer`, `AllegianceSetAllegianceOfficerTitle`, `AllegianceListAllegianceOfficerTitles`, `AllegianceClearAllegianceOfficerTitles`, `AllegianceDoAllegianceLockAction`, `AllegianceSetAllegianceApprovedVassal`, `AllegianceAllegianceChatGag`, `AllegianceSetMotd`, `AllegianceQueryMotd`, `AllegianceClearMotd`, `AllegianceBreakAllegianceBoot`, `AllegianceAllegianceChatBoot`, `AllegianceAddAllegianceBan`, `AllegianceRemoveAllegianceBan`, `AllegianceListAllegianceBans`, `AllegianceRemoveAllegianceOfficer`, `AllegianceListAllegianceOfficers`, `AllegianceClearAllegianceOfficers` |
@@ -71,8 +74,6 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
 | Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementAutonomyLevel`, `MovementJump`, `MovementJumpNonAutonomous` |
 | Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
-| Friends list | C2S | `SocialSendFriendsCommand` |
-| Friends list | Action | `SocialRemoveFriend`, `SocialAddFriend`, `SocialClearFriends` |
 | Titles | Action | `SocialSetDisplayCharacterTitle` |
 | Titles | Event | `SocialAddOrSetCharacterTitle` |
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
