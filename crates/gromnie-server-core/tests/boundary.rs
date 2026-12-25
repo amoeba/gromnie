@@ -3,12 +3,16 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
+use asheron_rs::message::S2CMessage;
 use asheron_rs::network::{Message, packet::PacketHeader};
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
+
+mod common;
+use common::{messages, readable_description};
 
 fn string_bytes(value: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -84,7 +88,7 @@ fn assert_asheron_s2c(packet: &[u8]) {
     if let Some(fragment) = parsed.fragments {
         assert_eq!(fragment.data.len(), fragment.size as usize - 16);
         if fragment.count > 1 {
-            return; // Part of a longer message
+            return; // Its message is checked below, once it's whole
         }
         let message = Message::from_fragment(fragment.data, fragment.sequence, fragment.id)
             .expect("valid generated S2C message");
@@ -142,6 +146,15 @@ async fn connection_replies_are_asheron_packets() {
     for reply in &replies {
         assert_asheron_s2c(reply);
     }
+    // Login_PlayerDescription is the only message here that takes several.
+    let is_description =
+        |(opcode, payload): &(u32, Vec<u8>)| *opcode == 0xF7B0 && payload[8..12] == [0x13, 0, 0, 0];
+    let description = messages(&replies).into_iter().find(is_description);
+    let (opcode, payload) = description.unwrap();
+    let message = [&opcode.to_le_bytes(), &readable_description(&payload)[..]].concat();
+    let mut reader = Cursor::new(&message);
+    S2CMessage::read(&mut reader).expect("valid generated S2C message");
+    assert_eq!(reader.position(), message.len() as u64);
     assert!(
         replies.len() >= 10,
         "handshake and chat should produce replies"

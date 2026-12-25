@@ -20,6 +20,7 @@ use common::messages;
 const CREATE_CHARACTER: u32 = 0xF656;
 const RAISE_SKILL: u32 = 0x46;
 const TRAIN_SKILL: u32 = 0x47;
+const TRAIN_VITAL: u32 = 0x44;
 const TRAIN_ATTRIBUTE: u32 = 0x45;
 
 const CREATED: u32 = 1;
@@ -747,14 +748,19 @@ async fn only_whoever_plays_the_character_now_can_train() {
     let mut second = Player::connect(&store, &world).await;
     second.enter().await;
     let before = store.stats().await;
-    assert_eq!(first.act(TRAIN_SKILL, COOKING, 4).await, []);
-    assert_eq!(first.act(RAISE_SKILL, RUN, 100).await, []);
-    assert_eq!(store.stats().await, before);
-
     // The same goes for a client that has left.
     second.send(packet(0x8000, &[])).await;
-    assert_eq!(second.act(TRAIN_SKILL, COOKING, 4).await, []);
-    assert_eq!(store.stats().await, before);
+    for player in [&mut first, &mut second] {
+        for (action, id, amount) in [
+            (TRAIN_SKILL, COOKING, 4),
+            (RAISE_SKILL, RUN, 100),
+            (TRAIN_ATTRIBUTE, 1, 100),
+            (TRAIN_VITAL, 1, 100),
+        ] {
+            assert_eq!(player.act(action, id, amount).await, []);
+            assert_eq!(store.stats().await, before, "{action:#x}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -107,9 +107,7 @@ impl Connection {
             ));
             return Vec::new();
         };
-        // Only for whoever plays the character now
-        if !self.presence.as_ref().is_some_and(|p| p.is_current()) {
-            self.log(&format!("TRAIN_SKILL_IGNORED {name} ({character}) is gone"));
+        if !self.may_train() {
             return Vec::new();
         }
         let now = (self.now_fn)();

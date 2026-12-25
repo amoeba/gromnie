@@ -58,6 +58,17 @@ impl Connection {
         None
     }
 
+    /// Whether this connection still plays its character. Someone who was
+    /// replaced or disconnected can't spend the character's experience.
+    pub(crate) fn may_train(&self) -> bool {
+        let current = self.presence.as_ref().is_some_and(|p| p.is_current());
+        if !current {
+            let (character, name) = self.actor_identity();
+            self.log(&format!("TRAIN_IGNORED {name} ({character}) is gone"));
+        }
+        current
+    }
+
     /// Pure mapping: wire `AttributeId` value (1..6) -> attribute index.
     pub(crate) fn attribute_index_of(id: u32) -> Option<usize> {
         match id {
@@ -193,6 +204,9 @@ impl Connection {
         amount: u32,
         outputs: &mut Vec<Vec<u8>>,
     ) {
+        if !self.may_train() {
+            return;
+        }
         let character_id = self.flow.character_id.unwrap_or(1);
         let trained = self
             .update_stats(character_id, |stats| stats.train_attribute(index, amount))
@@ -228,6 +242,9 @@ impl Connection {
         amount: u32,
         outputs: &mut Vec<Vec<u8>>,
     ) {
+        if !self.may_train() {
+            return;
+        }
         let character_id = self.flow.character_id.unwrap_or(1);
         let trained = self
             .update_stats(character_id, |stats| stats.train_vital(index, amount))
