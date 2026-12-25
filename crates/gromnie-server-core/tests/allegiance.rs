@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use common::allegiance::*;
 use common::*;
-use gromnie_server_core::store::{CharacterKey, MemoryStore};
+use gromnie_server_core::store::{CharacterKey, MemoryStore, Store};
 
 #[tokio::test]
 async fn a_player_swears_with_the_patrons_consent() {
@@ -705,6 +705,47 @@ async fn a_store_that_fails_at_first_is_asked_again() {
     store.failing_oaths.store(false, Ordering::Relaxed);
     assert_eq!(a.profile().await.names(), ["Char b", "Char a"]);
     assert_eq!(update(&b.pushed()).members, 2);
+}
+
+/// Two members, the monarch second, after the store failed to end their oath.
+/// The world can't know anymore whether it did.
+async fn after_a_failure(store: &Arc<FlakyStore>) -> (Server, Vec<Player>, Vec<u32>) {
+    let server = Server::with_store(store.clone());
+    let (mut players, ids) = crowd(&server, 2).await;
+    let [a, b] = &mut players[..] else {
+        unreachable!()
+    };
+    sworn(a, b, ids[1]).await;
+    store.failing.store(true, Ordering::Relaxed);
+    b.break_from(ids[0]).await;
+    store.failing.store(false, Ordering::Relaxed);
+    quiet(&mut players);
+    (server, players, ids)
+}
+
+#[tokio::test]
+async fn looking_up_members_asks_the_store_after_a_failure() {
+    let store = Arc::new(FlakyStore::default());
+    let (_server, mut players, ids) = after_a_failure(&store).await;
+    // As if the store had ended the oath in spite of the error
+    assert!(store.inner.break_oath(ids[0], ids[1]).await.unwrap());
+    let told = players[1].info("Char a").await;
+    assert!(events(&told, INFO).is_empty());
+}
+
+#[tokio::test]
+async fn nobody_is_told_about_members_that_may_not_be_ones() {
+    let store = Arc::new(FlakyStore::default());
+    let (server, mut players, ids) = after_a_failure(&store).await;
+    players[0].log_off().await;
+    players[1].pushed();
+    let deleted = store.inner.delete_character("a", ids[0], server.now());
+    assert!(deleted.await.unwrap());
+    server.log_in("z").await;
+    assert!(store.inner.list_characters("a").await.unwrap().is_empty());
+    let told = players[1].pushed();
+    assert!(events(&told, UPDATE).is_empty());
+    assert_eq!(players[1].profile().await.members, 0);
 }
 
 #[tokio::test]

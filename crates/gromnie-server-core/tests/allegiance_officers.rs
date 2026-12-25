@@ -457,6 +457,26 @@ async fn a_gagged_member_neither_speaks_nor_hears() {
 }
 
 #[tokio::test]
+async fn a_gag_covers_all_channels_of_the_allegiance() {
+    let server = Server::new();
+    let (mut players, _) = line(&server, 4).await;
+    // The second one from below has all kinds of relatives.
+    let gag = named_with("Char b", 1);
+    players[3].order(&server, GAG, &gag).await;
+    quiet(&mut players);
+    for channel in [VASSALS, PATRON, MONARCH, CO_VASSALS] {
+        let told = players[1].broadcast(channel, "Hey").await;
+        assert_eq!(texts(&told), ["You can't talk in that channel."]);
+    }
+    for index in [0, 2, 3] {
+        assert_eq!(broadcasts(&players[index].pushed()), []);
+    }
+    players[0].broadcast(PATRON, "Hey").await;
+    players[2].broadcast(VASSALS, "Hey").await;
+    assert_eq!(broadcasts(&players[1].pushed()), []);
+}
+
+#[tokio::test]
 async fn leaving_and_coming_back_does_not_end_a_gag() {
     let server = Server::new();
     let (mut players, ids) = court(&server, 3).await;
@@ -498,11 +518,17 @@ async fn someone_booted_from_chat_can_only_rejoin_themselves() {
     assert_eq!(events(&received, ERROR_WITH_STRING), [left]);
     b.say(room, "Finally").await;
     assert!(heard(&c.pushed()).is_empty());
+    // They can't talk either, whatever their client sends.
+    b.pushed();
+    let said = c.say(room, "Hey!").await;
+    assert_eq!(texts(&said), ["You can't talk in that channel."]);
+    assert!(heard(&b.pushed()).is_empty());
     let told = monarch.order(&server, CHAT_BOOT, &data).await;
     assert_eq!(told, ["That player isn't in allegiance chat."]);
     c.option(LISTEN, true).await;
     b.say(room, "Oh no").await;
     assert_eq!(heard(&c.pushed()).len(), 1);
+    assert_eq!(heard(&c.say(room, "Sorry").await).len(), 1);
 }
 
 #[tokio::test]

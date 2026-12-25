@@ -13,7 +13,7 @@
 use tokio::sync::MutexGuard;
 
 use super::{News, Presence, SpeechKind, State, World};
-use crate::allegiance::{Affected, Event, Kin, Options, Outbox, Plan, Profile};
+use crate::allegiance::{Affected, Event, Options, Outbox, Plan, Profile};
 use crate::charter::{NO_AUTHORITY, Order, SENESCHAL};
 use crate::squelch;
 use crate::store::{CharacterKey, MemberRecord, Store, StoreError};
@@ -76,6 +76,7 @@ impl World {
         let mut known = self.oaths_known.lock().await;
         let before = std::mem::take(&mut *known);
         let removed = store.remove_deleted(now).await?;
+        // Otherwise, the next one to need the oaths loads them without these.
         if !removed.is_empty() && before {
             self.lock().remove_members(&removed);
             self.prune_charters(store).await?;
@@ -216,20 +217,19 @@ impl State {
 
     /// Whether `listener` can hear `speaker` say this kind of thing.
     pub(super) fn reaches(&self, speaker: u32, kind: SpeechKind, listener: u32) -> bool {
+        let is_gagged = |id| self.allegiances.is_gagged(id);
         match kind {
-            SpeechKind::Allegiance(room) => {
-                let room_of = |id| self.allegiances.room_of(id);
-                let is_gagged = |id| self.allegiances.is_gagged(id);
-                room != 0
-                    && room_of(speaker) == room
-                    && room_of(listener) == room
-                    && !is_gagged(speaker)
-                    && !is_gagged(listener)
-            }
-            SpeechKind::Kin(Kin::Everyone)
-                if self.allegiances.is_gagged(speaker) || self.allegiances.is_gagged(listener) =>
+            SpeechKind::Allegiance(_) | SpeechKind::Kin(_)
+                if is_gagged(speaker) || is_gagged(listener) =>
             {
                 false
+            }
+            SpeechKind::Allegiance(room) => {
+                let room_of = |id| self.allegiances.room_of(id);
+                let session = self.sessions.get(&speaker);
+                // Who isn't in the room can't talk there either.
+                let is_in = session.is_some_and(|s| !s.allegiance_options.mute_chat);
+                room != 0 && is_in && room_of(speaker) == room && room_of(listener) == room
             }
             SpeechKind::Kin(kin) => {
                 self.allegiances.has_kin(speaker, kin)
@@ -523,11 +523,21 @@ impl Presence {
 
     /// Look up a member of the allegiance that this character helps to lead.
     /// Returns its ID and what it sees, or what to say instead.
-    pub(crate) fn look_up(&self, now: f64, name: &str) -> Result<(u32, Profile), &'static str> {
-        const NOBODY: &str = "That player isn't in your allegiance.";
+    pub(crate) async fn look_up(
+        &self,
+        store: &dyn Store,
+        now: f64,
+        name: &str,
+    ) -> Result<Result<(u32, Profile), &'static str>, StoreError> {
         if !self.may_look_up(now) {
-            return Err(TOO_OFTEN);
+            return Ok(Err(TOO_OFTEN));
         }
+        self.world.load_oaths(store).await?;
+        Ok(self.find(name))
+    }
+
+    fn find(&self, name: &str) -> Result<(u32, Profile), &'static str> {
+        const NOBODY: &str = "That player isn't in your allegiance.";
         let state = self.world().ok_or(NOBODY)?;
         if state.allegiances.level_of(self.character) < SENESCHAL {
             return Err(NO_AUTHORITY);
