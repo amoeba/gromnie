@@ -731,9 +731,7 @@ async fn landing_puts_a_jumper_back_on_the_ground_and_on_their_way() {
     };
     let runs = Seen::Moves(jumper.id, runs);
     assert_eq!(newcomer.pushed(), [landed.clone(), runs.clone()]);
-    let seen = watcher.pushed();
-    let last = [landed, runs];
-    assert!(seen.ends_with(&last), "{seen:?}");
+    assert_eq!(watcher.pushed()[..2], [landed, runs]);
 }
 
 #[tokio::test]
