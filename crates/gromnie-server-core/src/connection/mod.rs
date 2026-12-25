@@ -5,8 +5,9 @@
 //! the experience/attribute/vital state machine in `training`, and the
 //! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
 //!
-//! Public surface: [`Connection::new`], [`Connection::handle_datagram`] and
-//! [`Connection::next_push`].
+//! Public surface: [`Connection::new`], [`Connection::handle_datagram`],
+//! [`Connection::next_push`], and [`Connection::close`], which a host has to
+//! await before it drops a connection.
 
 mod builders;
 mod character_info;

@@ -16,6 +16,7 @@
 //!     Arc::new(MemoryStore::new()),
 //! );
 //! let replies = conn.handle_datagram(&[]).await;
+//! conn.close().await;
 //! # }
 //! ```
 //!

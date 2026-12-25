@@ -11,7 +11,7 @@ const MAX_STEP: f64 = 300.0;
 const MINUTE: u32 = 60;
 const HOUR: u32 = 60 * MINUTE;
 const DAY: u32 = 24 * HOUR;
-/// Retail captures have up to 29 days and 36 months, but no weeks or years.
+/// Retail captures have up to 29 days and 26 months, but no weeks or years.
 const MONTH: u32 = 30 * DAY;
 
 /// Counts the time since a character entered the world.
@@ -119,11 +119,11 @@ mod tests {
             (59, "59s"),
             (HOUR + 1, "1h 1s"),
             (HOUR + 14 * MINUTE, "1h 14m 0s"),
-            (13 * DAY + 9 * HOUR + 24 * MINUTE + 7, "13d 9h 24m 7s"),
+            (18 * DAY + 29 * MINUTE + 46, "18d 29m 46s"),
             (MONTH - 1, "29d 23h 59m 59s"),
             (
-                36 * MONTH + 13 * DAY + 21 * HOUR + 12 * MINUTE + 40,
-                "36mo 13d 21h 12m 40s",
+                26 * MONTH + 19 * DAY + 2 * HOUR + 58 * MINUTE + 14,
+                "26mo 19d 2h 58m 14s",
             ),
         ] {
             assert_eq!(format_age(seconds), text);
