@@ -9,14 +9,16 @@ use std::sync::{Arc, Mutex};
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
-    WorldInfo,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
+    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
-mod common;
-use common::{messages, readable_description};
+#[path = "common/messages.rs"]
+mod messages;
+use messages::messages;
 
 // ---------- datagram constructors ----------
 
@@ -406,7 +408,7 @@ async fn login_messages_keep_their_group_wire_values() {
             (0xF746, 0xA), // CreatePlayer
             (0xF745, 0xA), // ItemCreateObject
             (0xF748, 0xA), // PositionEvent
-            (0x02CF, 0xA), // PrivateUpdateInt64
+            (0x02CF, 0x9), // PrivateUpdateInt64
         ]
     );
 }
@@ -475,44 +477,19 @@ async fn teleport_ack() {
             &ordered_game_action_payload(0x27, vec![]),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF619, 0xF751]);
-
-    let movement_packet = replies
-        .iter()
-        .find(|d| {
-            protocol::parse_fragment(d)
-                .map(|(_, op, _)| op == 0xF619)
-                .unwrap_or(false)
-        })
-        .expect("PositionAndMovementEvent reply");
-    let payload = protocol::parse_fragment(movement_packet).unwrap().2;
-    assert_eq!(payload.len(), 64);
+    assert_eq!(t.codes(&replies), vec![0xF751, 0xF748]);
+    let teleport = t.payload_of(&replies[0]);
+    assert_eq!(teleport, [1, 0, 0, 0], "teleport sequence");
+    let position = t.payload_of(&replies[1]);
+    let sequences: Vec<u16> = position[40..]
+        .chunks(2)
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
     assert_eq!(
-        u16::from_le_bytes(payload[40..42].try_into().unwrap()),
-        1,
-        "teleport PositionPack instance sequence"
+        sequences,
+        [1, 1, 1, 0],
+        "instance, position, teleport and force position"
     );
-    assert_eq!(&payload[54..56], &[0, 0], "movement type + option flags");
-    assert_eq!(&payload[56..58], &0x3Du16.to_le_bytes(), "NonCombat stance");
-    assert_eq!(&payload[58..62], &0u32.to_le_bytes(), "empty motion state");
-    assert_eq!(&payload[62..64], &[0, 0], "DWORD alignment padding");
-
-    // The manually encoded tail must round-trip through the protocol reader
-    // (the pinned asheron-rs writer emits a u32 MovementType and is malformed).
-    let mut cursor = std::io::Cursor::new(&payload[48..]);
-    let movement = asheron_rs::types::MovementData::read(&mut cursor).unwrap();
-    assert_eq!(cursor.position(), 16);
-    match movement {
-        asheron_rs::types::MovementData::Type0(movement) => {
-            assert_eq!(movement.object_movement_sequence, 1);
-            assert_eq!(movement.object_server_control_sequence, 1);
-            assert_eq!(movement.autonomous, 0);
-            assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
-            assert_eq!(movement.state.flags, 0);
-            assert!(movement.state.commands.is_empty());
-        }
-        other => panic!("expected Type0 movement, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -624,7 +601,7 @@ async fn character_creation_setup_reaches_world_entry() {
         })
         .expect("Login_PlayerDescription at world entry");
     let mut wire = 0xF7B0u32.to_le_bytes().to_vec();
-    wire.extend_from_slice(&readable_description(&desc_payload));
+    wire.extend_from_slice(&desc_payload);
     let mut cursor = std::io::Cursor::new(wire);
     match asheron_rs::message::S2CMessage::read(&mut cursor).unwrap() {
         asheron_rs::message::S2CMessage::OrderedGameEvent { event, .. } => match *event {
@@ -729,7 +706,7 @@ async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-unhandled", 1).await;
 
-    let replies = t.handle(&c2s_fragment(0xF653, &[])).await; // Login_LogOffCharacter
+    let replies = t.handle(&c2s_fragment(0xF7E3, &[])).await; // DDD_RequestDataMessage
     assert!(replies.is_empty());
     assert!(t.log_contains("UNHANDLED_MESSAGE"));
 }
@@ -994,8 +971,8 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     // Retail GameEventCharacterTitle payload carries a version prefix (pcap).
     assert_eq!(
         events[1].2,
-        vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        "CharacterTitleTable version=1, display title=0, count=0"
+        [1u32, 1, 1, 1].map(u32::to_le_bytes).concat(),
+        "CharacterTitleTable version=1, display title=1, count=1, title 1"
     );
 
     // WeenieError(TurbineChatIsEnabled) and channel tracker payloads.
@@ -1026,7 +1003,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     wire.extend_from_slice(&1u32.to_le_bytes()); // object_id
     wire.extend_from_slice(&1u32.to_le_bytes()); // sequence
     wire.extend_from_slice(&0x0013u32.to_le_bytes());
-    wire.extend_from_slice(&readable_description(desc_payload));
+    wire.extend_from_slice(desc_payload);
     let mut cursor = std::io::Cursor::new(wire);
     match S2CMessage::read(&mut cursor).unwrap() {
         S2CMessage::OrderedGameEvent { event, .. } => match *event {
@@ -1298,8 +1275,100 @@ impl Store for FlakyStore {
         self.inner.find_character(key)
     }
 
+    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
+        self.inner.add_time_played(id, seconds)
+    }
+
+    fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
+        self.inner.list_friends(id)
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> StoreFuture<'a, AddFriend> {
+        self.inner.add_friend(id, friend, limit)
+    }
+
+    fn remove_friend(&self, id: u32, friend: u32) -> StoreFuture<'_, ()> {
+        self.inner.remove_friend(id, friend)
+    }
+
+    fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
+        self.inner.clear_friends(id)
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.delete_character(account, id, delete_at)
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.restore_character(account, id, now)
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
+        self.inner.remove_deleted(now)
+    }
+
+    fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
+        self.inner.allegiance_members()
+    }
+
+    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
+        self.inner.swear(vassal, patron, now)
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.inner.allegiance_charters()
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.inner.change_allegiance(monarch, charter, ended)
+    }
+
+    fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
+        self.inner.break_oath(vassal, patron)
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.inner.get_role(account)
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.inner.get_sanctions(account)
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.inner.moderate(record)
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.inner.add_report(report)
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.inner.recent_reports()
     }
 }
 

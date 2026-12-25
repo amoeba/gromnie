@@ -1,30 +1,70 @@
-//! The world that connections share: who is in it, and their fellowships.
-//! Everyone in it is in the same place, so they all see each other.
+//! The world that connections share: who is in it, where they are, their
+//! fellowships and their allegiances. Players only see and hear those who are
+//! near.
 //!
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+mod movement;
+
+pub(crate) use movement::Changes;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc;
 
+use crate::allegiance::{self, Allegiances, Kin};
+use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::moderation::Accounts;
+use crate::movement::{Body, Position, Sequences, Snapshot};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
+use crate::store::MemberRecord;
+use crate::throttle::Throttle;
+use crate::time_played::Clock;
+
+mod friends;
+mod oaths;
+
+pub(crate) use friends::Friend;
+pub(crate) use oaths::Standing;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
 /// What others are told about a player who's away and didn't choose a message.
 /// It's the retail client's default.
-const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
+pub(crate) const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
 /// How much of a mailbox is only for other events than chat, so that
 /// strangers who flood it can't keep those out.
 const RESERVED: usize = MAILBOX_SIZE / 2;
+/// How often an account can enter the world: this many times at once, and then
+/// once per interval, in seconds. Everyone here is told each time.
+const ENTRIES: (u32, f64) = (5, 10.0);
+/// The same for deleting and restoring characters. It's enough to delete all of
+/// them at once.
+const DELETIONS: (u32, f64) = (15, 10.0);
+/// The same for asking others whether one may swear allegiance to them.
+const OFFERS: (u32, f64) = (5, 10.0);
+/// The same for asking about the allegiance.
+const LOOKUPS: (u32, f64) = (20, 0.5);
+/// The same for changing how an allegiance is run.
+const ORDERS: (u32, f64) = (10, 5.0);
 
 pub struct World {
     state: Mutex<State>,
+    locks: friends::Locks,
+    /// Who's logged in. It has its own lock, so don't use it with `state` locked.
+    pub(crate) accounts: Arc<Accounts>,
+    /// Whether the world has the oaths that are in the store. Hold this while
+    /// changing them. Lock it before `state`.
+    ///
+    /// A panic can't leave a wrong value: it's false during changes, so the
+    /// oaths would be loaded again.
+    oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
 }
 
 /// What others see of a character.
@@ -39,15 +79,18 @@ pub(crate) struct Avatar {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum News {
     Fellowship(Event),
+    Allegiance(allegiance::Event),
     /// Someone here spoke. It may have been this player.
     Heard(Arc<Speech>),
     /// Someone sent this player a tell. It may have been this player.
     Told(Tell),
-    /// Players came or went. Use `Presence::look` to find out who.
+    /// Players came, went or moved. Use `Presence::look` to find out who.
     Players,
+    /// Friends came or went. Use `Presence::changed_friends` to find out who.
+    Friends,
 }
 
-/// Chat that everyone here gets.
+/// Chat that everyone near, or in a channel, gets.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Speech {
     pub(crate) kind: SpeechKind,
@@ -63,6 +106,10 @@ pub(crate) enum SpeechKind {
     SoulEmote,
     /// In a chat channel, by number.
     Channel(u32),
+    /// In the room with this number, for the members of one allegiance.
+    Allegiance(u32),
+    /// To some relatives in the allegiance.
+    Kin(Kin),
 }
 
 impl SpeechKind {
@@ -72,6 +119,7 @@ impl SpeechKind {
             Self::Talk => squelch::SPEECH,
             Self::Emote | Self::SoulEmote => squelch::EMOTE,
             Self::Channel(_) => squelch::EVERYTHING,
+            Self::Allegiance(_) | Self::Kin(_) => squelch::ALLEGIANCE,
         }
     }
 }
@@ -105,10 +153,11 @@ pub(crate) enum TellError {
     Blocked(String),
 }
 
-/// A change in whom a player sees.
+/// A change in what a player sees.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
-    Appeared(Avatar),
+    Appeared(Avatar, Snapshot),
+    Moved(u32, Changes),
     Left(u32),
 }
 
@@ -116,12 +165,34 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    /// The seconds that characters who left were played and that aren't stored,
+    /// by character. They count when the character comes back.
+    unsaved_time: HashMap<u32, u32>,
+    watch: friends::Watch,
+    allegiances: Allegiances,
+    /// Whether the store may have other oaths than `allegiances`.
+    doubts_oaths: bool,
+    /// By account.
+    offers: Throttle,
+    /// By account.
+    lookups: Throttle,
+    /// By account.
+    orders: Throttle,
+    /// By account.
+    entries: Throttle,
+    /// By account.
+    deletions: Throttle,
+    /// Accounts whose characters are entering the world or being deleted.
+    held: HashSet<String>,
 }
 
 /// A character that's in the world, and the connection that plays it.
 struct Session {
     token: u64,
     avatar: Avatar,
+    /// What it would be as a member of an allegiance, without an oath.
+    member: MemberRecord,
+    allegiance_options: allegiance::Options,
     account: String,
     squelches: Squelches,
     /// What the player doesn't want to hear from anyone.
@@ -130,10 +201,19 @@ struct Session {
     afk: bool,
     afk_message: Option<String>,
     muted_channels: BTreeSet<u32>,
+    body: Body,
+    clock: Clock,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
     has_players_news: bool,
+    friends: friends::Friends,
+    /// Whether friends are told that the player isn't here.
+    appears_offline: bool,
+    /// Whether `News::Friends` already waits in the mailbox.
+    has_friends_news: bool,
+    /// The same for `allegiance::Event::Changed`.
+    has_allegiance_news: bool,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -142,13 +222,26 @@ struct Session {
 impl Default for World {
     fn default() -> Self {
         // This is the standard library's only source of randomness.
-        let context = RandomState::new().hash_one(0) as u32;
+        let context = |key: i32| RandomState::new().hash_one(key) as u32;
         Self {
+            locks: friends::Locks::default(),
             state: Mutex::new(State {
                 sessions: HashMap::new(),
                 last_token: 0,
-                fellowships: Fellowships::with_first_context(context),
+                fellowships: Fellowships::with_first_context(context(0)),
+                allegiances: Allegiances::with_first_context(context(1)),
+                doubts_oaths: false,
+                offers: Throttle::new(OFFERS.0, OFFERS.1),
+                lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
+                orders: Throttle::new(ORDERS.0, ORDERS.1),
+                entries: Throttle::new(ENTRIES.0, ENTRIES.1),
+                deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
+                held: HashSet::new(),
+                watch: friends::Watch::default(),
+                unsaved_time: HashMap::new(),
             }),
+            accounts: Arc::default(),
+            oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
         }
     }
 }
@@ -158,13 +251,35 @@ impl World {
         Self::default()
     }
 
-    /// Drop invitations that nobody answered in time, and tell the players.
-    /// This also happens on every fellowship action, so a host only has to
-    /// call it now and then.
+    /// Drop invitations and offers that nobody answered in time, and tell the
+    /// players. Also tell them about friends who came or went, and about
+    /// movement that was held back. All of these also happen when players do
+    /// something, so a host only has to call this a few times per second.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
+        state.announce_all(now);
+        state.tell_friends(now);
+        state.expire_offers(now);
+    }
+
+    /// The names and accounts of the characters here that are called `name`, in
+    /// any case. Older databases can have the same name more than once.
+    pub(crate) fn find(&self, name: &str) -> Vec<(String, String)> {
+        let state = self.lock();
+        let sessions = state.sessions.values();
+        sessions
+            .filter(|session| session.avatar.name.eq_ignore_ascii_case(name))
+            .map(|session| (session.avatar.name.clone(), session.account.clone()))
+            .collect()
+    }
+
+    /// Whether the character called `name`, in any case, can't talk.
+    pub(crate) fn is_gagged(&self, name: &str, now: f64) -> bool {
+        let characters = self.find(name);
+        let mut accounts = characters.iter().map(|(_, account)| account);
+        accounts.any(|account| self.accounts.is_gagged(account, now))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -173,19 +288,76 @@ impl World {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Take the seconds that a character was played until `now`, by anyone, and
+    /// that haven't been stored.
+    pub(crate) fn take_time_played(&self, character: u32, now: f64) -> u32 {
+        let mut state = self.lock();
+        let kept = state.unsaved_time.remove(&character).unwrap_or_default();
+        let session = state.sessions.get_mut(&character);
+        kept.saturating_add(session.map_or(0, |session| {
+            session.clock.advance(now);
+            session.clock.take()
+        }))
+    }
+
+    /// Give back time that `take_time_played` returned and that
+    /// couldn't be stored, to whoever plays the character now or next.
+    pub(crate) fn return_time_played(&self, character: u32, seconds: u32) {
+        let mut state = self.lock();
+        match state.sessions.get_mut(&character) {
+            Some(session) => session.clock.put_back(seconds),
+            None => state.keep_time(character, seconds),
+        }
+    }
+
+    /// Whether `account` can enter the world, or did so too often lately. If it
+    /// can, this counts as once.
+    pub(crate) fn admit(&self, now: f64, account: &str) -> bool {
+        self.lock().entries.allow(now, account)
+    }
+
+    /// Whether `account` can delete or restore a character, or did so too often
+    /// lately. If it can, this counts as once.
+    pub(crate) fn may_delete(&self, now: f64, account: &str) -> bool {
+        self.lock().deletions.allow(now, account)
+    }
+
+    /// Keep others from bringing a character of `account` into the world, or
+    /// deleting one, until the returned guard is dropped. Returns `None` if
+    /// someone else does.
+    pub(crate) fn hold(self: &Arc<Self>, account: &str) -> Option<Hold> {
+        let held = self.lock().held.insert(account.to_string());
+        held.then(|| Hold {
+            world: self.clone(),
+            account: account.to_string(),
+        })
+    }
+
+    /// Whether this character is in the world.
+    pub(crate) fn has(&self, character: u32) -> bool {
+        self.lock().sessions.contains_key(&character)
+    }
+
     /// Bring a character into the world, until the returned guard is dropped.
     /// If it already is in the world, that session ends.
     pub(crate) fn enter(
         self: &Arc<Self>,
         fellow: Fellow,
-        setup_id: u32,
+        setup: CharacterSetup,
         account: String,
         stats: CharacterStats,
     ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
+        // Go on where the session before it stopped, so that every second
+        // counts once.
+        let replaced = state.sessions.get_mut(&character);
+        let mut clock = replaced
+            .map(|session| std::mem::take(&mut session.clock))
+            .unwrap_or_default();
         state.leave(character);
+        clock.put_back(state.unsaved_time.remove(&character).unwrap_or_default());
         state.last_token += 1;
         let token = state.last_token;
         state.sessions.insert(
@@ -195,21 +367,39 @@ impl World {
                 avatar: Avatar {
                     id: character,
                     name: fellow.name.clone(),
-                    setup_id,
+                    setup_id: setup.setup_id,
                 },
+                member: MemberRecord {
+                    id: character,
+                    account: account.clone(),
+                    name: fellow.name.clone(),
+                    level: fellow.level,
+                    heritage_group: setup.heritage_group,
+                    gender: setup.gender,
+                    oath: None,
+                },
+                allegiance_options: stats.allegiance,
                 account,
                 squelches: stats.squelches,
                 filter: stats.filter,
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
+                body: Body::default(),
+                clock,
                 mailbox: sender,
                 has_players_news: false,
+                friends: friends::Friends::new(),
+                appears_offline: stats.appear_offline,
+                has_friends_news: false,
+                has_allegiance_news: false,
                 behind: false,
             },
         );
+        state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
-        state.tell_others(character);
+        state.tell_near([Position::SPAWN; 2], Some(character));
+        state.watch.note(character);
         drop(state);
         Presence {
             world: self.clone(),
@@ -218,6 +408,18 @@ impl World {
             mailbox,
             seen: BTreeMap::new(),
         }
+    }
+}
+
+/// See `World::hold`.
+pub(crate) struct Hold {
+    world: Arc<World>,
+    account: String,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.world.lock().held.remove(&self.account);
     }
 }
 
@@ -234,6 +436,7 @@ impl Session {
     fn listens(&self, speaker: Person, kind: SpeechKind) -> bool {
         let muted = match kind {
             SpeechKind::Channel(channel) => self.muted_channels.contains(&channel),
+            SpeechKind::Allegiance(_) => self.allegiance_options.mute_chat,
             _ => false,
         };
         !muted && !self.blocks(speaker, kind.squelched_as())
@@ -271,20 +474,23 @@ impl State {
         }
     }
 
-    /// Tell everyone but `character` that players came or went.
-    fn tell_others(&mut self, character: u32) {
-        for (id, session) in &mut self.sessions {
-            if *id != character {
-                session.tell_about_players();
-            }
+    /// Remember time that isn't stored, for when the character comes back.
+    fn keep_time(&mut self, character: u32, seconds: u32) {
+        if seconds > 0 {
+            let time = self.unsaved_time.entry(character).or_default();
+            *time = time.saturating_add(seconds);
         }
     }
 
     fn leave(&mut self, character: u32) {
-        if self.sessions.remove(&character).is_some() {
+        if let Some(mut session) = self.sessions.remove(&character) {
+            self.keep_time(character, session.clock.take());
+            self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
-            self.tell_others(character);
+            self.leave_allegiance(character, &session.avatar.name);
+            let places = [*session.body.announced(), *session.body.position()];
+            self.tell_near(places, None);
         }
     }
 }
@@ -296,8 +502,9 @@ pub(crate) struct Presence {
     /// Proves that this is still the connection that plays the character.
     token: u64,
     mailbox: mpsc::Receiver<News>,
-    /// The tokens of the characters that the client was told about.
-    seen: BTreeMap<u32, u64>,
+    /// The tokens of the characters that the client was told about, and what
+    /// it was told last.
+    seen: BTreeMap<u32, (u64, Sequences)>,
 }
 
 impl Presence {
@@ -309,9 +516,27 @@ impl Presence {
         current.then_some(state)
     }
 
-    /// Whether this is still the connection that plays the character.
+    /// Whether this still is the connection that plays the character.
     pub(crate) fn is_current(&self) -> bool {
         self.world().is_some()
+    }
+
+    /// Count the time until `now` as played. Returns whether it's time to store
+    /// it.
+    pub(crate) fn count_time(&self, now: f64) -> bool {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        session.is_some_and(|session| session.clock.advance(now))
+    }
+
+    /// Take the seconds that were played and haven't been stored. Returns
+    /// `None` if another connection plays this character now.
+    pub(crate) fn take_time_played(&self) -> Option<u32> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        Some(session.clock.take())
     }
 
     /// Do something as this character.
@@ -421,9 +646,10 @@ impl Presence {
         Some(channels.clone())
     }
 
-    /// Say something to everyone here, this character included. Someone with a
-    /// lot of events waiting misses it, and so does anyone who squelched this
-    /// character or doesn't listen to the channel.
+    /// Say something to everyone whom this kind of speech reaches, this
+    /// character included. Someone with a lot of events waiting misses it, and
+    /// so does anyone who squelched this character or doesn't listen to the
+    /// channel.
     pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
         if text.chars().count() > MAX_MESSAGE_LENGTH {
             return Err(MessageTooLong);
@@ -440,8 +666,10 @@ impl Presence {
                 speaker: speaker.avatar.name.clone(),
                 text,
             });
-            for session in state.sessions.values() {
-                if session.listens(speaker.person(), kind) {
+            for (id, session) in &state.sessions {
+                if state.reaches(self.character, kind, *id)
+                    && session.listens(speaker.person(), kind)
+                {
                     session.chat(News::Heard(speech.clone()));
                 }
             }
@@ -493,11 +721,17 @@ impl Presence {
     /// Change what others see of this character.
     pub(crate) fn update(&self, fellow: Fellow) {
         if let Some(mut state) = self.world() {
+            if let Some(session) = state.sessions.get_mut(&self.character) {
+                session.member.level = fellow.level;
+            }
+            state
+                .allegiances
+                .update(fellow.id, &fellow.name, fellow.level);
             state.fellowships.enter(fellow);
         }
     }
 
-    /// What changed since the last time in whom this character sees.
+    /// What changed since the last time in what this character sees.
     pub(crate) fn look(&mut self) -> Vec<Sighting> {
         let mut state = self.world.lock();
         let Some(session) = state
@@ -508,25 +742,36 @@ impl Presence {
             return Vec::new();
         };
         session.has_players_news = false;
+        let here = *session.body.position();
         let mut sightings = Vec::new();
-        // Someone who came back has another token, and is a new object.
-        self.seen.retain(|id, token| {
-            let stayed = state.sessions.get(id).is_some_and(|s| s.token == *token);
-            if !stayed {
+        self.seen.retain(|id, (token, told)| {
+            // Someone who came back has another token, and is a new object.
+            let session = state.sessions.get(id).filter(|session| {
+                session.token == *token && here.can_see(session.body.position(), true)
+            });
+            let Some(session) = session else {
                 sightings.push(Sighting::Left(*id));
+                return false;
+            };
+            if let Some(changes) = Changes::since(told, session.body.state()) {
+                sightings.push(Sighting::Moved(*id, changes));
+                *told = changes.state.sequences;
             }
-            stayed
+            true
         });
         let mut arrivals: Vec<&Session> = state
             .sessions
             .iter()
             .filter(|(id, _)| **id != self.character && !self.seen.contains_key(id))
             .map(|(_, session)| session)
+            .filter(|session| here.can_see(session.body.position(), false))
             .collect();
         arrivals.sort_by_key(|session| session.token);
         for session in arrivals {
-            self.seen.insert(session.avatar.id, session.token);
-            sightings.push(Sighting::Appeared(session.avatar.clone()));
+            let body = *session.body.state();
+            self.seen
+                .insert(session.avatar.id, (session.token, body.sequences));
+            sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
         sightings
     }
@@ -547,8 +792,12 @@ impl Presence {
             && std::mem::take(&mut session.behind)
         {
             session.tell_about_players();
+            if session.misses_friends_news() {
+                session.tell_about_friends();
+            }
             let outbox = state.fellowships.resend(self.character);
             state.deliver(outbox);
+            state.resend_allegiance(self.character);
         }
         self.mailbox.try_recv().ok()
     }
@@ -577,7 +826,11 @@ mod tests {
     }
 
     fn enter(world: &Arc<World>, fellow: Fellow, setup_id: u32) -> Presence {
-        world.enter(fellow, setup_id, String::new(), CharacterStats::new())
+        let setup = CharacterSetup {
+            setup_id,
+            ..CharacterSetup::default()
+        };
+        world.enter(fellow, setup, String::new(), CharacterStats::new())
     }
 
     fn online(world: &World) -> usize {
@@ -597,7 +850,8 @@ mod tests {
 
     fn names(sightings: &[Sighting]) -> Vec<String> {
         let name = |sighting: &Sighting| match sighting {
-            Sighting::Appeared(avatar) => format!("+{}", avatar.id),
+            Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
+            Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Left(id) => format!("-{id}"),
         };
         sightings.iter().map(name).collect()
@@ -768,5 +1022,13 @@ mod tests {
         state.fellowships.assert_consistent();
         assert!(state.sessions.is_empty());
         assert!(state.fellowships.is_empty());
+    }
+
+    /// Cloudflare's runtime needs this for whatever a Durable Object keeps. It
+    /// only shows in a deployment build, which CI doesn't do.
+    #[test]
+    fn the_world_can_outlast_a_panic() {
+        fn check<T: std::panic::RefUnwindSafe + std::panic::UnwindSafe>() {}
+        check::<Arc<World>>();
     }
 }

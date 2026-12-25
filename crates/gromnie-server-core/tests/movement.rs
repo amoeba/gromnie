@@ -1,0 +1,1272 @@
+//! Integration tests for movement and for how far players see and hear:
+//! several `Connection`s, driven with datagrams, that share one world.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io::Cursor;
+use std::pin::pin;
+use std::slice;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use asheron_rs::enums::{Command, MovementOption};
+use asheron_rs::messages::s2c::MovementSetObjectMovement;
+use asheron_rs::readers::{ACDataType, read_f32, read_string, read_u16, read_u32};
+use asheron_rs::types::MovementData;
+use gromnie_server_core::Connection;
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
+use gromnie_server_core::world::World;
+
+const TALK: u32 = 0x15;
+const EMOTE: u32 = 0x1DF;
+const SOUL_EMOTE: u32 = 0x1E1;
+const RECALL: u32 = 0x63; // To the lifestone
+const JUMP: u32 = 0xF61B;
+const MOVE_TO_STATE: u32 = 0xF61C;
+const AUTONOMOUS_POSITION: u32 = 0xF753;
+
+const SPAWN_CELL: u32 = 0xEDEE_0025;
+const SPAWN: [f32; 3] = [108.0, 108.0, 0.005];
+const SPAWN_ROTATION: [f32; 4] = [0.9453, 0.0, 0.0, 0.3261];
+
+// What the client sends for each key.
+const WALK_FORWARD: u32 = 0x4500_0005;
+const WALK_BACKWARDS: u32 = 0x4500_0006;
+const TURN_RIGHT: u32 = 0x6500_000D;
+const TURN_LEFT: u32 = 0x6500_000E;
+const SIDESTEP_RIGHT: u32 = 0x6500_000F;
+const SIDESTEP_LEFT: u32 = 0x6500_0010;
+const NON_COMBAT: u32 = 0x8000_003D;
+
+// ---------- datagram constructors ----------
+
+fn string_bytes(s: &str) -> Vec<u8> {
+    let mut v = (s.len() as i16).to_le_bytes().to_vec();
+    v.extend_from_slice(s.as_bytes());
+    v.resize(v.len().next_multiple_of(4), 0);
+    v
+}
+
+fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut v = 2u32.to_le_bytes().to_vec(); // sequence
+    v.extend_from_slice(&flags.to_le_bytes());
+    v.extend_from_slice(&[0; 8]); // checksum, id, time
+    v.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes()); // iteration
+    v.extend_from_slice(body);
+    v
+}
+
+fn login_request(account: &str) -> Vec<u8> {
+    let mut body = string_bytes("1.0");
+    for value in [100u32, 2, 0, 0] {
+        body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
+    }
+    body.extend_from_slice(&string_bytes(account));
+    body.extend_from_slice(&0u32.to_le_bytes()); // account to log in as
+    body.extend_from_slice(&3u32.to_le_bytes());
+    body.extend_from_slice(b"\x02pw\0"); // packed length + password + padding
+    packet(0x0001_0000, &body)
+}
+
+fn message(opcode: u32, payload: &[u8]) -> Vec<u8> {
+    let mut body = 1u32.to_le_bytes().to_vec(); // fragment sequence
+    body.extend_from_slice(&0u32.to_le_bytes()); // id
+    body.extend_from_slice(&1u16.to_le_bytes()); // count
+    body.extend_from_slice(&((20 + payload.len()) as u16).to_le_bytes());
+    body.extend_from_slice(&0u16.to_le_bytes()); // index
+    body.extend_from_slice(&0xAu16.to_le_bytes()); // group
+    body.extend_from_slice(&opcode.to_le_bytes());
+    body.extend_from_slice(payload);
+    packet(4, &body)
+}
+
+/// The keys that a player holds.
+#[derive(Clone, Copy, Default)]
+struct Keys {
+    run: bool,
+    forward: Option<u32>,
+    sidestep: Option<u32>,
+    turn: Option<u32>,
+    turn_speed: Option<f32>,
+}
+
+const RUNNING: Keys = Keys {
+    run: true,
+    forward: Some(WALK_FORWARD),
+    sidestep: None,
+    turn: None,
+    turn_speed: None,
+};
+
+/// The motion in a MoveToState, as the retail client sends it.
+fn raw_motion(keys: Keys) -> Vec<u8> {
+    let mut flags = 0x1 | 0x2;
+    let mut fields = vec![1 + u32::from(keys.run), NON_COMBAT];
+    for (flag, field) in [
+        (0x4, keys.forward),
+        (0x20, keys.sidestep),
+        (0x100, keys.turn),
+        (0x400, keys.turn_speed.map(f32::to_bits)),
+    ] {
+        if let Some(field) = field {
+            flags |= flag;
+            fields.push(field);
+        }
+    }
+    fields.insert(0, flags);
+    fields.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
+fn position_bytes(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Vec<u8> {
+    let mut data = cell.to_le_bytes().to_vec();
+    data.extend(
+        origin
+            .into_iter()
+            .chain(rotation)
+            .flat_map(f32::to_le_bytes),
+    );
+    data
+}
+
+// ---------- harness ----------
+
+/// What a client is told about others and itself.
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    Appeared(u32, Place),
+    Gone(u32),
+    At(u32, Place),
+    Moves(u32, Moves),
+    Jumps(u32, [f32; 3]),
+    /// The client has to wait for a new position.
+    Teleport(u16),
+    /// Something that someone said or did.
+    Heard(u32, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    cell: u32,
+    origin: [f32; 3],
+    rotation: [f32; 4],
+    teleport: u16,
+    force: u16,
+}
+
+/// How someone moves: commands and speeds.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Moves {
+    forward: Option<(Command, f32)>,
+    sidestep: Option<(Command, f32)>,
+    turn: Option<(Command, f32)>,
+    /// Whether they crouch for a jump.
+    charging: bool,
+}
+
+/// Without rounding errors.
+fn rounded(value: f32) -> f32 {
+    (value * 1e4).round() / 1e4
+}
+
+/// The latest sequence numbers that a client has for each character:
+/// position, movement and vector. It ignores messages that aren't newer.
+#[derive(Default)]
+struct Known(HashMap<u32, [u16; 3]>);
+
+impl Known {
+    fn update(&mut self, id: u32, which: usize, sequence: u16) {
+        let known = &mut self.0.get_mut(&id).expect("a known character")[which];
+        let ahead = sequence.wrapping_sub(*known);
+        assert!((1..0x8000).contains(&ahead), "{sequence} after {known}");
+        *known = sequence;
+    }
+}
+
+fn read_messages(known: &mut Known, datagrams: Vec<Vec<u8>>) -> Vec<Seen> {
+    let mut partial: HashMap<u32, Vec<u8>> = HashMap::new();
+    let mut seen = Vec::new();
+    for datagram in datagrams {
+        let flags = u32::from_le_bytes(datagram[4..8].try_into().unwrap());
+        let mut rest = if flags & 4 == 0 { &[] } else { &datagram[20..] };
+        while !rest.is_empty() {
+            let u16_at = |at: usize| u16::from_le_bytes([rest[at], rest[at + 1]]);
+            let sequence = u32::from_le_bytes(rest[..4].try_into().unwrap());
+            let (count, size, index) = (u16_at(8), u16_at(10) as usize, u16_at(12));
+            let data = partial.entry(sequence).or_default();
+            data.extend_from_slice(&rest[16..size]);
+            if index + 1 == count {
+                seen.extend(read_message(known, &partial.remove(&sequence).unwrap()));
+            }
+            rest = &rest[size..];
+        }
+    }
+    seen
+}
+
+fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
+    let mut reader = Cursor::new(message);
+    let opcode = read_u32(&mut reader).unwrap();
+    let reader = &mut reader;
+    let place = |reader: &mut Cursor<&[u8]>| Place {
+        cell: read_u32(reader).unwrap(),
+        origin: std::array::from_fn(|_| read_f32(reader).unwrap()),
+        rotation: std::array::from_fn(|_| rounded(read_f32(reader).unwrap())),
+        teleport: 0,
+        force: 0,
+    };
+    let seen = match opcode {
+        0xF745 => {
+            let id = read_u32(reader).unwrap();
+            reader.set_position(4 + 4 + 4 + 8); // Up to the position
+            let mut place = place(reader);
+            reader.set_position(reader.position() + 16); // Tables and setup
+            let sequences: [u16; 9] = std::array::from_fn(|_| read_u16(reader).unwrap());
+            (place.teleport, place.force) = (sequences[4], sequences[6]);
+            known
+                .0
+                .insert(id, [sequences[0], sequences[1], sequences[3]]);
+            return Some(Seen::Appeared(id, place));
+        }
+        0xF747 => {
+            let id = read_u32(reader).unwrap();
+            read_u32(reader).unwrap(); // instance
+            known.0.remove(&id);
+            Seen::Gone(id)
+        }
+        0xF748 => {
+            let id = read_u32(reader).unwrap();
+            assert_eq!(
+                read_u32(reader).unwrap(),
+                4,
+                "grounded, with a whole rotation"
+            );
+            let mut place = place(reader);
+            let sequences: [u16; 4] = std::array::from_fn(|_| read_u16(reader).unwrap());
+            assert_eq!(sequences[0], 1, "instance");
+            (place.teleport, place.force) = (sequences[2], sequences[3]);
+            if place.origin != SPAWN || sequences != [1, 0, 0, 0] {
+                known.update(id, 0, sequences[1]); // Everything but the login
+            }
+            Seen::At(id, place)
+        }
+        0xF74C => {
+            let event = MovementSetObjectMovement::read(reader).unwrap();
+            let MovementData::Type0(data) = event.movement_data else {
+                panic!("not an interpreted motion");
+            };
+            assert_eq!(data.autonomous, 1);
+            known.update(event.object_id.0, 1, data.object_movement_sequence);
+            assert_eq!(data.stance as u16, 0x3D, "stance");
+            let state = data.state;
+            assert!(state.commands.is_empty(), "no animations");
+            assert_eq!(state.current_style, None);
+            let motion = |command: Option<Command>, speed: Option<f32>| {
+                command.map(|command| (command, rounded(speed.unwrap_or(1.0))))
+            };
+            Seen::Moves(
+                event.object_id.0,
+                Moves {
+                    forward: motion(state.forward_command, state.forward_speed),
+                    sidestep: motion(state.sidestep_command, state.sidestep_speed),
+                    turn: motion(state.turn_command, state.turn_speed),
+                    charging: data.option_flags == MovementOption::StandingLongJump,
+                },
+            )
+        }
+        0xF74E => {
+            let id = read_u32(reader).unwrap();
+            let velocity = std::array::from_fn(|_| read_f32(reader).unwrap());
+            let omega: [f32; 3] = std::array::from_fn(|_| read_f32(reader).unwrap());
+            assert_eq!(omega, [0.0; 3]);
+            assert_eq!(read_u16(reader).unwrap(), 1, "instance");
+            known.update(id, 2, read_u16(reader).unwrap());
+            Seen::Jumps(id, velocity)
+        }
+        0xF751 => {
+            let teleport = read_u32(reader).unwrap();
+            Seen::Teleport(teleport as u16)
+        }
+        0x2BB => {
+            let text = read_string(reader).unwrap();
+            read_string(reader).unwrap();
+            return Some(Seen::Heard(read_u32(reader).unwrap(), text));
+        }
+        0x1E0 | 0x1E2 => {
+            let id = read_u32(reader).unwrap();
+            read_string(reader).unwrap();
+            Seen::Heard(id, read_string(reader).unwrap())
+        }
+        _ => return None,
+    };
+    assert_eq!(reader.position(), message.len() as u64, "{seen:?}");
+    Some(seen)
+}
+
+struct Server {
+    store: Arc<dyn Store>,
+    milliseconds: Arc<AtomicU64>,
+    world: Arc<World>,
+}
+
+impl Server {
+    fn new() -> Self {
+        Self {
+            store: Arc::new(MemoryStore::new()),
+            milliseconds: Arc::new(AtomicU64::new(1_700_000_000_000)),
+            world: Arc::new(World::new()),
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.milliseconds.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    fn wait(&self, seconds: f64) {
+        let milliseconds = (seconds * 1000.0) as u64;
+        self.milliseconds.fetch_add(milliseconds, Ordering::Relaxed);
+    }
+
+    /// Enter the world as the account's only character. Returns what the
+    /// client is told, too.
+    async fn enter(&self, account: &str) -> (Player, Vec<Seen>) {
+        let now = self.milliseconds.clone();
+        let conn = Connection::new(
+            move || now.load(Ordering::Relaxed) as f64 / 1000.0,
+            |_| {},
+            self.store.clone(),
+        )
+        .with_world(self.world.clone());
+        let mut player = Player {
+            conn,
+            known: Known::default(),
+            id: 0,
+            sequence: 0,
+            teleport: 0,
+            force: 0,
+            origin: SPAWN,
+            rotation: SPAWN_ROTATION,
+        };
+        player.send(login_request(account)).await;
+        let characters = self.store.list_characters(account).await.unwrap();
+        player.id = match characters.first() {
+            Some(character) => character.id,
+            None => {
+                let setup = CharacterSetup::default();
+                match self.store.add_character(account, account, setup, 0.0).await {
+                    Ok(AddCharacter::Added(id)) => id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
+        player.send(message(0xF7E6, &[])).await;
+        player.send(message(0xF7C8, &[])).await;
+        let data = [&player.id.to_le_bytes()[..], &string_bytes(account)].concat();
+        let seen = player.send(message(0xF657, &data)).await;
+        (player, seen)
+    }
+
+    /// Two players who stand next to each other.
+    async fn two(&self) -> [Player; 2] {
+        let mut first = self.enter("first").await.0;
+        let second = self.enter("second").await.0;
+        first.pushed();
+        [first, second]
+    }
+}
+
+struct Player {
+    conn: Connection,
+    known: Known,
+    id: u32,
+    /// The number of the last game action.
+    sequence: u32,
+    /// The sequence numbers that the client was told last.
+    teleport: u16,
+    force: u16,
+    /// From the corner of the landblock that players spawn in. It can be
+    /// outside of it.
+    origin: [f32; 3],
+    rotation: [f32; 4],
+}
+
+impl Player {
+    async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
+        let replies = self.conn.handle_datagram(&datagram).await;
+        read_messages(&mut self.known, replies)
+    }
+
+    async fn act(&mut self, opcode: u32, data: &[u8]) -> Vec<Seen> {
+        self.sequence += 1;
+        let mut payload = [self.sequence, opcode].map(u32::to_le_bytes).concat();
+        payload.extend_from_slice(data);
+        self.send(message(0xF7B1, &payload)).await
+    }
+
+    fn pushed(&mut self) -> Vec<Seen> {
+        let next = pin!(self.conn.next_push());
+        match next.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(datagrams) => read_messages(&mut self.known, datagrams),
+            Poll::Pending => Vec::new(),
+        }
+    }
+
+    /// Where the client says that it is.
+    fn position(&self) -> Vec<u8> {
+        let [x, y, z] = self.origin;
+        let block = |v: f32| (v / 192.0).floor();
+        let (x_block, y_block) = (block(x), block(y));
+        let (x, y) = (x - x_block * 192.0, y - y_block * 192.0);
+        let cell = (((0xED as f32 + x_block) as u32) << 24)
+            | (((0xEE as f32 + y_block) as u32) << 16)
+            | ((x / 24.0) as u32 * 8 + (y / 24.0) as u32 + 1);
+        position_bytes(cell, [x, y, z], self.rotation)
+    }
+
+    fn stamps(&self, contact: Option<u8>) -> Vec<u8> {
+        let stamps = [1, 0, self.teleport, self.force].map(u16::to_le_bytes);
+        let mut data = stamps.concat();
+        if let Some(contact) = contact {
+            data.extend_from_slice(&[contact, 0, 0, 0]);
+        }
+        data
+    }
+
+    fn move_to_state(&self, keys: Keys) -> Vec<u8> {
+        [raw_motion(keys), self.position(), self.stamps(Some(1))].concat()
+    }
+
+    async fn press(&mut self, keys: Keys) -> Vec<Seen> {
+        let data = self.move_to_state(keys);
+        self.act(MOVE_TO_STATE, &data).await
+    }
+
+    /// Say where the player is.
+    async fn report(&mut self) -> Vec<Seen> {
+        let data = [self.position(), self.stamps(Some(1))].concat();
+        self.act(AUTONOMOUS_POSITION, &data).await
+    }
+
+    async fn jump(&mut self, extent: f32, velocity: [f32; 3]) -> Vec<Seen> {
+        let mut data = extent.to_le_bytes().to_vec();
+        data.extend(velocity.into_iter().flat_map(f32::to_le_bytes));
+        data.extend(self.position());
+        data.extend(self.stamps(None));
+        self.act(JUMP, &data).await
+    }
+
+    /// Run this far east, as fast as players can in retail.
+    async fn run(&mut self, server: &Server, meters: f32) {
+        let mut left = meters;
+        while left != 0.0 {
+            let step = left.clamp(-12.5, 12.5);
+            self.origin[0] += step;
+            left -= step;
+            server.wait(1.0);
+            let seen = self.report().await;
+            assert!(!seen.iter().any(|seen| self.is_me(seen)), "{seen:?}");
+        }
+    }
+
+    fn is_me(&self, seen: &Seen) -> bool {
+        matches!(seen, Seen::At(id, _) if *id == self.id)
+    }
+
+    async fn say(&mut self, text: &str) -> Vec<Seen> {
+        self.act(TALK, &string_bytes(text)).await
+    }
+
+    /// Whether this player hears `speaker` talk.
+    async fn hears(&mut self, speaker: &mut Player) -> bool {
+        self.pushed();
+        speaker.say("Hi").await;
+        self.pushed() == [Seen::Heard(speaker.id, "Hi".into())]
+    }
+
+    /// The place that the server has to put this player in.
+    fn place(&self) -> Place {
+        let data = self.position();
+        Place {
+            cell: u32::from_le_bytes(data[..4].try_into().unwrap()),
+            origin: std::array::from_fn(|i| {
+                f32::from_le_bytes(data[4 + i * 4..][..4].try_into().unwrap())
+            }),
+            rotation: self.rotation,
+            teleport: self.teleport,
+            force: self.force,
+        }
+    }
+}
+
+// ---------- tests ----------
+
+#[tokio::test]
+async fn others_see_a_player_run_and_stop() {
+    let server = Server::new();
+    let [mut runner, mut watcher] = server.two().await;
+
+    assert_eq!(
+        runner.press(RUNNING).await,
+        [],
+        "nothing new for the runner"
+    );
+    let forward = Some((Command::RunForward, 1.0));
+    let runs = Moves {
+        forward,
+        ..Moves::default()
+    };
+    let start = Seen::At(runner.id, runner.place());
+    assert_eq!(watcher.pushed(), [start, Seen::Moves(runner.id, runs)]);
+
+    server.wait(1.0);
+    runner.origin = [112.0, 109.0, 1.5];
+    runner.report().await;
+    assert_eq!(watcher.pushed(), [Seen::At(runner.id, runner.place())]);
+
+    runner.press(Keys::default()).await;
+    let stops = Seen::Moves(runner.id, Moves::default());
+    assert_eq!(watcher.pushed(), [stops]);
+}
+
+#[tokio::test]
+async fn others_see_which_way_a_player_moves() {
+    let server = Server::new();
+    let [mut mover, mut watcher] = server.two().await;
+    for (keys, expected) in [
+        (
+            Keys {
+                forward: Some(WALK_FORWARD),
+                turn: Some(TURN_RIGHT),
+                ..Keys::default()
+            },
+            Moves {
+                forward: Some((Command::WalkForward, 1.0)),
+                turn: Some((Command::TurnRight, 1.0)),
+                ..Moves::default()
+            },
+        ),
+        (
+            Keys {
+                forward: Some(WALK_BACKWARDS),
+                turn: Some(TURN_LEFT),
+                run: true,
+                ..Keys::default()
+            },
+            Moves {
+                forward: Some((Command::WalkForward, -0.65)),
+                turn: Some((Command::TurnRight, -1.5)),
+                ..Moves::default()
+            },
+        ),
+        (
+            Keys {
+                sidestep: Some(SIDESTEP_RIGHT),
+                ..Keys::default()
+            },
+            Moves {
+                sidestep: Some((Command::SideStepRight, 1.248)),
+                ..Moves::default()
+            },
+        ),
+        (
+            Keys {
+                sidestep: Some(SIDESTEP_LEFT),
+                ..Keys::default()
+            },
+            Moves {
+                sidestep: Some((Command::SideStepRight, -1.248)),
+                ..Moves::default()
+            },
+        ),
+    ] {
+        watcher.pushed();
+        mover.press(keys).await;
+        let seen = watcher.pushed();
+        assert_eq!(seen.last(), Some(&Seen::Moves(mover.id, expected)));
+    }
+}
+
+#[tokio::test]
+async fn new_arrivals_see_players_where_they_are() {
+    let server = Server::new();
+    let [mut runner, _other] = server.two().await;
+    runner.run(&server, 25.0).await;
+    runner.press(RUNNING).await;
+
+    let (_, seen) = server.enter("third").await;
+    let appeared = Seen::Appeared(runner.id, runner.place());
+    let at = seen.iter().position(|seen| *seen == appeared);
+    let at = at.unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(
+        matches!(&seen[at + 1], Seen::Moves(id, moves) if *id == runner.id && moves.forward.is_some()),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_player_who_comes_back_starts_at_the_spawn_point() {
+    let server = Server::new();
+    let [mut runner, mut watcher] = server.two().await;
+    runner.run(&server, 25.0).await;
+    drop(runner);
+    watcher.pushed();
+    let (runner, _) = server.enter("first").await;
+    let seen = watcher.pushed();
+    let [Seen::Appeared(id, place)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(
+        (id, place.cell, place.origin),
+        (runner.id, SPAWN_CELL, SPAWN)
+    );
+}
+
+#[tokio::test]
+async fn distant_players_are_out_of_sight() {
+    let server = Server::new();
+    let [mut runner, mut watcher] = server.two().await;
+    runner.run(&server, 250.0).await;
+    assert_eq!(watcher.pushed(), [Seen::Gone(runner.id)]);
+
+    runner.run(&server, 12.5).await;
+    runner.press(RUNNING).await;
+    runner.jump(1.0, [0.0, 0.0, 10.0]).await;
+    assert_eq!(watcher.pushed(), [], "nothing about someone far away");
+    let (_, seen) = server.enter("third").await;
+    let about_runner = |seen: &Seen| matches!(seen, Seen::Appeared(id, _) if *id == runner.id);
+    assert!(!seen.iter().any(about_runner), "{seen:?}");
+    let _ = watcher.pushed();
+
+    runner.press(Keys::default()).await;
+    runner.run(&server, -100.0).await;
+    assert_eq!(
+        watcher.pushed(),
+        [Seen::Appeared(runner.id, runner.place())]
+    );
+}
+
+#[tokio::test]
+async fn a_runner_loses_and_finds_others() {
+    let server = Server::new();
+    let [mut runner, other] = server.two().await;
+    let mut seen = Vec::new();
+    for step in [70.0, 70.0, 70.0, 70.0, -70.0, -70.0] {
+        server.wait(5.0);
+        runner.origin[0] += step;
+        seen.extend(runner.report().await);
+    }
+    assert!(
+        matches!(seen[..], [Seen::Gone(gone), Seen::Appeared(back, _)] if [gone, back] == [other.id; 2]),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn local_chat_reaches_96_meters() {
+    let server = Server::new();
+    let [mut speaker, mut listener] = server.two().await;
+    speaker.run(&server, 95.0).await;
+    assert!(listener.hears(&mut speaker).await);
+    assert!(speaker.hears(&mut listener).await);
+
+    speaker.run(&server, 2.0).await;
+    assert!(!listener.hears(&mut speaker).await);
+    assert!(!speaker.hears(&mut listener).await);
+    for action in [EMOTE, SOUL_EMOTE] {
+        let heard = speaker.act(action, &string_bytes("waves")).await;
+        assert_eq!(heard, [Seen::Heard(speaker.id, "waves".into())]);
+        assert_eq!(listener.pushed(), []);
+    }
+}
+
+#[tokio::test]
+async fn jumps_are_seen_with_a_plausible_speed() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    jumper.rotation = [half, 0.0, 0.0, half]; // A quarter turn to the left
+    let jumps = |seen: Vec<Seen>| {
+        let jumps = seen.into_iter().filter_map(|seen| match seen {
+            Seen::Jumps(_, velocity) => Some(velocity.map(|v| (v * 100.0).round() / 100.0)),
+            _ => None,
+        });
+        jumps.collect::<Vec<[f32; 3]>>()
+    };
+    jumper.jump(0.5, [0.0, 11.0, 5.0]).await;
+    assert_eq!(jumps(watcher.pushed()), [[-11.0, 0.0, 5.0]]);
+
+    server.wait(5.0);
+    jumper.jump(1.0, [0.0, 1e9, 1e9]).await;
+    assert_eq!(jumps(watcher.pushed()), [[-20.0, 0.0, 21.0]]);
+
+    for (extent, velocity) in [
+        (f32::NAN, [0.0, 0.0, 5.0]),
+        (2.0, [0.0, 0.0, 5.0]),
+        (-1.0, [0.0, 0.0, 5.0]),
+        (1.0, [f32::NAN, 0.0, 5.0]),
+        (1.0, [0.0, f32::INFINITY, 5.0]),
+        (1.0, [0.0, 0.0, f32::NEG_INFINITY]),
+        (1.0, [0.0, 0.0, -50.0]),
+    ] {
+        server.wait(5.0);
+        jumper.jump(extent, velocity).await;
+        assert_eq!(
+            jumps(watcher.pushed()),
+            [[0.0; 3]; 0],
+            "{extent} {velocity:?}"
+        );
+    }
+
+    server.wait(5.0);
+    let mut seen = 0;
+    for _ in 0..50 {
+        jumper.jump(1.0, [0.0, 0.0, 5.0]).await;
+        seen += jumps(watcher.pushed()).len();
+    }
+    assert!((1..=5).contains(&seen), "{seen} jumps at once");
+}
+
+#[tokio::test]
+async fn landing_puts_a_jumper_back_on_the_ground_and_on_their_way() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.press(RUNNING).await;
+    server.wait(5.0);
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    watcher.pushed();
+
+    // The client reports keys that were pressed in the air.
+    jumper.origin[2] += 5.0;
+    server.wait(0.5);
+    let position = [jumper.position(), jumper.stamps(Some(0))].concat();
+    let data = [raw_motion(RUNNING), position].concat();
+    jumper.act(MOVE_TO_STATE, &data).await;
+    let at = |seen: &Seen| matches!(seen, Seen::At(..));
+    assert!(!watcher.pushed().iter().any(at));
+    let (mut newcomer, seen) = server.enter("third").await;
+    assert!(seen.contains(&Seen::Appeared(jumper.id, jumper.place())));
+
+    // Landing in the same place
+    jumper.origin = SPAWN;
+    server.wait(0.5);
+    jumper.report().await;
+    let landed = Seen::At(jumper.id, jumper.place());
+    let runs = Moves {
+        forward: Some((Command::RunForward, 1.0)),
+        ..Moves::default()
+    };
+    let runs = Seen::Moves(jumper.id, runs);
+    assert_eq!(newcomer.pushed(), [landed.clone(), runs.clone()]);
+    assert_eq!(watcher.pushed()[..2], [landed, runs]);
+}
+
+#[tokio::test]
+async fn others_see_a_player_charge_a_jump() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    let charge = async |jumper: &mut Player| {
+        let position = [jumper.position(), jumper.stamps(Some(3))].concat();
+        let data = [raw_motion(Keys::default()), position].concat();
+        jumper.act(MOVE_TO_STATE, &data).await;
+    };
+    let charging = Moves {
+        charging: true,
+        ..Moves::default()
+    };
+    let charges = Seen::Moves(jumper.id, charging);
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let velocity = [0.0, 0.0, 10.0];
+    // As many jumps as are allowed at once, and one that's refused
+    for _ in 0..4 {
+        charge(&mut jumper).await;
+        assert!(watcher.pushed().contains(&charges));
+        jumper.jump(1.0, velocity).await;
+        let jumps = Seen::Jumps(jumper.id, velocity);
+        assert_eq!(watcher.pushed(), [stops.clone(), jumps]);
+    }
+    charge(&mut jumper).await;
+    assert!(watcher.pushed().contains(&charges));
+    jumper.jump(1.0, velocity).await;
+    assert_eq!(watcher.pushed(), [stops]);
+}
+
+#[tokio::test]
+async fn new_arrivals_see_a_jump_that_just_started() {
+    let server = Server::new();
+    let [mut jumper, _other] = server.two().await;
+    jumper.press(RUNNING).await;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
+    let appeared = Seen::Appeared(jumper.id, jumper.place());
+    let from_jumper = |seen: Vec<Seen>| {
+        let start = seen.iter().position(|seen| *seen == appeared).unwrap();
+        seen[start + 1..].to_vec()
+    };
+    let (_, seen) = server.enter("third").await;
+    assert_eq!(from_jumper(seen)[..2], [stops.clone(), jumps.clone()]);
+
+    // Pressing another key before the character has moved
+    let turning = Keys {
+        turn: Some(TURN_RIGHT),
+        ..Keys::default()
+    };
+    let position = [jumper.position(), jumper.stamps(Some(0))].concat();
+    let data = [raw_motion(turning), position].concat();
+    jumper.act(MOVE_TO_STATE, &data).await;
+    let (_, seen) = server.enter("fourth").await;
+    let turns = Moves {
+        turn: Some((Command::TurnRight, 1.0)),
+        ..Moves::default()
+    };
+    assert_eq!(
+        from_jumper(seen)[..3],
+        [stops, jumps, Seen::Moves(jumper.id, turns)]
+    );
+}
+
+#[tokio::test]
+async fn new_arrivals_see_a_jump_of_someone_who_turned_since() {
+    let server = Server::new();
+    let [mut jumper, _other] = server.two().await;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    jumper.rotation = [1.0, 0.0, 0.0, 0.0];
+    let data = [jumper.position(), jumper.stamps(Some(0))].concat();
+    jumper.act(AUTONOMOUS_POSITION, &data).await;
+    let (_, seen) = server.enter("third").await;
+    assert!(seen.contains(&Seen::Appeared(jumper.id, jumper.place())));
+    let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
+    assert!(seen.contains(&jumps), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_watcher_who_is_behind_sees_a_jump_from_its_start() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.origin[0] += 2.0;
+    jumper.report().await;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    let takeoff = Seen::At(jumper.id, jumper.place());
+    server.wait(0.2);
+    jumper.origin[0] += 3.0;
+    let data = [jumper.position(), jumper.stamps(Some(0))].concat();
+    jumper.act(AUTONOMOUS_POSITION, &data).await;
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
+    assert_eq!(watcher.pushed(), [takeoff, stops, jumps]);
+
+    jumper.report().await;
+    let landed = Seen::At(jumper.id, jumper.place());
+    assert_eq!(watcher.pushed()[0], landed);
+}
+
+#[tokio::test]
+async fn the_highest_jump_is_not_interrupted() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.jump(1.0, [0.0, 0.0, 21.0]).await;
+    watcher.pushed();
+    for height in [16.0, 22.0, 18.0, 5.0] {
+        server.wait(1.0);
+        jumper.origin[2] = height;
+        let data = [jumper.position(), jumper.stamps(Some(0))].concat();
+        jumper.act(AUTONOMOUS_POSITION, &data).await;
+        assert_eq!(watcher.pushed(), [], "{height}");
+    }
+    server.wait(0.3);
+    jumper.origin = SPAWN;
+    jumper.report().await;
+    assert!(
+        watcher
+            .pushed()
+            .contains(&Seen::At(jumper.id, jumper.place()))
+    );
+}
+
+#[tokio::test]
+async fn a_recall_moves_the_player_to_the_spawn_point() {
+    let server = Server::new();
+    let [mut runner, mut watcher] = server.two().await;
+    for teleport in 1..=2 {
+        runner.origin = [SPAWN[0] + 50.0, SPAWN[1], SPAWN[2]];
+        server.wait(10.0);
+        runner.report().await;
+        watcher.pushed();
+
+        let seen = runner.act(RECALL, &[]).await;
+        let [Seen::Teleport(announced), Seen::At(id, place)] = seen[..] else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(
+            (announced, place.teleport, id),
+            (teleport, teleport, runner.id)
+        );
+        assert_eq!((place.cell, place.origin), (SPAWN_CELL, SPAWN));
+        assert_eq!(watcher.pushed()[0], Seen::At(runner.id, place));
+
+        // This left the client before it knew of the recall.
+        runner.report().await;
+        assert_eq!(watcher.pushed(), []);
+
+        runner.teleport = teleport;
+        runner.origin = [SPAWN[0] + 1.0, SPAWN[1], SPAWN[2]];
+        runner.report().await;
+        assert_eq!(watcher.pushed(), [Seen::At(runner.id, runner.place())]);
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_missed_a_recall_is_told_again() {
+    let server = Server::new();
+    let [mut runner, _other] = server.two().await;
+    runner.act(RECALL, &[]).await;
+    assert_eq!(runner.report().await, [], "it may still be on its way");
+    server.wait(3.0);
+    let seen = runner.report().await;
+    assert!(
+        matches!(
+            seen[..],
+            [Seen::Teleport(1), Seen::At(_, Place { teleport: 1, .. })]
+        ),
+        "{seen:?}"
+    );
+    assert_eq!(runner.report().await, [], "not every time");
+}
+
+#[tokio::test]
+async fn teleporting_gets_a_player_pulled_back() {
+    let server = Server::new();
+    let [mut cheat, mut watcher] = server.two().await;
+    let mut start = cheat.place();
+    cheat.origin[0] += 1000.0;
+    start.force = 1;
+    let pulled_back = Seen::At(cheat.id, start);
+    assert_eq!(cheat.report().await, slice::from_ref(&pulled_back));
+    // Others don't see the player go anywhere, and nobody far away does.
+    let seen = watcher.pushed();
+    assert!(seen.contains(&pulled_back), "{seen:?}");
+    assert!(watcher.hears(&mut cheat).await);
+
+    // What the client sent before it knew has no effect.
+    assert_eq!(cheat.report().await, []);
+    cheat.press(RUNNING).await;
+    assert_eq!(watcher.pushed(), []);
+
+    // Accepting it and trying again doesn't help.
+    cheat.force = 1;
+    let seen = cheat.report().await;
+    assert!(cheat.is_me(&seen[0]), "{seen:?}");
+    assert!(watcher.hears(&mut cheat).await);
+
+    cheat.force = 2;
+    cheat.origin = [SPAWN[0] + 2.0, SPAWN[1], SPAWN[2]];
+    watcher.pushed();
+    assert_eq!(cheat.report().await, []);
+    assert_eq!(watcher.pushed(), [Seen::At(cheat.id, cheat.place())]);
+}
+
+#[tokio::test]
+async fn running_too_fast_gets_a_player_pulled_back() {
+    let server = Server::new();
+    let [mut cheat, _other] = server.two().await;
+    let mut pulled_back = None;
+    for second in 0..20 {
+        server.wait(1.0);
+        cheat.origin[1] += 30.0;
+        if !cheat.report().await.iter().all(|seen| !cheat.is_me(seen)) {
+            pulled_back = Some(second);
+            break;
+        }
+    }
+    assert!(matches!(pulled_back, Some(3..=12)), "{pulled_back:?}");
+}
+
+#[tokio::test]
+async fn flying_up_is_limited_but_falling_is_not() {
+    let server = Server::new();
+    let [mut player, _other] = server.two().await;
+    player.origin[2] = 200.0;
+    server.wait(1.0);
+    let seen = player.report().await;
+    assert!(player.is_me(&seen[0]), "{seen:?}");
+
+    player.force = 1;
+    player.origin = SPAWN;
+    for (steps, speed) in [(20, 10.0), (4, -50.0)] {
+        for _ in 0..steps {
+            player.origin[2] += speed;
+            server.wait(1.0);
+            assert_eq!(player.report().await, []);
+        }
+    }
+}
+
+#[tokio::test]
+async fn lag_is_not_cheating() {
+    let server = Server::new();
+    let [mut runner, _other] = server.two().await;
+    runner.run(&server, 100.0).await;
+    // Nothing arrives for five seconds, and then all of it at once.
+    server.wait(5.0);
+    for _ in 0..5 {
+        runner.origin[0] += 12.5;
+        let seen = runner.report().await;
+        assert!(!seen.iter().any(|seen| runner.is_me(seen)), "{seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn impossible_positions_move_nobody() {
+    let facing = [1.0, 0.0, 0.0, 0.0];
+    let nan = f32::NAN;
+    let near = [109.0, 108.0, 0.0];
+    for (cell, origin, rotation) in [
+        (SPAWN_CELL, [nan, 108.0, 0.0], facing),
+        (SPAWN_CELL, [108.0, f32::INFINITY, 0.0], facing),
+        (SPAWN_CELL, [108.0, 108.0, f32::NEG_INFINITY], facing),
+        (SPAWN_CELL, [f32::MAX, f32::MIN, 0.0], facing),
+        (SPAWN_CELL, [108.0, 108.0, 1e6], facing),
+        (SPAWN_CELL, [193.0, 108.0, 0.0], facing),
+        (SPAWN_CELL, [-1.0, 108.0, 0.0], facing),
+        (SPAWN_CELL, near, [nan, 0.0, 0.0, 0.0]),
+        (SPAWN_CELL, near, [0.0; 4]),
+        (SPAWN_CELL, near, [1e30; 4]),
+        (SPAWN_CELL, near, [0.0, 1.0, 0.0, 0.0]),
+        (0, near, facing),
+        (0xEDEE_0000, near, facing),
+        (0xEDEE_0041, near, facing), // Between outdoor and indoor cells
+        (0xEDEE_00FF, near, facing),
+        (0xEDEE_FFFE, near, facing),
+        (0xEDEE_FFFF, near, facing),
+        (0xFFEE_0025, near, facing), // Off the map
+        (0xEDFF_0025, near, facing),
+        (0xEDEE_0100, [1e5, 0.0, 0.0], facing),
+        (0x0102_0100, near, facing), // A dungeon elsewhere
+    ] {
+        let server = Server::new();
+        let [mut cheat, mut watcher] = server.two().await;
+        let position = position_bytes(cell, origin, rotation);
+        let data = [position.clone(), cheat.stamps(Some(1))].concat();
+        cheat.act(AUTONOMOUS_POSITION, &data).await;
+        cheat.force = 1;
+        let data = [raw_motion(RUNNING), position, cheat.stamps(Some(1))].concat();
+        cheat.act(MOVE_TO_STATE, &data).await;
+        for seen in watcher.pushed() {
+            match seen {
+                Seen::At(_, place) => {
+                    assert_eq!((place.cell, place.origin), (SPAWN_CELL, SPAWN));
+                    assert_eq!(place.rotation, SPAWN_ROTATION);
+                }
+                Seen::Moves(_, moves) => assert_eq!(moves, Moves::default()),
+                other => panic!("{other:?} for {cell:08x} {origin:?} {rotation:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_server_works_out_the_cell() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    let position = position_bytes(0xEDEE_0001, [100.0, 90.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+    let data = [position, player.stamps(Some(1))].concat();
+    player.act(AUTONOMOUS_POSITION, &data).await;
+    let seen = watcher.pushed();
+    let [Seen::At(_, place)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(place.cell, 0xEDEE_0024);
+}
+
+#[tokio::test]
+async fn replayed_and_foreign_messages_are_ignored() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    player.origin[0] += 5.0;
+    player.report().await;
+    let old = player.sequence;
+    let old_origin = player.origin;
+    player.origin[0] += 5.0;
+    player.report().await;
+    watcher.pushed();
+
+    let latest = (player.sequence, player.origin);
+    for sequence in [old, latest.0] {
+        player.sequence = sequence - 1;
+        player.origin = old_origin;
+        assert_eq!(player.report().await, []);
+        assert_eq!(watcher.pushed(), [], "a replay of {sequence}");
+    }
+
+    (player.sequence, player.origin) = latest;
+    player.origin[0] += 1.0;
+    let mut stamps = player.stamps(Some(1));
+    stamps[0] = 9; // Another instance of the character
+    let data = [player.position(), stamps].concat();
+    player.act(AUTONOMOUS_POSITION, &data).await;
+    assert_eq!(watcher.pushed(), []);
+
+    player.report().await;
+    assert_eq!(watcher.pushed(), [Seen::At(player.id, player.place())]);
+}
+
+#[tokio::test]
+async fn a_flood_is_not_passed_on() {
+    let server = Server::new();
+    let [mut spammer, mut watcher] = server.two().await;
+    let mut told = 0;
+    for _ in 0..1000 {
+        spammer.press(RUNNING).await;
+        told += watcher.pushed().len();
+    }
+    assert!(told <= 100, "{told} messages");
+
+    // Others still end up with the latest state.
+    spammer.press(Keys::default()).await;
+    server.wait(1.0);
+    server.world.expire(server.now());
+    let stopped = Seen::Moves(spammer.id, Moves::default());
+    assert_eq!(watcher.pushed().last(), Some(&stopped));
+}
+
+#[tokio::test]
+async fn a_flood_of_recalls_is_not_passed_on() {
+    let server = Server::new();
+    let [mut spammer, mut watcher] = server.two().await;
+    let mut told = 0;
+    for _ in 0..1000 {
+        spammer.act(RECALL, &[]).await;
+        told += watcher.pushed().len();
+    }
+    assert!(told <= 100, "{told} messages");
+}
+
+#[tokio::test]
+async fn a_recall_after_a_flood_still_shows_who_is_there() {
+    let server = Server::new();
+    let [mut runner, mut other] = server.two().await;
+    runner.run(&server, 250.0).await;
+    assert_eq!(other.pushed(), [Seen::Gone(runner.id)]);
+    for _ in 0..100 {
+        runner.press(RUNNING).await;
+    }
+    runner.pushed();
+    let mut seen = runner.act(RECALL, &[]).await;
+    seen.extend(runner.pushed());
+    let appeared = Seen::Appeared(other.id, other.place());
+    assert!(seen.contains(&appeared), "{seen:?}");
+}
+
+#[tokio::test]
+async fn other_motions_are_not_passed_on() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    let u32s = |values: &[u32]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let (sitting, waving) = (0x4300_0143, 0x1300_0087);
+    let run = Some((Command::RunForward, 1.0));
+    for (motion, forward) in [
+        // Sitting down, in place of a direction
+        (u32s(&[0x7, 2, NON_COMBAT, sitting]), None),
+        (u32s(&[0x120, waving, sitting]), None),
+        // In a combat stance
+        (u32s(&[0x7, 2, 0x8000_003C, WALK_FORWARD]), run.clone()),
+        // Two emotes besides running
+        (
+            u32s(&[
+                0x7 | 2 << 11,
+                2,
+                NON_COMBAT,
+                WALK_FORWARD,
+                waving,
+                0,
+                waving,
+                0,
+            ]),
+            run.clone(),
+        ),
+        // Speeds are up to the server.
+        (u32s(&[0x15, 2, WALK_FORWARD, 1e30f32.to_bits()]), run),
+    ] {
+        watcher.pushed();
+        let data = [motion, player.position(), player.stamps(Some(1))].concat();
+        player.act(MOVE_TO_STATE, &data).await;
+        let moves = Moves {
+            forward,
+            ..Moves::default()
+        };
+        let seen = watcher.pushed();
+        assert_eq!(seen.last(), Some(&Seen::Moves(player.id, moves)));
+    }
+    for (speed, expected) in [
+        (0.5, 0.5),
+        (1e30, 1.5),
+        (-1e30, -1.5),
+        (f32::NAN, 1.0),
+        (f32::INFINITY, 1.0),
+    ] {
+        let turn_speed = Some(speed);
+        let turn = Some(TURN_RIGHT);
+        let keys = Keys {
+            turn,
+            turn_speed,
+            ..Keys::default()
+        };
+        player.press(keys).await;
+        let turn = Some((Command::TurnRight, expected));
+        let moves = Moves {
+            turn,
+            ..Moves::default()
+        };
+        assert_eq!(watcher.pushed(), [Seen::Moves(player.id, moves)]);
+    }
+}
+
+#[tokio::test]
+async fn truncated_messages_are_ignored() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    player.origin[0] += 3.0;
+    let state = player.move_to_state(RUNNING);
+    let position = [player.position(), player.stamps(Some(1))].concat();
+    let jump = [
+        [1.0f32, 0.0, 0.0, 5.0].map(f32::to_le_bytes).concat(),
+        player.position(),
+        player.stamps(None),
+    ]
+    .concat();
+    for (opcode, data, needed) in [
+        (MOVE_TO_STATE, state, 57),
+        (AUTONOMOUS_POSITION, position, 41),
+        (JUMP, jump, 56),
+    ] {
+        for length in 0..needed {
+            assert_eq!(player.act(opcode, &data[..length]).await, []);
+        }
+    }
+    // A list that's longer than the message
+    let motion = [0xFFFF_F800u32.to_le_bytes().to_vec(), player.position()].concat();
+    let data = [motion, player.stamps(Some(1))].concat();
+    assert_eq!(player.act(MOVE_TO_STATE, &data).await, []);
+    assert_eq!(watcher.pushed(), []);
+}
+
+#[tokio::test]
+async fn a_replaced_session_cannot_move() {
+    let server = Server::new();
+    let [mut old, mut watcher] = server.two().await;
+    let _new = server.enter("first").await;
+    watcher.pushed();
+    old.origin[0] += 5.0;
+    old.press(RUNNING).await;
+    old.jump(1.0, [0.0, 0.0, 5.0]).await;
+    old.act(RECALL, &[]).await;
+    assert_eq!(watcher.pushed(), []);
+}

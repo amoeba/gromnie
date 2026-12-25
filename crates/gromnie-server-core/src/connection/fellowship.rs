@@ -85,6 +85,12 @@ fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
 impl Connection {
     /// Do what the client asked for. Returns what it's told, in order.
     pub(crate) fn handle_fellowship_action(&mut self, action: Action) -> Vec<Vec<u8>> {
+        // Members see the name, and so does everyone who's invited.
+        if let Action::Create { .. } | Action::Say(_) = action
+            && let Some(refusal) = self.refuse_gagged()
+        {
+            return refusal;
+        }
         self.log(&format!("Fellowship: {action:?}"));
         let now = (self.now_fn)();
         if let Some(presence) = &self.presence {
@@ -111,21 +117,24 @@ impl Connection {
     pub(super) fn build_news(&mut self, news: News) -> Vec<Vec<u8>> {
         match news {
             News::Fellowship(event) => self.build_fellowship_event(event),
+            News::Allegiance(event) => self.build_allegiance_event(event),
             News::Heard(speech) => self.build_heard(&speech),
             News::Told(tell) => self.build_told(&tell),
             News::Players => self.build_sightings(),
+            News::Friends => self.build_changed_friends(),
         }
     }
 
-    /// Show the client who came, and remove who left.
+    /// Show the client who came and who moved, and remove who left.
     pub(super) fn build_sightings(&mut self) -> Vec<Vec<u8>> {
         let sightings = self.presence.as_mut().map(Presence::look);
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
-                Sighting::Appeared(Avatar { id, name, setup_id }) => {
-                    self.build_player_create_object(id, &name, setup_id)
+                Sighting::Appeared(Avatar { id, name, setup_id }, state) => {
+                    self.build_appearance(id, &name, setup_id, state)
                 }
+                Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Left(id) => self.build_player_delete_object(id),
             });
         }

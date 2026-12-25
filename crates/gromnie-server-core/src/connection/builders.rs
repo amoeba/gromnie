@@ -1,6 +1,7 @@
 //! Packet builders: encode every S2C datagram the server sends.
 
 use super::Connection;
+use super::character_deletion::seconds_left;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
@@ -8,7 +9,7 @@ use crate::protocol::{
     OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
     OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_WORLD_INFO,
 };
-use crate::store::{StoreError, WorldInfo};
+use crate::store::{MAX_CHARACTERS, StoreError, WorldInfo};
 use asheron_rs::enums::{CharGenResponseType, CharacterErrorType, GameMessageGroup};
 use asheron_rs::messages::s2c::{
     CharacterCharGenVerificationResponse, CharacterCharGenVerificationResponseType1,
@@ -79,8 +80,15 @@ impl Connection {
         packets
     }
 
-    /// Build the packets for a single message.
-    pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+    /// Build the packets for a message to the player: text, or news about their
+    /// own character. The retail client drops messages in the wrong queue.
+    pub(crate) fn build_ui_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+        self.build_s2c_message_in_group(opcode, payload, GameMessageGroup::UIQueue)
+    }
+
+    /// Build the packets for a message about an object in the world, such as
+    /// where it is.
+    pub(crate) fn build_object_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
         self.build_s2c_message_in_group(opcode, payload, GameMessageGroup::SmartBox)
     }
 
@@ -130,7 +138,7 @@ impl Connection {
     pub(crate) fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<Vec<u8>> {
         let msg = CharacterCharacterError { reason };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
+        self.build_ui_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
     }
 
     /// Build an ACK packet for a consumed client message. Retail ACK packets
@@ -174,17 +182,22 @@ impl Connection {
         self.build_s2c_message_in_group(OPCODE_DDD_END_DDD, &payload, GameMessageGroup::Database)
     }
 
-    async fn encode_login_character_set(&self, account_name: &str) -> Result<Vec<u8>, StoreError> {
+    async fn encode_login_character_set(
+        &mut self,
+        account_name: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        self.remove_deleted().await;
         let account = self.characters_for(account_name).await?;
+        let now = (self.now_fn)();
+        self.flow.roster = account.iter().map(|c| (c.id, c.name.clone())).collect();
         let characters: Vec<CharacterIdentity> = account
             .iter()
             .map(|c| CharacterIdentity {
                 character_id: ObjectId(c.id),
                 name: c.name.clone(),
-                seconds_greyed_out: 0,
+                seconds_greyed_out: seconds_left(c.delete_at, now),
             })
             .collect();
-        let num_allowed = 5u32;
         let msg = LoginLoginCharacterSet {
             status: 0,
             characters: PackableList {
@@ -195,7 +208,7 @@ impl Connection {
                 count: 0,
                 list: Vec::new(),
             },
-            num_allowed_characters: num_allowed,
+            num_allowed_characters: MAX_CHARACTERS as u32,
             account: account_name.to_string(),
             use_turbine_chat: true,
             has_throneof_destiny: false,
@@ -315,15 +328,15 @@ impl Connection {
             character_id: ObjectId(character_id),
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_LOGIN_CREATE_PLAYER, &payload)
+        self.build_object_message(OPCODE_LOGIN_CREATE_PLAYER, &payload)
     }
 
     /// Send the Effects_PlayerTeleport event so the client applies the teleport.
-    pub(crate) fn build_effects_player_teleport(&mut self) -> Vec<Vec<u8>> {
+    pub(crate) fn build_effects_player_teleport(&mut self, sequence: u16) -> Vec<Vec<u8>> {
         let msg = EffectsPlayerTeleport {
-            object_teleport_sequence: 1,
+            object_teleport_sequence: sequence,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_EFFECTS_PLAYER_TELEPORT, &payload)
+        self.build_object_message(OPCODE_EFFECTS_PLAYER_TELEPORT, &payload)
     }
 }

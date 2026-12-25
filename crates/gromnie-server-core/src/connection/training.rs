@@ -75,9 +75,9 @@ impl Connection {
     }
 
     /// `update_stats` for a request to train something, unless the player is
-    /// replaced while the store is busy. Entering the world changes the stats
-    /// as well, so a write that began before that fails, and the next attempt
-    /// notices it here.
+    /// replaced while the store is busy. A write that began before that can
+    /// still succeed, but not if the new session changed something: then it
+    /// fails, and the next attempt notices it here.
     pub(crate) async fn train<T>(
         &self,
         character_id: u32,
@@ -171,7 +171,7 @@ impl Connection {
             value,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT64, &payload)
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT64, &payload)
     }
 
     pub(crate) fn build_private_update_attribute(
@@ -191,7 +191,7 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, &payload)
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, &payload)
     }
 
     pub(crate) fn build_private_update_attribute2nd(
@@ -214,7 +214,7 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
     }
 
     pub(crate) async fn handle_train_attribute(

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    C2SMessage, Channel, CharacterOptions2, ConfirmationType, GameAction, GameMessageGroup,
-    PacketHeaderFlags, S2CMessage,
+    C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
+    GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
@@ -54,6 +54,8 @@ pub const OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE: u32 =
     message_opcode!(CharacterCharGenVerificationResponse);
 pub const OPCODE_LOGIN_ENTER_GAME_SERVER_READY: u32 = message_opcode!(LoginEnterGameServerReady);
 pub const OPCODE_LOGIN_WORLD_INFO: u32 = message_opcode!(LoginWorldInfo);
+pub const OPCODE_LOGIN_ACCOUNT_BANNED: u32 = message_opcode!(LoginAccountBanned);
+pub const OPCODE_LOGIN_ACCOUNT_BOOTED: u32 = message_opcode!(LoginAccountBooted);
 pub const OPCODE_ORDERED_GAME_EVENT: u32 = message_opcode!(OrderedGameEvent);
 pub const OPCODE_COMMUNICATION_TEXTBOX_STRING: u32 = message_opcode!(CommunicationTextboxString);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT: u32 = message_opcode!(QualitiesPrivateUpdateInt);
@@ -61,8 +63,8 @@ pub const OPCODE_MOVEMENT_POSITION_EVENT: u32 = message_opcode!(MovementPosition
 pub const OPCODE_COMMUNICATION_HEAR_SPEECH: u32 = message_opcode!(CommunicationHearSpeech);
 pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = message_opcode!(CommunicationHearEmote);
 pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = message_opcode!(CommunicationHearSoulEmote);
-pub const OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT: u32 =
-    message_opcode!(MovementPositionAndMovementEvent);
+pub const OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT: u32 = message_opcode!(MovementSetObjectMovement);
+pub const OPCODE_MOVEMENT_VECTOR_UPDATE: u32 = message_opcode!(MovementVectorUpdate);
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
@@ -77,9 +79,16 @@ pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD: u32 = C2SMessage::LoginSendEnterWorld as u32;
 pub const OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST: u32 =
     C2SMessage::LoginSendEnterWorldRequest as u32;
+/// Both ways.
+pub const OPCODE_CHARACTER_DELETE: u32 = C2SMessage::CharacterCharacterDelete as u32;
+/// asheron-rs calls this an admin message, but it's what players send too.
+pub const OPCODE_CHARACTER_RESTORE: u32 = C2SMessage::AdminSendAdminRestoreCharacter as u32;
+/// Both ways.
+pub const OPCODE_LOGIN_LOG_OFF_CHARACTER: u32 = C2SMessage::LoginLogOffCharacter as u32;
 pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResponseMessage as u32;
 pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
+pub const OPCODE_SOCIAL_SEND_FRIENDS_COMMAND: u32 = C2SMessage::SocialSendFriendsCommand as u32;
 /// Both ways.
 pub const OPCODE_COMMUNICATION_TURBINE_CHAT: u32 = C2SMessage::CommunicationTurbineChat as u32;
 
@@ -102,6 +111,7 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(Characte
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
 pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
 pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);
+pub const GAME_ACTION_SET_DISPLAY_TITLE: u32 = action_opcode!(SocialSetDisplayCharacterTitle);
 pub const GAME_ACTION_SET_AFK_MODE: u32 = action_opcode!(CommunicationSetAFKMode);
 pub const GAME_ACTION_SET_AFK_MESSAGE: u32 = action_opcode!(CommunicationSetAFKMessage);
 pub const GAME_ACTION_MODIFY_CHARACTER_SQUELCH: u32 =
@@ -112,12 +122,21 @@ pub const GAME_ACTION_MODIFY_GLOBAL_SQUELCH: u32 = action_opcode!(CommunicationM
 pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = action_opcode!(HouseTeleToMansion);
 pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
     action_opcode!(CharacterTeleToMarketplace);
+pub const GAME_ACTION_QUERY_AGE: u32 = action_opcode!(CharacterQueryAge);
+pub const GAME_ACTION_QUERY_BIRTH: u32 = action_opcode!(CharacterQueryBirth);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
+pub const GAME_ACTION_MOVEMENT_MOVE_TO_STATE: u32 = action_opcode!(MovementMoveToState);
+pub const GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION: u32 =
+    action_opcode!(MovementAutonomousPosition);
+pub const GAME_ACTION_MOVEMENT_JUMP: u32 = action_opcode!(MovementJump);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
 pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
 pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
     action_opcode!(TrainTrainSkillAdvancementClass);
 
+pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
+pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);
+pub const GAME_ACTION_CLEAR_FRIENDS: u32 = action_opcode!(SocialClearFriends);
 pub const GAME_ACTION_FELLOWSHIP_CREATE: u32 = action_opcode!(FellowshipCreate);
 pub const GAME_ACTION_FELLOWSHIP_QUIT: u32 = action_opcode!(FellowshipQuit);
 pub const GAME_ACTION_FELLOWSHIP_DISMISS: u32 = action_opcode!(FellowshipDismiss);
@@ -127,6 +146,13 @@ pub const GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS: u32 =
     action_opcode!(FellowshipChangeFellowOpeness);
 pub const GAME_ACTION_FELLOWSHIP_RECRUIT: u32 = action_opcode!(FellowshipRecruit);
 pub const GAME_ACTION_CONFIRMATION_RESPONSE: u32 = action_opcode!(CharacterConfirmationResponse);
+
+pub const GAME_ACTION_ABUSE_LOG_REQUEST: u32 = action_opcode!(CharacterAbuseLogRequest);
+pub const GAME_ACTION_ALLEGIANCE_SWEAR: u32 = action_opcode!(AllegianceSwearAllegiance);
+pub const GAME_ACTION_ALLEGIANCE_BREAK: u32 = action_opcode!(AllegianceBreakAllegiance);
+pub const GAME_ACTION_ALLEGIANCE_UPDATE_REQUEST: u32 = action_opcode!(AllegianceUpdateRequest);
+pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
+    action_opcode!(AllegianceAllegianceInfoRequest);
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
 
@@ -805,8 +831,26 @@ impl ParsedSendEnterWorld {
     }
 }
 
+/// Parse Character_CharacterDelete: the account, and a place in its list of
+/// characters.
+pub(crate) fn parse_character_delete(payload: &[u8]) -> Option<(String, u32)> {
+    safe_parse(|| {
+        let mut cursor = Cursor::new(payload);
+        let account = read_short_string(&mut cursor)?;
+        Some((account, read_u32(&mut cursor).ok()?))
+    })
+}
+
+/// Parse a request to restore a character: its ID. asheron-rs expects two names
+/// after it, but ACE doesn't, and they wouldn't matter.
+pub(crate) fn parse_character_restore(payload: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(payload)).ok()
+}
+
 /// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
 pub struct ParsedOrderedGameAction {
+    /// Clients count their actions.
+    pub sequence: u32,
     pub action_opcode: u32,
     pub action_data: Vec<u8>,
 }
@@ -819,9 +863,10 @@ impl ParsedOrderedGameAction {
         if payload.len() < 8 {
             return None;
         }
-        let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+        let sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
         let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
         Some(ParsedOrderedGameAction {
+            sequence,
             action_opcode,
             action_data: payload[8..].to_vec(),
         })
@@ -842,18 +887,20 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
     })
 }
 
-/// The second set of options in Character_CharacterOptionsEvent. That's enough
+/// Both sets of options in Character_CharacterOptionsEvent. That's enough
 /// for now, and asheron-rs would trust the lengths of the lists before it.
-pub(crate) fn parse_character_options2(action_data: &[u8]) -> Option<CharacterOptions2> {
+pub(crate) fn parse_character_options(
+    action_data: &[u8],
+) -> Option<(CharacterOptions1, CharacterOptions2)> {
     let mut cursor = Cursor::new(action_data);
     let flags = read_u32(&mut cursor).ok()?;
+    let first = CharacterOptions1::from_bits_retain(read_u32(&mut cursor).ok()?);
     let has = |flag| flags & flag != 0;
     let mut skip_list = |count_mask: u32, item_size: u64| {
         let count = read_u32(&mut cursor).ok()? & count_mask;
         cursor.set_position(cursor.position() + u64::from(count) * item_size);
         Some(())
     };
-    skip_list(0, 0)?; // The first set of options
     if has(0x1) {
         skip_list(u32::MAX, 12)?; // Shortcuts
     }
@@ -872,8 +919,8 @@ pub(crate) fn parse_character_options2(action_data: &[u8]) -> Option<CharacterOp
     if !has(0x40) {
         return None;
     }
-    let options = read_u32(&mut cursor).ok()?;
-    Some(CharacterOptions2::from_bits_retain(options))
+    let second = CharacterOptions2::from_bits_retain(read_u32(&mut cursor).ok()?);
+    Some((first, second))
 }
 
 /// Parse Character_PlayerOptionChangedEvent: the option's number, and whether
@@ -890,6 +937,27 @@ pub(crate) fn parse_set_afk_mode(action_data: &[u8]) -> Option<bool> {
 
 pub(crate) fn parse_set_afk_message(action_data: &[u8]) -> Option<String> {
     safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
+}
+
+/// The name in Social_AddFriend.
+pub(crate) fn parse_add_friend(action_data: &[u8]) -> Option<String> {
+    safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
+}
+
+/// The ID in Social_RemoveFriend.
+pub(crate) fn parse_remove_friend(action_data: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(action_data)).ok()
+}
+
+/// Parse Character_AbuseLogRequest: the name of a character, and a complaint.
+/// The number between them is always 1.
+pub(crate) fn parse_abuse_report(action_data: &[u8]) -> Option<(String, String)> {
+    safe_parse(|| {
+        let mut cursor = Cursor::new(action_data);
+        let character = read_short_string(&mut cursor)?;
+        read_u32(&mut cursor).ok()?;
+        Some((character, read_short_string(&mut cursor)?))
+    })
 }
 
 /// Parse a game action that changes a character or account squelch.
@@ -973,10 +1041,12 @@ pub(crate) fn parse_channel_chat(payload: &[u8]) -> Option<ChannelChat> {
     })
 }
 
-/// A line that `speaker` said in a chat channel, as ACE encodes it.
+/// A line that `speaker` said in a chat channel, as ACE encodes it. `chat_type`
+/// is the same as the channel for those that everyone can join.
 #[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 pub(crate) fn encode_channel_chat(
     channel: u32,
+    chat_type: u32,
     speaker_id: u32,
     speaker: &str,
     text: &str,
@@ -986,9 +1056,12 @@ pub(crate) fn encode_channel_chat(
     write_wstring(&mut body, speaker).expect("writing to a Vec cannot fail");
     write_wstring(&mut body, text).expect("writing to a Vec cannot fail");
     let mut body = body.into_inner();
-    // The size of the rest, the speaker, a result and the chat type, which is
-    // the same as the channel for those that everyone can join.
-    body.extend([12, speaker_id, 0, channel].map(u32::to_le_bytes).concat());
+    // The size of the rest, the speaker, a result and the chat type.
+    body.extend(
+        [12, speaker_id, 0, chat_type]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
     encode_turbine_chat(CHAT_EVENT, &body)
 }
 
@@ -1016,6 +1089,8 @@ pub struct ParsedCharGenResult {
     pub setup_id: u32,
     /// The `SkillAdvancementClass` of every skill, by number.
     pub skills: Vec<u32>,
+    /// Which template the character started from, by number.
+    pub template: u32,
 }
 
 impl ParsedCharGenResult {
@@ -1059,8 +1134,9 @@ impl ParsedCharGenResult {
         for _ in 0..6 {
             let _ = read_u64(&mut cursor).ok()?;
         }
-        // nine attribute/class u32s
-        for _ in 0..9 {
+        let template = read_u32(&mut cursor).ok()?;
+        // eight attribute/class u32s
+        for _ in 0..8 {
             let _ = read_u32(&mut cursor).ok()?;
         }
         // skills: u32 count + u32 per skill. Reject a count that's far too
@@ -1077,6 +1153,7 @@ impl ParsedCharGenResult {
             name,
             heritage_group,
             gender,
+            template,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
             skills,
         })
@@ -1084,12 +1161,23 @@ impl ParsedCharGenResult {
 }
 
 /// Parse `TrainTrainSkill` or `TrainTrainSkillAdvancementClass`: a skill's
-/// number, and the experience or credits to spend. asheron-rs can't read these
-/// for Shield, which its `SkillId` doesn't have.
+/// number, and the experience or credits to spend.
 pub(crate) fn parse_train_skill(data: &[u8]) -> Option<(u32, u32)> {
     let mut cursor = Cursor::new(data);
     let skill = read_u32(&mut cursor).ok()?;
     Some((skill, read_u32(&mut cursor).ok()?))
+}
+
+/// Parse `SocialSetDisplayCharacterTitle`: the number of a title.
+pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(action_data)).ok()
+}
+
+/// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for
+/// the player's own character. ACE reads a string here, but the retail client
+/// writes an object ID.
+pub(crate) fn parse_character_query(action_data: &[u8]) -> Option<u32> {
+    read_u32(&mut Cursor::new(action_data)).ok()
 }
 
 /// Parse a fellowship game action. `None` if it isn't one or is malformed.
@@ -1133,7 +1221,7 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
 
 /// `read_string`, but safe for untrusted input: it trusts the string's length,
 /// which can be 32-bit and negative, when it allocates.
-fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
+pub(crate) fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
     let rest = cursor.get_ref().get(cursor.position() as usize..)?;
     let (length, text) = rest.split_first_chunk()?;
     let length = usize::try_from(i16::from_le_bytes(*length)).ok()?;
@@ -1198,7 +1286,7 @@ mod tests {
         let mut event = header(28, 1);
         event.extend_from_slice(b"\x02\0\0\0\x01B\0\x02H\0i\0");
         event.extend_from_slice(b"\x0C\0\0\0\x09\0\0\0\0\0\0\0\x02\0\0\0");
-        assert_eq!(encode_channel_chat(2, 9, "B", "Hi"), event[..]);
+        assert_eq!(encode_channel_chat(2, 2, 9, "B", "Hi"), event[..]);
 
         let mut done = header(16, 5);
         done.extend_from_slice(b"\x07\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0");
@@ -1343,7 +1431,10 @@ mod tests {
         let bytes = |words: &[u32]| -> Vec<u8> {
             words.iter().flat_map(|word| word.to_le_bytes()).collect()
         };
-        let options = CharacterOptions2::from_bits_retain(0x123);
+        let options = (
+            CharacterOptions1::from_bits_retain(7),
+            CharacterOptions2::from_bits_retain(0x123),
+        );
         let mut words = vec![0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400, 7];
         words.extend([2, 9, 9, 9, 9, 9, 9]); // Shortcuts
         words.extend([1, 9]); // The first spell tab
@@ -1353,15 +1444,15 @@ mod tests {
         words.extend([0x20_0002, 9, 9, 9, 9]); // Components
         words.extend([9, 0x123]); // Spellbook filters
         let data = bytes(&words);
-        assert_eq!(parse_character_options2(&data), Some(options));
+        assert_eq!(parse_character_options(&data), Some(options));
         for length in 0..data.len() {
-            assert_eq!(parse_character_options2(&data[..length]), None);
+            assert_eq!(parse_character_options(&data[..length]), None);
         }
 
         let least = bytes(&[0x40, 7, 0, 0x123, 9]);
-        assert_eq!(parse_character_options2(&least), Some(options));
-        assert_eq!(parse_character_options2(&bytes(&[0, 7, 0, 0x123])), None);
+        assert_eq!(parse_character_options(&least), Some(options));
+        assert_eq!(parse_character_options(&bytes(&[0, 7, 0, 0x123])), None);
         let hostile = bytes(&[0x41, 7, u32::MAX, 0, 0x123]);
-        assert_eq!(parse_character_options2(&hostile), None);
+        assert_eq!(parse_character_options(&hostile), None);
     }
 }

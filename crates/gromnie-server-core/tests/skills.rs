@@ -9,14 +9,16 @@ use tokio::sync::Barrier;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
-    WorldInfo,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
+    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
-mod common;
-use common::messages;
+#[path = "common/messages.rs"]
+mod messages;
+use messages::messages;
 
 const CREATE_CHARACTER: u32 = 0xF656;
 const RAISE_SKILL: u32 = 0x46;
@@ -27,6 +29,8 @@ const TRAIN_ATTRIBUTE: u32 = 0x45;
 const CREATED: u32 = 1;
 const CORRUPT: u32 = 5;
 const DATABASE_DOWN: u32 = 6;
+
+const REPLACED: &str = "Your character has entered the world from somewhere else.";
 
 const UNTRAINED: u32 = 1;
 const TRAINED: u32 = 2;
@@ -223,6 +227,98 @@ impl Store for TestStore {
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
+    }
+
+    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
+        self.inner.add_time_played(id, seconds)
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.inner.get_role(account)
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.inner.get_sanctions(account)
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.inner.moderate(record)
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.inner.add_report(report)
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.inner.recent_reports()
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.delete_character(account, id, delete_at)
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.restore_character(account, id, now)
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
+        self.inner.remove_deleted(now)
+    }
+
+    fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
+        self.inner.allegiance_members()
+    }
+
+    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
+        self.inner.swear(vassal, patron, now)
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.inner.allegiance_charters()
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.inner.change_allegiance(monarch, charter, ended)
+    }
+
+    fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
+        self.inner.break_oath(vassal, patron)
+    }
+
+    fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
+        self.inner.list_friends(id)
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> StoreFuture<'a, AddFriend> {
+        self.inner.add_friend(id, friend, limit)
+    }
+
+    fn remove_friend(&self, id: u32, friend: u32) -> StoreFuture<'_, ()> {
+        self.inner.remove_friend(id, friend)
+    }
+
+    fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
+        self.inner.clear_friends(id)
     }
 }
 
@@ -494,7 +590,6 @@ async fn players_train_skills_and_put_experience_into_them() {
 
 #[tokio::test]
 async fn shield_can_be_trained() {
-    // asheron-rs doesn't know this skill.
     let (mut player, _) = Player::with_skills(&[]).await;
     let seen = player.act(TRAIN_SKILL, SHIELD, 2).await;
     assert!(matches!(
@@ -714,6 +809,15 @@ async fn characters_are_not_created_without_their_skills() {
 }
 
 #[tokio::test]
+async fn new_characters_are_stored_with_their_title_at_once() {
+    let mut player = Player::new().await;
+    assert_eq!(player.create(1, &choose(&[])).await, CREATED);
+    let titles = serde_json::to_value(player.store.stats().await.titles).unwrap();
+    assert!(!titles["earned"].as_array().unwrap().is_empty());
+    assert_eq!(player.store.writes.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn servers_that_share_a_store_cannot_spend_the_same_experience() {
     let (mut player, _) = Player::with_skills(&[]).await;
 
@@ -756,6 +860,7 @@ async fn only_whoever_plays_the_character_now_can_train() {
     let mut second = Player::connect(&store, &world).await;
     second.enter().await;
     let before = store.stats().await;
+    assert_eq!(first.send(message(0xF7E6, &[])).await, [text(REPLACED)]);
     // The same goes for a client that has left.
     second.send(packet(0x8000, &[])).await;
     for player in [&mut first, &mut second] {
@@ -791,6 +896,8 @@ async fn whoever_is_replaced_while_the_store_is_busy_cannot_train() {
         let replace = async {
             barrier.wait().await;
             second.enter().await;
+            // Without this, it would be as if the first one had been in time.
+            second.act(RAISE_SKILL, RUN, 1).await;
             let stats = store.stats().await;
             barrier.wait().await;
             stats

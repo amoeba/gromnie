@@ -32,7 +32,7 @@ const UNTRAINED: u32 = 1;
 const TRAINED: u32 = 2;
 const SPECIALIZED: u32 = 3;
 
-const OLTHOI: u32 = 12;
+const OLTHOI_SOLDIER: u32 = 12;
 
 // Where the attributes are in `CharacterStats::attributes`.
 const STRENGTH: usize = 0;
@@ -181,7 +181,7 @@ pub fn info(id: u32) -> Option<&'static SkillInfo> {
 
 /// How many skill credits a character has earned, spent or not.
 pub fn total_credits(heritage: u32, level: u32) -> u32 {
-    let first = if heritage == OLTHOI { 68 } else { 52 };
+    let first = if heritage == OLTHOI_SOLDIER { 68 } else { 52 };
     let earned = CREDIT_LEVELS.iter().filter(|earned| **earned <= level);
     first + earned.count() as u32
 }
@@ -465,6 +465,8 @@ mod tests {
     fn levels_give_credits() {
         let credits = [1, 2, 10, 11, 12, 99, 100].map(|level| total_credits(1, level));
         assert_eq!(credits, [52, 53, 61, 61, 62, 83, 84]);
-        assert_eq!(total_credits(OLTHOI, 1), 68);
+        assert_eq!(total_credits(OLTHOI_SOLDIER, 1), 68);
+        // The retail client shows this for the other kind of Olthoi.
+        assert_eq!(total_credits(13, 1), 52);
     }
 }

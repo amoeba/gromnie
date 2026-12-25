@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::Parser;
+use clap::{Parser, Subcommand, ValueEnum};
+use gromnie_server_core::moderation::Role;
 use gromnie_server_core::store::{MemoryStore, Store};
 use tracing_subscriber::EnvFilter;
 
@@ -37,6 +38,47 @@ struct Args {
     /// Idle timeout for per-connection tasks, in seconds
     #[arg(long, default_value_t = 120)]
     idle_timeout_secs: u64,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Choose what an account may do, and exit. The server can be running.
+    ///
+    /// Nobody is a moderator until you do this. The account has to exist, so log
+    /// in with it first. A new role counts from its next login, and taking one
+    /// away counts at once.
+    SetRole {
+        /// The exact name, in the same case
+        account: String,
+        role: RoleArg,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RoleArg {
+    /// Can't moderate
+    Player,
+    /// Can boot, ban and gag players: @boot, @ban, @unban, @gag, @ungag and
+    /// @reports in local chat
+    Moderator,
+    /// Can do that to moderators too
+    Admin,
+}
+
+/// This never uses the in-memory store, as it would forget the role.
+fn set_role(account: &str, role: Role) -> Result<(), String> {
+    let store = gromnie_server_storage::SqliteStore::open_file(data_dir());
+    let exists = store.and_then(|store| store.set_role(account, role));
+    if exists.map_err(|err| format!("couldn't set the role: {err}"))? {
+        Ok(())
+    } else {
+        Err(format!(
+            "there's no account {account:?}. Log in with it first, and check the case: clients can send names in lowercase"
+        ))
+    }
 }
 
 fn now_secs() -> f64 {
@@ -46,10 +88,14 @@ fn now_secs() -> f64 {
         .as_secs_f64()
 }
 
-fn build_store() -> (Arc<dyn Store>, &'static str) {
-    let dir = std::env::var("DATA_DIR")
+fn data_dir() -> PathBuf {
+    std::env::var("DATA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("gromnie-data"));
+        .unwrap_or_else(|_| PathBuf::from("gromnie-data"))
+}
+
+fn build_store() -> (Arc<dyn Store>, &'static str) {
+    let dir = data_dir();
     match gromnie_server_storage::SqliteStore::open_file(&dir) {
         Ok(store) => {
             if let Err(err) = store.migrate() {
@@ -71,6 +117,19 @@ fn build_store() -> (Arc<dyn Store>, &'static str) {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
+    if let Some(Command::SetRole { account, role }) = args.command {
+        let role = match role {
+            RoleArg::Player => Role::Player,
+            RoleArg::Moderator => Role::Moderator,
+            RoleArg::Admin => Role::Admin,
+        };
+        if let Err(err) = set_role(&account, role) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        println!("{account:?} is now: {}", role.as_str());
+        return Ok(());
+    }
 
     let filter =
         EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));

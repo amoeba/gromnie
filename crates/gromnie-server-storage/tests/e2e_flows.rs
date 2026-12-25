@@ -119,8 +119,8 @@ fn connect_response_datagram(cookie: u64) -> Vec<u8> {
 
 // ---------- harness ----------
 
-#[path = "../../gromnie-server-core/tests/common/mod.rs"]
-mod common;
+#[path = "../../gromnie-server-core/tests/common/messages.rs"]
+mod messages;
 
 type TestStore = Arc<SqliteStore>;
 
@@ -158,7 +158,7 @@ impl TestConn {
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
-        let messages = common::messages(datagrams).into_iter();
+        let messages = messages::messages(datagrams).into_iter();
         messages.map(|(opcode, _)| opcode).collect()
     }
 

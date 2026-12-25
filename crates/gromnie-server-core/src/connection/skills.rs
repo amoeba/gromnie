@@ -8,7 +8,7 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL,
 };
 use crate::skills::{self, CREATION_SKILLS, SKILLS, SkillInfo, UNTRAINED_CLASS};
-use asheron_rs::enums::{ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64};
+use asheron_rs::enums::{ChatFragmentType, PropertyInt, PropertyInt64};
 
 /// How many training actions a client can send at once.
 const BURST: f64 = 20.0;
@@ -34,6 +34,14 @@ impl Default for SkillUpdates {
                 updated: None,
             },
         }
+    }
+}
+
+impl SkillUpdates {
+    /// Start counting from 0. The limit stays: it's for the connection.
+    pub(super) fn forget_character(&mut self) {
+        self.skills = Self::default().skills;
+        self.credits = 0;
     }
 }
 
@@ -206,8 +214,6 @@ impl Connection {
         self.build_textbox_string("Your training couldn't be saved. Try again.")
     }
 
-    /// asheron-rs can't write this for Shield, which its `SkillId` doesn't
-    /// have.
     fn build_private_update_skill(
         &mut self,
         stats: &CharacterStats,
@@ -218,11 +224,7 @@ impl Connection {
         payload.push(next_sequence(sequences.get_mut(skill.id as usize)));
         write_u32s(&mut payload, &[skill.id]);
         write_skill(&mut payload, stats, skill.id);
-        self.build_s2c_message_in_group(
-            OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL, &payload)
     }
 
     fn build_private_update_credits(&mut self, credits: u32) -> Vec<Vec<u8>> {
@@ -230,11 +232,7 @@ impl Connection {
         let mut payload = vec![next_sequence(sequence)];
         let property = PropertyInt::AvailableSkillCredits as u32;
         write_u32s(&mut payload, &[property, credits]);
-        self.build_s2c_message_in_group(
-            OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT, &payload)
     }
 }
 

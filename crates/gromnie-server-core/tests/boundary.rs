@@ -11,8 +11,9 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 
-mod common;
-use common::{messages, readable_description};
+#[path = "common/messages.rs"]
+mod messages;
+use messages::messages;
 
 fn string_bytes(value: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -151,7 +152,7 @@ async fn connection_replies_are_asheron_packets() {
         |(opcode, payload): &(u32, Vec<u8>)| *opcode == 0xF7B0 && payload[8..12] == [0x13, 0, 0, 0];
     let description = messages(&replies).into_iter().find(is_description);
     let (opcode, payload) = description.unwrap();
-    let message = [&opcode.to_le_bytes(), &readable_description(&payload)[..]].concat();
+    let message = [&opcode.to_le_bytes(), &payload[..]].concat();
     let mut reader = Cursor::new(&message);
     S2CMessage::read(&mut reader).expect("valid generated S2C message");
     assert_eq!(reader.position(), message.len() as u64);
