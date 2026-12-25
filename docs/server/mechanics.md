@@ -1,0 +1,60 @@
+# gromnie-server: game mechanics in and out of scope
+
+This file decides what gromnie-server is for. [`protocol.md`](protocol.md) lists
+the messages that belong to each mechanic, under the same names.
+
+| Status | What it means |
+| --- | --- |
+| **In** | Build it, fix it, extend it. |
+| **Undecided** | Ask the maintainer first. The decision goes in this file. |
+| **Out** | Don't build it, not even as a stub. |
+
+A mechanic that isn't listed is **undecided**.
+
+## In
+
+| Mechanic | Works today | Still to do |
+| --- | --- | --- |
+| Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
+| Character select | List, create and enter with characters | Log off to character select (#163) |
+| World entry | Everyone enters at one fixed spawn point | |
+| Seeing players | Players appear and disappear for each other | Appearance changes |
+| Local chat | Speech and emotes, heard by everyone in the world | Hearing by distance (#166) |
+| Tells | Tells by name | Tells by object ID |
+| Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
+| Squelches | By character, by account and for everyone; offline players too | |
+| AFK | AFK mode and message | |
+| Fellowships | Create, recruit, dismiss, quit, leader, openness, chat | Updates for a single member |
+| Attribute training | Spend experience on attributes and vitals | |
+| Movement | | Walking, running and jumping; telling players where others are (#166). The server checks that what clients report is plausible, then passes it on. It doesn't simulate it |
+| Recall commands | All of them go to the spawn point | |
+| System messages | Text and error messages from the server | Pop-ups |
+| Friends list | An empty list | Adding, removing, online status |
+| Titles | An empty table | Choosing which title to show |
+| Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
+| Character deletion | | Deleting and restoring characters |
+| Skill training | | Training skills and spending experience on them |
+| Character info | | `/age` and `/birth` |
+| Admin and moderation | | Bans, boots, abuse reports, advocates, admin channels |
+
+## Out
+
+| Mechanic | Includes |
+| --- | --- |
+| Animations | Motions and stances other than walking, running and jumping. Emote text is in |
+| Physics | Collision, gravity, line of sight, projectiles, simulating objects |
+| Combat | Melee and missile attacks, damage, combat modes, health queries |
+| Data file patching | Sending data files to clients; the "up to date" check at login is in |
+| Spellcasting | Casting, spellbooks, components, enchantments, dispels |
+| Items and inventory | Carrying, wielding, using, giving and appraising items; shortcuts |
+| Player trade | Trade windows between players |
+| Vendors | Buying and selling |
+| Crafting | Tinkering and salvage |
+| Books and inscriptions | Reading and writing books, inscribing items |
+| Death and PvP | Corpses, looting permissions, player killer status |
+| Monsters and NPCs | AI, spawns, dialogue |
+| Quests and contracts | Quest progress, the contract tracker |
+| Housing | Buying, renting, guests, storage. Recalling to a house is in, as a recall command |
+| Chess | The board game |
+| Barber | Changing appearance after creation |
+| Sounds and visual effects | Sounds, particle effects, weather, portal storms |
