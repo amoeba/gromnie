@@ -14,6 +14,7 @@ use asheron_rs::types::ObjectId;
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
+use super::allegiance::to_client_options;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::movement::write_position;
 use crate::appearance::CharacterSetup;
@@ -26,8 +27,6 @@ use crate::protocol::{
 };
 
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
-const EVENT_SOCIAL_FRIENDS_UPDATE: u32 = 0x0021;
-const EVENT_SOCIAL_CHARACTER_TITLE_TABLE: u32 = 0x0029;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
 const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
@@ -151,7 +150,8 @@ pub(crate) fn encode_login_player_description(
     // PlayerModule: option flags, CharacterOptions1, 8 empty spell lists,
     // SpellbookFilters, CharacterOptions2, inventory/equipped counts.
     let option_flags = 0x40 | 0x20 | 0x400; // CharacterOptions2 | SpellbookFilters | SpellLists8
-    write_u32s(&mut out, &[option_flags, 0]);
+    let first_options = to_client_options(stats.allegiance).bits();
+    write_u32s(&mut out, &[option_flags, first_options]);
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
     }
@@ -162,6 +162,7 @@ pub(crate) fn encode_login_player_description(
             !stats.muted_channels.contains(&channel),
         );
     }
+    options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
     write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
     write_u32s(&mut out, &[0, 0]); // inventory count, equipped count
     debug_assert_eq!(stats.attributes.len(), ATTRIBUTES_COUNT);
@@ -169,27 +170,13 @@ pub(crate) fn encode_login_player_description(
     out
 }
 
-pub(crate) fn encode_character_title_table() -> Vec<u8> {
-    // ACE GameEventCharacterTitle: version, display title, title count, titles.
-    let mut out = Vec::new();
-    write_u32s(&mut out, &[1, 0, 0]);
-    out
-}
-
-pub(crate) fn encode_friends_update() -> Vec<u8> {
-    // Empty full friends list + FullList update type.
-    let mut out = Vec::new();
-    write_u32s(&mut out, &[0, 0]);
-    out
-}
-
-pub(crate) fn encode_chat_room_tracker() -> Vec<u8> {
+pub(crate) fn encode_chat_room_tracker(allegiance_room: u32) -> Vec<u8> {
     // ACE GameEventSetTurbineChatChannels field order.
     let mut out = Vec::new();
     write_u32s(
         &mut out,
         &[
-            0,  // allegiance channel (none)
+            allegiance_room,
             2,  // General
             3,  // Trade
             4,  // LFG
@@ -320,16 +307,6 @@ impl Connection {
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 
-    pub(crate) fn build_character_title_table(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let payload = encode_character_title_table();
-        self.build_ordered_game_event(character_id, EVENT_SOCIAL_CHARACTER_TITLE_TABLE, &payload)
-    }
-
-    pub(crate) fn build_friends_update(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let payload = encode_friends_update();
-        self.build_ordered_game_event(character_id, EVENT_SOCIAL_FRIENDS_UPDATE, &payload)
-    }
-
     pub(crate) fn build_turbine_chat_enabled(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let payload = encode_weenie_error(WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED);
         self.build_ordered_game_event(character_id, EVENT_COMMUNICATION_WEENIE_ERROR, &payload)
@@ -362,7 +339,7 @@ impl Connection {
     }
 
     pub(crate) fn build_chat_room_tracker(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let payload = encode_chat_room_tracker();
+        let payload = encode_chat_room_tracker(self.flow.allegiance_room);
         self.build_ordered_game_event(
             character_id,
             EVENT_COMMUNICATION_CHAT_ROOM_TRACKER,
@@ -414,14 +391,10 @@ impl Connection {
         )
     }
 
-    pub(crate) fn build_age_update(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let _ = character_id;
-        let payload = {
-            let mut out = Vec::new();
-            out.push(0); // sequence
-            write_u32s(&mut out, &[PropertyInt::Age as u32, 0]);
-            out
-        };
+    /// Tell the client how many seconds its character has been played.
+    pub(crate) fn build_age_update(&mut self, age: u32) -> Vec<Vec<u8>> {
+        let mut payload = vec![0]; // sequence
+        write_u32s(&mut payload, &[PropertyInt::Age as u32, age]);
         self.build_s2c_message_in_group(
             OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
             &payload,

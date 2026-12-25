@@ -16,7 +16,7 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
-| Character select | List, create and enter with characters | Log off to character select (#163) |
+| Character select | List, create and enter with characters; logging off to character select | |
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
@@ -29,13 +29,13 @@ A mechanic that isn't listed is **undecided**.
 | Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls | Run speeds that depend on skill |
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
-| Friends list | An empty list | Adding, removing, online status |
-| Titles | An empty table | Choosing which title to show |
-| Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
-| Character deletion | | Deleting and restoring characters |
+| Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
+| Titles | One title, from the template chosen at creation; choosing which one to show | |
+| Allegiances | Swear with the patron's consent, break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | Swearing by distance |
+| Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |
-| Character info | | `/age` and `/birth` |
-| Admin and moderation | | Bans, boots, abuse reports, advocates, admin channels |
+| Character info | `/age` and `/birth`, about the player's own character | |
+| Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log | Advocates, admin channels |
 
 ## Out
 

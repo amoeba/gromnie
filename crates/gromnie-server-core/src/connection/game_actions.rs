@@ -4,6 +4,8 @@
 use std::collections::BTreeSet;
 
 use super::Connection;
+use super::allegiance::parse_action;
+use super::friends::APPEAR_OFFLINE;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
@@ -11,10 +13,12 @@ use super::world_entry::{
 use crate::experience::CharacterStats;
 use crate::name::format_character_name;
 use crate::protocol;
+use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
-    GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION,
-    GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
-    GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
+    GAME_ACTION_ADD_FRIEND, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE,
+    GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
+    GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_CLEAR_FRIENDS,
     GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
     GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
     GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
@@ -24,16 +28,18 @@ use crate::protocol::{
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
     GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
-    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
+    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
     GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
-    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
-    name_of_game_action_opcode,
+    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
+    OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
+    OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
+use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
     CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyBool,
@@ -48,6 +54,8 @@ use asheron_rs::types::ObjectId;
 /// The chat channels that everyone can be in, by number.
 pub(super) const OPEN_CHANNELS: [(u32, &str); 4] =
     [(2, "General"), (3, "Trade"), (4, "LFG"), (5, "Roleplay")];
+/// The type of chat in rooms for allegiances.
+const ALLEGIANCE_CHAT: u32 = 1;
 /// The number of the option to listen to the first of `OPEN_CHANNELS`. The
 /// others follow in the same order.
 const LISTEN_TO_GENERAL: u32 = 0x23;
@@ -118,9 +126,15 @@ impl Connection {
         self.say(kind, text)
     }
 
-    fn say(&mut self, kind: SpeechKind, text: String) -> Vec<Vec<u8>> {
+    pub(super) fn say(&mut self, kind: SpeechKind, text: String) -> Vec<Vec<u8>> {
+        if let Some(refusal) = self.refuse_gagged() {
+            return refusal;
+        }
         let (id, name) = self.actor_identity();
         self.log(&format!("{kind:?} from {name} ({id}): {text}"));
+        if !self.presence.as_ref().is_some_and(|p| p.can_speak(kind)) {
+            return self.build_textbox_string("You can't talk in that channel.");
+        }
         let said = self.presence.as_ref().map(|p| p.speak(kind, text));
         let mut outputs = self.drain_mailbox();
         if said == Some(Err(MessageTooLong)) {
@@ -139,11 +153,13 @@ impl Connection {
             ));
             return Vec::new();
         };
-        let mut outputs = if OPEN_CHANNELS.iter().any(|(id, _)| *id == chat.channel) {
-            self.say(SpeechKind::Channel(chat.channel), chat.text)
+        let is_open = OPEN_CHANNELS.iter().any(|(id, _)| *id == chat.channel);
+        let kind = if is_open {
+            SpeechKind::Channel(chat.channel)
         } else {
-            self.build_textbox_string("You can't talk in that channel.")
+            SpeechKind::Allegiance(chat.channel)
         };
+        let mut outputs = self.say(kind, chat.text);
         let done = protocol::encode_channel_chat_done(chat.context);
         outputs.extend(self.build_turbine_chat(&done));
         outputs
@@ -162,14 +178,16 @@ impl Connection {
         let sender_id = ObjectId(speech.speaker_id);
         let sender_name = speech.speaker.clone();
         let text = speech.text.clone();
+        let mut turbine_chat = |room, chat_type| {
+            let id = speech.speaker_id;
+            let line = protocol::encode_channel_chat(room, chat_type, id, &sender_name, &text);
+            self.build_turbine_chat(&line)
+        };
         let (opcode, payload) = match speech.kind {
-            SpeechKind::Channel(channel) => {
-                return self.build_turbine_chat(&protocol::encode_channel_chat(
-                    channel,
-                    speech.speaker_id,
-                    &sender_name,
-                    &text,
-                ));
+            SpeechKind::Channel(channel) => return turbine_chat(channel, channel),
+            SpeechKind::Allegiance(room) => return turbine_chat(room, ALLEGIANCE_CHAT),
+            SpeechKind::Kin(kin) => {
+                return self.build_kin_chat(kin, speech.speaker_id, &sender_name, &text);
             }
             SpeechKind::Talk => (
                 OPCODE_COMMUNICATION_HEAR_SPEECH,
@@ -225,6 +243,7 @@ impl Connection {
                 0 => CharacterKey::Name(change.name.trim()),
                 id => CharacterKey::Id(id),
             };
+            self.remove_deleted().await;
             match self.store.find_character(key).await {
                 Ok(character) => character,
                 Err(err) => {
@@ -267,7 +286,7 @@ impl Connection {
         if let Some((squelches, filter)) = changed {
             outputs.extend(self.build_squelches(&squelches, filter));
             self.save(|stats| {
-                stats.squelches = squelches;
+                stats.squelches = squelches.clone();
                 stats.filter = filter;
             })
             .await;
@@ -276,19 +295,14 @@ impl Connection {
     }
 
     /// Change what's stored about this character. If that fails, the change
-    /// still lasts until the player leaves.
-    async fn save(&self, change: impl FnOnce(&mut CharacterStats)) {
+    /// still lasts until the player leaves. Returns whether it worked.
+    pub(super) async fn save(&self, change: impl Fn(&mut CharacterStats)) -> bool {
         let (id, _) = self.actor_identity();
-        if let Some(mut stats) = self.load_stats(id).await {
-            change(&mut stats);
-            if let Err(err) = self.store.save_stats(id, &stats).await {
-                self.log(&format!("STORE_ERROR save_stats({id}): {err}"));
-            }
-        }
+        self.update_stats(id, change).await.is_some()
     }
 
-    /// Change one option. Only those for chat channels do something. Returns
-    /// what the client is told.
+    /// Change one option. Only those for chat channels, allegiances and
+    /// appearing offline do something. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -296,6 +310,12 @@ impl Connection {
         };
         let (id, name) = self.actor_identity();
         self.log(&format!("Option 0x{option:x} of {name} ({id}): {on}"));
+        if option == APPEAR_OFFLINE {
+            return self.handle_appear_offline(on).await;
+        }
+        if let Some(outputs) = self.handle_allegiance_option(action_data).await {
+            return outputs;
+        }
         let index = option.checked_sub(LISTEN_TO_GENERAL);
         let Some((channel, channel_name)) =
             index.and_then(|index| OPEN_CHANNELS.get(index as usize).copied())
@@ -322,18 +342,19 @@ impl Connection {
     }
 
     /// Set all options at once. Like ACE, this doesn't tell the client about
-    /// the channels.
-    async fn handle_set_options(&mut self, action_data: &[u8]) {
+    /// the channels. Returns what the client is told.
+    async fn handle_set_options(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         if !self.flow.login_complete {
             // According to ACE, a client that quits while it's still loading
             // sends its defaults instead of the player's options.
             self.log("Ignoring options from a client that's still loading");
-            return;
+            return Vec::new();
         }
-        let Some(options) = protocol::parse_character_options2(action_data) else {
+        let Some((first, options)) = protocol::parse_character_options(action_data) else {
             self.log(&format!("NO_OPTIONS size={}", action_data.len()));
-            return;
+            return Vec::new();
         };
+        self.set_allegiance_options(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -341,6 +362,8 @@ impl Connection {
                 .collect();
         })
         .await;
+        let hide = options.contains(CharacterOptions2::APPEAR_OFFLINE);
+        self.handle_appear_offline(hide).await
     }
 
     /// Change and store which chat channels the player doesn't listen to.
@@ -350,7 +373,8 @@ impl Connection {
         let Some(muted) = presence.and_then(|p| p.mute_channels(change)) else {
             return false;
         };
-        self.save(|stats| stats.muted_channels = muted).await;
+        self.save(|stats| stats.muted_channels = muted.clone())
+            .await;
         true
     }
 
@@ -388,12 +412,17 @@ impl Connection {
             ));
             return Vec::new();
         };
+        if let Some(refusal) = self.refuse_gagged() {
+            return refusal;
+        }
         let message = Some(message).filter(|message| !message.trim().is_empty());
         let Some(presence) = &self.presence else {
             return Vec::new();
         };
         match presence.set_afk_message(message.clone()) {
-            Ok(true) => self.save(|stats| stats.afk_message = message).await,
+            Ok(true) => {
+                self.save(|stats| stats.afk_message = message.clone()).await;
+            }
             Ok(false) => {}
             Err(MessageTooLong) => return self.build_textbox_string("That message is too long."),
         }
@@ -417,7 +446,18 @@ impl Connection {
         let Some(presence) = &self.presence else {
             return Vec::new();
         };
-        let sent = presence.tell(&target, text.clone());
+        if let Some(refusal) = self.gag_notice() {
+            return self.build_textbox_string(&refusal);
+        }
+        let mut sent = presence.tell(&target, text.clone());
+        if let Ok(Some(Sent {
+            recipient,
+            afk_message: Some(message),
+        })) = &mut sent
+            && self.world.is_gagged(recipient, (self.now_fn)())
+        {
+            *message = DEFAULT_AFK_MESSAGE.into();
+        }
         let (id, name) = self.actor_identity();
         // Tells are private, so what they say isn't logged.
         self.log(&format!(
@@ -504,6 +544,7 @@ impl Connection {
                 heritage_group: parsed.heritage_group,
                 gender: parsed.gender,
             };
+            self.remove_deleted().await; // They could have the name.
             match self.store.add_character(&account, &name, setup, now).await {
                 Ok(AddCharacter::Added(id)) => {
                     self.log(&format!(
@@ -515,6 +556,8 @@ impl Connection {
                         parsed.gender,
                         parsed.setup_id
                     ));
+                    self.store_starting_title(id, parsed.heritage_group, parsed.template)
+                        .await;
                     outputs.extend(self.build_char_gen_verification_response(id, &name));
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
@@ -528,6 +571,10 @@ impl Connection {
                 Ok(AddCharacter::NameInUse) => {
                     self.log(&format!("CHARGEN_REJECTED: {name:?} is already in use"));
                     outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameInUse));
+                }
+                Ok(AddCharacter::AccountFull) => {
+                    self.log(&format!("CHARGEN_REJECTED: account {account} is full"));
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
                 }
                 Ok(AddCharacter::NoAccount) => {
                     self.log(&format!(
@@ -551,16 +598,20 @@ impl Connection {
     }
 
     /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
-    /// squelches, AFK mode, options, movement, and teleports.
+    /// allegiances, squelches, AFK mode, options, movement, and teleports.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
         outputs: &mut Vec<Vec<u8>>,
     ) {
         if let Some(action) = ParsedOrderedGameAction::parse(payload) {
+            if let Some(action) = parse_action(action.action_opcode, &action.action_data) {
+                outputs.extend(self.handle_allegiance_action(action).await);
+                return;
+            }
             match action.action_opcode {
                 GAME_ACTION_COMMUNICATION_TALK => {
-                    outputs.extend(self.handle_speech(SpeechKind::Talk, &action.action_data));
+                    outputs.extend(self.handle_talk(&action.action_data).await);
                 }
                 GAME_ACTION_COMMUNICATION_EMOTE => {
                     outputs.extend(self.handle_speech(SpeechKind::Emote, &action.action_data));
@@ -600,13 +651,28 @@ impl Connection {
                     outputs.extend(self.handle_set_option(&action.action_data).await);
                 }
                 GAME_ACTION_SET_CHARACTER_OPTIONS => {
-                    self.handle_set_options(&action.action_data).await;
+                    outputs.extend(self.handle_set_options(&action.action_data).await);
+                }
+                opcode @ (GAME_ACTION_ADD_FRIEND
+                | GAME_ACTION_REMOVE_FRIEND
+                | GAME_ACTION_CLEAR_FRIENDS) => {
+                    outputs.extend(self.handle_friends(opcode, &action.action_data).await);
+                }
+                GAME_ACTION_SET_DISPLAY_TITLE => {
+                    outputs.extend(self.handle_set_title(&action.action_data).await);
                 }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));
                 }
                 GAME_ACTION_SET_AFK_MESSAGE => {
                     outputs.extend(self.handle_set_afk_message(&action.action_data).await);
+                }
+                opcode @ (GAME_ACTION_QUERY_AGE | GAME_ACTION_QUERY_BIRTH) => {
+                    let answer = self.handle_character_query(opcode, &action.action_data);
+                    outputs.extend(answer.await);
+                }
+                GAME_ACTION_ABUSE_LOG_REQUEST => {
+                    outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }
                 GAME_ACTION_TRAIN_ATTRIBUTE => {
                     match protocol::parse_train_attribute(&action.action_data) {

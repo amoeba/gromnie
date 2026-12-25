@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,14 +145,12 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let mut world_upkeep = std::pin::pin!(keep_world_current(&world, &*now));
 
     loop {
-        let (peer, from_world, datagram) = tokio::select! {
+        let received = tokio::select! {
             res = login_socket.recv_from(&mut login_buf) => {
-                let (len, peer) = res?;
-                (peer, false, login_buf[..len].to_vec())
+                res.map(|(len, peer)| (peer, false, login_buf[..len].to_vec()))
             }
             res = world_socket.recv_from(&mut world_buf) => {
-                let (len, peer) = res?;
-                (peer, true, world_buf[..len].to_vec())
+                res.map(|(len, peer)| (peer, true, world_buf[..len].to_vec()))
             }
             _ = reaper.tick() => {
                 let mut dead = Vec::new();
@@ -167,6 +166,11 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                 continue;
             }
             never = &mut world_upkeep => match never {},
+        };
+        let (peer, from_world, datagram) = match received {
+            Ok(received) => received,
+            Err(err) if is_about_a_client(&err) => continue,
+            Err(err) => return Err(err),
         };
 
         debug_inbound_datagram(&datagram, from_world, peer, datagram.len());
@@ -281,6 +285,9 @@ async fn connection_task(
 
                 let replies = conn.handle_datagram(&datagram).await;
                 ctx.send(replies, client).await;
+                if conn.is_over() {
+                    break;
+                }
 
                 // Handling the datagram can outlast the timeout, and that time
                 // isn't the client's.
@@ -288,7 +295,12 @@ async fn connection_task(
             }
             // This says nothing about the client, so it doesn't count as
             // activity.
-            pushes = conn.next_push() => ctx.send(pushes, client).await,
+            pushes = conn.next_push() => {
+                ctx.send(pushes, client).await;
+                if conn.is_over() {
+                    break;
+                }
+            }
             _ = &mut idle.child => {
                 info!("connection {peer} idle > {:?}; shutting down", ctx.idle_timeout);
                 break;
@@ -297,6 +309,7 @@ async fn connection_task(
     }
 
     idle.cancel();
+    conn.close().await;
 }
 
 fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, len: usize) {
@@ -335,9 +348,24 @@ async fn keep_world_current(world: &World, now: &(dyn Fn() -> f64 + Send + Sync)
     }
 }
 
+/// Whether an error from the socket only means that a client which the server
+/// wrote to is gone, as Windows reports it. That must not end the server for
+/// everyone else.
+fn is_about_a_client(err: &std::io::Error) -> bool {
+    err.kind() == ErrorKind::ConnectionReset
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_errors_about_the_socket_end_the_server() {
+        assert!(is_about_a_client(&ErrorKind::ConnectionReset.into()));
+        for kind in [ErrorKind::NotConnected, ErrorKind::PermissionDenied] {
+            assert!(!is_about_a_client(&kind.into()));
+        }
+    }
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
     use gromnie_server_core::appearance::CharacterSetup;
@@ -536,6 +564,23 @@ mod tests {
             never = keep_world_current(&ctx.world, &*ctx.now) => match never {},
             () = tokio::time::sleep(Duration::from_secs(3)) => panic!("not told"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_goes_silent_keeps_its_time_played() {
+        let ctx = ConnectionCtx {
+            now: Arc::new(|| {
+                let since_1970 = std::time::UNIX_EPOCH.elapsed();
+                since_1970.unwrap().as_secs_f64()
+            }),
+            ..test_ctx(Duration::from_millis(1500)).await
+        };
+        let client = Client::enter(&ctx, "silent").await;
+        tokio::time::timeout(Duration::from_secs(10), client.handle.tx.closed())
+            .await
+            .expect("the client should be dropped once it's idle");
+        let played = ctx.store.add_time_played(client.id, 0).await.unwrap();
+        assert!((1..10).contains(&played), "{played}");
     }
 
     /// Creating an account can take longer than the idle timeout on a slow disk.

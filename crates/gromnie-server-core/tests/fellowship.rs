@@ -1112,7 +1112,7 @@ async fn only_fellows_get_fellowship_chat() {
     assert_eq!(third.pushed(), []);
 
     // Other channels aren't the fellowship's.
-    assert_eq!(leader.say(0x1000, "Hello").await, []);
+    assert_eq!(leader.say(0x0400_0000, "Hello").await, []);
     assert_eq!(second.pushed(), []);
 }
 

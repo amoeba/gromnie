@@ -219,7 +219,13 @@ async fn characters_are_found_by_id_or_name() {
 #[tokio::test]
 async fn chat_settings_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
-    for field in ["squelches", "filter", "afk_message", "muted_channels"] {
+    for field in [
+        "squelches",
+        "filter",
+        "afk_message",
+        "muted_channels",
+        "appear_offline",
+    ] {
         assert!(old.as_object_mut().unwrap().remove(field).is_some());
     }
     let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
@@ -233,9 +239,115 @@ async fn chat_settings_are_stored_and_older_characters_have_none() {
     stats.filter = serde_json::from_value(8.into()).unwrap();
     stats.afk_message = Some("Lunch".into());
     stats.muted_channels = [2, 5].into();
+    stats.appear_offline = true;
     let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();
     store.save_stats(1, &stats).await.unwrap();
     let loaded = store.get_stats(1).await.unwrap().unwrap();
     assert_eq!(loaded, stats);
     assert_eq!(serde_json::to_value(loaded.squelches).unwrap(), squelches);
+}
+
+#[tokio::test]
+async fn time_played_adds_up_to_a_limit() {
+    use gromnie_server_core::store::MAX_TIME_PLAYED;
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        for (id, seconds, total) in [
+            (1, 0, 0),
+            (1, 5, 5),
+            (2, 7, 7),
+            (1, 5, 10),
+            (1, MAX_TIME_PLAYED - 1, MAX_TIME_PLAYED),
+            (1, u32::MAX, MAX_TIME_PLAYED),
+            (1, 0, MAX_TIME_PLAYED),
+            (3, u32::MAX, MAX_TIME_PLAYED),
+            (2, 0, 7),
+        ] {
+            assert_eq!(store.add_time_played(id, seconds).await.unwrap(), total);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_database_gets_a_place_for_time_played() {
+    use gromnie_server_storage::SqliteStore;
+    let dir = std::env::temp_dir().join(format!("gromnie-time-played-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SqliteStore::open_file(&dir).unwrap();
+    store.create_account("one", "pw", 1.0).await.unwrap();
+    let setup = CharacterSetup::default();
+    let added = store.add_character("one", "Ari", setup, 1.0).await.unwrap();
+    assert_eq!(added, AddCharacter::Added(1));
+    drop(store);
+    let old = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    old.execute_batch("DROP TABLE time_played").unwrap();
+    drop(old);
+
+    let store = SqliteStore::open_file(&dir).unwrap();
+    assert_eq!(store.add_time_played(1, 60).await.unwrap(), 60);
+    drop(store);
+    let store = SqliteStore::open_file(&dir).unwrap();
+    assert_eq!(store.add_time_played(1, 0).await.unwrap(), 60);
+    assert_eq!(store.list_characters("one").await.unwrap().len(), 1);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn titles_are_stored_and_older_characters_have_none() {
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("titles").is_some());
+    let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
+    assert_eq!(stats, CharacterStats::new());
+
+    let titles = serde_json::json!({"earned": [1, 9], "shown": 9});
+    stats.titles = serde_json::from_value(titles.clone()).unwrap();
+    let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();
+    store.save_stats(1, &stats).await.unwrap();
+    let loaded = store.get_stats(1).await.unwrap().unwrap();
+    assert_eq!(serde_json::to_value(loaded.titles).unwrap(), titles);
+}
+
+#[tokio::test]
+async fn stats_are_only_replaced_if_nobody_else_wrote() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        let first = CharacterStats::new();
+        let mut second = first.clone();
+        second.gain_experience(5000);
+        assert!(!store.replace_stats(1, Some(&first), &second).await.unwrap());
+        assert_eq!(store.get_stats(1).await.unwrap(), None);
+        assert!(store.replace_stats(1, None, &first).await.unwrap());
+        assert!(!store.replace_stats(1, None, &second).await.unwrap());
+        assert!(store.replace_stats(1, Some(&first), &second).await.unwrap());
+        assert!(!store.replace_stats(1, Some(&first), &first).await.unwrap());
+        assert_eq!(store.get_stats(1).await.unwrap(), Some(second));
+    }
+}
+
+#[tokio::test]
+async fn stats_from_before_titles_can_be_replaced() {
+    use gromnie_server_storage::SqliteStore;
+    let dir = std::env::temp_dir().join(format!("gromnie-titles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(SqliteStore::open_file(&dir).unwrap());
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    old.as_object_mut().unwrap().remove("titles");
+    let database = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    let insert = "INSERT INTO character_stats (character_id, stats) VALUES (1, ?1)";
+    database.execute(insert, [old.to_string()]).unwrap();
+    drop(database);
+
+    let store = SqliteStore::open_file(&dir).unwrap();
+    let loaded = store.get_stats(1).await.unwrap().unwrap();
+    let mut new = loaded.clone();
+    new.titles = serde_json::from_str(r#"{"earned": [1], "shown": 1}"#).unwrap();
+    assert!(store.replace_stats(1, Some(&loaded), &new).await.unwrap());
+    assert_eq!(store.get_stats(1).await.unwrap(), Some(new));
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

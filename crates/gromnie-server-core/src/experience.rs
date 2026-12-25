@@ -31,7 +31,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::allegiance;
 use crate::squelch::{Kinds, Squelches};
+use crate::titles::Titles;
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
@@ -44,8 +46,7 @@ pub const INNATE_VITAL_POINTS: u32 = 50;
 /// New vital points added per rank.
 pub const VITAL_POINTS_PER_RANK: u32 = 10;
 
-/// Experience granted the first time a character enters the world this
-/// session. There is no other source of experience in this prototype
+/// Experience granted the first time a character enters the world. There is no other source of experience in this prototype
 /// (no combat, no kills), so world entry is where experience gaining shows up.
 pub const WELCOME_EXPERIENCE: u64 = 1000;
 
@@ -121,6 +122,15 @@ pub struct CharacterStats {
     /// The chat channels that the player doesn't listen to, by number.
     #[serde(default)]
     pub muted_channels: BTreeSet<u32>,
+    /// Older characters have none until they enter the world.
+    #[serde(default)]
+    pub titles: Titles,
+    /// Whether friends are told that the player isn't in the world.
+    #[serde(default)]
+    pub appear_offline: bool,
+    /// What the player chose about allegiances.
+    #[serde(default)]
+    pub allegiance: allegiance::Options,
 }
 
 impl CharacterStats {
@@ -138,6 +148,13 @@ impl CharacterStats {
             vital.current = INNATE_VITAL_POINTS;
         }
         stats
+    }
+
+    /// Grant the experience for entering the world, once per character: having
+    /// earned any means that it was granted. Returns `true` when the character
+    /// levelled up.
+    pub fn welcome(&mut self) -> bool {
+        self.total_experience == 0 && self.gain_experience(WELCOME_EXPERIENCE)
     }
 
     /// Grant `amount` of experience and keep the level in sync.

@@ -19,18 +19,73 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::{AttributeInfo, SecondaryAttributeInfo};
 
 impl Connection {
-    /// Load a character's stats, or the defaults if it has none yet.
+    /// Change a character's stored stats. If another connection changes them
+    /// at the same time, `change` runs again on the result.
     ///
-    /// Returns `None` if the store fails. Callers save the stats back, so
-    /// defaults here would overwrite the real ones.
-    pub(crate) async fn load_stats(&self, character_id: u32) -> Option<CharacterStats> {
-        match self.store.get_stats(character_id).await {
-            Ok(stats) => Some(stats.unwrap_or_else(CharacterStats::new)),
-            Err(err) => {
-                self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
-                None
+    /// Returns the stats and what `change` returned, or `None` if the stats
+    /// couldn't be loaded or saved. Then nothing changed.
+    pub(crate) async fn update_stats<T>(
+        &self,
+        character_id: u32,
+        change: impl Fn(&mut CharacterStats) -> T,
+    ) -> Option<(CharacterStats, T)> {
+        const ATTEMPTS: usize = 5;
+        for _ in 0..ATTEMPTS {
+            let old = match self.store.get_stats(character_id).await {
+                Ok(old) => old,
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
+                    return None;
+                }
+            };
+            let before = old.clone().unwrap_or_else(CharacterStats::new);
+            let mut stats = before.clone();
+            let outcome = change(&mut stats);
+            if stats == before {
+                return Some((stats, outcome));
+            }
+            let replaced = self.store.replace_stats(character_id, old.as_ref(), &stats);
+            match replaced.await {
+                Ok(true) => return Some((stats, outcome)),
+                Ok(false) => {}
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR replace_stats({character_id}): {err}"));
+                    return None;
+                }
             }
         }
+        self.log(&format!("STATS_BUSY character={character_id}"));
+        None
+    }
+
+    /// Whether this connection still plays its character.
+    fn is_playing(&self) -> bool {
+        self.presence.as_ref().is_some_and(|p| p.is_current())
+    }
+
+    /// `is_playing`, for a request to train something. Someone who was
+    /// replaced or disconnected can't spend the character's experience.
+    pub(crate) fn may_train(&self) -> bool {
+        let playing = self.is_playing();
+        if !playing {
+            let (character, name) = self.actor_identity();
+            self.log(&format!("TRAIN_IGNORED {name} ({character}) is gone"));
+        }
+        playing
+    }
+
+    /// `update_stats` for a request to train something, unless the player is
+    /// replaced while the store is busy. A write that began before that can
+    /// still succeed, but not if the new session changed something: then it
+    /// fails, and the next attempt notices it here.
+    pub(crate) async fn train<T>(
+        &self,
+        character_id: u32,
+        change: impl Fn(&mut CharacterStats) -> T,
+    ) -> Option<(CharacterStats, T)> {
+        let change = |stats: &mut CharacterStats| self.is_playing().then(|| change(stats));
+        let (stats, outcome) = self.update_stats(character_id, change).await?;
+        Some((stats, outcome?))
     }
 
     /// Pure mapping: wire `AttributeId` value (1..6) -> attribute index.
@@ -168,11 +223,16 @@ impl Connection {
         amount: u32,
         outputs: &mut Vec<Vec<u8>>,
     ) {
+        if !self.may_train() {
+            return;
+        }
         let character_id = self.flow.character_id.unwrap_or(1);
-        let Some(mut stats) = self.load_stats(character_id).await else {
+        let trained = self
+            .train(character_id, |stats| stats.train_attribute(index, amount))
+            .await;
+        let Some((stats, outcome)) = trained else {
             return;
         };
-        let outcome = stats.train_attribute(index, amount);
         if outcome.ranks_gained > 0 {
             self.log(&format!(
                 "ATTR_UP {} ranks={} spent={}",
@@ -188,9 +248,6 @@ impl Connection {
                 stats.available_experience
             ));
         }
-        if let Err(err) = self.store.save_stats(character_id, &stats).await {
-            self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
-        }
         outputs.extend(self.build_private_update_attribute(index, &stats.attributes[index]));
         outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
@@ -204,11 +261,16 @@ impl Connection {
         amount: u32,
         outputs: &mut Vec<Vec<u8>>,
     ) {
+        if !self.may_train() {
+            return;
+        }
         let character_id = self.flow.character_id.unwrap_or(1);
-        let Some(mut stats) = self.load_stats(character_id).await else {
+        let trained = self
+            .train(character_id, |stats| stats.train_vital(index, amount))
+            .await;
+        let Some((stats, outcome)) = trained else {
             return;
         };
-        let outcome = stats.train_vital(index, amount);
         if outcome.ranks_gained > 0 {
             self.log(&format!(
                 "VITAL_UP {} ranks={} spent={} current={}",
@@ -224,9 +286,6 @@ impl Connection {
                 amount,
                 stats.available_experience
             ));
-        }
-        if let Err(err) = self.store.save_stats(character_id, &stats).await {
-            self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
         }
         if let Some(presence) = &self.presence {
             let (_, name) = self.actor_identity();
