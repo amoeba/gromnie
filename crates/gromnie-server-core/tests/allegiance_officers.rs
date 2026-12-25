@@ -457,6 +457,21 @@ async fn a_gagged_member_neither_speaks_nor_hears() {
 }
 
 #[tokio::test]
+async fn a_gag_that_is_over_does_not_come_back_with_a_restart() {
+    let server = Server::new();
+    let (mut players, ids) = court(&server, 2).await;
+    let gag = named_with("Char b", 1);
+    players[0].order(&server, GAG, &gag).await;
+    drop(players);
+    let now = server.now() as u64;
+    let server = Server::with_store(server.store.clone());
+    server.wait(now - server.now() as u64 + 300);
+    let mut b = server.enter("b", ids[1]).await;
+    let room = b.profile().await.room;
+    assert_eq!(heard(&b.say(room, "Hello").await).len(), 1);
+}
+
+#[tokio::test]
 async fn a_gag_covers_all_channels_of_the_allegiance() {
     let server = Server::new();
     let (mut players, _) = line(&server, 4).await;

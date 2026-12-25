@@ -257,6 +257,8 @@ impl Connection {
         if let Err(err) = &loaded {
             self.log(&format!("STORE_ERROR allegiance_members: {err}"));
         }
+        // The store can still have gags that are over.
+        self.world.expire((self.now_fn)());
         loaded.is_ok()
     }
 
