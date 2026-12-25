@@ -15,11 +15,13 @@ mod charter;
 mod fellowship;
 mod game_actions;
 mod log_off;
+mod moderation;
 mod state;
 mod training;
 mod world_entry;
 
 use game_actions::OPEN_CHANNELS;
+use moderation::Refusal;
 use state::{FlowState, Phase};
 
 use std::io::Cursor;
@@ -34,6 +36,7 @@ use asheron_rs::readers::ACDataType;
 use crate::experience::WELCOME_EXPERIENCE;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
+use crate::moderation::{Login, is_break};
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
@@ -57,6 +60,8 @@ pub struct Connection {
     world: Arc<World>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
+    /// The account's place among those that are logged in.
+    login: Option<Login>,
 }
 
 impl Connection {
@@ -76,6 +81,7 @@ impl Connection {
             now_fn: Arc::new(now),
             world: Arc::default(),
             presence: None,
+            login: None,
         }
     }
 
@@ -103,12 +109,22 @@ impl Connection {
     /// Wait for something that this client didn't ask for, like a fellowship
     /// invitation or another player who enters the world. Returns the datagrams to send to it.
     ///
-    /// It's safe to cancel this. It never finishes outside of the world.
+    /// It's safe to cancel this. Outside of the world, it only finishes if a
+    /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
-        let Some(presence) = &mut self.presence else {
+        let Some(login) = &self.login else {
             return std::future::pending().await;
         };
-        let event = presence.next().await;
+        let news = async {
+            match &mut self.presence {
+                Some(presence) => presence.next().await,
+                None => std::future::pending().await,
+            }
+        };
+        let event = tokio::select! {
+            () = login.wait() => return self.follow_order(),
+            event = news => event,
+        };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
         outputs.extend(self.drain_mailbox());
@@ -149,13 +165,22 @@ impl Connection {
     }
 
     pub(crate) fn log(&self, message: &str) {
-        (self.log_fn)(message);
+        // Some of it is from clients. It mustn't look like other lines.
+        if message.contains(is_break) {
+            (self.log_fn)(&message.replace(is_break, "\u{FFFD}"));
+        } else {
+            (self.log_fn)(message);
+        }
     }
 
     /// Handle one inbound datagram; returns the outbound datagrams to send
     /// back on the same connection.
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
-        let mut outputs = Vec::new();
+        // This comes first, so that nobody can do anything once they're booted.
+        let mut outputs = self.follow_order();
+        if self.is_over() {
+            return outputs;
+        }
 
         self.log(&format!(
             "INBOUND phase={} len={}",
@@ -192,7 +217,8 @@ impl Connection {
         }
 
         let Some(fragments) = protocol::parse_fragments(datagram) else {
-            return self.handle_message(datagram, None).await;
+            outputs.extend(self.handle_message(datagram, None).await);
+            return outputs;
         };
         for fragment in fragments {
             let id = fragment.id;
@@ -264,6 +290,24 @@ impl Connection {
                     if !authenticated {
                         self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
                         return outputs;
+                    }
+                    match self.log_in(&req.account).await {
+                        Ok(()) => {}
+                        Err(Refusal::Banned(ban)) => {
+                            self.log(&format!("LOGIN_FAILED {} (banned)", req.account));
+                            // The client can only read the reason with the seed
+                            // in here.
+                            outputs.push(self.build_connect_request((self.now_fn)()));
+                            outputs.extend(self.refuse_banned(&ban));
+                            return outputs;
+                        }
+                        Err(Refusal::Unavailable(err)) => {
+                            self.log(&format!(
+                                "STORE_ERROR get_sanctions({}): {err}",
+                                req.account
+                            ));
+                            return outputs;
+                        }
                     }
                     self.log(&format!(
                         "LOGIN_REQUEST account={} client_version={} len={}",
@@ -541,6 +585,9 @@ impl Connection {
                             outputs.extend(self.build_first_standing());
                         }
                         outputs.extend(self.build_sightings());
+                        if let Some(notice) = self.gag_notice() {
+                            outputs.extend(self.build_textbox_string(&notice));
+                        }
                         self.flow.phase = Phase::Ready;
                     } else {
                         self.log_unhandled(
@@ -580,6 +627,7 @@ impl Connection {
                 }
                 None => self.log_unhandled(phase_name, datagram, None),
             },
+            Phase::Over => {}
         }
 
         outputs

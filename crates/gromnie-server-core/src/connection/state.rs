@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::appearance::CharacterSetup;
+use crate::moderation::Role;
 use asheron_rs::network::crypto::Isaac;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,6 +15,8 @@ pub(crate) enum Phase {
     AwaitEnterWorldRequest,
     AwaitEnterWorld,
     Ready,
+    /// The account is banned, or was booted.
+    Over,
 }
 
 impl Phase {
@@ -25,6 +28,7 @@ impl Phase {
             Phase::AwaitEnterWorldRequest => "AwaitEnterWorldRequest",
             Phase::AwaitEnterWorld => "AwaitEnterWorld",
             Phase::Ready => "Ready",
+            Phase::Over => "Over",
         }
     }
 }
@@ -39,6 +43,9 @@ pub(crate) struct FlowState {
     /// Whether the client's `ConnectResponse` can reach this connection.
     pub(crate) has_world_port: bool,
     pub(crate) account: Option<String>,
+    /// What the account could do when it logged in, which is the most that this
+    /// connection can.
+    pub(crate) role: Role,
     pub(crate) character_id: Option<u32>,
     pub(crate) character_name: Option<String>,
     /// Appearance setup established at character creation; sent at world entry.
@@ -86,6 +93,7 @@ impl FlowState {
             phase: Phase::AwaitLogin,
             has_world_port: true,
             account: None,
+            role: Role::Player,
             character_id: None,
             character_name: None,
             character_setup: CharacterSetup::default(),

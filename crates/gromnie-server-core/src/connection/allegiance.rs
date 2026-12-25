@@ -200,6 +200,11 @@ impl Connection {
             Action::Say(kin, text) => return self.say(SpeechKind::Kin(kin), text),
             action => action,
         };
+        if matches!(&action, Action::Order(order) if order.is_speech())
+            && let Some(refusal) = self.refuse_gagged()
+        {
+            return refusal;
+        }
         let (id, name) = self.actor_identity();
         self.log(&format!("Allegiance of {name} ({id}): {action:?}"));
         let now = (self.now_fn)();

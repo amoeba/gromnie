@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::Cursor;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -16,6 +16,7 @@ use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Charter, MemberRecord, MemoryStore,
     Store, StoreError, WorldInfo,
@@ -107,12 +108,26 @@ pub struct FlakyStore {
     /// Only for reading who swore allegiance to whom.
     pub failing_oaths: AtomicBool,
     stuck: AtomicBool,
+    /// How many uses still work while it's stuck.
+    uses_left: AtomicUsize,
 }
 
 impl FlakyStore {
+    /// The ID of the character with this name.
+    pub async fn find(&self, name: &str) -> u32 {
+        let found = self.inner.find_character(CharacterKey::Name(name)).await;
+        found.unwrap().unwrap().id
+    }
+
     fn unless_failing<'a, T: 'a>(&'a self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
         Box::pin(async move {
-            while self.stuck.load(Ordering::Relaxed) {
+            let use_one = |left: usize| left.checked_sub(1);
+            while self.stuck.load(Ordering::Relaxed)
+                && self
+                    .uses_left
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, use_one)
+                    .is_err()
+            {
                 tokio::task::yield_now().await;
             }
             if self.failing.load(Ordering::Relaxed) {
@@ -127,7 +142,17 @@ impl FlakyStore {
         &self,
         future: impl Future<Output = T> + 'a,
     ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        self.start_after(0, future)
+    }
+
+    /// The same, but it only waits after it used this store `uses` times.
+    pub fn start_after<'a, T>(
+        &self,
+        uses: usize,
+        future: impl Future<Output = T> + 'a,
+    ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
         let mut future = Box::pin(future);
+        self.uses_left.store(uses, Ordering::Relaxed);
         self.stuck.store(true, Ordering::Relaxed);
         let mut context = Context::from_waker(Waker::noop());
         assert!(future.as_mut().poll(&mut context).is_pending());
@@ -177,6 +202,26 @@ impl Store for FlakyStore {
         key: CharacterKey<'a>,
     ) -> StoreFuture<'a, Option<CharacterRecord>> {
         self.unless_failing(self.inner.find_character(key))
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.unless_failing(self.inner.get_role(account))
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.unless_failing(self.inner.get_sanctions(account))
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.moderate(record))
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.add_report(report))
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.unless_failing(self.inner.recent_reports())
     }
 
     fn delete_character<'a>(
@@ -272,7 +317,15 @@ impl Server {
         }
     }
 
-    /// Someone who hasn't logged in to `account` yet.
+    /// Log in, up to character select.
+    pub async fn log_in(&self, account: &str) -> Player {
+        let mut player = self.connect(account);
+        player.log_in().await;
+        player.start().await;
+        player
+    }
+
+    /// Connect without logging in.
     pub fn connect(&self, account: &str) -> Player {
         let now = self.now.clone();
         let logs = Arc::new(Mutex::new(Vec::new()));
@@ -288,16 +341,6 @@ impl Server {
             partial: HashMap::new(),
             logs,
         }
-    }
-
-    /// Log in, up to character select.
-    pub async fn log_in(&self, account: &str) -> Player {
-        let mut player = self.connect(account);
-        player.send(login_request(account)).await;
-        player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
-        let received = player.send(message(0xF7E6, &[])).await;
-        roster(&received);
-        player
     }
 
     /// Log in and enter the world.
@@ -358,6 +401,17 @@ impl Player {
     pub async fn send(&mut self, datagram: Vec<u8>) -> Vec<Received> {
         let replies = self.conn.handle_datagram(&datagram).await;
         self.read(replies)
+    }
+
+    pub async fn log_in(&mut self) -> Vec<Received> {
+        self.send(login_request(&self.account)).await
+    }
+
+    /// Go from the login to character select.
+    pub async fn start(&mut self) {
+        self.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
+        let received = self.send(message(0xF7E6, &[])).await;
+        roster(&received);
     }
 
     pub async fn enter(&mut self, id: u32) -> Vec<Received> {
