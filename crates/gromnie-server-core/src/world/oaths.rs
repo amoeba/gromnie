@@ -102,6 +102,15 @@ impl World {
         self.oaths(store).await.map(|_| ())
     }
 
+    /// The character's rank, or 0 without an allegiance or while nobody knows.
+    pub(crate) fn rank_of(&self, character: u32) -> u32 {
+        let state = self.lock();
+        if state.doubts_oaths {
+            return 0;
+        }
+        state.allegiances.rank_of(character)
+    }
+
     /// Remove the deleted characters whose time has come, also from their
     /// allegiances.
     pub(crate) async fn remove_deleted(

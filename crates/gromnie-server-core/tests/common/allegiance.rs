@@ -69,6 +69,26 @@ pub fn requests(received: &[Received]) -> Vec<(u32, String)> {
     oaths.map(|e| (word(&e, 4), string(&e[8..]))).collect()
 }
 
+/// AllegianceRank, a property of the player's character
+const RANK: u32 = 30;
+
+/// The ranks that the client was told since it entered the world.
+pub fn ranks(received: &[Received]) -> Vec<u32> {
+    let updates = received.iter().filter(|(opcode, _)| *opcode == 0x2CD);
+    let ranks = updates.filter(|(_, payload)| word(payload, 1) == RANK);
+    ranks.map(|(_, payload)| word(payload, 5)).collect()
+}
+
+/// The rank in the character's description, which the client gets first.
+pub fn first_rank(received: &[Received]) -> Option<u32> {
+    let descriptions = events(received, 0x13);
+    let description = &descriptions[0];
+    let count = usize::from(u16::from_le_bytes([description[8], description[9]]));
+    let mut ints = description[12..].chunks(8).take(count);
+    ints.find(|int| word(int, 0) == RANK)
+        .map(|int| word(int, 4))
+}
+
 /// The rooms for allegiance chat that the client was told, 0 for none.
 pub fn rooms(received: &[Received]) -> Vec<u32> {
     let events = events(received, ROOMS).into_iter();
