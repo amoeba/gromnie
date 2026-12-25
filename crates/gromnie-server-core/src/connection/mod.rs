@@ -397,26 +397,10 @@ impl Connection {
                 }
             }
             Phase::AwaitConnectResponse => {
-                if let Some(cookie) = protocol::parse_connect_response(datagram) {
-                    if cookie != self.flow.cookie {
-                        self.log(&format!(
-                            "CONNECT_RESPONSE cookie mismatch (expected {}, got {cookie})",
-                            self.flow.cookie
-                        ));
-                        return outputs;
-                    }
-                    self.log("CONNECT_RESPONSE received");
-                    self.forget_first_reply();
-                    self.start_session(&mut outputs);
-                } else {
-                    self.log_unhandled(
-                        phase_name,
-                        datagram,
-                        parsed
-                            .as_ref()
-                            .map(|(id, opcode, payload)| (*id, *opcode, payload.as_slice())),
-                    );
-                }
+                // It had the right cookie, or it wouldn't have got here.
+                self.log("CONNECT_RESPONSE received");
+                self.forget_first_reply();
+                self.start_session(&mut outputs);
             }
             Phase::AwaitDDDResponse => match &parsed {
                 Some((_id, opcode, _payload)) if *opcode == OPCODE_DDD_RESPONSE_UP_TO_DATE => {

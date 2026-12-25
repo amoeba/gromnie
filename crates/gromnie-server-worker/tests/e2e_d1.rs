@@ -625,6 +625,45 @@ async fn worker_d1_stores_skills() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// Anyone can send a login that seems to come from a player's address.
+#[tokio::test]
+async fn other_logins_do_not_keep_a_player_out() {
+    if !gate() {
+        return;
+    }
+
+    let (port_udp, port_http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-forged",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("forged", port_udp, port_http, &persist, "forged");
+    assert!(
+        worker.wait_ready(Duration::from_secs(120)),
+        "worker did not become ready"
+    );
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let timeout = Some(Duration::from_secs(10));
+    socket.set_read_timeout(timeout).unwrap();
+    socket.connect(("127.0.0.1", port_udp)).unwrap();
+    let mut reply = [0; 2048];
+    let mut sealer = PacketSealer::default();
+    for account in ["forged", "player"] {
+        socket.send(&login_request(account)).unwrap();
+        // ConnectRequest, TimeSync and the question about data files
+        for _ in 0..3 {
+            let size = socket.recv(&mut reply).unwrap();
+            sealer.receive(&reply[..size]);
+        }
+    }
+    let client = SkillClient(socket, sealer.into());
+    client.send(0xF7E6, &words(&[0, 0])); // No data files
+    client.wait_for(b"player"); // The list of characters has the account
+
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 type Events = tokio::sync::broadcast::Receiver<ClientEvent>;
 
 /// Log in to a new account and enter the world as a new character.

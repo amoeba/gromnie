@@ -727,11 +727,13 @@ impl ParsedLoginRequest {
     }
 }
 
-/// Whether a datagram is a login request with the right checksum. It's the only
-/// thing that a host should start a connection for.
-pub fn is_login_request(datagram: &[u8]) -> bool {
-    is_handshake(datagram, PacketHeaderFlags::LOGIN_REQUEST)
-        && ParsedLoginRequest::parse(datagram).is_some()
+/// Read a login request that has the right checksum. It's the only thing that a
+/// host should start a connection for.
+pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    if !is_handshake(datagram, PacketHeaderFlags::LOGIN_REQUEST) {
+        return None;
+    }
+    ParsedLoginRequest::parse(datagram)
 }
 
 /// Whether this is the packet of the handshake that has only `flag`. Clients

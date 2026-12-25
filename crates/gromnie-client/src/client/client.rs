@@ -296,6 +296,18 @@ impl Client {
         (client, action_tx)
     }
 
+    /// Forget what only applies to the session that's over.
+    fn forget_session(&mut self) {
+        self.pending_fragments.clear();
+        self.pending_trade = None;
+        self.send_count = 0;
+        self.recv_count = 0;
+        self.last_ack_sent = 0;
+        self.unacked_send_count = 0;
+        self.fragment_sequence = 1;
+        self.next_game_action_sequence = 0;
+    }
+
     /// Give a packet the next sequence number and the key that goes with it.
     /// Returns the key.
     fn encrypt(&mut self, packet: &mut C2SPacket) -> Result<u32, std::io::Error> {
@@ -352,7 +364,9 @@ impl Client {
         // CRITICAL: Automatically include ACK if we have received packets that need acknowledging
         // This matches actestclient behavior (NetworkManager.Send lines 266-270)
         // The server uses ACKs to determine if the client is still alive!
-        if self.recv_count > self.last_ack_sent {
+        // Retail clients never sent one with a ConnectResponse, and gromnie-server ignores that.
+        let is_connect_response = packet.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE);
+        if self.recv_count > self.last_ack_sent && !is_connect_response {
             let ack_seq = self.recv_count;
             packet = packet.with_ack_sequence(ack_seq); // Safely sets both field and flag
             self.last_ack_sent = ack_seq;
@@ -368,7 +382,7 @@ impl Client {
         // When ClientId is 0, these should remain at their default values from packet construction
         // This affects checksum calculation!
 
-        let buffer = if packet.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE) {
+        let buffer = if is_connect_response {
             packet.serialize()?
         } else {
             let key = self.encrypt(&mut packet)?;
@@ -986,17 +1000,8 @@ impl Client {
 
         // Clear session state
         self.session.connection = None;
-        self.pending_fragments.clear();
-        self.pending_trade = None;
-
-        // Reset sequence counters for fresh connection
-        self.send_count = 0;
-        self.recv_count = 0;
-        self.last_ack_sent = 0;
-        self.unacked_send_count = 0;
         self.last_receive_time = None;
-        self.fragment_sequence = 1;
-        self.next_game_action_sequence = 0;
+        self.forget_session();
 
         // Emit disconnected event
         self.raw_event_tx
@@ -1567,6 +1572,7 @@ impl Client {
             let known = known
                 .filter(|known| known.cookie == connect_req_packet.cookie && known.seed == seed);
             let keys = known.map(|known| known.keys).unwrap_or_else(|| {
+                self.forget_session();
                 // The first encrypted packet has sequence 2
                 self.send_count = 1;
                 Isaac::new(seed)
@@ -3209,11 +3215,21 @@ mod tests {
         client.set_ui_delay(std::time::Duration::ZERO);
         let peer = "127.0.0.1:9000".parse().unwrap();
         for seed in [1, 2] {
+            // Things from the session before
+            client.recv_count = 5;
+            client.fragment_sequence = 9;
+            client.next_game_action_sequence = 9;
             let request = connect_request(1, seed);
             client.process_packet(&request, request.len(), &peer).await;
             client.send_keepalive().await.unwrap();
         }
-        let last = transport.0.lock().unwrap().pop().unwrap();
+        assert_eq!(client.fragment_sequence, 1);
+        assert_eq!(client.next_game_action_sequence, 0);
+        let mut sent = transport.0.lock().unwrap().clone();
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE.bits().to_le_bytes();
+        assert_eq!(sent[0][4..8], flags);
+        assert_eq!(sent[2][4..8], flags);
+        let last = sent.pop().unwrap();
         let mut expected = last.clone();
         expected[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
             .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());

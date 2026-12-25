@@ -53,6 +53,7 @@
 //! the configured `Store` (SQLite locally, D1 on the Worker).
 //!
 //! `connection` holds the per-connection state machine and its helpers;
+//! `handshake` finds out which login is from the client,
 //! `protocol` owns the wire types, `experience` the leveling/training math,
 //! `skills` the skills and their costs, `movement` where characters are and how
 //! they move, `fellowship` the fellowship rules, `allegiance` those of
@@ -74,6 +75,7 @@ mod examine;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod handshake;
 pub mod looks;
 pub mod moderation;
 mod movement;

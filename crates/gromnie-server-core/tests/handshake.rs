@@ -1,0 +1,70 @@
+//! Logging in on a host with one port, while others send logins from the
+//! player's address.
+
+#[allow(dead_code)]
+mod common;
+
+use std::sync::Arc;
+
+use common::*;
+use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::handshake::{Handshake, MAX_LOGINS};
+
+const DDD_RESPONSE: u32 = 0xF7E6;
+
+fn login(account: &str) -> Vec<u8> {
+    PacketSealer::default().seal(&login_request(account))
+}
+
+fn handshake(server: &Arc<Server>) -> Handshake {
+    let server = server.clone();
+    Handshake::new(move || server.connect("").conn.without_world_port())
+}
+
+#[tokio::test]
+async fn other_logins_do_not_keep_a_player_out() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    let mut handshake = handshake(&server);
+    handshake.handle_datagram(&login("before")).await;
+
+    let answer = handshake.handle_datagram(&login("player")).await;
+    let mut player = server.connect("player");
+    player.sealer.receive(&answer[0]);
+
+    for i in 1..MAX_LOGINS {
+        let forged = handshake
+            .handle_datagram(&login(&format!("after{i}")))
+            .await;
+        assert_ne!(forged[0], answer[0]);
+    }
+    assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
+    assert!(handshake.take_connection().is_none());
+
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    let roster = handshake.handle_datagram(&response).await;
+    assert!(!roster.is_empty());
+    player.conn = handshake.take_connection().expect("the player connected");
+    let ari = server.store.list_characters("player").await.unwrap()[0].id;
+    assert!(entered(&player.enter(ari).await));
+}
+
+#[tokio::test]
+async fn garbage_and_wrong_passwords_take_no_room() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    server.log_in("other").await;
+    let mut wrong_password = login_request("other");
+    let password = wrong_password.windows(2).rposition(|w| w == b"pw");
+    wrong_password[password.unwrap()] = b'q';
+    let wrong_password = PacketSealer::default().seal(&wrong_password);
+    let mut handshake = handshake(&server);
+    let answer = handshake.handle_datagram(&login("player")).await;
+    for _ in 0..2 * MAX_LOGINS {
+        for datagram in [&wrong_password[..], b"garbage", &talk("Forged")] {
+            assert!(handshake.handle_datagram(datagram).await.is_empty());
+        }
+    }
+    assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
+    assert!(handshake.take_connection().is_none());
+}

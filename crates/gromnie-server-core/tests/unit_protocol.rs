@@ -12,8 +12,8 @@ fn parse_login_request_rejects_garbage_and_empty() {
 
 #[test]
 fn is_login_request_agrees_with_parse_login_request() {
-    assert!(!protocol::is_login_request(&[]));
-    assert!(!protocol::is_login_request(&[0xFF; 32]));
+    assert!(protocol::parse_login_request(&[]).is_none());
+    assert!(protocol::parse_login_request(&[0xFF; 32]).is_none());
 }
 
 #[test]

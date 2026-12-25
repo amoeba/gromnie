@@ -351,3 +351,45 @@ async fn another_login_does_not_end_a_connection() {
     let ready = 0xF7DFu32.to_le_bytes(); // Login_EnterGameServerReady
     while !contains(&recv(&client.login).await, &ready) {}
 }
+
+/// Anyone can also send logins from a player's address before the player does,
+/// or while the player's own is still being answered.
+#[tokio::test]
+async fn other_logins_do_not_keep_a_player_out() {
+    let server = TestServer::spawn("forged-logins", None);
+    let mut client = TwoSocketClient::connect(&server, "forged-before").await;
+    client.login.send(&client.login_request()).await.unwrap();
+    recv(&client.login).await;
+
+    client.account = "player";
+    let cookie = client.request_login().await;
+
+    client.account = "forged-after";
+    client.login.send(&client.login_request()).await.unwrap();
+    recv(&client.login).await;
+
+    client.account = "player";
+    client.respond(cookie).await;
+    let roster = client.roster().await;
+    assert!(contains(&roster, b"player"));
+}
+
+/// More logins than can wait for the client to go on, which it never does.
+#[tokio::test]
+async fn made_up_logins_do_not_fill_up_the_server() {
+    let server = TestServer::spawn("flood", None);
+    let mut flood = TwoSocketClient::connect(&server, "").await;
+    let mut first = None;
+    for i in 0..1_100 {
+        flood.account = Box::leak(format!("flood{i}").into_boxed_str());
+        let cookie = flood.request_login().await;
+        first.get_or_insert(cookie);
+    }
+    // The oldest made room.
+    let late = tokio::time::timeout(Duration::from_millis(500), flood.respond(first.unwrap()));
+    assert!(late.await.is_err());
+    let client = TwoSocketClient::connect(&server, "player").await;
+    let cookie = client.request_login().await;
+    client.respond(cookie).await;
+    assert!(contains(&client.roster().await, b"player"));
+}

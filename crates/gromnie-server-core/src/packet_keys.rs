@@ -114,6 +114,9 @@ mod tests {
         for (sequence, key) in received {
             assert!(window.use_up(sequence, key), "{sequence}");
             assert!(window.unused.len() <= BEHIND as usize);
+            // Nor do they or made-up packets use up a lot of memory.
+            assert!(!window.use_up(sequence + AHEAD, 0xBAD));
+            assert!(window.unused.len() <= (BEHIND + AHEAD) as usize);
         }
     }
 

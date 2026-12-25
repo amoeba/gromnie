@@ -5,7 +5,7 @@
 //! re-armed on every inbound datagram — the seam for future per-connection
 //! children (write-behind, cache refresh, …).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gromnie_server_core::Connection;
-use gromnie_server_core::protocol::{is_login_request, parse_connect_response};
+use gromnie_server_core::protocol::{
+    MAX_C2S_PACKET_SIZE, parse_connect_response, parse_login_request,
+};
 use gromnie_server_core::store::Store;
 use gromnie_server_core::world::World;
 use tokio::net::UdpSocket;
@@ -22,6 +24,10 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 const MAX_CONNECTIONS: usize = 10_000;
+/// How many logins can wait for the client to show that it's really at the
+/// address that they came from. The oldest makes room for a new one, so that
+/// someone who makes up lots of them can't keep players out.
+const MAX_HALF_OPEN: usize = 1_000;
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
 /// How long movement that was held back can stay unseen if nobody does
 /// anything.
@@ -52,6 +58,14 @@ struct ConnectionHandle {
     /// The address that the client logged in from.
     peer: SocketAddr,
     cookie: u64,
+}
+
+/// A login that anyone could have sent so far. There can be more than one from
+/// an address, as someone else's must not get in the way of the player's.
+struct HalfOpen {
+    handle: ConnectionHandle,
+    account: String,
+    password: Option<String>,
 }
 
 #[derive(Clone)]
@@ -140,6 +154,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     // not replace another session from the same IP address. A client that uses
     // a socket for each of our ports has an entry for each.
     let mut connections: HashMap<SocketAddr, ConnectionHandle> = HashMap::new();
+    let mut half_open: VecDeque<HalfOpen> = VecDeque::new();
     let mut login_buf = vec![0u8; 65535];
     let mut world_buf = vec![0u8; 65535];
     let mut reaper = tokio::time::interval(REAPER_INTERVAL);
@@ -155,6 +170,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                 res.map(|(len, peer)| (peer, true, world_buf[..len].to_vec()))
             }
             _ = reaper.tick() => {
+                half_open.retain(|half_open| !half_open.handle.tx.is_closed());
                 let mut dead = Vec::new();
                 for (peer, handle) in connections.iter() {
                     if handle.tx.is_closed() {
@@ -177,40 +193,66 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
 
         debug_inbound_datagram(&datagram, from_world, peer, datagram.len());
 
+        if datagram.len() > MAX_C2S_PACKET_SIZE {
+            debug!("dropping datagram from {peer}, as it's too long");
+            continue;
+        }
+
         // The ConnectResponse is the first packet a client sends to the world
         // port. Like ACE, find its connection by cookie and IP address, as its
         // port can differ from the one that logged in.
         if let Some(cookie) = parse_connect_response(&datagram)
-            && let Some(handle) = connections
-                .values()
+            && let Some(handle) = half_open
+                .iter()
+                .map(|half_open| &half_open.handle)
+                .chain(connections.values())
                 .find(|handle| handle.cookie == cookie && handle.peer.ip() == peer.ip())
                 .cloned()
         {
+            if !connections.contains_key(&handle.peer) && connections.len() >= MAX_CONNECTIONS {
+                warn!("connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer}");
+                continue;
+            }
+            half_open.retain(|other| other.handle.peer != handle.peer);
             // Keep one address besides the login one, so that a client can't
             // fill the map. It's fine for these to go over the cap.
             connections
                 .retain(|addr, other| *addr == other.peer || !other.tx.same_channel(&handle.tx));
+            connections.insert(handle.peer, handle.clone());
             connections.insert(peer, handle);
         }
 
-        if connections.get(&peer).is_none_or(|c| c.tx.is_closed()) {
-            // Anything else would only be dropped, and doesn't have to make us
-            // hold a connection for whoever sends it. A login to a connection
-            // that exists is up to that connection, like all other datagrams.
-            // It must not end it, since anyone can send one.
-            if !is_login_request(&datagram) {
-                debug!("dropping datagram from {peer}, who isn't connected");
-                continue;
-            }
-            info!("connect attempt from {peer}");
-            if connections.len() >= MAX_CONNECTIONS {
-                warn!("connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer}");
-                continue;
-            }
-            let handle = ConnectionHandle::spawn(peer, ctx());
-            debug!("new connection for {peer}");
-            connections.insert(peer, handle);
-        }
+        let connected = connections.get(&peer).filter(|c| !c.tx.is_closed());
+        let handle = if let Some(handle) = connected {
+            // A login is up to this connection too. It must not end it, since
+            // anyone can send one.
+            handle
+        } else if let Some(login) = parse_login_request(&datagram) {
+            let known = half_open.iter().position(|half_open| {
+                half_open.handle.peer == peer
+                    && half_open.account == login.account
+                    && half_open.password == login.password
+                    && !half_open.handle.tx.is_closed()
+            });
+            let index = known.unwrap_or_else(|| {
+                info!("connect attempt from {peer}");
+                if half_open.len() >= MAX_HALF_OPEN {
+                    half_open.pop_front();
+                }
+                half_open.push_back(HalfOpen {
+                    handle: ConnectionHandle::spawn(peer, ctx()),
+                    account: login.account,
+                    password: login.password,
+                });
+                half_open.len() - 1
+            });
+            &half_open[index].handle
+        } else {
+            // It would only be dropped, and doesn't have to make us hold a
+            // connection for whoever sends it.
+            debug!("dropping datagram from {peer}, who isn't connected");
+            continue;
+        };
 
         // Non-blocking forward: a full queue or dead task drops the datagram
         // for that peer only (UDP is lossy; other peers are unaffected).
@@ -219,9 +261,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             peer,
             from_world,
         };
-        if let Some(handle) = connections.get(&peer)
-            && let Err(mpsc::error::TrySendError::Full(_)) = handle.tx.try_send(msg)
-        {
+        if let Err(mpsc::error::TrySendError::Full(_)) = handle.tx.try_send(msg) {
             warn!("connection task for {peer} is overloaded; dropping datagram");
         }
     }

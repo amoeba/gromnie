@@ -8,12 +8,12 @@ use asheron_rs::enums::PacketHeaderFlags;
 
 use super::Connection;
 use super::state::Phase;
-use crate::protocol::{ClientPacket, ParsedLoginRequest};
+use crate::protocol::{ClientPacket, ParsedLoginRequest, parse_connect_response};
 
 /// How long a client that says goodbye with a plain checksum, as retail clients
 /// did when they quit, has to prove that it wasn't. Those that are still there
 /// send something encrypted every few seconds.
-const GOODBYE_SECONDS: f64 = 10.0;
+const GOODBYE_SECONDS: f64 = 30.0;
 
 /// How long a client has to be silent before it can start over. Those of retail
 /// sent something at least every 5 seconds 99.98% of the time.
@@ -58,6 +58,9 @@ impl Connection {
                 Admission::Accepted(packet)
             }
             Phase::AwaitConnectResponse if flags == PacketHeaderFlags::CONNECT_RESPONSE => {
+                if parse_connect_response(datagram) != Some(self.flow.cookie) {
+                    return self.drop_datagram("wrong cookie");
+                }
                 Admission::Accepted(packet)
             }
             Phase::AwaitLogin => self.drop_datagram("not logged in"),
@@ -112,12 +115,8 @@ impl Connection {
     /// password, or anyone could do it, and some silence, as a repeat can also
     /// arrive late.
     fn log_in_again(&self, datagram: &[u8], packet: ClientPacket) -> Admission {
-        let same = self.flow.credentials.as_ref().filter(|known| {
-            ParsedLoginRequest::parse(datagram).is_some_and(|login| {
-                login.account == known.account && login.password.as_ref() == Some(&known.password)
-            })
-        });
-        let Some(credentials) = same else {
+        let same = ParsedLoginRequest::parse(datagram).is_some_and(|l| self.is_logged_in_as(&l));
+        let Some(credentials) = self.flow.credentials.as_ref().filter(|_| same) else {
             return Admission::Answered(Vec::new());
         };
         let silence = (self.now_fn)() - self.flow.last_heard;
@@ -125,6 +124,12 @@ impl Connection {
             return Admission::Again(packet);
         }
         Admission::Answered(credentials.reply.clone())
+    }
+
+    pub(crate) fn is_logged_in_as(&self, login: &ParsedLoginRequest) -> bool {
+        self.flow.credentials.as_ref().is_some_and(|known| {
+            login.account == known.account && login.password.as_ref() == Some(&known.password)
+        })
     }
 
     pub(super) fn forget_first_reply(&mut self) {

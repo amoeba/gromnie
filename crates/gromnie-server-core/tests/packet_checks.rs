@@ -152,6 +152,19 @@ async fn nothing_works_before_connecting() {
     assert!(player.deliver(&early).await, "its key wasn't used up");
 }
 
+/// The cookie shows that the client got the answer to its login.
+#[tokio::test]
+async fn a_wrong_cookie_does_nothing() {
+    let server = Server::new();
+    server.add("one", "Ari").await;
+    let mut player = server.connect("one");
+    player.log_in().await;
+    let wrong = forge(&packet(0x0008_0000, &2u64.to_le_bytes()));
+    assert!(!player.deliver(&wrong).await);
+    assert!(!player.conn.trusts_sender());
+    player.start().await;
+}
+
 #[tokio::test]
 async fn a_login_with_the_wrong_checksum_does_nothing() {
     let server = Server::new();
@@ -231,7 +244,7 @@ async fn a_plain_goodbye_counts_unless_the_player_is_still_there() {
     let goodbye = forge(&packet(DISCONNECT, &[]));
     player.deliver(&goodbye).await;
     assert!(player.conn.is_leaving());
-    server.wait(9);
+    server.wait(29);
     assert!(!player.conn.is_over());
     // It was someone else.
     assert!(player.talks().await);
@@ -240,7 +253,7 @@ async fn a_plain_goodbye_counts_unless_the_player_is_still_there() {
     assert!(!player.conn.is_over());
 
     player.deliver(&goodbye).await;
-    server.wait(9);
+    server.wait(29);
     player.deliver(&goodbye).await; // This doesn't start over
     server.wait(1);
     assert!(player.conn.is_over());
