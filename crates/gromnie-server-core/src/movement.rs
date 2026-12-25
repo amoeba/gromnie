@@ -566,11 +566,18 @@ impl Body {
         }
         let silent =
             report.airborne && now - *self.airborne_since.get_or_insert(now) < AIRBORNE_SILENCE;
+        let mut landed = false;
         if !report.airborne {
-            self.airborne_since = None;
-            self.state.jump = None;
+            landed = self.airborne_since.take().is_some();
+            // Others saw the character stop for the jump.
+            if self.state.jump.take().is_some() {
+                bump(&mut self.state.sequences.movement);
+                self.has_news = true;
+            }
         }
-        if self.told != position && !silent {
+        // Someone who came during a jump saw the character in the air, so
+        // landing counts even if it's where the jump started.
+        if landed || self.told != position && !silent {
             self.told = position;
             bump(&mut self.state.sequences.position);
             self.has_news = true;
@@ -834,14 +841,13 @@ mod tests {
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
         body.follow(52.6, &airborne(4, 112.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(2));
-        // Falling again
+        // Landing in the same place, and falling again
         body.follow(53.0, &report(5, Kind::Position, [112.0, 108.0, 5.0]));
-        assert_eq!(body.state.sequences.position, told.wrapping_add(2));
-        body.follow(53.1, &airborne(6, 113.0));
-        assert_eq!(body.state.sequences.position, told.wrapping_add(2));
-        // Landing in the same place
-        body.follow(53.2, &report(7, Kind::Position, [113.0, 108.0, 5.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(3));
+        body.follow(53.1, &airborne(6, 113.0));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(3));
+        body.follow(53.2, &report(7, Kind::Position, [113.0, 108.0, 5.0]));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(4));
     }
 
     #[test]

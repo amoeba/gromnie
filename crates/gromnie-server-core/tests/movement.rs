@@ -701,6 +701,42 @@ async fn jumps_are_seen_with_a_plausible_speed() {
 }
 
 #[tokio::test]
+async fn landing_puts_a_jumper_back_on_the_ground_and_on_their_way() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.press(RUNNING).await;
+    server.wait(5.0);
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    watcher.pushed();
+
+    // The client reports keys that were pressed in the air.
+    jumper.origin[2] += 5.0;
+    server.wait(0.5);
+    let position = [jumper.position(), jumper.stamps(Some(0))].concat();
+    let data = [raw_motion(RUNNING), position].concat();
+    jumper.act(MOVE_TO_STATE, &data).await;
+    let at = |seen: &Seen| matches!(seen, Seen::At(..));
+    assert!(!watcher.pushed().iter().any(at));
+    let (mut newcomer, seen) = server.enter("third").await;
+    assert!(seen.contains(&Seen::Appeared(jumper.id, jumper.place())));
+
+    // Landing in the same place
+    jumper.origin = SPAWN;
+    server.wait(0.5);
+    jumper.report().await;
+    let landed = Seen::At(jumper.id, jumper.place());
+    let runs = Moves {
+        forward: Some((Command::RunForward, 1.0)),
+        ..Moves::default()
+    };
+    let runs = Seen::Moves(jumper.id, runs);
+    assert_eq!(newcomer.pushed(), [landed.clone(), runs.clone()]);
+    let seen = watcher.pushed();
+    let last = [landed, runs];
+    assert!(seen.ends_with(&last), "{seen:?}");
+}
+
+#[tokio::test]
 async fn a_recall_moves_the_player_to_the_spawn_point() {
     let server = Server::new();
     let [mut runner, mut watcher] = server.two().await;
