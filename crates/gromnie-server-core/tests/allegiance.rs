@@ -1064,6 +1064,7 @@ async fn looking_up_members_asks_the_store_after_a_failure() {
 async fn clients_only_get_updates_that_are_certain() {
     let store = Arc::new(FlakyStore::default());
     let (server, mut players, ids) = after_a_failure(&store).await;
+    players[1].option(SHOW_LOGONS, true).await;
     let gone = store.inner.break_oath(ids[0], ids[1]).await;
     assert!(gone.unwrap());
     store.failing_oaths.store(true, Ordering::Relaxed);
@@ -1074,6 +1075,9 @@ async fn clients_only_get_updates_that_are_certain() {
     players[0].log_off().await;
     let told = players[0].enter(ids[0]).await;
     assert!(events(&told, UPDATE).is_empty());
+    let told = players[1].pushed();
+    assert!(events(&told, UPDATE).is_empty(), "about who came and went");
+    assert!(events(&told, LOGIN_NOTICE).is_empty());
 
     store.failing_oaths.store(false, Ordering::Relaxed);
     server.wait(60);

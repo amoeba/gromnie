@@ -6,6 +6,8 @@
 //! the store fails, nobody knows what it did, so the copy is loaded again
 //! before anything else changes.
 
+use std::ops::{Deref, DerefMut};
+
 use tokio::sync::MutexGuard;
 
 use super::{News, Presence, SpeechKind, State, World};
@@ -26,16 +28,50 @@ const TOO_OFTEN: &str = "You can't do that so often. Try again later.";
 const NOT_SAVED: &str = "Couldn't save that. Try again later.";
 const NOT_RELATED: &str = "That player isn't your patron or vassal.";
 
+/// The turn to change oaths. Its value is whether the world knows the current
+/// ones: set it to `false` until both the store and the world have a change. If
+/// it still is when the turn ends, for any reason, clients aren't told anything
+/// from the world's copy until it's loaded again.
+struct Turn<'a> {
+    world: &'a World,
+    known: MutexGuard<'a, bool>,
+}
+
+impl Deref for Turn<'_> {
+    type Target = bool;
+
+    fn deref(&self) -> &bool {
+        &self.known
+    }
+}
+
+impl DerefMut for Turn<'_> {
+    fn deref_mut(&mut self) -> &mut bool {
+        &mut self.known
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.world.lock().doubts_oaths = !*self.known;
+    }
+}
+
 impl World {
+    async fn turn(&self) -> Turn<'_> {
+        let known = self.oaths_known.lock().await;
+        Turn { world: self, known }
+    }
+
     /// Wait for the turn to change oaths, and make sure that the world knows
-    /// the current ones. The guard is whether it does: set it to `false` until
-    /// both the store and the world have the change.
-    async fn oaths(&self, store: &dyn Store) -> Result<MutexGuard<'_, bool>, StoreError> {
-        let mut known = self.oaths_known.lock().await;
+    /// the current ones.
+    async fn oaths(&self, store: &dyn Store) -> Result<Turn<'_>, StoreError> {
+        let mut known = self.turn().await;
         if !*known {
             let members = store.allegiance_members().await?;
             let mut state = self.lock();
             state.allegiances.load(members);
+            state.doubts_oaths = false;
             let everyone = state.sessions.keys().copied().collect();
             state.tell_affected(&everyone);
             *known = true;
@@ -55,7 +91,7 @@ impl World {
         store: &dyn Store,
         now: f64,
     ) -> Result<(), StoreError> {
-        let mut known = self.oaths_known.lock().await;
+        let mut known = self.turn().await;
         let before = std::mem::take(&mut *known);
         let removed = store.remove_deleted(now).await?;
         // Otherwise, the next one to need the oaths loads them without these.
@@ -119,6 +155,10 @@ impl State {
     /// Tell those who can see this character's place in the allegiance that it
     /// came or went.
     fn tell_relatives(&mut self, character: u32, online: bool) {
+        // They may not be relatives. Everyone is told once that's clear.
+        if self.doubts_oaths {
+            return;
+        }
         let mut outbox = Vec::new();
         for (id, session) in &self.sessions {
             if *id != character && self.allegiances.sees(*id, character) {
@@ -376,9 +416,16 @@ impl Presence {
     /// Whether what this character sees of its allegiance changed since the last
     /// time that it looked.
     pub(crate) fn has_allegiance_news(&self) -> bool {
-        let state = self.world();
-        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
-        session.is_some_and(|session| session.has_allegiance_news)
+        let mut state = self.world();
+        let doubts = state.as_ref().is_some_and(|state| state.doubts_oaths);
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        session.is_some_and(|session| {
+            // There will be other news once that's clear.
+            session.has_allegiance_news &= !doubts;
+            session.has_allegiance_news
+        })
     }
 
     /// What this character sees of its allegiance now.
@@ -485,6 +532,23 @@ mod tests {
         vassal.offer_oath(&store, 0.0, id).await.unwrap();
         assert_eq!(offers(&mut patron).len(), 1);
         assert!(offers(&mut patron).is_empty());
+    }
+
+    /// The one who reloads the oaths may keep the turn for long afterwards. Until
+    /// then, nobody may miss the news.
+    #[tokio::test]
+    async fn news_count_as_soon_as_the_oaths_are_loaded() {
+        let world = Arc::new(World::new());
+        let store = MemoryStore::new();
+        let (id, vassal) = enter(&world, &store, "a").await;
+        let (patron_id, patron) = enter(&world, &store, "b").await;
+        assert!(store.swear(id, patron_id, 0.0).await.unwrap());
+        *world.turn().await = false;
+        assert!(world.lock().doubts_oaths);
+        let turn = world.oaths(&store).await.unwrap();
+        assert!(vassal.has_allegiance_news() && patron.has_allegiance_news());
+        drop(turn);
+        assert!(patron.has_allegiance_news());
     }
 
     #[tokio::test]

@@ -145,6 +145,8 @@ struct State {
     last_token: u64,
     fellowships: Fellowships,
     allegiances: Allegiances,
+    /// Whether the store may have other oaths than `allegiances`.
+    doubts_oaths: bool,
     /// By account.
     offers: Throttle,
     /// By account.
@@ -193,6 +195,7 @@ impl Default for World {
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
                 allegiances: Allegiances::with_first_context(context(1)),
+                doubts_oaths: false,
                 offers: Throttle::new(OFFERS.0, OFFERS.1),
                 lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
