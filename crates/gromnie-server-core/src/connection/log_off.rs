@@ -16,9 +16,15 @@ impl Connection {
         self.presence.as_ref().is_some_and(Presence::is_current)
     }
 
-    /// Take the character out of the world. This connection can't act for it
-    /// anymore, not even with a message that had only arrived in part.
-    pub(super) fn leave_world(&mut self) {
+    /// Take the character out of the world, and store how long it was played.
+    /// This connection can't act for it anymore, not even with a message that
+    /// had only arrived in part.
+    pub(super) async fn leave_world(&mut self) {
+        self.count_time();
+        let played = self.take_time_played();
+        let (id, _) = self.actor_identity();
+        // This comes before saving, since others shouldn't see the character
+        // any longer if the store is slow.
         if self.presence.take().is_some() {
             self.world.expire((self.now_fn)()); // Tells friends
         }
@@ -27,13 +33,14 @@ impl Connection {
         if self.flow.phase == Phase::Ready {
             self.flow.phase = Phase::AwaitEnterWorldRequest;
         }
+        self.save_time_played(id, played).await;
     }
 
     /// Go back to character select. Returns what the client is told.
     pub(super) async fn handle_log_off(&mut self) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         self.log(&format!("LOG_OFF {name} ({id})"));
-        self.leave_world();
+        self.leave_world().await;
 
         let payload = encode_message(&LoginLogOffCharacter {});
         let mut outputs = self.build_s2c_message_in_group(

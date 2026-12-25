@@ -34,7 +34,7 @@ A mechanic that isn't listed is **undecided**.
 | Allegiances | Swear with the patron's consent, break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | Swearing by distance |
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |
-| Character info | | `/age` and `/birth` |
+| Character info | `/age` and `/birth`, about the player's own character | |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log | Advocates, admin channels |
 
 ## Out

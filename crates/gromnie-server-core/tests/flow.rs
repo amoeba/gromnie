@@ -1295,6 +1295,10 @@ impl Store for FlakyStore {
         self.inner.find_character(key)
     }
 
+    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
+        self.inner.add_time_played(id, seconds)
+    }
+
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
         self.inner.list_friends(id)
     }

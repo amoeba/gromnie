@@ -74,6 +74,7 @@ async fn deleted_characters_are_removed_with_all_they_had() {
         for id in [later, first, last] {
             let added = store.add_friend(id, &friend, 50).await.unwrap();
             assert_eq!(added, AddFriend::Added);
+            store.add_time_played(id, 5).await.unwrap();
         }
         let gone = FriendRecord {
             id: first,
@@ -92,6 +93,8 @@ async fn deleted_characters_are_removed_with_all_they_had() {
             assert_eq!(stats.is_some(), exists);
             let friends = store.list_friends(id).await.unwrap();
             assert_eq!(friends.is_empty(), !exists, "{id}");
+            let played = store.add_time_played(id, 0).await.unwrap();
+            assert_eq!(played, if id == later { 5 } else { 0 }, "{id}");
         }
         // Someone else's friend stays on their list until they remove it.
         assert_eq!(store.list_friends(kept).await.unwrap(), [gone]);

@@ -231,6 +231,10 @@ impl Store for TestStore {
         self.inner.recent_reports()
     }
 
+    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
+        self.inner.add_time_played(id, seconds)
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
     }

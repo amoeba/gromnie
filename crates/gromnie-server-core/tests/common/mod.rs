@@ -105,6 +105,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Whether to wait before storing time played.
+    pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
     pub failing_oaths: AtomicBool,
     stuck: AtomicBool,
@@ -202,6 +204,18 @@ impl Store for FlakyStore {
         key: CharacterKey<'a>,
     ) -> StoreFuture<'a, Option<CharacterRecord>> {
         self.unless_failing(self.inner.find_character(key))
+    }
+
+    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
+        let result = self.unless_failing(self.inner.add_time_played(id, seconds));
+        Box::pin(async move {
+            std::future::poll_fn(|_| match self.hanging.load(Ordering::Relaxed) {
+                true => Poll::Pending,
+                false => Poll::Ready(()),
+            })
+            .await;
+            result.await
+        })
     }
 
     fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {

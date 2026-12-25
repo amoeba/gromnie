@@ -90,12 +90,22 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
 
 /// Run one client's connection until its socket closes.
 async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> Result<()> {
-    let mut events = socket.events()?;
     let mut connection = Connection::new(now, |msg| console_log!("{}", msg), store)
         .with_world(world.clone())
         // Cloudflare only gives most plans one UDP port, and a second one would
         // be a separate flow that can't share this connection.
         .without_world_port();
+    let result = relay_datagrams(socket, &mut connection, &world).await;
+    connection.close().await;
+    result
+}
+
+async fn relay_datagrams(
+    socket: &WebSocket,
+    connection: &mut Connection,
+    world: &World,
+) -> Result<()> {
+    let mut events = socket.events()?;
     loop {
         let datagrams = tokio::select! {
             event = events.next() => match event {
