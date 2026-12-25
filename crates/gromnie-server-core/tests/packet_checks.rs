@@ -251,6 +251,8 @@ async fn a_plain_goodbye_counts_unless_the_player_is_still_there() {
 #[tokio::test]
 async fn a_player_who_went_silent_can_log_in_again() {
     let server = Server::new();
+    let bo = server.add("two", "Bo").await;
+    let mut watcher = server.enter("two", bo).await;
     let mut player = player(&server).await;
     let login = forge(&login_request("one"));
     let mut wrong_password = login_request("one");
@@ -265,9 +267,31 @@ async fn a_player_who_went_silent_can_log_in_again() {
         player.deliver(&other).await;
         assert!(!player.conn.is_over());
     }
-    player.deliver(&login).await;
-    // The client repeats it, which starts a new connection.
-    assert!(player.conn.is_over());
+    watcher.pushed();
+    let replies = player.conn.handle_datagram(&login).await;
+    assert!(player.conn.trusts_sender(), "so it's where replies go now");
+    player.sealer.receive(&replies[0]);
+    player.start().await;
+    assert!(player.conn.trusts_sender());
+    assert_eq!(opcodes(&watcher.pushed()), [DELETE_OBJECT]);
+    let ari = server.store.list_characters("one").await.unwrap()[0].id;
+    assert!(entered(&player.enter(ari).await));
+    assert!(player.talks().await);
+}
+
+/// The answer to a repeated login can arrive after the client went on.
+#[tokio::test]
+async fn a_repeated_answer_does_not_make_the_client_start_over() {
+    let server = Server::new();
+    server.add("one", "Ari").await;
+    let mut player = server.connect("one");
+    let login = forge(&login_request("one"));
+    let answer = player.conn.handle_datagram(&login).await;
+    player.sealer.receive(&answer[0]);
+    player.start().await;
+    player.sealer.receive(&answer[0]);
+    player.send(message(ENTER_WORLD_REQUEST, &[])).await;
+    assert!(player.conn.trusts_sender());
 }
 
 /// Retail clients sent these with a plain checksum all the time.

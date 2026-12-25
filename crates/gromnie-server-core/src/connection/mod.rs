@@ -215,6 +215,17 @@ impl Connection {
 
         let packet = match self.admit(datagram) {
             Admission::Accepted(packet) => packet,
+            Admission::Again(packet) => {
+                self.log("the player logs in again");
+                self.leave_world().await;
+                self.login = None;
+                self.flow = FlowState {
+                    cookie: self.flow.cookie,
+                    has_world_port: self.flow.has_world_port,
+                    ..FlowState::new()
+                };
+                packet
+            }
             Admission::Answered(answer) => {
                 outputs.extend(answer);
                 return outputs;
@@ -359,9 +370,11 @@ impl Connection {
                         "LOGIN_REQUEST account={} client_version={} len={}",
                         req.account, req.client_version, req.length
                     ));
+                    let Some(request) = self.build_connect_request((self.now_fn)()) else {
+                        return outputs;
+                    };
+                    outputs.push(request);
                     self.flow.account = Some(req.account.clone());
-                    let server_time = (self.now_fn)();
-                    outputs.extend(self.build_connect_request(server_time));
                     self.log("sent ConnectRequest");
                     if self.flow.has_world_port {
                         self.flow.phase = Phase::AwaitConnectResponse;

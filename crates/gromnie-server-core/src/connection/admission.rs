@@ -15,13 +15,15 @@ use crate::protocol::{ClientPacket, ParsedLoginRequest};
 /// send something encrypted every few seconds.
 const GOODBYE_SECONDS: f64 = 10.0;
 
-/// How long a client has to be silent before it can be replaced. Those of retail
+/// How long a client has to be silent before it can start over. Those of retail
 /// sent something at least every 5 seconds 99.98% of the time.
 const SILENT_SECONDS: f64 = 5.0;
 
 pub(super) enum Admission {
     /// It's from the client, or it's a step of the handshake that fits.
     Accepted(ClientPacket),
+    /// It's a login that replaces the current session, which the player lost.
+    Again(ClientPacket),
     /// It must not do anything. At most, it gets an answer.
     Answered(Vec<Vec<u8>>),
 }
@@ -59,7 +61,7 @@ impl Connection {
                 Admission::Accepted(packet)
             }
             Phase::AwaitLogin => self.drop_datagram("not logged in"),
-            _ => self.answer_plain(datagram, &packet),
+            _ => self.answer_plain(datagram, packet),
         }
     }
 
@@ -80,7 +82,7 @@ impl Connection {
 
     /// Handle a packet with a plain checksum, that anyone could have sent, when
     /// it's too late for one that does something.
-    fn answer_plain(&mut self, datagram: &[u8], packet: &ClientPacket) -> Admission {
+    fn answer_plain(&mut self, datagram: &[u8], packet: ClientPacket) -> Admission {
         let flags = packet.header.flags;
         // Besides those of the handshake, retail clients only sent these.
         let expected = PacketHeaderFlags::LOGIN_REQUEST
@@ -93,7 +95,7 @@ impl Connection {
             return self.drop_datagram("not encrypted");
         }
         if flags == PacketHeaderFlags::LOGIN_REQUEST {
-            return self.log_in_again(datagram);
+            return self.log_in_again(datagram, packet);
         }
         if flags.contains(PacketHeaderFlags::DISCONNECT) && self.flow.leaves_at.is_none() {
             self.log("DISCONNECT received, but it isn't encrypted");
@@ -106,10 +108,10 @@ impl Connection {
     /// same one again, as a new one could cross with the client's reply to it.
     ///
     /// Once the client has it, a login can only mean that the player is back
-    /// after losing this connection. End it, so that the next repeat starts a
-    /// new one. That takes the password, or anyone could do it, and some
-    /// silence, as a repeat can also arrive late.
-    fn log_in_again(&mut self, datagram: &[u8]) -> Admission {
+    /// after losing the session, so it starts a new one. That takes the
+    /// password, or anyone could do it, and some silence, as a repeat can also
+    /// arrive late.
+    fn log_in_again(&self, datagram: &[u8], packet: ClientPacket) -> Admission {
         let same = self.flow.credentials.as_ref().filter(|known| {
             ParsedLoginRequest::parse(datagram).is_some_and(|login| {
                 login.account == known.account && login.password.as_ref() == Some(&known.password)
@@ -118,13 +120,11 @@ impl Connection {
         let Some(credentials) = same else {
             return Admission::Answered(Vec::new());
         };
-        let reply = credentials.reply.clone();
-        let now = (self.now_fn)();
-        if reply.is_empty() && now - self.flow.last_heard >= SILENT_SECONDS {
-            self.log("the player logs in again; ending this connection");
-            self.flow.leaves_at = Some(now);
+        let silence = (self.now_fn)() - self.flow.last_heard;
+        if credentials.reply.is_empty() && silence >= SILENT_SECONDS {
+            return Admission::Again(packet);
         }
-        Admission::Answered(reply)
+        Admission::Answered(credentials.reply.clone())
     }
 
     pub(super) fn forget_first_reply(&mut self) {

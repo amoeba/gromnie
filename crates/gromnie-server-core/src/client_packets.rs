@@ -15,6 +15,7 @@ use crate::protocol::{Checksums, PACKET_HEADER_SIZE, safe_parse};
 pub struct PacketSealer {
     /// Set once the server sent its seed.
     isaac: Option<Isaac>,
+    seed: Option<u32>,
     next_sequence: u32,
 }
 
@@ -22,6 +23,7 @@ impl Default for PacketSealer {
     fn default() -> Self {
         Self {
             isaac: None,
+            seed: None,
             next_sequence: FIRST_SEQUENCE,
         }
     }
@@ -29,15 +31,19 @@ impl Default for PacketSealer {
 
 impl PacketSealer {
     /// Look at a datagram from the server, as its ConnectRequest has the seed
-    /// of the keys. The others don't matter.
+    /// of the keys. The server can repeat it, which doesn't start them over.
+    /// The other datagrams don't matter.
     pub fn receive(&mut self, datagram: &[u8]) {
         let request = safe_parse(|| {
             let packet = S2CPacket::read(&mut Cursor::new(datagram)).ok()?;
             packet.connect_request
         });
-        if let Some(request) = request {
+        if let Some(request) = request
+            && self.seed != Some(request.incoming_seed)
+        {
             *self = Self {
                 isaac: Some(Isaac::new(request.incoming_seed)),
+                seed: Some(request.incoming_seed),
                 ..Self::default()
             };
         }
