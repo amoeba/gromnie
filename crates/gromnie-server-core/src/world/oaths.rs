@@ -58,10 +58,13 @@ impl World {
         let mut known = self.oaths_known.lock().await;
         let before = std::mem::take(&mut *known);
         let removed = store.remove_deleted(now).await?;
-        let mut state = self.lock();
-        for character in removed {
-            let affected = state.allegiances.remove(character);
-            state.tell_affected(&affected);
+        // Otherwise, the next one to need the oaths loads them without these.
+        if before {
+            let mut state = self.lock();
+            for character in removed {
+                let affected = state.allegiances.remove(character);
+                state.tell_affected(&affected);
+            }
         }
         *known = before;
         Ok(())
@@ -388,11 +391,21 @@ impl Presence {
 
     /// Look up a member of the allegiance that this character leads. Returns
     /// its ID and what it sees, or what to say instead.
-    pub(crate) fn look_up(&self, now: f64, name: &str) -> Result<(u32, Profile), &'static str> {
-        const NOBODY: &str = "That player isn't in your allegiance.";
+    pub(crate) async fn look_up(
+        &self,
+        store: &dyn Store,
+        now: f64,
+        name: &str,
+    ) -> Result<Result<(u32, Profile), &'static str>, StoreError> {
         if !self.may_look_up(now) {
-            return Err(TOO_OFTEN);
+            return Ok(Err(TOO_OFTEN));
         }
+        self.world.load_oaths(store).await?;
+        Ok(self.find(name))
+    }
+
+    fn find(&self, name: &str) -> Result<(u32, Profile), &'static str> {
+        const NOBODY: &str = "That player isn't in your allegiance.";
         let state = self.world().ok_or(NOBODY)?;
         if state.allegiances.monarch_of(self.character) != Some(self.character) {
             return Err("Only your monarch can do that.");

@@ -210,13 +210,18 @@ impl Connection {
             // The client gets updates whether it wants them or not.
             Action::RequestUpdate(_) | Action::Say(..) => Ok(()),
             Action::LookUp { name } => {
-                answer = match presence.look_up(now, &name) {
-                    Ok((member, profile)) => {
+                let found = presence.look_up(&*store, now, &name).await;
+                answer = match found {
+                    Ok(Ok((member, profile))) => {
                         let mut payload = member.to_le_bytes().to_vec();
                         payload.extend(encode_profile(Some(&profile), now));
                         self.build_ordered_game_event(id, EVENT_ALLEGIANCE_INFO_RESPONSE, &payload)
                     }
-                    Err(text) => self.build_textbox_string(text),
+                    Ok(Err(text)) => self.build_textbox_string(text),
+                    Err(err) => {
+                        self.log(&format!("STORE_ERROR allegiance_members: {err}"));
+                        self.build_textbox_string(NOT_LOADED)
+                    }
                 };
                 Ok(())
             }
@@ -359,6 +364,8 @@ impl Connection {
         true
     }
 }
+
+const NOT_LOADED: &str = "Couldn't look that up. Try again later.";
 
 /// What the client calls the channel for allegiance chat.
 const CHANNEL_NAME: &str = "Allegiance";
