@@ -434,6 +434,121 @@ async fn worker_d1_accepts_several_new_accounts() {
     assert_eq!(replied, [true, true], "both logins should get a reply");
 }
 
+fn string_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_string(&mut Cursor::new(&mut bytes), text).unwrap();
+    bytes
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A client that knows about skills, which `GromnieClient` doesn't.
+struct SkillClient(UdpSocket);
+
+impl SkillClient {
+    /// Log in, and get to character select.
+    fn connect(port: u16) -> Self {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let timeout = Some(Duration::from_secs(10));
+        socket.set_read_timeout(timeout).unwrap();
+        socket.connect(("127.0.0.1", port)).unwrap();
+        socket.send(&login_request("worker-skills")).unwrap();
+        let mut reply = [0; 2048];
+        socket.recv(&mut reply).unwrap();
+        // The cookie is after the header and the time.
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        let answer = build_c2s_packet(0, flags, 0, 0, 8, 0, &reply[28..36]);
+        socket.send(&answer).unwrap();
+        let client = Self(socket);
+        client.send(0xF7E6, &words(&[0, 0])); // No data files
+        client.wait_for(&0xF658u32.to_le_bytes()); // The list of characters
+        client
+    }
+
+    fn send(&self, opcode: u32, payload: &[u8]) {
+        let packet = build_c2s_fragment_packet(2, 0, 0, 1, opcode, payload);
+        self.0.send(&packet).unwrap();
+    }
+
+    /// Wait for a datagram that has these bytes.
+    fn wait_for(&self, expected: &[u8]) {
+        let mut datagram = [0; 2048];
+        loop {
+            let what = String::from_utf8_lossy(expected);
+            let size = self.0.recv(&mut datagram);
+            let size = size.unwrap_or_else(|err| panic!("waiting for {what:?}: {err}"));
+            if datagram[..size]
+                .windows(expected.len())
+                .any(|w| w == expected)
+            {
+                return;
+            }
+        }
+    }
+
+    fn enter(&self, character: u32) {
+        self.send(0xF7C8, &[]);
+        self.wait_for(&0xF7DFu32.to_le_bytes());
+        let who = [words(&[character]), string_bytes("worker-skills")];
+        self.send(0xF657, &who.concat());
+        self.wait_for(b"Welcome to gromnie.");
+    }
+}
+
+#[tokio::test]
+async fn worker_d1_stores_skills() {
+    if !gate() {
+        return;
+    }
+
+    const HEALING: usize = 21;
+    const COOKING: u32 = 39;
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-skills",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("skills", udp, http, &persist, label);
+        let ready = worker.wait_ready(Duration::from_secs(120));
+        assert!(ready, "worker did not become ready");
+        (worker, udp)
+    };
+
+    let (worker, port) = start("first");
+    let client = SkillClient::connect(port);
+    let mut classes = [0; 55];
+    classes[HEALING] = 2;
+    let creation = [
+        string_bytes("worker-skills"),
+        words(&[1, 1, 1]),
+        vec![0; 14 * 4 + 6 * 8 + 9 * 4], // Looks, attributes and so on
+        words(&[55]),
+        words(&classes),
+        string_bytes("Hero"),
+        words(&[0; 4]),
+    ];
+    client.send(0xF656, &creation.concat());
+    client.wait_for(&words(&[0xF643, 1])); // Created
+    client.enter(1);
+    // 52 credits, and one for level 2. Healing was 6, and Cooking is 4.
+    let train = words(&[0, 0x47, COOKING, 4]);
+    client.send(0xF7B1, &train);
+    client.wait_for(b"Cooking trained. You now have 43 credits available.");
+    drop(worker);
+
+    // Both are still there after a restart. Entering gave no level this time.
+    let (worker, port) = start("second");
+    let client = SkillClient::connect(port);
+    client.enter(1);
+    client.send(0xF7B1, &train);
+    client.wait_for(b"Failed to train Cooking! You now have 43 credits available.");
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 type Events = tokio::sync::broadcast::Receiver<ClientEvent>;
 
 /// Log in to a new account and enter the world as a new character.

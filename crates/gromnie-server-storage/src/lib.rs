@@ -293,15 +293,19 @@ impl Store for SqliteStore {
         })
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock()?;
+            let stats = stats.map(serde_json::to_string).transpose().map_err(err)?;
+            let mut conn = self.lock()?;
+            // This rolls back unless it's committed.
+            let conn = conn.transaction().map_err(err)?;
 
             let account_exists: bool = conn
                 .query_row(
@@ -330,6 +334,16 @@ impl Store for SqliteStore {
                 .optional()
                 .map_err(err)?;
             if let Some(id) = added {
+                if let Some(stats) = stats {
+                    // The new character can't have any, so replace what's left
+                    // over from one that had this ID.
+                    conn.execute(
+                        "INSERT OR REPLACE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
+                        (id, stats),
+                    )
+                    .map_err(err)?;
+                }
+                conn.commit().map_err(err)?;
                 return Ok(AddCharacter::Added(id));
             }
             let count: u32 = conn

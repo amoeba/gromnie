@@ -4,7 +4,6 @@ use asheron_rs::gameevents::SocialAddOrSetCharacterTitle;
 
 use super::Connection;
 use super::world_entry::write_u32s;
-use crate::experience::CharacterStats;
 use crate::protocol;
 use crate::titles::Titles;
 use crate::world::Presence;
@@ -25,21 +24,6 @@ fn encode_title_table(titles: &Titles) -> Vec<u8> {
 }
 
 impl Connection {
-    /// Give a character that was just created the title for its template.
-    /// If this fails, it gets the default one when it enters the world.
-    pub(super) async fn store_starting_title(&self, id: u32, heritage: u32, template: u32) {
-        let stats = CharacterStats {
-            titles: Titles::starting(heritage, template),
-            ..CharacterStats::new()
-        };
-        // Another connection of this account can already have entered with it.
-        match self.store.replace_stats(id, None, &stats).await {
-            Ok(true) => {}
-            Ok(false) => self.log(&format!("NO_STARTING_TITLE {id} has stats already")),
-            Err(err) => self.log(&format!("STORE_ERROR replace_stats({id}): {err}")),
-        }
-    }
-
     pub(super) fn build_character_title_table(&mut self, id: u32, titles: &Titles) -> Vec<Vec<u8>> {
         let payload = encode_title_table(titles);
         self.build_ordered_game_event(id, EVENT_SOCIAL_CHARACTER_TITLE_TABLE, &payload)

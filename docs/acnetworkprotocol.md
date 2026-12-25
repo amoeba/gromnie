@@ -238,8 +238,8 @@ client uses to populate character info, register chat channels, and create the
 player object in the 3D world:
 
 - `OrderedGameEvent` (0xF7B0, UIQueue 0x9): `Login_PlayerDescription` (0x0013)
-  with name, level, experience, attributes/vitals, player options, and empty
-  inventory/equipped lists.
+  with name, level, experience, attributes/vitals, skills and skill credits,
+  player options, and empty inventory/equipped lists.
 - `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1 followed
   by display title and PackableList of titles — confirmed by
   `entergameworld.pcap`) and `Social_FriendsUpdate` (0x0021, empty full list).
@@ -279,7 +279,7 @@ C2S `Character_SendCharGenResult` (0xF656). The server answers with S2C
 | --- | --- | --- |
 | 3 | NameInUse | Any account has a character with that name, whatever its case |
 | 4 | NameBanned | The name breaks the rules below |
-| 5 | Corrupt | Never |
+| 5 | Corrupt | The skills are impossible: too expensive, unknown or retired, or not 55 of them |
 | 6 | Corrupt_0x0006 (ACE's DatabaseDown) | The character couldn't be stored |
 | 7 | AdminPrivilegeDenied | Never |
 

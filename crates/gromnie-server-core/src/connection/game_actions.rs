@@ -32,13 +32,16 @@ use crate::protocol::{
     GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
     GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
+    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
+use crate::skills::Skills;
 use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
+use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
@@ -534,6 +537,21 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameBanned));
                 return;
             };
+            let skills = match Skills::choose(&parsed.skills, parsed.heritage_group) {
+                Ok(skills) => skills,
+                Err(err) => {
+                    self.log(&format!(
+                        "CHARGEN_REJECTED: {name:?} with bad skills: {err:?}"
+                    ));
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
+                    return;
+                }
+            };
+            let stats = CharacterStats {
+                skills,
+                titles: Titles::starting(parsed.heritage_group, parsed.template),
+                ..CharacterStats::new()
+            };
             let now = (self.now_fn)();
             let setup = crate::appearance::CharacterSetup {
                 setup_id: parsed.setup_id,
@@ -541,7 +559,10 @@ impl Connection {
                 gender: parsed.gender,
             };
             self.remove_deleted().await; // They could have the name.
-            match self.store.add_character(&account, &name, setup, now).await {
+            let created = self
+                .store
+                .create_character(&account, &name, setup, now, Some(&stats));
+            match created.await {
                 Ok(AddCharacter::Added(id)) => {
                     self.log(&format!(
                         "Created character {} (id {}) for account {} heritage={} gender={} setup=0x{:08X}",
@@ -552,8 +573,6 @@ impl Connection {
                         parsed.gender,
                         parsed.setup_id
                     ));
-                    self.store_starting_title(id, parsed.heritage_group, parsed.template)
-                        .await;
                     outputs.extend(self.build_char_gen_verification_response(id, &name));
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
@@ -579,7 +598,7 @@ impl Connection {
                     ));
                 }
                 Err(err) => {
-                    self.log(&format!("STORE_ERROR add_character({account}): {err}"));
+                    self.log(&format!("STORE_ERROR create_character({account}): {err}"));
                     // ACE's DatabaseDown
                     outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt0x0006));
                 }
@@ -702,6 +721,9 @@ impl Connection {
                             action.action_data.len()
                         )),
                     }
+                }
+                opcode @ (GAME_ACTION_TRAIN_SKILL | GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS) => {
+                    outputs.extend(self.handle_train_skill(opcode, &action.action_data).await);
                 }
                 GAME_ACTION_FELLOWSHIP_CREATE
                 | GAME_ACTION_FELLOWSHIP_QUIT

@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
+use crate::skills::Skills;
 use crate::squelch::{Kinds, Squelches};
 use crate::titles::Titles;
 
@@ -110,6 +111,9 @@ pub struct CharacterStats {
     pub attributes: [AttributeStat; ATTRIBUTES_COUNT],
     /// Index 0..3: health, stamina, mana.
     pub vitals: [VitalStat; VITALS_COUNT],
+    /// The skills it has trained. Older characters don't have them.
+    #[serde(default)]
+    pub skills: Skills,
     /// Whom the player doesn't want to hear. Older characters don't have it.
     #[serde(default)]
     pub squelches: Squelches,

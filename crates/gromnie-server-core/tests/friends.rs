@@ -102,14 +102,16 @@ impl Store for TestStore {
         self.inner.create_account(name, password, created_at)
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> StoreFuture<'a, AddCharacter> {
-        self.inner.add_character(account, name, setup, created_at)
+        self.inner
+            .create_character(account, name, setup, created_at, stats)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {

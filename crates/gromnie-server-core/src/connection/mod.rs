@@ -2,8 +2,9 @@
 //!
 //! The struct, orchestration (`handle_datagram`), account helpers and
 //! unhandled-message logging live here. Packet building lives in `builders`,
-//! the experience/attribute/vital state machine in `training`, and the
-//! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
+//! the experience/attribute/vital state machine in `training`, skills in
+//! `skills`, and the game-action handlers (teleport/emote/speech/chargen) in
+//! `game_actions`.
 //!
 //! Public surface: [`Connection::new`], [`Connection::handle_datagram`],
 //! [`Connection::next_push`], and [`Connection::close`], which a host has to
@@ -20,6 +21,7 @@ mod game_actions;
 mod log_off;
 mod moderation;
 mod movement;
+mod skills;
 mod state;
 mod titles;
 mod training;
