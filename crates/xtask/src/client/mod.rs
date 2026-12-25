@@ -1,0 +1,667 @@
+//! Runs the real Asheron's Call client against a local gromnie-server, and
+//! lets a script or an agent see and control it.
+//!
+//! alembic launches the client in Wine. Input goes through
+//! `gromnie-client-driver`, which runs in the same Wine prefix and posts window
+//! messages to the client, so it works in the background. Screenshots come from
+//! macOS, which can capture a window that's behind others.
+//!
+//! The client refuses to start twice in one Wine prefix. So each player gets a
+//! clone of the prefix, which also keeps the harness away from your own client.
+
+mod parse;
+mod picture;
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::net::UdpSocket;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+
+use parse::WineWindow;
+
+const DRIVER_TARGET: &str = "x86_64-pc-windows-gnu";
+const HOST: &str = "127.0.0.1";
+const DEFAULT_PLAYER: &str = "harness";
+
+/// Finds a process's largest normal window. `screencapture` needs its id.
+const FIND_MAC_WINDOW: &str = r#"
+ObjC.import("CoreGraphics");
+function run([pid]) {
+  const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0)));
+  const area = w => w.kCGWindowBounds.Width * w.kCGWindowBounds.Height;
+  const [window] = all
+    .filter(w => w.kCGWindowOwnerPID == pid && w.kCGWindowLayer == 0 && w.kCGWindowIsOnscreen)
+    .sort((a, b) => area(b) - area(a));
+  if (!window) return "";
+  const { Width, Height } = window.kCGWindowBounds;
+  return `${window.kCGWindowNumber} ${Width} ${Height}`;
+}
+"#;
+
+#[derive(Args)]
+pub struct ClientArgs {
+    /// Which player's client to use. Each has their own account and client
+    #[arg(long = "as", global = true, value_name = "PLAYER")]
+    player: Option<String>,
+    #[command(subcommand)]
+    command: ClientCommand,
+}
+
+#[derive(Subcommand)]
+enum ClientCommand {
+    /// Start a client at the character screen, and a server if there isn't one
+    Start(StartArgs),
+    /// Stop one player's client, or every client and the server without --as
+    Stop,
+    /// Show whether the server and the clients are running
+    Status,
+    /// Save a PNG of the client. Its pixels are the coordinates `click` takes
+    Screenshot {
+        /// Where to save it [default: target/client-harness/PLAYER.png]
+        path: Option<PathBuf>,
+    },
+    /// Click a point in the client
+    Click {
+        x: u16,
+        y: u16,
+        #[arg(long)]
+        right: bool,
+        #[arg(long)]
+        double: bool,
+    },
+    /// Drag from one point to another with the left button
+    Drag { x1: u16, y1: u16, x2: u16, y2: u16 },
+    /// Type text into whatever has the cursor
+    Type { text: String },
+    /// Press a key, such as w, enter, esc or f1
+    Key {
+        name: String,
+        /// How long to hold it, for walking and turning
+        #[arg(long, default_value_t = 80)]
+        hold_ms: u64,
+    },
+    /// Say a line, or run a command such as "@tell Bob, hi"
+    Chat { text: String },
+    /// From the character screen, create a character and enter the world
+    CreateCharacter { name: String },
+    /// From the character screen, enter the world with the selected character
+    EnterWorld,
+}
+
+#[derive(Args)]
+struct StartArgs {
+    /// Forget the accounts and characters from earlier runs. Only when no
+    /// server is running
+    #[arg(long)]
+    fresh: bool,
+    /// The login port for a new server [default: 9100]. It uses the next port too
+    #[arg(long)]
+    port: Option<u16>,
+    #[arg(long, env = "GROMNIE_WINE", default_value = "wine64")]
+    wine: String,
+    /// The prefix to clone [default: ~/.local/share/wineprefixes/asherons-call]
+    #[arg(long, env = "GROMNIE_WINEPREFIX")]
+    wine_prefix: Option<PathBuf>,
+    /// The client's path inside Wine
+    #[arg(
+        long,
+        env = "GROMNIE_CLIENT_PATH",
+        default_value = r"C:\Turbine\Asheron's Call\acclient.exe"
+    )]
+    client_path: String,
+}
+
+/// What `start` launched, saved for the commands that follow.
+#[derive(Serialize, Deserialize)]
+struct Session {
+    server_pid: u32,
+    port: u16,
+    wine: String,
+    /// By player name
+    clients: BTreeMap<String, Client>,
+}
+
+/// One player's client, in a Wine prefix of its own.
+#[derive(Serialize, Deserialize, Clone)]
+struct Client {
+    player: String,
+    port: u16,
+    wine: String,
+    /// The window handle and process id in Wine, once it has a window
+    window: u32,
+    wine_pid: u32,
+}
+
+pub fn run(args: ClientArgs) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        bail!("the client harness only works on macOS for now");
+    }
+    let named = args.player;
+    let player = named.clone().unwrap_or_else(|| DEFAULT_PLAYER.to_owned());
+    parse::check_player(&player)?;
+    let client = || Session::load()?.client(&player);
+
+    match args.command {
+        ClientCommand::Start(args) => start(args, &player),
+        ClientCommand::Stop => stop(named.as_deref()),
+        ClientCommand::Status => status(),
+        ClientCommand::Screenshot { path } => {
+            let path = match path {
+                Some(path) => path,
+                None => dir()?.join(format!("{player}.png")),
+            };
+            client()?.screenshot(&path)
+        }
+        ClientCommand::Click {
+            x,
+            y,
+            right,
+            double,
+        } => client()?.click(x, y, right, if double { 2 } else { 1 }),
+        ClientCommand::Drag { x1, y1, x2, y2 } => client()?.drag((x1, y1), (x2, y2)),
+        ClientCommand::Type { text } => client()?.type_text(&text),
+        ClientCommand::Key { name, hold_ms } => client()?.key(&name, hold_ms),
+        ClientCommand::Chat { text } => client()?.chat(&text),
+        ClientCommand::CreateCharacter { name } => client()?.create_character(&name),
+        ClientCommand::EnterWorld => client()?.enter_world(),
+    }
+}
+
+fn dir() -> Result<PathBuf> {
+    Ok(crate::project_root()?.join("target/client-harness"))
+}
+
+fn session_file() -> Result<PathBuf> {
+    Ok(dir()?.join("session.json"))
+}
+
+fn server_log() -> Result<PathBuf> {
+    Ok(dir()?.join("server.log"))
+}
+
+fn start(args: StartArgs, player: &str) -> Result<()> {
+    crate::require_command("alembic", "see https://github.com/amoeba/alembic")?;
+    crate::require_command(
+        "x86_64-w64-mingw32-gcc",
+        "brew install mingw-w64 (it links the Windows input driver)",
+    )?;
+    crate::ensure_rust_target(DRIVER_TARGET)?;
+    let source = match &args.wine_prefix {
+        Some(prefix) => prefix.clone(),
+        None => dirs::home_dir()
+            .context("couldn't find your home folder")?
+            .join(".local/share/wineprefixes/asherons-call"),
+    };
+    if !source.is_dir() {
+        bail!(
+            "there's no Wine prefix at {}. Set --wine-prefix",
+            source.display()
+        );
+    }
+
+    let running = match Session::load() {
+        Ok(session) if session.server_running()? => Some(session),
+        // The server is gone, so its clients are no use.
+        Ok(session) => {
+            session.stop()?;
+            None
+        }
+        Err(_) => None,
+    };
+    let joining = running.is_some();
+    let mut session = match running {
+        Some(session) => {
+            if args.fresh {
+                bail!("--fresh needs a new server. Run `cargo xtask client stop` first");
+            }
+            if args.port.is_some_and(|port| port != session.port) {
+                bail!("a server is already running on port {}", session.port);
+            }
+            if let Some(client) = session.clients.get(player) {
+                if client.pid()?.is_some() {
+                    bail!("{player} is already playing. Choose another name with --as");
+                }
+                client.stop()?;
+            }
+            session
+        }
+        None => start_server(&args)?,
+    };
+    build(&["-p", "gromnie-client-driver", "--target", DRIVER_TARGET])?;
+
+    let mut client = Client {
+        player: player.to_owned(),
+        port: session.port,
+        wine: session.wine.clone(),
+        window: 0,
+        wine_pid: 0,
+    };
+    // Saved before it launches, so that `stop` works if the rest fails.
+    session.clients.insert(player.to_owned(), client.clone());
+    session.save()?;
+
+    if let Err(error) = client.launch(&source, &args.client_path) {
+        if joining {
+            client.stop()?;
+            session.clients.remove(player);
+            session.save()?;
+        } else {
+            session.stop()?;
+        }
+        return Err(error.context(format!("see the logs in {}", dir()?.display())));
+    }
+    session.clients.insert(player.to_owned(), client);
+    session.save()?;
+    println!("{player} is at the character screen.");
+    println!("Server log: {}", server_log()?.display());
+    Ok(())
+}
+
+fn start_server(args: &StartArgs) -> Result<Session> {
+    let port = args.port.unwrap_or(9100);
+    let world_port = port.checked_add(1).context("that port is too high")?;
+    for port in [port, world_port] {
+        UdpSocket::bind((HOST, port))
+            .with_context(|| format!("port {port} is taken. Choose another with --port"))?;
+    }
+    build(&["-p", "gromnie-server"])?;
+
+    let dir = dir()?;
+    let data = dir.join("data");
+    if args.fresh && data.exists() {
+        fs::remove_dir_all(&data)?;
+    }
+    fs::create_dir_all(&dir)?;
+    let server = spawn(
+        Command::new(crate::project_root()?.join("target/debug/gromnie-server"))
+            .args(["--host", HOST, "--port", &port.to_string()])
+            .env("DATA_DIR", &data)
+            .env("NO_COLOR", "1"),
+        &server_log()?,
+    )?;
+    let session = Session {
+        server_pid: server.id(),
+        port,
+        wine: args.wine.clone(),
+        clients: BTreeMap::new(),
+    };
+    session.save()?;
+    if let Err(error) = wait_for_log("listening on", 1, Duration::from_secs(10)) {
+        session.stop()?;
+        return Err(error);
+    }
+    Ok(session)
+}
+
+fn stop(player: Option<&str>) -> Result<()> {
+    if !session_file()?.exists() {
+        println!("Nothing to stop.");
+        return Ok(());
+    }
+    let mut session = Session::load()?;
+    if let Some(player) = player {
+        session.client(player)?.stop()?;
+        session.clients.remove(player);
+        session.save()?;
+        println!("Stopped {player}.");
+    } else {
+        session.stop()?;
+        println!("Stopped everything.");
+    }
+    Ok(())
+}
+
+fn status() -> Result<()> {
+    let session = Session::load()?;
+    let describe = |running| if running { "running" } else { "not running" };
+    println!("Server: {}", describe(session.server_running()?));
+    for (player, client) in &session.clients {
+        println!("{player}: {}", describe(client.pid()?.is_some()));
+    }
+    println!("Server log: {}", server_log()?.display());
+    Ok(())
+}
+
+impl Session {
+    fn load() -> Result<Self> {
+        let json = fs::read(session_file()?)
+            .context("nothing is running. Start with `cargo xtask client start`")?;
+        Ok(serde_json::from_slice(&json)?)
+    }
+
+    fn save(&self) -> Result<()> {
+        fs::write(session_file()?, serde_json::to_vec_pretty(self)?)?;
+        Ok(())
+    }
+
+    fn client(&self, player: &str) -> Result<Client> {
+        self.clients.get(player).cloned().with_context(|| {
+            let players: Vec<&str> = self.clients.keys().map(String::as_str).collect();
+            format!(
+                "{player} isn't playing. Choose who with --as. Playing now: {}",
+                players.join(", ")
+            )
+        })
+    }
+
+    fn server_running(&self) -> Result<bool> {
+        let output = Command::new("ps")
+            .args(["-ww", "-o", "command=", "-p", &self.server_pid.to_string()])
+            .output()?;
+        Ok(String::from_utf8_lossy(&output.stdout).contains("gromnie-server"))
+    }
+
+    fn stop(&self) -> Result<()> {
+        for client in self.clients.values() {
+            client.stop()?;
+        }
+        if self.server_running()? {
+            output(Command::new("kill").arg(self.server_pid.to_string()))?;
+            wait_for("the server to stop", Duration::from_secs(10), || {
+                Ok((!self.server_running()?).then_some(()))
+            })?;
+        }
+        fs::remove_file(session_file()?)?;
+        Ok(())
+    }
+}
+
+impl Client {
+    fn prefix(&self) -> Result<PathBuf> {
+        Ok(dir()?.join("prefixes").join(&self.player))
+    }
+
+    /// Launches the client in a new clone of a Wine prefix, up to the
+    /// character screen.
+    fn launch(&mut self, source: &Path, client_path: &str) -> Result<()> {
+        let prefix = self.prefix()?;
+        if prefix.exists() {
+            fs::remove_dir_all(&prefix)?;
+        }
+        fs::create_dir_all(dir()?.join("prefixes"))?;
+        // `-c` shares the files' disk space until one side changes them.
+        output(Command::new("cp").args(["-cRp"]).arg(source).arg(&prefix))
+            .context("couldn't clone the Wine prefix")?;
+
+        spawn(
+            Command::new("alembic")
+                .args(["exec", "--mode", "wine", "--client-path", client_path])
+                // Always the local server: alembic's saved servers can be live ones.
+                .args(["--hostname", HOST, "--port", &self.port.to_string()])
+                // The server creates accounts on first login.
+                .args(["--username", &self.player, "--password", "harness"])
+                .args(["--launcher-path", &self.wine])
+                .arg("--wine-prefix")
+                .arg(&prefix)
+                // Wine logs every frame otherwise.
+                .args(["--env", "WINEDEBUG=-all"]),
+            &dir()?.join(format!("{}.log", self.player)),
+        )?;
+        wait_for("the client to start", Duration::from_secs(60), || {
+            self.pid()
+        })?;
+        let window = wait_for("the client's window", Duration::from_secs(60), || {
+            let found = self.driver(&["find"]).ok();
+            Ok(found.and_then(|output| parse::wine_window(&output)))
+        })?;
+        self.window = window.handle;
+        self.wine_pid = window.pid;
+        self.wait_for_character_screen(true)
+    }
+
+    /// The client's process id in macOS, while it's running.
+    fn pid(&self) -> Result<Option<u32>> {
+        // `ww` stops ps from cutting long command lines short.
+        let ps = output(Command::new("ps").args(["-axww", "-o", "pid=,command="]))?;
+        Ok(parse::client_pid(&ps, self.port, &self.player))
+    }
+
+    fn running_pid(&self) -> Result<u32> {
+        self.pid()?.with_context(|| {
+            let player = &self.player;
+            format!("{player}'s client has closed. Run `cargo xtask client start --as {player}`")
+        })
+    }
+
+    /// Ends everything in the client's Wine prefix, which is only ever a clone.
+    fn stop(&self) -> Result<()> {
+        if !self.prefix()?.exists() {
+            return Ok(());
+        }
+        output(self.wine()?.args(["wineboot", "--kill"]))?;
+        wait_for("the client to stop", Duration::from_secs(10), || {
+            Ok(self.pid()?.is_none().then_some(()))
+        })
+    }
+
+    /// Wine, in the client's own prefix.
+    fn wine(&self) -> Result<Command> {
+        let mut command = Command::new(&self.wine);
+        command
+            .env("WINEPREFIX", self.prefix()?)
+            .env("WINEDEBUG", "-all");
+        Ok(command)
+    }
+
+    /// Runs the input driver inside the client's Wine prefix.
+    fn driver(&self, args: &[&str]) -> Result<String> {
+        let driver = crate::project_root()?
+            .join("target")
+            .join(DRIVER_TARGET)
+            .join("debug/gromnie-client-driver.exe");
+        output(self.wine()?.arg(driver).args(args))
+    }
+
+    /// Sends an action to the client's own window.
+    fn drive(&self, action: &[&str]) -> Result<String> {
+        self.running_pid()?;
+        let (window, pid) = (self.window.to_string(), self.wine_pid.to_string());
+        self.driver(&[&[window.as_str(), pid.as_str()], action].concat())
+    }
+
+    fn window(&self) -> Result<WineWindow> {
+        parse::wine_window(&self.drive(&["size"])?).context("couldn't read the window's size")
+    }
+
+    fn check_point(&self, x: u16, y: u16) -> Result<()> {
+        let WineWindow { width, height, .. } = self.window()?;
+        if u32::from(x) >= width || u32::from(y) >= height {
+            bail!("{x},{y} is outside the client, which is {width}x{height}");
+        }
+        Ok(())
+    }
+
+    fn click(&self, x: u16, y: u16, right: bool, count: u32) -> Result<()> {
+        self.check_point(x, y)?;
+        let button = if right { "right" } else { "left" };
+        let [x, y] = [x, y].map(|n| n.to_string());
+        self.drive(&["click", &x, &y, button, &count.to_string()])?;
+        Ok(())
+    }
+
+    fn drag(&self, from: (u16, u16), to: (u16, u16)) -> Result<()> {
+        self.check_point(from.0, from.1)?;
+        self.check_point(to.0, to.1)?;
+        let [x1, y1, x2, y2] = [from.0, from.1, to.0, to.1].map(|n| n.to_string());
+        self.drive(&["drag", &x1, &y1, &x2, &y2])?;
+        Ok(())
+    }
+
+    fn type_text(&self, text: &str) -> Result<()> {
+        parse::check_text(text)?;
+        self.drive(&["type", text])?;
+        Ok(())
+    }
+
+    fn key(&self, name: &str, hold_ms: u64) -> Result<()> {
+        let code = parse::key_code(name)?.to_string();
+        self.drive(&["key", &code, &hold_ms.to_string()])?;
+        Ok(())
+    }
+
+    fn chat(&self, text: &str) -> Result<()> {
+        parse::check_text(text)?;
+        self.key("enter", 80)?;
+        sleep(Duration::from_millis(300));
+        self.type_text(text)?;
+        sleep(Duration::from_millis(300));
+        self.key("enter", 80)
+    }
+
+    /// Clicks through character creation, keeping the defaults.
+    fn create_character(&self, name: &str) -> Result<()> {
+        parse::check_text(name)?;
+        self.require_character_screen()?;
+        self.click(343, 241, false, 1)?; // Create Character
+        self.wait_for_character_screen(false)?;
+        self.click(703, 31, false, 1)?; // Summary
+        sleep(Duration::from_secs(2));
+        self.type_text(name)?;
+        self.enter_world_at(717, 569) // Finish
+    }
+
+    fn enter_world(&self) -> Result<()> {
+        self.require_character_screen()?;
+        self.enter_world_at(343, 392) // Enter
+    }
+
+    fn require_character_screen(&self) -> Result<()> {
+        if !picture::is_character_screen(&self.picture()?) {
+            bail!("the client isn't at the character screen");
+        }
+        Ok(())
+    }
+
+    /// Clicks a button that leads into the world, and waits to get there.
+    fn enter_world_at(&self, x: u16, y: u16) -> Result<()> {
+        let entering = format!("LOGIN_SEND_ENTER_WORLD received account={} ", self.player);
+        let entered = count_in_log(&entering)?;
+        self.click(x, y, false, 1)?;
+        wait_for_log(&entering, entered + 1, Duration::from_secs(20))
+            .context("couldn't enter the world. Take a screenshot to see why")?;
+        // The client grows its window for the world, then loads it.
+        wait_for("the world to load", Duration::from_secs(60), || {
+            Ok((self.window()?.width > 800).then_some(()))
+        })?;
+        sleep(Duration::from_secs(5));
+        println!("In the world.");
+        Ok(())
+    }
+
+    fn screenshot(&self, path: &Path) -> Result<()> {
+        self.picture()?.save(path)?;
+        println!("{}", path.display());
+        Ok(())
+    }
+
+    /// Captures the game, without its title bar.
+    fn picture(&self) -> Result<RgbaImage> {
+        let pid = self.running_pid()?;
+        let height = self.window()?.height;
+        let found = output(Command::new("osascript").args([
+            "-l",
+            "JavaScript",
+            "-e",
+            FIND_MAC_WINDOW,
+            &pid.to_string(),
+        ]))?;
+        let window = parse::mac_window(&found)
+            .context("the client has no window on screen. Is it minimised?")?;
+        let path = dir()?.join(format!("{}-capture.png", self.player));
+        output(
+            Command::new("screencapture")
+                .args(["-x", "-o", &format!("-l{}", window.id)])
+                .arg(&path),
+        )
+        .context("couldn't capture the screen. Allow Screen Recording in System Settings")?;
+        picture::client_area(&image::open(&path)?.into_rgba8(), &window, height)
+    }
+
+    fn wait_for_character_screen(&self, showing: bool) -> Result<()> {
+        let what = if showing {
+            "the character screen"
+        } else {
+            "the character screen to close"
+        };
+        wait_for(what, Duration::from_secs(60), || {
+            Ok((picture::is_character_screen(&self.picture()?) == showing).then_some(()))
+        })?;
+        // It takes clicks a moment after it's drawn.
+        sleep(Duration::from_secs(1));
+        Ok(())
+    }
+}
+
+fn build(args: &[&str]) -> Result<()> {
+    let status = Command::new(crate::cargo_bin()?)
+        .arg("build")
+        .args(args)
+        .current_dir(crate::project_root()?)
+        .status()?;
+    if !status.success() {
+        bail!("cargo build {} failed", args.join(" "));
+    }
+    Ok(())
+}
+
+/// Starts a program that keeps running after this one exits.
+fn spawn(command: &mut Command, log: &Path) -> Result<Child> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let log = File::create(log)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()
+        .with_context(|| format!("couldn't start {:?}", command.get_program()))
+}
+
+fn output(command: &mut Command) -> Result<String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let output = command
+        .output()
+        .with_context(|| format!("couldn't run {program}"))?;
+    if !output.status.success() {
+        bail!(
+            "{program}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn wait_for<T>(
+    what: &str,
+    timeout: Duration,
+    mut check: impl FnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(found) = check()? {
+            return Ok(found);
+        }
+        if Instant::now() >= deadline {
+            bail!("gave up waiting for {what}");
+        }
+        sleep(Duration::from_millis(250));
+    }
+}
+
+fn count_in_log(text: &str) -> Result<usize> {
+    Ok(fs::read_to_string(server_log()?)?.matches(text).count())
+}
+
+fn wait_for_log(text: &str, times: usize, timeout: Duration) -> Result<()> {
+    wait_for(&format!("the server to log {text:?}"), timeout, || {
+        Ok((count_in_log(text)? >= times).then_some(()))
+    })
+}

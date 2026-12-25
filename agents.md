@@ -114,6 +114,12 @@ Rules:
 
 This applies only to the `gromnie-server*` crates, not to the clients.
 
+### Trying it in the real client
+
+You can run the real game client against the server, and see and control it from
+the command line. Do this when a change affects what players see. See
+[`docs/server/real-client.md`](docs/server/real-client.md).
+
 ## Crate-specific notes
 
 - **gromnie-web** — see [`crates/gromnie-web/agents.md`](crates/gromnie-web/agents.md) for WASM build and browser testing instructions.

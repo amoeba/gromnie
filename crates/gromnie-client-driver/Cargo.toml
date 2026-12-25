@@ -1,0 +1,16 @@
+[package]
+name = "gromnie-client-driver"
+description = "Sends clicks and keys to an Asheron's Call client from inside Wine. Run through `cargo xtask client`."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
