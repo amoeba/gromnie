@@ -19,18 +19,43 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::{AttributeInfo, SecondaryAttributeInfo};
 
 impl Connection {
-    /// Load a character's stats, or the defaults if it has none yet.
+    /// Change a character's stored stats. If another connection changes them
+    /// at the same time, `change` runs again on the result.
     ///
-    /// Returns `None` if the store fails. Callers save the stats back, so
-    /// defaults here would overwrite the real ones.
-    pub(crate) async fn load_stats(&self, character_id: u32) -> Option<CharacterStats> {
-        match self.store.get_stats(character_id).await {
-            Ok(stats) => Some(stats.unwrap_or_else(CharacterStats::new)),
-            Err(err) => {
-                self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
-                None
+    /// Returns the stats and what `change` returned, or `None` if the stats
+    /// couldn't be loaded or saved. Then nothing changed.
+    pub(crate) async fn update_stats<T>(
+        &self,
+        character_id: u32,
+        change: impl Fn(&mut CharacterStats) -> T,
+    ) -> Option<(CharacterStats, T)> {
+        const ATTEMPTS: usize = 5;
+        for _ in 0..ATTEMPTS {
+            let old = match self.store.get_stats(character_id).await {
+                Ok(old) => old,
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
+                    return None;
+                }
+            };
+            let before = old.clone().unwrap_or_else(CharacterStats::new);
+            let mut stats = before.clone();
+            let outcome = change(&mut stats);
+            if stats == before {
+                return Some((stats, outcome));
+            }
+            let replaced = self.store.replace_stats(character_id, old.as_ref(), &stats);
+            match replaced.await {
+                Ok(true) => return Some((stats, outcome)),
+                Ok(false) => {}
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR replace_stats({character_id}): {err}"));
+                    return None;
+                }
             }
         }
+        self.log(&format!("STATS_BUSY character={character_id}"));
+        None
     }
 
     /// Pure mapping: wire `AttributeId` value (1..6) -> attribute index.
@@ -169,10 +194,12 @@ impl Connection {
         outputs: &mut Vec<Vec<u8>>,
     ) {
         let character_id = self.flow.character_id.unwrap_or(1);
-        let Some(mut stats) = self.load_stats(character_id).await else {
+        let trained = self
+            .update_stats(character_id, |stats| stats.train_attribute(index, amount))
+            .await;
+        let Some((stats, outcome)) = trained else {
             return;
         };
-        let outcome = stats.train_attribute(index, amount);
         if outcome.ranks_gained > 0 {
             self.log(&format!(
                 "ATTR_UP {} ranks={} spent={}",
@@ -188,9 +215,6 @@ impl Connection {
                 stats.available_experience
             ));
         }
-        if let Err(err) = self.store.save_stats(character_id, &stats).await {
-            self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
-        }
         outputs.extend(self.build_private_update_attribute(index, &stats.attributes[index]));
         outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
@@ -205,10 +229,12 @@ impl Connection {
         outputs: &mut Vec<Vec<u8>>,
     ) {
         let character_id = self.flow.character_id.unwrap_or(1);
-        let Some(mut stats) = self.load_stats(character_id).await else {
+        let trained = self
+            .update_stats(character_id, |stats| stats.train_vital(index, amount))
+            .await;
+        let Some((stats, outcome)) = trained else {
             return;
         };
-        let outcome = stats.train_vital(index, amount);
         if outcome.ranks_gained > 0 {
             self.log(&format!(
                 "VITAL_UP {} ranks={} spent={} current={}",
@@ -224,9 +250,6 @@ impl Connection {
                 amount,
                 stats.available_experience
             ));
-        }
-        if let Err(err) = self.store.save_stats(character_id, &stats).await {
-            self.log(&format!("STORE_ERROR save_stats({character_id}): {err}"));
         }
         if let Some(presence) = &self.presence {
             let (_, name) = self.actor_identity();

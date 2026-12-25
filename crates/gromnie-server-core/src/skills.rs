@@ -1,0 +1,470 @@
+//! Skills: which ones there are, what they cost, and how players raise them.
+//!
+//! The numbers come from the retail client's `client_portal.dat` (iteration
+//! 2072): the costs and formulas from its skill table (0x0E000004), the
+//! experience and level credits from its experience table (0x0E000018), and
+//! the credits of new characters from its character generator (0x0E000002).
+//!
+//! Only what the player chose is stored: how far a skill is trained and how
+//! much experience went into it. Ranks and credits are worked out from that
+//! each time, so nothing can be spent twice.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::experience::CharacterStats;
+
+/// How many skills a new character has to list. The first is number 0, which
+/// isn't a skill.
+pub const CREATION_SKILLS: usize = 55;
+
+/// Trained skills of new characters start with this much experience, which is
+/// 5 ranks. It isn't in the data files: this is what ACE gives.
+const CREATION_EXPERIENCE: u32 = 526;
+
+/// Specialized skills start this many points higher, also according to ACE.
+const SPECIALIZED_POINTS: u32 = 10;
+
+// What `Advancement` is on the wire. 0 is for numbers that aren't a skill.
+const INACTIVE: u32 = 0;
+const UNTRAINED: u32 = 1;
+const TRAINED: u32 = 2;
+const SPECIALIZED: u32 = 3;
+
+const OLTHOI: u32 = 12;
+
+// Where the attributes are in `CharacterStats::attributes`.
+const STRENGTH: usize = 0;
+const ENDURANCE: usize = 1;
+const QUICKNESS: usize = 2;
+const COORDINATION: usize = 3;
+const FOCUS: usize = 4;
+const SELF: usize = 5;
+
+#[derive(Debug, PartialEq)]
+pub struct SkillInfo {
+    pub id: u32,
+    pub name: &'static str,
+    /// The credits it takes to train it. Everyone has those that take none.
+    pub training_cost: u32,
+    /// The credits it takes a new character to specialize it, training
+    /// included. `None` if they can't.
+    specialization_cost: Option<u32>,
+    /// The attributes that add to it. Their sum is divided by `divisor`.
+    attributes: &'static [usize],
+    divisor: u32,
+}
+
+const fn skill(
+    id: u32,
+    name: &'static str,
+    training_cost: u32,
+    specialization_cost: Option<u32>,
+    attributes: &'static [usize],
+    divisor: u32,
+) -> SkillInfo {
+    SkillInfo {
+        id,
+        name,
+        training_cost,
+        specialization_cost,
+        attributes,
+        divisor,
+    }
+}
+
+/// Every skill that players can have. Retired ones aren't in the skill table.
+///
+/// Arcane Lore costs 4 and 6 there, but every heritage in the character
+/// generator gets it for 0 and 2. The skill table's prices for specializing
+/// Salvaging and tinkering are around 1000, because only augmentations do that.
+#[rustfmt::skip]
+pub const SKILLS: [SkillInfo; 38] = [
+    skill(6, "Melee Defense", 10, Some(20), &[QUICKNESS, COORDINATION], 3),
+    skill(7, "Missile Defense", 6, Some(10), &[QUICKNESS, COORDINATION], 5),
+    skill(14, "Arcane Lore", 0, Some(2), &[FOCUS], 3),
+    skill(15, "Magic Defense", 0, Some(12), &[SELF, FOCUS], 7),
+    skill(16, "Mana Conversion", 6, Some(12), &[FOCUS, SELF], 6),
+    skill(18, "Item Tinkering", 2, None, &[FOCUS, COORDINATION], 2),
+    skill(19, "Assess Person", 2, Some(4), &[], 1),
+    skill(20, "Deception", 4, Some(6), &[], 1),
+    skill(21, "Healing", 6, Some(10), &[FOCUS, COORDINATION], 3),
+    skill(22, "Jump", 0, Some(4), &[STRENGTH, COORDINATION], 2),
+    skill(23, "Lockpick", 6, Some(10), &[COORDINATION, FOCUS], 3),
+    skill(24, "Run", 0, Some(4), &[QUICKNESS], 1),
+    skill(27, "Assess Creature", 4, Some(6), &[], 1),
+    skill(28, "Weapon Tinkering", 4, None, &[FOCUS, STRENGTH], 2),
+    skill(29, "Armor Tinkering", 4, None, &[FOCUS, ENDURANCE], 2),
+    skill(30, "Magic Item Tinkering", 4, None, &[FOCUS], 1),
+    skill(31, "Creature Enchantment", 8, Some(16), &[FOCUS, SELF], 4),
+    skill(32, "Item Enchantment", 8, Some(16), &[FOCUS, SELF], 4),
+    skill(33, "Life Magic", 12, Some(20), &[FOCUS, SELF], 4),
+    skill(34, "War Magic", 16, Some(28), &[FOCUS, SELF], 4),
+    skill(35, "Leadership", 4, Some(6), &[], 1),
+    skill(36, "Loyalty", 0, Some(2), &[], 1),
+    skill(37, "Fletching", 4, Some(8), &[COORDINATION, FOCUS], 3),
+    skill(38, "Alchemy", 6, Some(12), &[COORDINATION, FOCUS], 3),
+    skill(39, "Cooking", 4, Some(8), &[COORDINATION, FOCUS], 3),
+    skill(40, "Salvaging", 0, None, &[], 1),
+    skill(41, "Two Handed Combat", 8, Some(16), &[STRENGTH, COORDINATION], 3),
+    skill(43, "Void Magic", 16, Some(28), &[FOCUS, SELF], 4),
+    skill(44, "Heavy Weapons", 6, Some(12), &[STRENGTH, COORDINATION], 3),
+    skill(45, "Light Weapons", 4, Some(8), &[STRENGTH, COORDINATION], 3),
+    skill(46, "Finesse Weapons", 4, Some(8), &[QUICKNESS, COORDINATION], 3),
+    skill(47, "Missile Weapons", 6, Some(12), &[COORDINATION], 2),
+    skill(48, "Shield", 2, Some(4), &[STRENGTH, COORDINATION], 2),
+    skill(49, "Dual Wield", 2, Some(4), &[COORDINATION, COORDINATION], 3),
+    skill(50, "Recklessness", 4, Some(6), &[STRENGTH, QUICKNESS], 3),
+    skill(51, "Sneak Attack", 4, Some(6), &[COORDINATION, QUICKNESS], 3),
+    skill(52, "Dirty Fighting", 2, Some(4), &[STRENGTH, COORDINATION], 3),
+    skill(54, "Summoning", 8, Some(12), &[ENDURANCE, SELF], 3),
+];
+
+/// The levels that give a skill credit, up to `experience::MAX_LEVEL`.
+const CREDIT_LEVELS: [u32; 32] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 23, 26, 29, 32, 35, 40, 45, 50, 55, 60, 65, 70,
+    75, 80, 85, 90, 95, 100,
+];
+
+const TRAINED_EXPERIENCE: [u32; 209] = [
+    0, 58, 138, 243, 372, 526, 704, 908, 1138, 1395, 1678, 1988, 2326, 2693, 3089, 3515, 3971,
+    4459, 4980, 5534, 6122, 6747, 7408, 8107, 8846, 9625, 10448, 11316, 12230, 13192, 14206, 15273,
+    16396, 17578, 18821, 20130, 21508, 22958, 24485, 26092, 27786, 29572, 31454, 33438, 35533,
+    37743, 40078, 42545, 45152, 47911, 50830, 53921, 57196, 60668, 64350, 68259, 72409, 76818,
+    81506, 86493, 91800, 97451, 103472, 109890, 116736, 124040, 131838, 140167, 149067, 158582,
+    168758, 179646, 191301, 203781, 217149, 231474, 246830, 263297, 280959, 299911, 320252, 342089,
+    365539, 390727, 417789, 446871, 478129, 511735, 547871, 586735, 628540, 673517, 721913, 773996,
+    830054, 890401, 955370, 1025326, 1100659, 1181791, 1269177, 1363308, 1464714, 1573965, 1691679,
+    1818520, 1955205, 2102508, 2261264, 2432373, 2616806, 2815610, 3029917, 3260945, 3510009,
+    3778529, 4068034, 4380177, 4716738, 5079638, 5470950, 5892911, 6347931, 6838614, 7367765,
+    7938414, 8553825, 9217523, 9933309, 10705283, 11537868, 12435837, 13404336, 14448918, 15575574,
+    16790764, 18101461, 19515183, 21040043, 22684790, 24458865, 26372451, 28436532, 30662960,
+    33064516, 35654992, 38449264, 41463378, 44714647, 48221744, 52004816, 56085593, 60487519,
+    65235884, 70357967, 75883199, 81843326, 88272594, 95207949, 102689242, 110759467, 119465000,
+    128855871, 138986049, 149913755, 161701793, 174417913, 188135201, 202932500, 218894860,
+    236114028, 254688979, 274726480, 296341707, 319658907, 344812110, 371945902, 401216255,
+    432791424, 466852915, 503596527, 543233477, 585991620, 632116749, 681874018, 735549461,
+    793451636, 855913403, 923293832, 995980273, 1074390578, 1158975507, 1250221316, 1348652558,
+    1454835090, 1569379334, 1692943784, 1826238790, 1970030642, 2125145977, 2292476532, 2472984268,
+    2667706901, 2877763869, 3104362767, 3348806291, 3612499722, 3896959013, 4203819496,
+];
+
+const SPECIALIZED_EXPERIENCE: [u32; 227] = [
+    0, 23, 56, 97, 149, 211, 282, 364, 456, 558, 671, 795, 931, 1077, 1236, 1406, 1589, 1784, 1992,
+    2214, 2449, 2699, 2963, 3243, 3539, 3850, 4180, 4527, 4892, 5277, 5683, 6109, 6559, 7031, 7529,
+    8052, 8603, 9183, 9794, 10437, 11115, 11829, 12582, 13376, 14213, 15098, 16031, 17018, 18061,
+    19165, 20332, 21569, 22879, 24267, 25740, 27304, 28964, 30728, 32603, 34597, 36720, 38981,
+    41389, 43956, 46695, 49616, 52736, 56067, 59627, 63433, 67504, 71859, 76521, 81513, 86860,
+    92590, 98732, 105319, 112384, 119965, 128101, 136836, 146216, 156291, 167116, 178749, 191252,
+    204694, 219149, 234694, 251416, 269407, 288765, 309599, 332022, 356161, 382148, 410131, 440264,
+    472717, 507671, 545324, 585886, 629586, 676672, 726408, 777982, 831204, 886706, 944149,
+    1004623, 1068144, 1134867, 1204278, 1276904, 1353312, 1434114, 1518971, 1607595, 1700755,
+    1799280, 1903065, 2011073, 2124346, 2244006, 2368266, 2497430, 2631909, 2771224, 2917013,
+    3067048, 3222235, 3383635, 3551467, 3725130, 3904206, 4089485, 4280974, 4478917, 4684816,
+    4898446, 5119881, 5349513, 5587084, 5832707, 6086897, 6350606, 6623252, 6905759, 7199598,
+    7510827, 7835138, 8185908, 8566254, 8983087, 9452180, 9978231, 10590938, 11292080, 12080597,
+    12978687, 13957900, 14971249, 16103320, 17322402, 18634617, 20062065, 21585981, 23214900,
+    24936844, 26808511, 28810492, 30975492, 33221583, 35528463, 38089744, 40943261, 43951402,
+    47181470, 50806066, 54703511, 59258291, 64461548, 70511600, 77114508, 84284685, 92045555,
+    100330262, 109182433, 118957009, 129861131, 141695103, 154193427, 167565923, 183038936,
+    200856634, 221282414, 244600416, 271117157, 301163291, 336095513, 374298608, 418187661,
+    466210448, 520850007, 581627417, 648104789, 721888505, 802632699, 890043017, 984880677,
+    1085966844, 1196187351, 1315497790, 1443929007, 1582593030, 1730689458, 1891512364, 2064457725,
+    2249031458, 2449858070, 2667631083, 2902448781, 3160874561, 3440192563, 3750444304, 4100490438,
+];
+
+/// Look up a skill by its number.
+pub fn info(id: u32) -> Option<&'static SkillInfo> {
+    SKILLS.iter().find(|skill| skill.id == id)
+}
+
+/// How many skill credits a character has earned, spent or not.
+pub fn total_credits(heritage: u32, level: u32) -> u32 {
+    let first = if heritage == OLTHOI { 68 } else { 52 };
+    let earned = CREDIT_LEVELS.iter().filter(|earned| **earned <= level);
+    first + earned.count() as u32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Advancement {
+    Trained,
+    Specialized,
+}
+
+/// A skill that a character has trained.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillStat {
+    pub advancement: Advancement,
+    pub experience_spent: u32,
+}
+
+impl SkillStat {
+    /// How much experience each rank takes in total.
+    fn experience_table(&self) -> &'static [u32] {
+        match self.advancement {
+            Advancement::Trained => &TRAINED_EXPERIENCE,
+            Advancement::Specialized => &SPECIALIZED_EXPERIENCE,
+        }
+    }
+
+    pub fn ranks(&self) -> u16 {
+        let table = self.experience_table();
+        let reached = table.partition_point(|needed| *needed <= self.experience_spent);
+        reached.saturating_sub(1) as u16
+    }
+
+    pub fn is_at_maximum(&self) -> bool {
+        self.experience_left() == 0
+    }
+
+    /// How much more experience can go into it.
+    fn experience_left(&self) -> u32 {
+        let table = self.experience_table();
+        let most = table.last().copied().unwrap_or_default();
+        most.saturating_sub(self.experience_spent)
+    }
+
+    pub fn innate_points(&self) -> u32 {
+        match self.advancement {
+            Advancement::Trained => 0,
+            Advancement::Specialized => SPECIALIZED_POINTS,
+        }
+    }
+
+    /// What the advancement is on the wire.
+    pub fn class(&self) -> u32 {
+        match self.advancement {
+            Advancement::Trained => TRAINED,
+            Advancement::Specialized => SPECIALIZED,
+        }
+    }
+}
+
+/// What the client gets about a skill that a character hasn't trained.
+pub const UNTRAINED_CLASS: u32 = UNTRAINED;
+
+/// The skills that a character has trained, by number.
+///
+/// The default is a character that chose none: it has the free skills, and all
+/// of its credits left. That's also what characters from before there were
+/// skills get.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Skills(BTreeMap<u32, SkillStat>);
+
+impl Default for Skills {
+    fn default() -> Self {
+        let free = SKILLS.iter().filter(|skill| skill.training_cost == 0);
+        Self(free.map(|skill| (skill.id, new_skill(TRAINED))).collect())
+    }
+}
+
+/// A skill that a new character chose.
+fn new_skill(class: u32) -> SkillStat {
+    let (advancement, experience_spent) = match class {
+        SPECIALIZED => (Advancement::Specialized, 0),
+        _ => (Advancement::Trained, CREATION_EXPERIENCE),
+    };
+    SkillStat {
+        advancement,
+        experience_spent,
+    }
+}
+
+/// Why a character can't be created with some skills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreationError {
+    WrongNumber(usize),
+    /// This isn't a skill, or it's retired.
+    NoSuchSkill(u32),
+    NoSuchClass {
+        skill: u32,
+        class: u32,
+    },
+    CannotSpecialize(u32),
+    TooExpensive(u32),
+}
+
+/// Why a skill can't be trained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrainError {
+    AlreadyTrained,
+    /// The client expected another price than this one.
+    WrongPrice(u32),
+    NotEnoughCredits,
+}
+
+/// Why no experience can go into a skill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RaiseError {
+    Untrained,
+    Nothing,
+    NotEnoughExperience,
+    /// It's more than the highest rank takes.
+    TooMuch,
+}
+
+impl Skills {
+    /// Check the choices of a new character, which are one class per skill
+    /// number. Free skills are always trained, whatever the client says.
+    pub fn choose(classes: &[u32], heritage: u32) -> Result<Self, CreationError> {
+        if classes.len() != CREATION_SKILLS {
+            return Err(CreationError::WrongNumber(classes.len()));
+        }
+        let mut skills = Self::default();
+        for (id, class) in (0..).zip(classes.iter().copied()) {
+            let Some(info) = info(id) else {
+                if class == INACTIVE {
+                    continue;
+                }
+                return Err(CreationError::NoSuchSkill(id));
+            };
+            match class {
+                INACTIVE | UNTRAINED => continue,
+                TRAINED => {}
+                SPECIALIZED if info.specialization_cost.is_some() => {}
+                SPECIALIZED => return Err(CreationError::CannotSpecialize(id)),
+                class => return Err(CreationError::NoSuchClass { skill: id, class }),
+            }
+            skills.0.insert(id, new_skill(class));
+        }
+        let cost = skills.credits_spent();
+        if cost > total_credits(heritage, 1) {
+            return Err(CreationError::TooExpensive(cost));
+        }
+        Ok(skills)
+    }
+
+    /// `None` if it isn't trained.
+    pub fn get(&self, id: u32) -> Option<&SkillStat> {
+        self.0.get(&id)
+    }
+
+    fn credits_spent(&self) -> u32 {
+        let cost = |(id, stat): (&u32, &SkillStat)| {
+            let info = info(*id)?;
+            match stat.advancement {
+                Advancement::Trained => Some(info.training_cost),
+                Advancement::Specialized => info.specialization_cost,
+            }
+        };
+        self.0.iter().filter_map(cost).sum()
+    }
+}
+
+impl CharacterStats {
+    /// How many skill credits the character has left.
+    pub fn available_skill_credits(&self, heritage: u32) -> u32 {
+        total_credits(heritage, self.level).saturating_sub(self.skills.credits_spent())
+    }
+
+    /// Train a skill. `offered` is how many credits the client thinks it
+    /// takes.
+    pub fn train_skill(
+        &mut self,
+        skill: &SkillInfo,
+        offered: u32,
+        heritage: u32,
+    ) -> Result<(), TrainError> {
+        if self.skills.get(skill.id).is_some() {
+            return Err(TrainError::AlreadyTrained);
+        }
+        if offered != skill.training_cost {
+            return Err(TrainError::WrongPrice(skill.training_cost));
+        }
+        if skill.training_cost > self.available_skill_credits(heritage) {
+            return Err(TrainError::NotEnoughCredits);
+        }
+        let trained = SkillStat {
+            advancement: Advancement::Trained,
+            experience_spent: 0,
+        };
+        self.skills.0.insert(skill.id, trained);
+        Ok(())
+    }
+
+    /// Put experience into a skill, all of it or none. Returns how many ranks
+    /// that gained. It can be none, as in retail: the experience still counts
+    /// towards the next one.
+    pub fn raise_skill(&mut self, skill: &SkillInfo, amount: u32) -> Result<u16, RaiseError> {
+        let stat = self.skills.0.get_mut(&skill.id);
+        let stat = stat.ok_or(RaiseError::Untrained)?;
+        if amount == 0 {
+            return Err(RaiseError::Nothing);
+        }
+        if amount > stat.experience_left() {
+            return Err(RaiseError::TooMuch);
+        }
+        let left = self.available_experience.checked_sub(amount.into());
+        let left = left.ok_or(RaiseError::NotEnoughExperience)?;
+        let ranks = stat.ranks();
+        // It can't overflow: the sum is at most the last number in the table.
+        stat.experience_spent = stat.experience_spent.saturating_add(amount);
+        self.available_experience = left;
+        Ok(stat.ranks() - ranks)
+    }
+
+    /// How good the character is at a skill that it has trained.
+    pub fn skill_level(&self, skill: &SkillInfo) -> Option<u32> {
+        let stat = self.skills.get(skill.id)?;
+        let attribute = |index: &usize| {
+            let attribute = &self.attributes[*index];
+            attribute.innate.saturating_add(attribute.ranks)
+        };
+        let sum = skill.attributes.iter().map(attribute);
+        let sum = sum.fold(0, u32::saturating_add);
+        // Rounded to the nearest, and halves up
+        let from_attributes = sum.saturating_add(skill.divisor / 2) / skill.divisor;
+        let points = stat.innate_points() + u32::from(stat.ranks());
+        Some(from_attributes.saturating_add(points))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::experience::MAX_LEVEL;
+
+    #[test]
+    fn tables_are_in_order() {
+        assert!(SKILLS.is_sorted_by(|a, b| a.id < b.id));
+        for table in [&TRAINED_EXPERIENCE[..], &SPECIALIZED_EXPERIENCE] {
+            assert_eq!(table[0], 0);
+            assert!(table.is_sorted_by(|a, b| a < b));
+        }
+        assert!(CREDIT_LEVELS.is_sorted_by(|a, b| a < b));
+        assert_eq!(CREDIT_LEVELS.last(), Some(&MAX_LEVEL));
+    }
+
+    #[test]
+    fn ranks_follow_from_experience() {
+        let ranks = |advancement, experience_spent| {
+            let stat = SkillStat {
+                advancement,
+                experience_spent,
+            };
+            stat.ranks()
+        };
+        use Advancement::{Specialized, Trained};
+        assert_eq!(
+            [0, 57, 58, 137, 138].map(|xp| ranks(Trained, xp)),
+            [0, 0, 1, 1, 2]
+        );
+        assert_eq!(ranks(Trained, CREATION_EXPERIENCE), 5);
+        assert_eq!([22, 23, 56].map(|xp| ranks(Specialized, xp)), [0, 1, 2]);
+        // Even if the store has nonsense
+        assert_eq!(
+            [Trained, Specialized].map(|a| ranks(a, u32::MAX)),
+            [208, 226]
+        );
+    }
+
+    #[test]
+    fn levels_give_credits() {
+        let credits = [1, 2, 10, 11, 12, 99, 100].map(|level| total_credits(1, level));
+        assert_eq!(credits, [52, 53, 61, 61, 62, 83, 84]);
+        assert_eq!(total_credits(OLTHOI, 1), 68);
+    }
+}

@@ -19,6 +19,9 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_core::world::World;
 
+mod common;
+use common::readable_description;
+
 const CREATE: u32 = 0xA2;
 const QUIT: u32 = 0xA3;
 const DISMISS: u32 = 0xA4;
@@ -298,8 +301,11 @@ impl Inbox {
         let opcode = read_u32(&mut reader).unwrap();
         let seen = match opcode {
             0x13 => {
+                let description = readable_description(&message[16..]);
+                let mut reader = Cursor::new(&description[..]);
                 let login = LoginPlayerDescription::read(&mut reader).unwrap();
-                Seen::Options(login.player_module.option_flags.unwrap())
+                assert_eq!(reader.position(), description.len() as u64);
+                return Some(Seen::Options(login.player_module.option_flags.unwrap()));
             }
             0x2BE => Seen::Full(Box::new(
                 FellowshipFullUpdate::read(&mut reader).unwrap().fellowship,

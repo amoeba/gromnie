@@ -34,7 +34,7 @@
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
-//! training (attribute/vital ranks), squelches and filters, AFK mode, and which
+//! training (attributes, vitals and skills), squelches and filters, AFK mode, and which
 //! channels a player listens to. Players whose connections share a `world` can form fellowships.
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without
@@ -43,7 +43,7 @@
 //! the configured `Store` (SQLite locally, D1 on the Worker).
 //!
 //! `connection` holds the per-connection state machine and its helpers;
-//! `protocol` owns the wire types, `experience` the leveling/training math,
+//! `protocol` owns the wire types, `experience` the leveling/training math, `skills` the skills and their costs,
 //! `fellowship` the fellowship rules, `squelch` whom players don't want to hear,
 //! `world` what connections share, and `store` the persistence
 //! contract.
@@ -57,6 +57,7 @@ mod fellowship;
 mod fragments;
 mod name;
 pub mod protocol;
+pub mod skills;
 pub mod squelch;
 pub mod store;
 pub mod world;

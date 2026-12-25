@@ -2,8 +2,9 @@
 //!
 //! The struct, orchestration (`handle_datagram`), account helpers and
 //! unhandled-message logging live here. Packet building lives in `builders`,
-//! the experience/attribute/vital state machine in `training`, and the
-//! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
+//! the experience/attribute/vital state machine in `training`, skills in
+//! `skills`, and the game-action handlers (teleport/emote/speech/chargen) in
+//! `game_actions`.
 //!
 //! Public surface: [`Connection::new`], [`Connection::handle_datagram`] and
 //! [`Connection::next_push`].
@@ -11,6 +12,7 @@
 mod builders;
 mod fellowship;
 mod game_actions;
+mod skills;
 mod state;
 mod training;
 mod world_entry;
@@ -413,15 +415,18 @@ impl Connection {
 
                         // Experience gaining: welcome grant on world entry
                         // (before building PlayerDescription so it reflects it).
-                        let Some(mut stats) = self.load_stats(parsed_enter.character_id).await
-                        else {
+                        let gained = self
+                            .update_stats(parsed_enter.character_id, |stats| {
+                                stats.gain_experience(WELCOME_EXPERIENCE)
+                            })
+                            .await;
+                        let Some((stats, leveled)) = gained else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
                             );
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -435,16 +440,6 @@ impl Connection {
                             stats.available_experience,
                             stats.level
                         ));
-                        if let Err(err) = self
-                            .store
-                            .save_stats(parsed_enter.character_id, &stats)
-                            .await
-                        {
-                            self.log(&format!(
-                                "STORE_ERROR save_stats({}): {err}",
-                                parsed_enter.character_id
-                            ));
-                        }
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;

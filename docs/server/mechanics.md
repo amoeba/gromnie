@@ -33,7 +33,7 @@ A mechanic that isn't listed is **undecided**.
 | Titles | An empty table | Choosing which title to show |
 | Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
 | Character deletion | | Deleting and restoring characters |
-| Skill training | | Training skills and spending experience on them |
+| Skill training | Choosing skills at creation, training them with credits and spending experience on them | |
 | Character info | | `/age` and `/birth` |
 | Admin and moderation | | Bans, boots, abuse reports, advocates, admin channels |
 

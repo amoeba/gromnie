@@ -309,6 +309,11 @@ impl Presence {
         current.then_some(state)
     }
 
+    /// Whether this is still the connection that plays the character.
+    pub(crate) fn is_current(&self) -> bool {
+        self.world().is_some()
+    }
+
     /// Do something as this character.
     pub(crate) fn act(&self, now: f64, action: Action) {
         if let Some(mut state) = self.world() {

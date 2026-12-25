@@ -239,3 +239,102 @@ async fn chat_settings_are_stored_and_older_characters_have_none() {
     assert_eq!(loaded, stats);
     assert_eq!(serde_json::to_value(loaded.squelches).unwrap(), squelches);
 }
+
+#[tokio::test]
+async fn stats_are_only_replaced_if_nobody_else_changed_them() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        let old = CharacterStats::new();
+        let mut new = old.clone();
+        new.gain_experience(5000);
+        let replace = |old, new| store.replace_stats(1, old, new);
+
+        // Without stats
+        assert!(!replace(Some(&old), &new).await.unwrap());
+        assert_eq!(store.get_stats(1).await.unwrap(), None);
+        assert!(replace(None, &old).await.unwrap());
+        assert!(!replace(None, &new).await.unwrap());
+        assert_eq!(store.get_stats(1).await.unwrap(), Some(old.clone()));
+
+        // With stats
+        assert!(!replace(Some(&new), &new).await.unwrap());
+        assert!(replace(Some(&old), &new).await.unwrap());
+        assert!(!replace(Some(&old), &old).await.unwrap());
+        assert_eq!(store.get_stats(1).await.unwrap(), Some(new));
+    }
+}
+
+#[tokio::test]
+async fn characters_from_before_there_were_skills_can_be_loaded_and_changed() {
+    let dir = std::env::temp_dir().join(format!("gromnie-old-skills-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("skills").is_some());
+    rusqlite::Connection::open(dir.join("shard.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO character_stats (character_id, stats) VALUES (1, ?1)",
+            [old.to_string()],
+        )
+        .unwrap();
+
+    let loaded = store.get_stats(1).await.unwrap().unwrap();
+    assert_eq!(loaded, CharacterStats::new());
+    assert_eq!(loaded.available_skill_credits(1), 52);
+
+    let mut trained = loaded.clone();
+    let healing = gromnie_server_core::skills::info(21).unwrap();
+    trained.train_skill(healing, 6, 1).unwrap();
+    let replaced = store.replace_stats(1, Some(&loaded), &trained).await;
+    assert!(replaced.unwrap());
+    let loaded = store.get_stats(1).await.unwrap().unwrap();
+    assert_eq!(loaded, trained);
+    let healing = serde_json::to_value(loaded.skills.get(21)).unwrap();
+    assert_eq!(
+        healing,
+        serde_json::json!({"advancement": "trained", "experience_spent": 0})
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn characters_are_created_together_with_their_stats() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        store.create_account("bob", "pw", 0.0).await.unwrap();
+        let mut stats = CharacterStats::new();
+        stats.gain_experience(5000);
+        // Left over from a character that had this ID before
+        store.save_stats(1, &CharacterStats::new()).await.unwrap();
+
+        let setup = CharacterSetup::default();
+        let create = || store.create_character("bob", "Hero", setup, 0.0, Some(&stats));
+        assert_eq!(create().await.unwrap(), AddCharacter::Added(1));
+        assert_eq!(store.get_stats(1).await.unwrap(), Some(stats.clone()));
+        assert_eq!(create().await.unwrap(), AddCharacter::NameInUse);
+        assert_eq!(store.get_stats(2).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_character_is_not_created_if_its_stats_cannot_be_stored() {
+    let dir = std::env::temp_dir().join(format!("gromnie-no-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+    store.create_account("bob", "pw", 0.0).await.unwrap();
+    rusqlite::Connection::open(dir.join("shard.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE character_stats")
+        .unwrap();
+
+    let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
+    let created = store.create_character("bob", "Hero", setup, 0.0, Some(&stats));
+    assert!(created.await.is_err());
+    assert_eq!(store.list_characters("bob").await.unwrap(), []);
+    std::fs::remove_dir_all(dir).unwrap();
+}

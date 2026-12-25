@@ -82,8 +82,10 @@ fn assert_asheron_s2c(packet: &[u8]) {
     assert_eq!(parsed.size as usize, packet.len() - PacketHeader::BASE_SIZE);
 
     if let Some(fragment) = parsed.fragments {
-        assert_eq!(fragment.count, 1);
         assert_eq!(fragment.data.len(), fragment.size as usize - 16);
+        if fragment.count > 1 {
+            return; // Part of a longer message
+        }
         let message = Message::from_fragment(fragment.data, fragment.sequence, fragment.id)
             .expect("valid generated S2C message");
         assert_eq!(message.sequence, fragment.sequence);

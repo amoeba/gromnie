@@ -70,6 +70,7 @@ pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute2nd);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL: u32 = message_opcode!(QualitiesPrivateUpdateBool);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = message_opcode!(QualitiesPrivateUpdateInt64);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL: u32 = message_opcode!(QualitiesPrivateUpdateSkill);
 
 pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
     C2SMessage::CharacterSendCharGenResult as u32;
@@ -113,6 +114,9 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
     action_opcode!(CharacterTeleToMarketplace);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
+pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
+pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
+    action_opcode!(TrainTrainSkillAdvancementClass);
 
 pub const GAME_ACTION_FELLOWSHIP_CREATE: u32 = action_opcode!(FellowshipCreate);
 pub const GAME_ACTION_FELLOWSHIP_QUIT: u32 = action_opcode!(FellowshipQuit);
@@ -1010,6 +1014,8 @@ pub struct ParsedCharGenResult {
     pub heritage_group: u32,
     pub gender: u32,
     pub setup_id: u32,
+    /// The `SkillAdvancementClass` of every skill, by number.
+    pub skills: Vec<u32>,
 }
 
 impl ParsedCharGenResult {
@@ -1024,12 +1030,14 @@ impl ParsedCharGenResult {
         let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
         let heritage_group = result.heritage_group as u32;
         let gender = result.gender as u32;
+        let skills = result.skills.list.into_iter();
         Some(ParsedCharGenResult {
             account: outer_account,
             name: result.name,
             heritage_group,
             gender,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
+            skills: skills.map(|class| class as u32).collect(),
         })
     }
 
@@ -1056,15 +1064,14 @@ impl ParsedCharGenResult {
         for _ in 0..9 {
             let _ = read_u32(&mut cursor).ok()?;
         }
-        // skills: u32 count + u32 per skill. A sane character has a few skills;
-        // reject anything larger before the loop rather than trusting the wire.
+        // skills: u32 count + u32 per skill. Reject a count that's far too
+        // large before the loop rather than trusting the wire.
         let count = read_u32(&mut cursor).ok()? as usize;
         if count > 1024 {
             return None;
         }
-        for _ in 0..count {
-            let _ = read_u32(&mut cursor).ok()?;
-        }
+        let skills = (0..count).map(|_| read_u32(&mut cursor).ok());
+        let skills = skills.collect::<Option<_>>()?;
         let name = read_string(&mut cursor).ok()?;
         Some(ParsedCharGenResult {
             account: outer_account,
@@ -1072,8 +1079,18 @@ impl ParsedCharGenResult {
             heritage_group,
             gender,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
+            skills,
         })
     }
+}
+
+/// Parse `TrainTrainSkill` or `TrainTrainSkillAdvancementClass`: a skill's
+/// number, and the experience or credits to spend. asheron-rs can't read these
+/// for Shield, which its `SkillId` doesn't have.
+pub(crate) fn parse_train_skill(data: &[u8]) -> Option<(u32, u32)> {
+    let mut cursor = Cursor::new(data);
+    let skill = read_u32(&mut cursor).ok()?;
+    Some((skill, read_u32(&mut cursor).ok()?))
 }
 
 /// Parse a fellowship game action. `None` if it isn't one or is malformed.

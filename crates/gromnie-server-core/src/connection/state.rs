@@ -1,6 +1,7 @@
 //! The connection's internal state: the phase state machine, and the
 //! scratch space that carries sequence numbers and identity across datagrams.
 
+use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
 use asheron_rs::network::crypto::Isaac;
 
@@ -57,6 +58,7 @@ pub(crate) struct FlowState {
     pub(crate) vital_sequence: [u8; 3],
     /// Per-property-int64 update sequence numbers: [TotalExperience, AvailableExperience].
     pub(crate) int64_sequence: [u8; 2],
+    pub(crate) skill_updates: SkillUpdates,
     /// Update sequence number of the property that says the player is away.
     pub(crate) afk_sequence: u8,
     /// Whether the client has finished loading the world.
@@ -86,6 +88,7 @@ impl FlowState {
             attribute_sequence: [0; 6],
             vital_sequence: [0; 3],
             int64_sequence: [0; 2],
+            skill_updates: SkillUpdates::default(),
             afk_sequence: 0,
             login_complete: false,
         }

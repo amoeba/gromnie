@@ -62,6 +62,11 @@ struct WorldRow {
 }
 
 #[derive(serde::Deserialize)]
+struct IdRow {
+    id: u32,
+}
+
+#[derive(serde::Deserialize)]
 struct StatsRow {
     stats: String,
 }
@@ -152,12 +157,13 @@ impl Store for D1Store {
         })
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             // Account must exist (the core creates it before adding characters).
@@ -183,8 +189,36 @@ impl Store for D1Store {
                     JsValue::from_f64(setup.gender as f64),
                 ])
                 .map_err(err)?;
-            let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
-            Ok(id.map_or(AddCharacter::NameInUse, AddCharacter::Added))
+            let mut statements = vec![stmt];
+            if let Some(stats) = stats {
+                // `changes()` is 0 if the name was in use.
+                let json = serde_json::to_string(stats).map_err(err)?;
+                let stmt = self
+                    .shard
+                    .prepare(
+                        "INSERT OR REPLACE INTO character_stats (character_id, stats) SELECT last_insert_rowid(), ?1 WHERE changes() = 1",
+                    )
+                    .bind(&[JsValue::from_str(&json)])
+                    .map_err(err)?;
+                statements.push(stmt);
+            }
+            // A batch is a transaction.
+            let results = SendFuture::new(self.shard.batch(statements))
+                .await
+                .map_err(err)?;
+            for result in &results {
+                if !result.success() {
+                    let message = result.error();
+                    return Err(StoreError::new(
+                        message.unwrap_or_else(|| "create_character failed".to_string()),
+                    ));
+                }
+            }
+            let added = results.first().map(|result| result.results::<IdRow>());
+            let added = added.transpose().map_err(err)?.unwrap_or_default();
+            Ok(added
+                .first()
+                .map_or(AddCharacter::NameInUse, |row| AddCharacter::Added(row.id)))
         })
     }
 
@@ -233,6 +267,52 @@ impl Store for D1Store {
                 ));
             }
             Ok(())
+        })
+    }
+
+    fn replace_stats<'a>(
+        &'a self,
+        character_id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let id = JsValue::from_f64(character_id.into());
+            let new = JsValue::from_str(&serde_json::to_string(new).map_err(err)?);
+            let stmt = self
+                .shard
+                .prepare("SELECT stats FROM character_stats WHERE character_id = ?")
+                .bind(std::slice::from_ref(&id))
+                .map_err(err)?;
+            let stored: Option<StatsRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            // Older characters were stored without some fields, so this
+            // compares what the text means.
+            let parsed: Option<CharacterStats> = stored
+                .as_ref()
+                .map(|row| serde_json::from_str(&row.stats))
+                .transpose()
+                .map_err(err)?;
+            if parsed.as_ref() != old {
+                return Ok(false);
+            }
+            // Someone else can have written since, so this checks again.
+            let stmt = match stored {
+                Some(row) => self
+                    .shard
+                    .prepare(
+                        "UPDATE character_stats SET stats = ?2 WHERE character_id = ?1 AND stats = ?3 RETURNING character_id AS id",
+                    )
+                    .bind(&[id, new, JsValue::from_str(&row.stats)]),
+                None => self
+                    .shard
+                    .prepare(
+                        "INSERT OR IGNORE INTO character_stats (character_id, stats) VALUES (?1, ?2) RETURNING character_id AS id",
+                    )
+                    .bind(&[id, new]),
+            }
+            .map_err(err)?;
+            let written: Option<IdRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            Ok(written.is_some())
         })
     }
 

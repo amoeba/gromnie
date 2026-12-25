@@ -210,15 +210,19 @@ impl Store for SqliteStore {
         })
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock()?;
+            let stats = stats.map(serde_json::to_string).transpose().map_err(err)?;
+            let mut conn = self.lock()?;
+            // This rolls back unless it's committed.
+            let conn = conn.transaction().map_err(err)?;
 
             let account_exists: bool = conn
                 .query_row(
@@ -255,11 +259,18 @@ impl Store for SqliteStore {
             )
             .map_err(err)?;
 
-            Ok(if added == 0 {
-                AddCharacter::NameInUse
-            } else {
-                AddCharacter::Added(next_id)
-            })
+            if added == 0 {
+                return Ok(AddCharacter::NameInUse);
+            }
+            if let Some(stats) = stats {
+                conn.execute(
+                    "INSERT OR REPLACE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
+                    (next_id, stats),
+                )
+                .map_err(err)?;
+            }
+            conn.commit().map_err(err)?;
+            Ok(AddCharacter::Added(next_id))
         })
     }
 
@@ -299,6 +310,48 @@ impl Store for SqliteStore {
             )
             .map_err(err)?;
             Ok(())
+        })
+    }
+
+    fn replace_stats<'a>(
+        &'a self,
+        character_id: u32,
+        old: Option<&'a CharacterStats>,
+        new: &'a CharacterStats,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let new = serde_json::to_string(new).map_err(err)?;
+            let conn = self.lock()?;
+            let stored: Option<String> = conn
+                .query_row(
+                    "SELECT stats FROM shard.character_stats WHERE character_id = ?1",
+                    [character_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            // Older characters were stored without some fields, so this
+            // compares what the text means.
+            let parsed: Option<CharacterStats> = stored
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(err)?;
+            if parsed.as_ref() != old {
+                return Ok(false);
+            }
+            // Another process can use the same files, so check again.
+            let changed = match stored {
+                Some(stored) => conn.execute(
+                    "UPDATE shard.character_stats SET stats = ?2 WHERE character_id = ?1 AND stats = ?3",
+                    (character_id, new, stored),
+                ),
+                None => conn.execute(
+                    "INSERT OR IGNORE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
+                    (character_id, new),
+                ),
+            };
+            Ok(changed.map_err(err)? == 1)
         })
     }
 

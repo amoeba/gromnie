@@ -15,6 +15,7 @@ use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
+use super::skills::write_skill_table;
 use crate::appearance::CharacterSetup;
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::protocol;
@@ -22,6 +23,7 @@ use crate::protocol::{
     OPCODE_COMMUNICATION_TEXTBOX_STRING, OPCODE_ORDERED_GAME_EVENT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
 };
+use crate::skills;
 
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 const EVENT_SOCIAL_FRIENDS_UPDATE: u32 = 0x0021;
@@ -90,10 +92,14 @@ pub(crate) fn encode_login_player_description(
     stats: &CharacterStats,
     setup: CharacterSetup,
 ) -> Vec<u8> {
+    let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
     let int_props: [(u32, i32); 5] = [
-        (PropertyInt::TotalSkillCredits as u32, 0),
-        (PropertyInt::AvailableSkillCredits as u32, 0),
+        (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
+        (
+            PropertyInt::AvailableSkillCredits as u32,
+            stats.available_skill_credits(setup.heritage_group) as i32,
+        ),
         (PropertyInt::Level as u32, stats.level.max(1) as i32),
         (
             PropertyInt::HeritageGroup as u32,
@@ -137,7 +143,7 @@ pub(crate) fn encode_login_player_description(
     out.extend_from_slice(&(PropertyString::Name as u32).to_le_bytes());
     write_string16l(&mut out, name);
 
-    // Qualities: vector flags, has_health, attributes, empty skills.
+    // Qualities: vector flags, has_health, attributes, skills.
     let vector_flags = 0x01 | 0x02; // Attribute | Skill
     write_u32s(&mut out, &[vector_flags, 1]);
 
@@ -158,9 +164,7 @@ pub(crate) fn encode_login_player_description(
         );
     }
 
-    // Skills table: empty.
-    push_u16(&mut out, 0);
-    push_u16(&mut out, 32);
+    write_skill_table(&mut out, stats);
 
     // PlayerModule: option flags, CharacterOptions1, 8 empty spell lists,
     // SpellbookFilters, CharacterOptions2, inventory/equipped counts.
