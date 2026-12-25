@@ -30,7 +30,7 @@ A mechanic that isn't listed is **undecided**.
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
-| Titles | An empty table | Choosing which title to show |
+| Titles | One title, from the template chosen at creation; choosing which one to show | |
 | Allegiances | Swear with the patron's consent, break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | Swearing by distance |
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |

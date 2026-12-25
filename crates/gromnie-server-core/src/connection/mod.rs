@@ -20,6 +20,7 @@ mod game_actions;
 mod log_off;
 mod moderation;
 mod state;
+mod titles;
 mod training;
 mod world_entry;
 
@@ -512,21 +513,31 @@ impl Connection {
                         // (before building PlayerDescription so it reflects it).
                         let id = parsed_enter.character_id;
                         let _lock = self.world.lock_friends(id).await;
-                        let (Some(mut stats), Some(friends)) =
-                            (self.load_stats(id).await, self.load_friends(id).await)
-                        else {
+                        let friends = self.load_friends(id).await;
+                        let welcome = if self.flow.welcomed.contains(&id) {
+                            0
+                        } else {
+                            WELCOME_EXPERIENCE
+                        };
+                        let heritage = self.flow.character_setup.heritage_group;
+                        let gained = match &friends {
+                            Some(_) => {
+                                self.update_stats(id, |stats| {
+                                    stats.titles.fill_in(heritage);
+                                    stats.gain_experience(welcome)
+                                })
+                                .await
+                            }
+                            None => None,
+                        };
+                        let (Some((stats, leveled)), Some(friends)) = (gained, friends) else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
                             );
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let welcome = if self.flow.welcomed.insert(parsed_enter.character_id) {
-                            WELCOME_EXPERIENCE
-                        } else {
-                            0
-                        };
-                        let leveled = stats.gain_experience(welcome);
+                        self.flow.welcomed.insert(id);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -540,16 +551,6 @@ impl Connection {
                             stats.available_experience,
                             stats.level
                         ));
-                        if let Err(err) = self
-                            .store
-                            .save_stats(parsed_enter.character_id, &stats)
-                            .await
-                        {
-                            self.log(&format!(
-                                "STORE_ERROR save_stats({}): {err}",
-                                parsed_enter.character_id
-                            ));
-                        }
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
@@ -559,7 +560,12 @@ impl Connection {
                             &stats,
                             setup,
                         ));
-                        outputs.extend(self.build_character_title_table(parsed_enter.character_id));
+                        outputs.extend(
+                            self.build_character_title_table(
+                                parsed_enter.character_id,
+                                &stats.titles,
+                            ),
+                        );
                         // Enter the world here, so that the client gets news about
                         // its friends from when this list was made.
                         let knows_oaths = self.load_oaths().await;

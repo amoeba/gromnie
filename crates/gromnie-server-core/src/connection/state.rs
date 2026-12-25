@@ -11,6 +11,9 @@ use asheron_rs::network::crypto::Isaac;
 /// How often a client gets an answer to `/age` or `/birth`: this many times at
 /// once, and then once per interval, in seconds. `/age` writes to the store.
 const QUERIES: (u32, f64) = (5, 5.0);
+/// How often a client can choose a title, in the same way. Each one uses the
+/// store.
+const TITLE_CHANGES: (u32, f64) = (5, 5.0);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
@@ -79,6 +82,8 @@ pub(crate) struct FlowState {
     pub(crate) awaits_motd: bool,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// How often the player can choose a title.
+    pub(crate) title_changes: Throttle,
     /// When the character was created, in seconds.
     pub(crate) created_at: f64,
     /// How often the player can ask about their character.
@@ -118,6 +123,7 @@ impl FlowState {
             allegiance_room: 0,
             awaits_motd: false,
             login_complete: false,
+            title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
             welcomed: BTreeSet::new(),
