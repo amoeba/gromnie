@@ -290,6 +290,50 @@ async fn players_can_refuse_all_offers() {
     asked(&mut players[3]);
 }
 
+/// Clients also send all options at once.
+#[tokio::test]
+async fn all_options_together_count_and_are_remembered() {
+    const LOGIN_COMPLETE: u32 = 0xA1;
+    const SET_OPTIONS: u32 = 0x1A1;
+    // Ignore offers, show who logs in, listen to chat
+    const IGNORE: u32 = 0x4;
+    const SHOW: u32 = 0x0800_0000;
+    const HEAR: u32 = 0x4000_0000;
+
+    let server = Server::new();
+    let (mut players, ids) = crowd(&server, 3).await;
+    let [a, b, c] = &mut players[..] else {
+        unreachable!()
+    };
+    sworn(a, b, ids[1]).await;
+    let room = b.profile().await.room;
+    for (options, enabled) in [(IGNORE | SHOW, true), (HEAR, false)] {
+        server.wait(60);
+        b.send(game_action(LOGIN_COMPLETE, &[])).await;
+        // With the second set, and an empty spell tab before it
+        let data = words(&[0x40, options, 0, 0]);
+        b.send(game_action(SET_OPTIONS, &data)).await;
+        for relogged in [false, true] {
+            if relogged {
+                b.log_off().await;
+                let received = b.enter(ids[1]).await;
+                let description = &events(&received, PLAYER_DESCRIPTION)[0];
+                let at = description.len() - 4 * (2 + 2 + 8 + 1);
+                assert_eq!(word(description, at), options);
+            }
+            a.log_off().await;
+            a.enter(ids[0]).await;
+            let notices = events(&b.pushed(), LOGIN_NOTICE);
+            assert_eq!(notices.is_empty(), !enabled, "{notices:?}");
+            a.say(room, "Hi").await;
+            assert_eq!(heard(&b.pushed()).is_empty(), enabled);
+        }
+        let told = texts(&c.swear(ids[1]).await);
+        assert_eq!(told.is_empty(), !enabled, "{told:?}");
+        assert_eq!(requests(&b.pushed()).is_empty(), enabled);
+    }
+}
+
 #[tokio::test]
 async fn some_oaths_are_refused() {
     let server = Server::new();
