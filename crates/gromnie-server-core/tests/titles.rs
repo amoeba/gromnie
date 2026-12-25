@@ -199,6 +199,8 @@ async fn only_whoever_plays_the_character_can_choose() {
     assert_eq!(choose(&mut outside, 11).await, []);
     let mut old = server.enter("one", id).await;
     let _new = server.enter("one", id).await;
+    let replaced = "Your character has entered the world from somewhere else.";
+    assert_eq!(text(&choose(&mut old, 11).await), replaced);
     assert_eq!(choose(&mut old, 11).await, []);
     assert_eq!(shown(&server, id).await, 9);
 }
@@ -213,11 +215,11 @@ async fn a_replaced_session_does_not_overwrite_a_newer_title() {
         let server = Server::with_store(store.clone());
         let id = veteran(&server).await;
         let mut old = server.enter("one", id).await;
-        store.hanging.store(true, Ordering::Relaxed);
+        store.hanging_stats.store(true, Ordering::Relaxed);
         let mut change = pin!(old.send(datagram));
         let mut context = Context::from_waker(Waker::noop());
         assert!(change.as_mut().poll(&mut context).is_pending());
-        store.hanging.store(false, Ordering::Relaxed);
+        store.hanging_stats.store(false, Ordering::Relaxed);
 
         let mut new = server.enter("one", id).await;
         choose(&mut new, 11).await;

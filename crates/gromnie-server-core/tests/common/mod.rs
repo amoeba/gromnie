@@ -1,11 +1,13 @@
 //! A server whose clock, store and world tests control, and players who
 //! connect to it.
 
+pub mod allegiance;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Cursor;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -14,9 +16,10 @@ use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
-    WorldInfo,
+    AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
+    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -52,7 +55,7 @@ pub fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
     v
 }
 
-fn login_request(account: &str) -> Vec<u8> {
+pub fn login_request(account: &str) -> Vec<u8> {
     let mut body = string_bytes("1.0");
     for value in [100u32, 2, 0, 0] {
         body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
@@ -97,22 +100,68 @@ pub fn train() -> Vec<u8> {
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
-/// A store that can be made to fail.
+/// A store that can be made to fail, or to take its time.
 #[derive(Default)]
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
     /// Whether to wait before replacing stats.
+    pub hanging_stats: AtomicBool,
+    /// Whether to wait before storing time played.
     pub hanging: AtomicBool,
+    /// Only for reading who swore allegiance to whom.
+    pub failing_oaths: AtomicBool,
+    stuck: AtomicBool,
+    /// How many uses still work while it's stuck.
+    uses_left: AtomicUsize,
 }
 
 impl FlakyStore {
-    fn unless_failing<'a, T: 'a>(&self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
-        if self.failing.load(Ordering::Relaxed) {
-            Box::pin(async { Err(StoreError::new("unavailable")) })
-        } else {
-            result
-        }
+    /// The ID of the character with this name.
+    pub async fn find(&self, name: &str) -> u32 {
+        let found = self.inner.find_character(CharacterKey::Name(name)).await;
+        found.unwrap().unwrap().id
+    }
+
+    fn unless_failing<'a, T: 'a>(&'a self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
+        Box::pin(async move {
+            let use_one = |left: usize| left.checked_sub(1);
+            while self.stuck.load(Ordering::Relaxed)
+                && self
+                    .uses_left
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, use_one)
+                    .is_err()
+            {
+                tokio::task::yield_now().await;
+            }
+            if self.failing.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
+            result.await
+        })
+    }
+
+    /// Run `future` until it waits for this store, and return the rest of it.
+    pub fn start<'a, T>(
+        &self,
+        future: impl Future<Output = T> + 'a,
+    ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        self.start_after(0, future)
+    }
+
+    /// The same, but it only waits after it used this store `uses` times.
+    pub fn start_after<'a, T>(
+        &self,
+        uses: usize,
+        future: impl Future<Output = T> + 'a,
+    ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        let mut future = Box::pin(future);
+        self.uses_left.store(uses, Ordering::Relaxed);
+        self.stuck.store(true, Ordering::Relaxed);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        self.stuck.store(false, Ordering::Relaxed);
+        future
     }
 }
 
@@ -133,7 +182,7 @@ impl Store for FlakyStore {
     ) -> StoreFuture<'a, bool> {
         let result = self.unless_failing(self.inner.replace_stats(id, old, new));
         Box::pin(async move {
-            std::future::poll_fn(|_| match self.hanging.load(Ordering::Relaxed) {
+            std::future::poll_fn(|_| match self.hanging_stats.load(Ordering::Relaxed) {
                 true => Poll::Pending,
                 false => Poll::Ready(()),
             })
@@ -176,6 +225,109 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.find_character(key))
     }
 
+    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
+        let result = self.unless_failing(self.inner.add_time_played(id, seconds));
+        Box::pin(async move {
+            std::future::poll_fn(|_| match self.hanging.load(Ordering::Relaxed) {
+                true => Poll::Pending,
+                false => Poll::Ready(()),
+            })
+            .await;
+            result.await
+        })
+    }
+
+    fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
+        self.unless_failing(self.inner.get_role(account))
+    }
+
+    fn get_sanctions<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Sanctions> {
+        self.unless_failing(self.inner.get_sanctions(account))
+    }
+
+    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.moderate(record))
+    }
+
+    fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.add_report(report))
+    }
+
+    fn recent_reports(&self) -> StoreFuture<'_, Vec<Report>> {
+        self.unless_failing(self.inner.recent_reports())
+    }
+
+    fn delete_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        delete_at: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.delete_character(account, id, delete_at))
+    }
+
+    fn restore_character<'a>(
+        &'a self,
+        account: &'a str,
+        id: u32,
+        now: f64,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.restore_character(account, id, now))
+    }
+
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
+        self.unless_failing(self.inner.remove_deleted(now))
+    }
+
+    fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
+        if self.failing_oaths.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.allegiance_members())
+    }
+
+    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.swear(vassal, patron, now))
+    }
+
+    fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {
+        self.unless_failing(self.inner.allegiance_charters())
+    }
+
+    fn change_allegiance<'a>(
+        &'a self,
+        monarch: u32,
+        charter: &'a Charter,
+        ended: &'a [(u32, u32)],
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.change_allegiance(monarch, charter, ended))
+    }
+
+    fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.break_oath(vassal, patron))
+    }
+
+    fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
+        self.unless_failing(self.inner.list_friends(id))
+    }
+
+    fn add_friend<'a>(
+        &'a self,
+        id: u32,
+        friend: &'a FriendRecord,
+        limit: u32,
+    ) -> StoreFuture<'a, AddFriend> {
+        self.unless_failing(self.inner.add_friend(id, friend, limit))
+    }
+
+    fn remove_friend(&self, id: u32, friend: u32) -> StoreFuture<'_, ()> {
+        self.unless_failing(self.inner.remove_friend(id, friend))
+    }
+
+    fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
+        self.unless_failing(self.inner.clear_friends(id))
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.unless_failing(self.inner.world_info())
     }
@@ -184,7 +336,7 @@ impl Store for FlakyStore {
 pub struct Server {
     pub store: Arc<dyn Store>,
     now: Arc<AtomicU64>,
-    world: Arc<World>,
+    pub world: Arc<World>,
 }
 
 impl Server {
@@ -221,6 +373,14 @@ impl Server {
 
     /// Log in, up to character select.
     pub async fn log_in(&self, account: &str) -> Player {
+        let mut player = self.connect(account);
+        player.log_in().await;
+        player.start().await;
+        player
+    }
+
+    /// Connect without logging in.
+    pub fn connect(&self, account: &str) -> Player {
         let now = self.now.clone();
         let logs = Arc::new(Mutex::new(Vec::new()));
         let log = logs.clone();
@@ -229,17 +389,12 @@ impl Server {
             move |line| log.lock().unwrap().push(line.to_string()),
             self.store.clone(),
         );
-        let mut player = Player {
+        Player {
             conn: conn.with_world(self.world.clone()),
             account: account.to_string(),
             partial: HashMap::new(),
             logs,
-        };
-        player.send(login_request(account)).await;
-        player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
-        let received = player.send(message(0xF7E6, &[])).await;
-        roster(&received);
-        player
+        }
     }
 
     /// Log in and enter the world.
@@ -300,6 +455,17 @@ impl Player {
     pub async fn send(&mut self, datagram: Vec<u8>) -> Vec<Received> {
         let replies = self.conn.handle_datagram(&datagram).await;
         self.read(replies)
+    }
+
+    pub async fn log_in(&mut self) -> Vec<Received> {
+        self.send(login_request(&self.account)).await
+    }
+
+    /// Go from the login to character select.
+    pub async fn start(&mut self) {
+        self.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
+        let received = self.send(message(0xF7E6, &[])).await;
+        roster(&received);
     }
 
     pub async fn enter(&mut self, id: u32) -> Vec<Received> {

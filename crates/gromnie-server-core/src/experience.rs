@@ -31,6 +31,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::allegiance;
 use crate::squelch::{Kinds, Squelches};
 use crate::titles::Titles;
 
@@ -125,6 +126,12 @@ pub struct CharacterStats {
     /// Older characters have none until they enter the world.
     #[serde(default)]
     pub titles: Titles,
+    /// Whether friends are told that the player isn't in the world.
+    #[serde(default)]
+    pub appear_offline: bool,
+    /// What the player chose about allegiances.
+    #[serde(default)]
+    pub allegiance: allegiance::Options,
 }
 
 impl CharacterStats {

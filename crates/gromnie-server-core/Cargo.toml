@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 asheron-rs.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -16,6 +16,7 @@
 //!     Arc::new(MemoryStore::new()),
 //! );
 //! let replies = conn.handle_datagram(&[]).await;
+//! conn.close().await;
 //! # }
 //! ```
 //!
@@ -34,8 +35,14 @@
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
 //! world (Communication_TalkDirectByName), the General, Trade, LFG and
 //! Roleplay channels (Communication_TurbineChat), teleports (empty-payload teleport game actions),
-//! training (attribute/vital ranks), squelches and filters, AFK mode, and which
-//! channels and which title a player chooses. Players whose connections share a `world` can form fellowships.
+//! training (attribute/vital ranks), squelches and filters, AFK mode, friends
+//! lists, titles, which channels a player listens to, logging off to character select,
+//! deleting and restoring characters, and how long a character has been played
+//! and when it was created. Players whose connections share a `world` can form fellowships.
+//! They can also swear allegiance to each other, which lasts when they log off.
+//!
+//! Moderators that the operator chose can boot, ban and gag players from chat,
+//! and players can report others (`moderation`).
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without
 //! characters: players have to create one, with a name that follows the retail
@@ -44,23 +51,29 @@
 //!
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `experience` the leveling/training math,
-//! `fellowship` the fellowship rules, `squelch` whom players don't want to hear,
-//! `titles` what characters can call themselves, `throttle` how often things may
-//! happen, `world` what connections share, and `store` the persistence
+//! `fellowship` the fellowship rules, `allegiance` those of allegiances, `squelch` whom players don't want to hear,
+//! `titles` what characters can call themselves, `time_played` how long they
+//! have been played, `world` what connections share, `throttle` how often
+//! things may happen, and `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod allegiance;
 pub mod appearance;
+mod charter;
 mod connection;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod moderation;
 mod name;
 pub mod protocol;
+pub mod shard_sql;
 pub mod squelch;
 pub mod store;
 mod throttle;
+mod time_played;
 pub mod titles;
 pub mod world;
 
