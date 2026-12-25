@@ -154,40 +154,31 @@ impl Connection {
             Ok(None) => return self.build_textbox_string(NOBODY),
             Err(err) => return self.friends_failed("find_character", &err),
         };
-        let mut outputs = Vec::new();
         let known = self.presence.as_ref();
-        if let Some(known) = known.and_then(|p| p.friend_name(friend.id)) {
-            if known == friend.name {
-                let payload = encode_weenie_error_with_string(ALREADY_A_FRIEND, &known);
-                return self.build_ordered_game_event(
-                    id,
-                    EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
-                    &payload,
-                );
-            }
-            // Someone who doesn't exist anymore had this ID before.
-            match self.drop_friend(id, friend.id).await {
-                Ok(removed) => outputs.extend(removed),
-                Err(err) => return self.friends_failed("remove_friend", &err),
-            }
+        let known = known.and_then(|p| p.friend_name(friend.id));
+        if known.as_ref() == Some(&friend.name) {
+            let payload = encode_weenie_error_with_string(ALREADY_A_FRIEND, &friend.name);
+            return self.build_ordered_game_event(
+                id,
+                EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
+                &payload,
+            );
         }
         match self.store.add_friend(id, &friend, MAX_FRIENDS).await {
             Ok(AddFriend::Full) => {
                 let payload = encode_weenie_error(LIST_IS_FULL);
-                outputs.extend(self.build_ordered_game_event(
+                return self.build_ordered_game_event(
                     id,
                     EVENT_COMMUNICATION_WEENIE_ERROR,
                     &payload,
-                ));
-                return outputs;
+                );
             }
             Ok(AddFriend::Added | AddFriend::AlreadyAdded) => {}
-            Err(err) => {
-                outputs.extend(self.friends_failed("add_friend", &err));
-                return outputs;
-            }
+            Err(err) => return self.friends_failed("add_friend", &err),
         }
         self.log(&format!("{own_name} ({id}) added friend {}", friend.id));
+        // Someone who doesn't exist anymore may have had this ID before.
+        let mut outputs = self.forget_friend(friend.id);
         let added = self.presence.as_ref().and_then(|p| p.add_friend(friend));
         if let Some(friend) = added {
             let text = format!("{} has been added to your friends list.", friend.name);
@@ -207,43 +198,46 @@ impl Connection {
             let payload = encode_weenie_error(NOT_A_FRIEND);
             return self.build_ordered_game_event(id, EVENT_COMMUNICATION_WEENIE_ERROR, &payload);
         };
-        let mut outputs = match self.drop_friend(id, friend).await {
-            Ok(outputs) => outputs,
-            Err(err) => return self.friends_failed("remove_friend", &err),
-        };
+        if let Err(err) = self.store.remove_friend(id, friend).await {
+            return self.friends_failed("remove_friend", &err);
+        }
         self.log(&format!("{own_name} ({id}) removed friend {friend}"));
+        let mut outputs = self.forget_friend(friend);
         let text = format!("{name} has been removed from your friends list.");
         outputs.extend(self.build_textbox_string(&text));
         outputs
     }
 
-    /// Remove a friend from everywhere. Returns what the client is told.
-    async fn drop_friend(&mut self, id: u32, friend: u32) -> Result<Vec<Vec<u8>>, StoreError> {
-        self.store.remove_friend(id, friend).await?;
-        let removed = self.presence.as_ref();
-        let removed = removed.and_then(|p| p.remove_friend(friend));
-        Ok(removed.map_or_else(Vec::new, |friend| {
+    /// Remove a friend from the world's list, if they're on it. Returns what
+    /// the client is told.
+    fn forget_friend(&mut self, friend: u32) -> Vec<Vec<u8>> {
+        let friend = self.presence.as_ref().and_then(|p| p.remove_friend(friend));
+        friend.map_or_else(Vec::new, |friend| {
             self.build_friends_update(&[friend], FriendsUpdateType::REMOVED)
-        }))
+        })
     }
 
     async fn clear_friends(&mut self) -> Vec<Vec<u8>> {
-        if let Err(outputs) = self.use_friends() {
-            return outputs;
-        }
-        let (id, name) = self.actor_identity();
-        let mut outputs = match self.store.clear_friends(id).await {
+        let mut outputs = match self.use_friends() {
             Ok(()) => {
-                self.log(&format!("{name} ({id}) removed all friends"));
-                if let Some(presence) = &self.presence {
-                    presence.clear_friends();
+                let (id, name) = self.actor_identity();
+                match self.store.clear_friends(id).await {
+                    Ok(()) => {
+                        self.log(&format!("{name} ({id}) removed all friends"));
+                        if let Some(presence) = &self.presence {
+                            presence.clear_friends();
+                        }
+                        Vec::new()
+                    }
+                    Err(err) => self.friends_failed("clear_friends", &err),
                 }
-                Vec::new()
             }
-            Err(err) => self.friends_failed("clear_friends", &err),
+            // Nothing, if the player isn't in the world.
+            Err(outputs) if outputs.is_empty() => return outputs,
+            Err(outputs) => outputs,
         };
         // ACE doesn't answer, so the client may clear its list by itself. This
-        // makes sure that it has the right one.
+        // makes sure that it has the right one, whatever happened.
         outputs.extend(self.build_current_friends());
         outputs
     }

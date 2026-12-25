@@ -53,6 +53,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 struct TestStore {
     inner: MemoryStore,
     failing: AtomicBool,
+    /// Whether only adding friends fails.
+    add_fails: AtomicBool,
     /// How often someone was looked up, or a list was changed.
     uses: AtomicUsize,
     /// Whether changes and lookups have to wait, and what they wait for.
@@ -140,6 +142,9 @@ impl Store for TestStore {
     ) -> StoreFuture<'a, AddFriend> {
         Box::pin(async move {
             self.check().await?;
+            if self.add_fails.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
             self.inner.add_friend(id, friend, limit).await
         })
     }
@@ -722,7 +727,15 @@ async fn a_friend_who_does_not_exist_anymore_stays_offline() {
     server.wait(NOTICE_INTERVAL);
     assert_eq!(player.pushed(), []);
 
-    // Adding who has the ID now replaces whoever had it.
+    // Adding who has the ID now replaces whoever had it, or nothing changes.
+    server.store.add_fails.store(true, Ordering::Relaxed);
+    assert_eq!(
+        player.add("Other").await,
+        [text("Couldn't change your friends list. Try again.")]
+    );
+    assert_eq!(player.list().await, slice::from_ref(&list));
+    assert_eq!(server.stored(player.id).await, [gone.id]);
+    server.store.add_fails.store(false, Ordering::Relaxed);
     assert_eq!(
         player.add("Other").await,
         [
@@ -847,7 +860,9 @@ async fn names_cannot_be_tried_quickly() {
     }
     assert_eq!(server.uses() - uses, BURST);
     assert_eq!(player.remove(1).await, too_quickly());
-    assert_eq!(player.clear().await, too_quickly());
+    // The client may have cleared its list already.
+    let refused = [too_quickly(), vec![Seen::List(vec![])]].concat();
+    assert_eq!(player.clear().await, refused);
     assert_eq!(player.list().await, too_quickly());
 
     // Neither another session nor another character of the account helps.

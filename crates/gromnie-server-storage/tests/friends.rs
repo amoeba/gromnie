@@ -58,6 +58,23 @@ async fn a_list_has_a_limit_and_no_duplicates() {
     }
 }
 
+#[tokio::test]
+async fn an_id_that_was_used_again_replaces_the_friend() {
+    for store in stores() {
+        for id in [2, 3] {
+            store.add_friend(1, &friend(id, "Gone"), 2).await.unwrap();
+        }
+        let added = store.add_friend(1, &friend(3, "New"), 2).await.unwrap();
+        assert_eq!(added, AddFriend::Added);
+        assert_eq!(
+            store.list_friends(1).await.unwrap(),
+            [friend(2, "Gone"), friend(3, "New")]
+        );
+        let again = store.add_friend(1, &friend(3, "New"), 2).await.unwrap();
+        assert_eq!(again, AddFriend::AlreadyAdded);
+    }
+}
+
 #[test]
 fn racing_additions_all_count() {
     let runtime = || {

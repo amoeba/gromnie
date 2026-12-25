@@ -378,7 +378,7 @@ impl Store for SqliteStore {
             // One statement, because another process can use the same files.
             let added = conn
                 .execute(
-                    "INSERT OR IGNORE INTO shard.character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM shard.character_friends WHERE character_id = ?1) < ?4",
+                    "INSERT INTO shard.character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM shard.character_friends WHERE character_id = ?1 AND friend_id <> ?2) < ?4 ON CONFLICT (character_id, friend_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name",
                     (character_id, friend.id, &friend.name, limit),
                 )
                 .map_err(err)?;

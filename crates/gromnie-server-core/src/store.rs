@@ -192,8 +192,9 @@ pub trait Store: Send + Sync + 'static {
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<FriendRecord>, StoreError>> + Send + 'a>>;
 
-    /// Add a friend, unless the character has `limit` of them or more. The
-    /// check and the insertion have to be atomic.
+    /// Add a friend, unless the character has `limit` others or more. If a
+    /// friend with another name had this ID, this one takes their place. All of
+    /// that has to be atomic.
     fn add_friend<'a>(
         &'a self,
         character_id: u32,
@@ -439,10 +440,11 @@ impl Store for MemoryStore {
         Box::pin(async move {
             let mut guard = lock(&self.friends)?;
             let friends = guard.entry(character_id).or_default();
-            if friends.contains_key(&friend.id) {
+            let known = friends.get(&friend.id);
+            if known == Some(&friend.name) {
                 return Ok(AddFriend::AlreadyAdded);
             }
-            if friends.len() >= limit as usize {
+            if known.is_none() && friends.len() >= limit as usize {
                 return Ok(AddFriend::Full);
             }
             friends.insert(friend.id, friend.name.clone());

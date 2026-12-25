@@ -328,7 +328,7 @@ impl Store for D1Store {
             let stmt = self
                 .shard
                 .prepare(
-                    "INSERT OR IGNORE INTO character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM character_friends WHERE character_id = ?1) < ?4 RETURNING friend_id",
+                    "INSERT INTO character_friends (character_id, friend_id, name) SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM character_friends WHERE character_id = ?1 AND friend_id <> ?2) < ?4 ON CONFLICT (character_id, friend_id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name RETURNING friend_id",
                 )
                 .bind(&[
                     JsValue::from_f64(character_id.into()),
