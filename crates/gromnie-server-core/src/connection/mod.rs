@@ -487,8 +487,8 @@ impl Connection {
                         ));
 
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
-                        if !stats.squelches.is_empty() {
-                            outputs.extend(self.build_squelches(&stats.squelches));
+                        if !(stats.squelches.is_empty() && stats.filter.is_empty()) {
+                            outputs.extend(self.build_squelches(&stats.squelches, stats.filter));
                         }
                         self.flow.login_complete = false;
                         let account = self.flow.account.clone().unwrap_or_default();

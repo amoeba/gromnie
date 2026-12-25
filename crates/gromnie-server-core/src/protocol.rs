@@ -107,6 +107,7 @@ pub const GAME_ACTION_MODIFY_CHARACTER_SQUELCH: u32 =
     action_opcode!(CommunicationModifyCharacterSquelch);
 pub const GAME_ACTION_MODIFY_ACCOUNT_SQUELCH: u32 =
     action_opcode!(CommunicationModifyAccountSquelch);
+pub const GAME_ACTION_MODIFY_GLOBAL_SQUELCH: u32 = action_opcode!(CommunicationModifyGlobalSquelch);
 pub const GAME_ACTION_HOUSE_TELE_TO_MANSION: u32 = action_opcode!(HouseTeleToMansion);
 pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
     action_opcode!(CharacterTeleToMarketplace);
@@ -914,6 +915,14 @@ pub(crate) fn parse_squelch(opcode: u32, action_data: &[u8]) -> Option<squelch::
     })
 }
 
+/// Parse a game action that squelches a kind of message from everyone, or
+/// stops doing so: whether to add it, and the client's number for the kind.
+pub(crate) fn parse_filter(action_data: &[u8]) -> Option<(bool, u32)> {
+    let mut cursor = Cursor::new(action_data);
+    let add = read_u32(&mut cursor).ok()? != 0;
+    Some((add, read_u32(&mut cursor).ok()?))
+}
+
 /// A line that a client wants to say in a chat channel.
 #[derive(Debug, PartialEq)]
 pub(crate) struct ChannelChat {
@@ -1144,6 +1153,13 @@ mod tests {
         let long_form = b"\xFF\xFF\x02\0\0\0Hi"; // Can ask for 2 GiB
         assert_eq!(parse_communication_talk(long_form), None);
         assert_eq!(parse_communication_talk(b"\x09\0Hi"), None);
+    }
+
+    #[test]
+    fn a_filter_is_whether_to_add_and_a_kind() {
+        assert_eq!(parse_filter(b"\x01\0\0\0\x03\0\0\0"), Some((true, 3)));
+        assert_eq!(parse_filter(&[0; 8]), Some((false, 0)));
+        assert_eq!(parse_filter(&[0; 7]), None);
     }
 
     #[test]

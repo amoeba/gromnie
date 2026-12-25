@@ -28,10 +28,10 @@ use std::sync::MutexGuard;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterRecord, Store, StoreError, WorldInfo, auth_schema,
-    shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
+    auth_schema, shard_schema, world_schema,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Three attached databases backed by a single SQLite connection.
 #[derive(Debug)]
@@ -158,6 +158,19 @@ impl SqliteStore {
             .lock()
             .map_err(|_| StoreError::new("a panic interrupted an earlier use of the database"))
     }
+}
+
+/// Read a character from its columns, in the order of the table.
+fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
+    Ok(CharacterRecord {
+        id: row.get(0)?,
+        account: row.get(1)?,
+        name: row.get(2)?,
+        created_at: row.get(3)?,
+        setup_id: row.get(4)?,
+        heritage_group: row.get(5)?,
+        gender: row.get(6)?,
+    })
 }
 
 impl Store for SqliteStore {
@@ -300,24 +313,34 @@ impl Store for SqliteStore {
                     "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters WHERE account = ?1 ORDER BY id",
                 )
                 .map_err(err)?;
-            let rows = stmt
-                .query_map([account], |row| {
-                    Ok(CharacterRecord {
-                        id: row.get(0)?,
-                        account: row.get(1)?,
-                        name: row.get(2)?,
-                        created_at: row.get(3)?,
-                        setup_id: row.get(4)?,
-                        heritage_group: row.get(5)?,
-                        gender: row.get(6)?,
-                    })
-                })
-                .map_err(err)?;
+            let rows = stmt.query_map([account], character).map_err(err)?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(row.map_err(err)?);
             }
             Ok(out)
+        })
+    }
+
+    fn find_character<'a>(
+        &'a self,
+        key: CharacterKey<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let select = "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM shard.characters";
+            let found = match key {
+                CharacterKey::Id(id) => {
+                    conn.query_row(&format!("{select} WHERE id = ?1"), [id], character)
+                }
+                CharacterKey::Name(name) => conn.query_row(
+                    &format!("{select} WHERE name = ?1 COLLATE NOCASE ORDER BY id LIMIT 1"),
+                    [name],
+                    character,
+                ),
+            };
+            found.optional().map_err(err)
         })
     }
 

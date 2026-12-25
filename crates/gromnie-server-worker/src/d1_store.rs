@@ -13,8 +13,8 @@ use std::pin::Pin;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterRecord, Store, StoreError, WorldInfo, auth_schema,
-    shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, Store, StoreError, WorldInfo,
+    auth_schema, shard_schema, world_schema,
 };
 use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
@@ -39,6 +39,20 @@ struct CharacterRow {
     setup_id: u32,
     heritage_group: u32,
     gender: u32,
+}
+
+impl From<CharacterRow> for CharacterRecord {
+    fn from(row: CharacterRow) -> Self {
+        Self {
+            id: row.id as u32,
+            account: row.account,
+            name: row.name,
+            created_at: row.created_at,
+            setup_id: row.setup_id,
+            heritage_group: row.heritage_group,
+            gender: row.gender,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -236,18 +250,29 @@ impl Store for D1Store {
                 .map_err(err)?;
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<CharacterRow> = result.results().map_err(err)?;
-            Ok(rows
-                .into_iter()
-                .map(|r| CharacterRecord {
-                    id: r.id as u32,
-                    account: r.account,
-                    name: r.name,
-                    created_at: r.created_at,
-                    setup_id: r.setup_id,
-                    heritage_group: r.heritage_group,
-                    gender: r.gender,
-                })
-                .collect())
+            Ok(rows.into_iter().map(Into::into).collect())
+        })
+    }
+
+    fn find_character<'a>(
+        &'a self,
+        key: CharacterKey<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let (condition, value) = match key {
+                CharacterKey::Id(id) => ("id = ?", JsValue::from_f64(id.into())),
+                CharacterKey::Name(name) => ("name = ? COLLATE NOCASE", JsValue::from_str(name)),
+            };
+            let stmt = self
+                .shard
+                .prepare(format!(
+                    "SELECT id, account, name, created_at, setup_id, heritage_group, gender FROM characters WHERE {condition} ORDER BY id LIMIT 1",
+                ))
+                .bind(&[value])
+                .map_err(err)?;
+            let row: Option<CharacterRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            Ok(row.map(Into::into))
         })
     }
 

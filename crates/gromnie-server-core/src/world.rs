@@ -124,6 +124,8 @@ struct Session {
     avatar: Avatar,
     account: String,
     squelches: Squelches,
+    /// What the player doesn't want to hear from anyone.
+    filter: Kinds,
     /// Whether the player is away from the keyboard.
     afk: bool,
     afk_message: Option<String>,
@@ -197,6 +199,7 @@ impl World {
                 },
                 account,
                 squelches: stats.squelches,
+                filter: stats.filter,
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
@@ -233,7 +236,14 @@ impl Session {
             SpeechKind::Channel(channel) => self.muted_channels.contains(&channel),
             _ => false,
         };
-        !muted && !self.squelches.block(speaker, kind.squelched_as())
+        !muted && !self.blocks(speaker, kind.squelched_as())
+    }
+
+    /// Whether the player squelched such messages from `speaker`. Nobody
+    /// misses what they say themselves.
+    fn blocks(&self, speaker: Person, kinds: Kinds) -> bool {
+        speaker.id != self.avatar.id
+            && (self.filter.contains(kinds) || self.squelches.block(speaker, kinds))
     }
 
     /// Pass chat on, unless a lot of events are waiting already. Returns
@@ -308,8 +318,7 @@ impl Presence {
                 let blocks = |id: &u32| {
                     let session = state.sessions.get(id);
                     session.is_some_and(|session| {
-                        let squelches = &session.squelches;
-                        squelches.block(speaker.person(), squelch::FELLOWSHIP)
+                        session.blocks(speaker.person(), squelch::FELLOWSHIP)
                     })
                 };
                 outbox.retain(|(id, event)| !matches!(event, Event::Chat { .. }) || !blocks(id));
@@ -318,24 +327,53 @@ impl Presence {
         }
     }
 
-    /// Change whom this character squelches. Returns what to tell the player,
-    /// and the squelches if they changed.
-    pub(crate) fn squelch(&self, change: &Change) -> Option<(String, Option<Squelches>)> {
+    /// Whether the character that `change` is about is in the world.
+    pub(crate) fn meets(&self, change: &Change) -> bool {
+        let state = self.world.lock();
+        let mut avatars = state.sessions.values().map(|session| &session.avatar);
+        avatars.any(|avatar| change.is_about(avatar.id, &avatar.name))
+    }
+
+    /// Change whom this character squelches. `away` is who it's about if
+    /// they aren't in the world. Returns what to tell the player, and what
+    /// they squelch if that changed.
+    pub(crate) fn squelch(
+        &self,
+        change: &Change,
+        away: Option<Person>,
+    ) -> Option<(String, Option<(Squelches, Kinds)>)> {
         let mut state = self.world()?;
         let mut squelches = state.sessions.get(&self.character)?.squelches.clone();
         let target = state
             .sessions
             .values()
             .map(Session::person)
-            .find(|person| change.is_about(person.id, person.name));
+            .find(|person| change.is_about(person.id, person.name))
+            .or(away);
         let owner = state.sessions.get(&self.character)?.person();
         match squelches.change(change, owner, target) {
             Ok(text) => {
-                state.sessions.get_mut(&self.character)?.squelches = squelches.clone();
-                Some((text, Some(squelches)))
+                let session = state.sessions.get_mut(&self.character)?;
+                session.squelches = squelches.clone();
+                Some((text, Some((squelches, session.filter))))
             }
             Err(text) => Some((text, None)),
         }
+    }
+
+    /// Squelch a kind of message from everyone, or stop doing so. Returns the
+    /// same as `squelch`.
+    pub(crate) fn filter(
+        &self,
+        add: bool,
+        kind: u32,
+    ) -> Option<(String, Option<(Squelches, Kinds)>)> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        Some(match session.filter.change(add, kind) {
+            Ok(text) => (text, Some((session.squelches.clone(), session.filter))),
+            Err(text) => (text, None),
+        })
     }
 
     /// Set whether the player is away. Returns whether it's still theirs to
@@ -427,7 +465,7 @@ impl Presence {
             .values()
             .find(|session| session.avatar.name.eq_ignore_ascii_case(target))
             .ok_or(TellError::Unavailable)?;
-        if recipient.squelches.block(sender.person(), squelch::TELL) {
+        if recipient.blocks(sender.person(), squelch::TELL) {
             return Err(TellError::Blocked(recipient.avatar.name.clone()));
         }
         let tell = News::Told(Tell {
