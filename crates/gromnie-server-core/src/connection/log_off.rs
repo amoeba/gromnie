@@ -23,8 +23,8 @@ impl Connection {
         self.count_time();
         let played = self.take_time_played();
         let (id, _) = self.actor_identity();
-        // The store can be slow, and others shouldn't see the character until
-        // it's done.
+        // This comes before saving, since others shouldn't see the character
+        // any longer if the store is slow.
         if self.presence.take().is_some() {
             self.world.expire((self.now_fn)()); // Tells friends
         }

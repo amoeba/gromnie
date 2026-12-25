@@ -144,6 +144,7 @@ impl Connection {
         if name.is_empty() || name.len() > MAX_NAME_LENGTH {
             return self.build_textbox_string(NOBODY);
         }
+        self.remove_deleted().await; // They could have the name.
         let key = CharacterKey::Name(name);
         let friend = match self.store.find_character(key).await {
             Ok(Some(friend)) if friend.id == id => return self.build_textbox_string(YOURSELF),
