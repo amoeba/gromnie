@@ -78,6 +78,11 @@ pub(crate) struct FlowState {
     pub(crate) afk_sequence: u8,
     /// The room for allegiance chat that the client was told, or 0.
     pub(crate) allegiance_room: u32,
+    /// The character's rank that the client was told, or 0 without an
+    /// allegiance.
+    pub(crate) allegiance_rank: u32,
+    /// Update sequence number of that rank.
+    pub(crate) rank_sequence: u8,
     /// Whether the player still has to get the allegiance's message of the day.
     pub(crate) awaits_motd: bool,
     /// Whether the client has finished loading the world.
@@ -119,6 +124,8 @@ impl FlowState {
             skill_updates: SkillUpdates::default(),
             afk_sequence: 0,
             allegiance_room: 0,
+            allegiance_rank: 0,
+            rank_sequence: 0,
             awaits_motd: false,
             login_complete: false,
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
@@ -141,6 +148,8 @@ impl FlowState {
         self.skill_updates.forget_character();
         self.afk_sequence = 0;
         self.allegiance_room = 0;
+        self.allegiance_rank = 0;
+        self.rank_sequence = 0;
         self.login_complete = false;
     }
 }

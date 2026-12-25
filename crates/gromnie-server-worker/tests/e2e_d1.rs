@@ -388,6 +388,10 @@ async fn worker_d1_chat_echo() {
 }
 
 fn login_request(account: &str) -> Vec<u8> {
+    login_request_with(account, "pw")
+}
+
+fn login_request_with(account: &str, password: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     let mut cursor = Cursor::new(&mut payload);
     write_string(&mut cursor, "1802").unwrap();
@@ -397,7 +401,7 @@ fn login_request(account: &str) -> Vec<u8> {
     write_i32(&mut cursor, 0).unwrap();
     write_string(&mut cursor, account).unwrap();
     write_string(&mut cursor, "").unwrap();
-    write_string32l(&mut cursor, "pw", false).unwrap();
+    write_string32l(&mut cursor, password, false).unwrap();
     let size = payload.len() as u16;
     build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
 }
@@ -432,6 +436,52 @@ async fn worker_d1_accepts_several_new_accounts() {
     let _ = std::fs::remove_dir_all(&persist);
     assert!(ready, "worker did not become ready");
     assert_eq!(replied, [true, true], "both logins should get a reply");
+}
+
+#[tokio::test]
+async fn worker_d1_registers_a_name_with_one_password() {
+    if !gate() {
+        return;
+    }
+
+    let port_udp = free_udp_port();
+    let port_http = free_http_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-register",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("register", port_udp, port_http, &persist, "register");
+    let ready = worker.wait_ready(Duration::from_secs(120));
+
+    // Both look the account up before either creates it, or this proves
+    // nothing. Several attempts make that likely.
+    let logins: Vec<_> = (0..10)
+        .map(|attempt| {
+            let sockets = [(); 2].map(|()| UdpSocket::bind(("127.0.0.1", 0)).unwrap());
+            for (socket, password) in sockets.iter().zip(["one", "two"]) {
+                let request = login_request_with(&format!("race-{attempt}"), password);
+                socket.send_to(&request, ("127.0.0.1", port_udp)).unwrap();
+            }
+            sockets
+        })
+        .collect();
+    // Only logins that succeed get a reply.
+    std::thread::sleep(Duration::from_secs(10));
+    let let_in: Vec<usize> = logins
+        .iter()
+        .map(|sockets| {
+            let replied = sockets.iter().filter(|socket| {
+                socket.set_nonblocking(true).unwrap();
+                socket.recv(&mut [0; 2048]).is_ok()
+            });
+            replied.count()
+        })
+        .collect();
+
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert!(ready, "worker did not become ready");
+    assert_eq!(let_in, [1; 10], "how many got in with each name");
 }
 
 fn string_bytes(text: &str) -> Vec<u8> {

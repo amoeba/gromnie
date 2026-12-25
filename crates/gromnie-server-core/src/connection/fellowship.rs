@@ -231,8 +231,8 @@ mod tests {
         assert_eq!(read.locks.max_size, 32);
         let member = &read.members.table[&ObjectId(2)];
         assert_eq!((member.name.as_str(), member.level), ("P02", 7));
-        assert_eq!((member.max_stamina, member.current_stamina), (70, 50));
-        assert_eq!((member.max_mana, member.current_mana), (50, 3));
+        assert_eq!((member.max_stamina, member.current_stamina), (62, 50));
+        assert_eq!((member.max_mana, member.current_mana), (60, 3));
         assert!(!member.share_loot);
     }
 

@@ -287,6 +287,11 @@ impl Connection {
         let awaits_motd = std::mem::take(&mut self.flow.awaits_motd);
         let room = profile.as_ref().map_or(0, |profile| profile.room);
         let old_room = std::mem::replace(&mut self.flow.allegiance_room, room);
+        // The client doesn't take its own rank from the profile.
+        let rank = profile.as_ref().map_or(0, |profile| profile.rank);
+        if rank != std::mem::replace(&mut self.flow.allegiance_rank, rank) {
+            outputs.extend(self.build_rank_update(rank));
+        }
         if profile.is_none() && old_room == 0 && !always {
             return outputs;
         }
