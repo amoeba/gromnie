@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    C2SMessage, Channel, CharacterOptions2, ConfirmationType, GameAction, GameMessageGroup,
-    PacketHeaderFlags, S2CMessage,
+    C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
+    GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
@@ -129,6 +129,12 @@ pub const GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS: u32 =
     action_opcode!(FellowshipChangeFellowOpeness);
 pub const GAME_ACTION_FELLOWSHIP_RECRUIT: u32 = action_opcode!(FellowshipRecruit);
 pub const GAME_ACTION_CONFIRMATION_RESPONSE: u32 = action_opcode!(CharacterConfirmationResponse);
+
+pub const GAME_ACTION_ALLEGIANCE_SWEAR: u32 = action_opcode!(AllegianceSwearAllegiance);
+pub const GAME_ACTION_ALLEGIANCE_BREAK: u32 = action_opcode!(AllegianceBreakAllegiance);
+pub const GAME_ACTION_ALLEGIANCE_UPDATE_REQUEST: u32 = action_opcode!(AllegianceUpdateRequest);
+pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
+    action_opcode!(AllegianceAllegianceInfoRequest);
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
 
@@ -860,18 +866,20 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
     })
 }
 
-/// The second set of options in Character_CharacterOptionsEvent. That's enough
+/// Both sets of options in Character_CharacterOptionsEvent. That's enough
 /// for now, and asheron-rs would trust the lengths of the lists before it.
-pub(crate) fn parse_character_options2(action_data: &[u8]) -> Option<CharacterOptions2> {
+pub(crate) fn parse_character_options(
+    action_data: &[u8],
+) -> Option<(CharacterOptions1, CharacterOptions2)> {
     let mut cursor = Cursor::new(action_data);
     let flags = read_u32(&mut cursor).ok()?;
+    let first = CharacterOptions1::from_bits_retain(read_u32(&mut cursor).ok()?);
     let has = |flag| flags & flag != 0;
     let mut skip_list = |count_mask: u32, item_size: u64| {
         let count = read_u32(&mut cursor).ok()? & count_mask;
         cursor.set_position(cursor.position() + u64::from(count) * item_size);
         Some(())
     };
-    skip_list(0, 0)?; // The first set of options
     if has(0x1) {
         skip_list(u32::MAX, 12)?; // Shortcuts
     }
@@ -890,8 +898,8 @@ pub(crate) fn parse_character_options2(action_data: &[u8]) -> Option<CharacterOp
     if !has(0x40) {
         return None;
     }
-    let options = read_u32(&mut cursor).ok()?;
-    Some(CharacterOptions2::from_bits_retain(options))
+    let second = CharacterOptions2::from_bits_retain(read_u32(&mut cursor).ok()?);
+    Some((first, second))
 }
 
 /// Parse Character_PlayerOptionChangedEvent: the option's number, and whether
@@ -991,10 +999,12 @@ pub(crate) fn parse_channel_chat(payload: &[u8]) -> Option<ChannelChat> {
     })
 }
 
-/// A line that `speaker` said in a chat channel, as ACE encodes it.
+/// A line that `speaker` said in a chat channel, as ACE encodes it. `chat_type`
+/// is the same as the channel for those that everyone can join.
 #[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 pub(crate) fn encode_channel_chat(
     channel: u32,
+    chat_type: u32,
     speaker_id: u32,
     speaker: &str,
     text: &str,
@@ -1004,9 +1014,12 @@ pub(crate) fn encode_channel_chat(
     write_wstring(&mut body, speaker).expect("writing to a Vec cannot fail");
     write_wstring(&mut body, text).expect("writing to a Vec cannot fail");
     let mut body = body.into_inner();
-    // The size of the rest, the speaker, a result and the chat type, which is
-    // the same as the channel for those that everyone can join.
-    body.extend([12, speaker_id, 0, channel].map(u32::to_le_bytes).concat());
+    // The size of the rest, the speaker, a result and the chat type.
+    body.extend(
+        [12, speaker_id, 0, chat_type]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
     encode_turbine_chat(CHAT_EVENT, &body)
 }
 
@@ -1139,7 +1152,7 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
 
 /// `read_string`, but safe for untrusted input: it trusts the string's length,
 /// which can be 32-bit and negative, when it allocates.
-fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
+pub(crate) fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
     let rest = cursor.get_ref().get(cursor.position() as usize..)?;
     let (length, text) = rest.split_first_chunk()?;
     let length = usize::try_from(i16::from_le_bytes(*length)).ok()?;
@@ -1204,7 +1217,7 @@ mod tests {
         let mut event = header(28, 1);
         event.extend_from_slice(b"\x02\0\0\0\x01B\0\x02H\0i\0");
         event.extend_from_slice(b"\x0C\0\0\0\x09\0\0\0\0\0\0\0\x02\0\0\0");
-        assert_eq!(encode_channel_chat(2, 9, "B", "Hi"), event[..]);
+        assert_eq!(encode_channel_chat(2, 2, 9, "B", "Hi"), event[..]);
 
         let mut done = header(16, 5);
         done.extend_from_slice(b"\x07\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0");
@@ -1349,7 +1362,10 @@ mod tests {
         let bytes = |words: &[u32]| -> Vec<u8> {
             words.iter().flat_map(|word| word.to_le_bytes()).collect()
         };
-        let options = CharacterOptions2::from_bits_retain(0x123);
+        let options = (
+            CharacterOptions1::from_bits_retain(7),
+            CharacterOptions2::from_bits_retain(0x123),
+        );
         let mut words = vec![0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400, 7];
         words.extend([2, 9, 9, 9, 9, 9, 9]); // Shortcuts
         words.extend([1, 9]); // The first spell tab
@@ -1359,15 +1375,15 @@ mod tests {
         words.extend([0x20_0002, 9, 9, 9, 9]); // Components
         words.extend([9, 0x123]); // Spellbook filters
         let data = bytes(&words);
-        assert_eq!(parse_character_options2(&data), Some(options));
+        assert_eq!(parse_character_options(&data), Some(options));
         for length in 0..data.len() {
-            assert_eq!(parse_character_options2(&data[..length]), None);
+            assert_eq!(parse_character_options(&data[..length]), None);
         }
 
         let least = bytes(&[0x40, 7, 0, 0x123, 9]);
-        assert_eq!(parse_character_options2(&least), Some(options));
-        assert_eq!(parse_character_options2(&bytes(&[0, 7, 0, 0x123])), None);
+        assert_eq!(parse_character_options(&least), Some(options));
+        assert_eq!(parse_character_options(&bytes(&[0, 7, 0, 0x123])), None);
         let hostile = bytes(&[0x41, 7, u32::MAX, 0, 0x123]);
-        assert_eq!(parse_character_options2(&hostile), None);
+        assert_eq!(parse_character_options(&hostile), None);
     }
 }

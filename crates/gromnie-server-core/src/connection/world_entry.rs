@@ -14,6 +14,7 @@ use asheron_rs::types::ObjectId;
 use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
+use super::allegiance::to_client_options;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use crate::appearance::CharacterSetup;
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
@@ -165,7 +166,8 @@ pub(crate) fn encode_login_player_description(
     // PlayerModule: option flags, CharacterOptions1, 8 empty spell lists,
     // SpellbookFilters, CharacterOptions2, inventory/equipped counts.
     let option_flags = 0x40 | 0x20 | 0x400; // CharacterOptions2 | SpellbookFilters | SpellLists8
-    write_u32s(&mut out, &[option_flags, 0]);
+    let first_options = to_client_options(stats.allegiance).bits();
+    write_u32s(&mut out, &[option_flags, first_options]);
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
     }
@@ -197,13 +199,13 @@ pub(crate) fn encode_friends_update() -> Vec<u8> {
     out
 }
 
-pub(crate) fn encode_chat_room_tracker() -> Vec<u8> {
+pub(crate) fn encode_chat_room_tracker(allegiance_room: u32) -> Vec<u8> {
     // ACE GameEventSetTurbineChatChannels field order.
     let mut out = Vec::new();
     write_u32s(
         &mut out,
         &[
-            0,  // allegiance channel (none)
+            allegiance_room,
             2,  // General
             3,  // Trade
             4,  // LFG
@@ -422,7 +424,7 @@ impl Connection {
     }
 
     pub(crate) fn build_chat_room_tracker(&mut self, character_id: u32) -> Vec<Vec<u8>> {
-        let payload = encode_chat_room_tracker();
+        let payload = encode_chat_room_tracker(self.flow.allegiance_room);
         self.build_ordered_game_event(
             character_id,
             EVENT_COMMUNICATION_CHAT_ROOM_TRACKER,

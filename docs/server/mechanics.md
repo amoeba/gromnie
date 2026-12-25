@@ -31,7 +31,7 @@ A mechanic that isn't listed is **undecided**.
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | An empty list | Adding, removing, online status |
 | Titles | An empty table | Choosing which title to show |
-| Allegiances | | Patrons, vassals, officers, bans, allegiance chat |
+| Allegiances | Swear with the patron's consent, break, info for the monarch, login notices, allegiance chat | Names, message of the day, officers, bans, locks, chat gags; swearing by distance |
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |
 | Character info | | `/age` and `/birth` |

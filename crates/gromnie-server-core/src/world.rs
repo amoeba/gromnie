@@ -1,4 +1,5 @@
-//! The world that connections share: who is in it, and their fellowships.
+//! The world that connections share: who is in it, their fellowships and their
+//! allegiances.
 //! Everyone in it is in the same place, so they all see each other.
 //!
 //! Everything is behind one mutex, so an operation that involves several
@@ -10,10 +11,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc;
 
+use crate::allegiance::{self, Allegiances, Kin};
+use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
+use crate::store::MemberRecord;
 use crate::throttle::Throttle;
+
+mod oaths;
+
+pub(crate) use oaths::Standing;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -29,9 +37,16 @@ const ENTRIES: (u32, f64) = (5, 10.0);
 /// The same for deleting and restoring characters. It's enough to delete all of
 /// them at once.
 const DELETIONS: (u32, f64) = (15, 10.0);
+/// The same for asking others whether one may swear allegiance to them.
+const OFFERS: (u32, f64) = (5, 10.0);
+/// The same for asking about the allegiance.
+const LOOKUPS: (u32, f64) = (20, 0.5);
 
 pub struct World {
     state: Mutex<State>,
+    /// Whether the world has the oaths that are in the store. Hold this while
+    /// changing them. Lock it before `state`.
+    oaths_known: tokio::sync::Mutex<bool>,
 }
 
 /// What others see of a character.
@@ -46,6 +61,7 @@ pub(crate) struct Avatar {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum News {
     Fellowship(Event),
+    Allegiance(allegiance::Event),
     /// Someone here spoke. It may have been this player.
     Heard(Arc<Speech>),
     /// Someone sent this player a tell. It may have been this player.
@@ -70,6 +86,10 @@ pub(crate) enum SpeechKind {
     SoulEmote,
     /// In a chat channel, by number.
     Channel(u32),
+    /// In the room with this number, for the members of one allegiance.
+    Allegiance(u32),
+    /// To some relatives in the allegiance.
+    Kin(Kin),
 }
 
 impl SpeechKind {
@@ -79,6 +99,7 @@ impl SpeechKind {
             Self::Talk => squelch::SPEECH,
             Self::Emote | Self::SoulEmote => squelch::EMOTE,
             Self::Channel(_) => squelch::EVERYTHING,
+            Self::Allegiance(_) | Self::Kin(_) => squelch::ALLEGIANCE,
         }
     }
 }
@@ -123,6 +144,13 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    allegiances: Allegiances,
+    /// Whether the store may have other oaths than `allegiances`.
+    doubts_oaths: bool,
+    /// By account.
+    offers: Throttle,
+    /// By account.
+    lookups: Throttle,
     /// By account.
     entries: Throttle,
     /// By account.
@@ -135,6 +163,9 @@ struct State {
 struct Session {
     token: u64,
     avatar: Avatar,
+    /// What it would be as a member of an allegiance, without an oath.
+    member: MemberRecord,
+    allegiance_options: allegiance::Options,
     account: String,
     squelches: Squelches,
     /// What the player doesn't want to hear from anyone.
@@ -147,6 +178,8 @@ struct Session {
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
     has_players_news: bool,
+    /// The same for `allegiance::Event::Changed`.
+    has_allegiance_news: bool,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -155,16 +188,21 @@ struct Session {
 impl Default for World {
     fn default() -> Self {
         // This is the standard library's only source of randomness.
-        let context = RandomState::new().hash_one(0) as u32;
+        let context = |key: i32| RandomState::new().hash_one(key) as u32;
         Self {
             state: Mutex::new(State {
                 sessions: HashMap::new(),
                 last_token: 0,
-                fellowships: Fellowships::with_first_context(context),
+                fellowships: Fellowships::with_first_context(context(0)),
+                allegiances: Allegiances::with_first_context(context(1)),
+                doubts_oaths: false,
+                offers: Throttle::new(OFFERS.0, OFFERS.1),
+                lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
             }),
+            oaths_known: tokio::sync::Mutex::new(false),
         }
     }
 }
@@ -174,13 +212,14 @@ impl World {
         Self::default()
     }
 
-    /// Drop invitations that nobody answered in time, and tell the players.
-    /// This also happens on every fellowship action, so a host only has to
-    /// call it now and then.
+    /// Drop invitations and offers that nobody answered in time, and tell the
+    /// players. This also happens before anyone can answer one, so a host only
+    /// has to call it now and then.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
+        state.expire_offers(now);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -222,7 +261,7 @@ impl World {
     pub(crate) fn enter(
         self: &Arc<Self>,
         fellow: Fellow,
-        setup_id: u32,
+        setup: CharacterSetup,
         account: String,
         stats: CharacterStats,
     ) -> Presence {
@@ -239,8 +278,17 @@ impl World {
                 avatar: Avatar {
                     id: character,
                     name: fellow.name.clone(),
-                    setup_id,
+                    setup_id: setup.setup_id,
                 },
+                member: MemberRecord {
+                    id: character,
+                    name: fellow.name.clone(),
+                    level: fellow.level,
+                    heritage_group: setup.heritage_group,
+                    gender: setup.gender,
+                    oath: None,
+                },
+                allegiance_options: stats.allegiance,
                 account,
                 squelches: stats.squelches,
                 filter: stats.filter,
@@ -249,9 +297,11 @@ impl World {
                 muted_channels: stats.muted_channels,
                 mailbox: sender,
                 has_players_news: false,
+                has_allegiance_news: false,
                 behind: false,
             },
         );
+        state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
         state.tell_others(character);
         drop(state);
@@ -290,6 +340,7 @@ impl Session {
     fn listens(&self, speaker: Person, kind: SpeechKind) -> bool {
         let muted = match kind {
             SpeechKind::Channel(channel) => self.muted_channels.contains(&channel),
+            SpeechKind::Allegiance(_) => self.allegiance_options.mute_chat,
             _ => false,
         };
         !muted && !self.blocks(speaker, kind.squelched_as())
@@ -337,9 +388,10 @@ impl State {
     }
 
     fn leave(&mut self, character: u32) {
-        if self.sessions.remove(&character).is_some() {
+        if let Some(session) = self.sessions.remove(&character) {
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
+            self.leave_allegiance(character, &session.avatar.name);
             self.tell_others(character);
         }
     }
@@ -477,9 +529,10 @@ impl Presence {
         Some(channels.clone())
     }
 
-    /// Say something to everyone here, this character included. Someone with a
-    /// lot of events waiting misses it, and so does anyone who squelched this
-    /// character or doesn't listen to the channel.
+    /// Say something to everyone here whom this kind of speech reaches, this
+    /// character included. Someone with a lot of events waiting misses it, and
+    /// so does anyone who squelched this character or doesn't listen to the
+    /// channel.
     pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
         if text.chars().count() > MAX_MESSAGE_LENGTH {
             return Err(MessageTooLong);
@@ -496,8 +549,10 @@ impl Presence {
                 speaker: speaker.avatar.name.clone(),
                 text,
             });
-            for session in state.sessions.values() {
-                if session.listens(speaker.person(), kind) {
+            for (id, session) in &state.sessions {
+                if state.reaches(self.character, kind, *id)
+                    && session.listens(speaker.person(), kind)
+                {
                     session.chat(News::Heard(speech.clone()));
                 }
             }
@@ -549,6 +604,12 @@ impl Presence {
     /// Change what others see of this character.
     pub(crate) fn update(&self, fellow: Fellow) {
         if let Some(mut state) = self.world() {
+            if let Some(session) = state.sessions.get_mut(&self.character) {
+                session.member.level = fellow.level;
+            }
+            state
+                .allegiances
+                .update(fellow.id, &fellow.name, fellow.level);
             state.fellowships.enter(fellow);
         }
     }
@@ -605,6 +666,7 @@ impl Presence {
             session.tell_about_players();
             let outbox = state.fellowships.resend(self.character);
             state.deliver(outbox);
+            state.resend_allegiance(self.character);
         }
         self.mailbox.try_recv().ok()
     }
@@ -633,7 +695,11 @@ mod tests {
     }
 
     fn enter(world: &Arc<World>, fellow: Fellow, setup_id: u32) -> Presence {
-        world.enter(fellow, setup_id, String::new(), CharacterStats::new())
+        let setup = CharacterSetup {
+            setup_id,
+            ..CharacterSetup::default()
+        };
+        world.enter(fellow, setup, String::new(), CharacterStats::new())
     }
 
     fn online(world: &World) -> usize {
