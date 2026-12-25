@@ -37,6 +37,7 @@
 //! training (attribute/vital ranks), squelches and filters, AFK mode, and which
 //! channels a player listens to, logging off to character select, and
 //! deleting and restoring characters. Players whose connections share a `world` can form fellowships.
+//! They can also swear allegiance to each other, which lasts when they log off.
 //!
 //! Accounts are auto-created on first login (any credentials accepted), without
 //! characters: players have to create one, with a name that follows the retail
@@ -45,13 +46,14 @@
 //!
 //! `connection` holds the per-connection state machine and its helpers;
 //! `protocol` owns the wire types, `experience` the leveling/training math,
-//! `fellowship` the fellowship rules, `squelch` whom players don't want to hear,
+//! `fellowship` the fellowship rules, `allegiance` those of allegiances, `squelch` whom players don't want to hear,
 //! `world` what connections share, `throttle` how often things may happen, and
 //! `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod allegiance;
 pub mod appearance;
 mod connection;
 pub mod experience;

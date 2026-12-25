@@ -61,6 +61,8 @@ pub(crate) struct FlowState {
     pub(crate) int64_sequence: [u8; 2],
     /// Update sequence number of the property that says the player is away.
     pub(crate) afk_sequence: u8,
+    /// The room for allegiance chat that the client was told, or 0.
+    pub(crate) allegiance_room: u32,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
     /// The characters that got their experience for entering the world. They
@@ -94,6 +96,7 @@ impl FlowState {
             vital_sequence: [0; 3],
             int64_sequence: [0; 2],
             afk_sequence: 0,
+            allegiance_room: 0,
             login_complete: false,
             welcomed: BTreeSet::new(),
             roster: Vec::new(),
@@ -111,6 +114,7 @@ impl FlowState {
         self.vital_sequence = [0; 3];
         self.int64_sequence = [0; 2];
         self.afk_sequence = 0;
+        self.allegiance_room = 0;
         self.login_complete = false;
     }
 }

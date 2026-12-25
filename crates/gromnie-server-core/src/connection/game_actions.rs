@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::Connection;
+use super::allegiance::parse_action;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
@@ -47,6 +48,8 @@ use asheron_rs::types::ObjectId;
 /// The chat channels that everyone can be in, by number.
 pub(super) const OPEN_CHANNELS: [(u32, &str); 4] =
     [(2, "General"), (3, "Trade"), (4, "LFG"), (5, "Roleplay")];
+/// The type of chat in rooms for allegiances.
+const ALLEGIANCE_CHAT: u32 = 1;
 /// The number of the option to listen to the first of `OPEN_CHANNELS`. The
 /// others follow in the same order.
 const LISTEN_TO_GENERAL: u32 = 0x23;
@@ -124,9 +127,12 @@ impl Connection {
         self.say(kind, text)
     }
 
-    fn say(&mut self, kind: SpeechKind, text: String) -> Vec<Vec<u8>> {
+    pub(super) fn say(&mut self, kind: SpeechKind, text: String) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         self.log(&format!("{kind:?} from {name} ({id}): {text}"));
+        if !self.presence.as_ref().is_some_and(|p| p.can_speak(kind)) {
+            return self.build_textbox_string("You can't talk in that channel.");
+        }
         let said = self.presence.as_ref().map(|p| p.speak(kind, text));
         let mut outputs = self.drain_mailbox();
         if said == Some(Err(MessageTooLong)) {
@@ -145,11 +151,13 @@ impl Connection {
             ));
             return Vec::new();
         };
-        let mut outputs = if OPEN_CHANNELS.iter().any(|(id, _)| *id == chat.channel) {
-            self.say(SpeechKind::Channel(chat.channel), chat.text)
+        let is_open = OPEN_CHANNELS.iter().any(|(id, _)| *id == chat.channel);
+        let kind = if is_open {
+            SpeechKind::Channel(chat.channel)
         } else {
-            self.build_textbox_string("You can't talk in that channel.")
+            SpeechKind::Allegiance(chat.channel)
         };
+        let mut outputs = self.say(kind, chat.text);
         let done = protocol::encode_channel_chat_done(chat.context);
         outputs.extend(self.build_turbine_chat(&done));
         outputs
@@ -168,14 +176,16 @@ impl Connection {
         let sender_id = ObjectId(speech.speaker_id);
         let sender_name = speech.speaker.clone();
         let text = speech.text.clone();
+        let mut turbine_chat = |room, chat_type| {
+            let id = speech.speaker_id;
+            let line = protocol::encode_channel_chat(room, chat_type, id, &sender_name, &text);
+            self.build_turbine_chat(&line)
+        };
         let (opcode, payload) = match speech.kind {
-            SpeechKind::Channel(channel) => {
-                return self.build_turbine_chat(&protocol::encode_channel_chat(
-                    channel,
-                    speech.speaker_id,
-                    &sender_name,
-                    &text,
-                ));
+            SpeechKind::Channel(channel) => return turbine_chat(channel, channel),
+            SpeechKind::Allegiance(room) => return turbine_chat(room, ALLEGIANCE_CHAT),
+            SpeechKind::Kin(kin) => {
+                return self.build_kin_chat(kin, speech.speaker_id, &sender_name, &text);
             }
             SpeechKind::Talk => (
                 OPCODE_COMMUNICATION_HEAR_SPEECH,
@@ -284,7 +294,7 @@ impl Connection {
 
     /// Change what's stored about this character. If that fails, the change
     /// still lasts until the player leaves.
-    async fn save(&self, change: impl FnOnce(&mut CharacterStats)) {
+    pub(super) async fn save(&self, change: impl FnOnce(&mut CharacterStats)) {
         let (id, _) = self.actor_identity();
         if let Some(mut stats) = self.load_stats(id).await {
             change(&mut stats);
@@ -294,8 +304,8 @@ impl Connection {
         }
     }
 
-    /// Change one option. Only those for chat channels do something. Returns
-    /// what the client is told.
+    /// Change one option. Only those for chat channels and allegiances do
+    /// something. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -303,6 +313,9 @@ impl Connection {
         };
         let (id, name) = self.actor_identity();
         self.log(&format!("Option 0x{option:x} of {name} ({id}): {on}"));
+        if let Some(outputs) = self.handle_allegiance_option(action_data).await {
+            return outputs;
+        }
         let index = option.checked_sub(LISTEN_TO_GENERAL);
         let Some((channel, channel_name)) =
             index.and_then(|index| OPEN_CHANNELS.get(index as usize).copied())
@@ -337,10 +350,11 @@ impl Connection {
             self.log("Ignoring options from a client that's still loading");
             return;
         }
-        let Some(options) = protocol::parse_character_options2(action_data) else {
+        let Some((first, options)) = protocol::parse_character_options(action_data) else {
             self.log(&format!("NO_OPTIONS size={}", action_data.len()));
             return;
         };
+        self.set_allegiance_options(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -563,13 +577,17 @@ impl Connection {
     }
 
     /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
-    /// squelches, AFK mode, options, and teleports.
+    /// allegiances, squelches, AFK mode, options, and teleports.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
         outputs: &mut Vec<Vec<u8>>,
     ) {
         if let Some(action) = ParsedOrderedGameAction::parse(payload) {
+            if let Some(action) = parse_action(action.action_opcode, &action.action_data) {
+                outputs.extend(self.handle_allegiance_action(action).await);
+                return;
+            }
             match action.action_opcode {
                 GAME_ACTION_COMMUNICATION_TALK => {
                     outputs.extend(self.handle_speech(SpeechKind::Talk, &action.action_data));

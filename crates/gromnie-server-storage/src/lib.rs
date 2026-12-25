@@ -29,10 +29,10 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, Store, StoreError,
-    WorldInfo, auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, MemberRecord, Oath,
+    Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Params};
 
 /// The alias of the shard database.
 const SHARD: Option<&str> = Some("shard");
@@ -167,7 +167,7 @@ impl SqliteStore {
 impl SqliteStore {
     /// Run a statement that returns the ID of the character it changed, if any.
     /// Returns whether it did.
-    fn change_character(&self, sql: &str, params: (&str, u32, f64)) -> Result<bool, StoreError> {
+    fn change_character(&self, sql: &str, params: impl Params) -> Result<bool, StoreError> {
         let conn = self.lock()?;
         let changed = conn.query_row(sql, params, |_| Ok(())).optional();
         Ok(changed.map_err(err)?.is_some())
@@ -185,6 +185,25 @@ fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
         heritage_group: row.get(5)?,
         gender: row.get(6)?,
         delete_at: row.get(7)?,
+    })
+}
+
+/// Read a member of an allegiance from its columns, in the order that
+/// `shard_sql::allegiance_members` selects them.
+fn member(row: &rusqlite::Row) -> rusqlite::Result<MemberRecord> {
+    let level: Option<u32> = row.get(2)?;
+    let patron: Option<u32> = row.get(5)?;
+    let sworn_at: Option<f64> = row.get(6)?;
+    Ok(MemberRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        level: level.unwrap_or(1),
+        heritage_group: row.get(3)?,
+        gender: row.get(4)?,
+        oath: patron.map(|patron| Oath {
+            patron,
+            sworn_at: sworn_at.unwrap_or_default(),
+        }),
     })
 }
 
@@ -386,15 +405,55 @@ impl Store for SqliteStore {
     fn remove_deleted(
         &self,
         now: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let mut conn = self.lock()?;
             let transaction = conn.transaction().map_err(err)?;
+            let removed = {
+                let sql = shard_sql::removable_characters(SHARD);
+                let mut stmt = transaction.prepare(&sql).map_err(err)?;
+                let ids = stmt.query_map([now], |row| row.get(0)).map_err(err)?;
+                ids.collect::<Result<_, _>>().map_err(err)?
+            };
             for sql in shard_sql::remove_deleted(SHARD) {
                 transaction.execute(&sql, [now]).map_err(err)?;
             }
-            transaction.commit().map_err(err)
+            transaction.commit().map_err(err)?;
+            Ok(removed)
         })
+    }
+
+    fn allegiance_members(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<MemberRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = shard_sql::allegiance_members(SHARD);
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let members = stmt.query_map([], member).map_err(err)?;
+            members.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn swear(
+        &self,
+        vassal: u32,
+        patron: u32,
+        sworn_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            self.change_character(&shard_sql::swear(SHARD), (vassal, patron, sworn_at))
+        })
+    }
+
+    fn break_oath(
+        &self,
+        vassal: u32,
+        patron: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(
+            async move { self.change_character(&shard_sql::break_oath(SHARD), (vassal, patron)) },
+        )
     }
 
     fn world_info(

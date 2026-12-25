@@ -15,8 +15,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, StoreError,
-    WorldInfo,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemberRecord, MemoryStore, Store,
+    StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -102,6 +102,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Only for reading who swore allegiance to whom.
+    pub failing_oaths: AtomicBool,
     stuck: AtomicBool,
 }
 
@@ -193,8 +195,23 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.restore_character(account, id, now))
     }
 
-    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, ()> {
+    fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
         self.unless_failing(self.inner.remove_deleted(now))
+    }
+
+    fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
+        if self.failing_oaths.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.allegiance_members())
+    }
+
+    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.swear(vassal, patron, now))
+    }
+
+    fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.break_oath(vassal, patron))
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
@@ -205,7 +222,7 @@ impl Store for FlakyStore {
 pub struct Server {
     pub store: Arc<dyn Store>,
     now: Arc<AtomicU64>,
-    world: Arc<World>,
+    pub world: Arc<World>,
 }
 
 impl Server {

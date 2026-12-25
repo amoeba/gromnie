@@ -14,8 +14,8 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, Store, StoreError,
-    WorldInfo, auth_schema, shard_schema, world_schema,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MAX_CHARACTERS, MemberRecord, Oath,
+    Store, StoreError, WorldInfo, auth_schema, shard_schema, world_schema,
 };
 use worker::{Env, d1::D1Database, send::SendFuture, wasm_bindgen::JsValue};
 
@@ -54,6 +54,38 @@ impl From<CharacterRow> for CharacterRecord {
             heritage_group: row.heritage_group,
             gender: row.gender,
             delete_at: row.delete_at,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct IdRow {
+    id: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct MemberRow {
+    id: u32,
+    name: String,
+    level: Option<u32>,
+    heritage_group: u32,
+    gender: u32,
+    patron_id: Option<u32>,
+    sworn_at: Option<f64>,
+}
+
+impl From<MemberRow> for MemberRecord {
+    fn from(row: MemberRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            level: row.level.unwrap_or(1),
+            heritage_group: row.heritage_group,
+            gender: row.gender,
+            oath: row.patron_id.map(|patron| Oath {
+                patron,
+                sworn_at: row.sworn_at.unwrap_or_default(),
+            }),
         }
     }
 }
@@ -106,22 +138,8 @@ impl D1Store {
 
     /// Run a statement that returns the ID of the character it changed, if any.
     /// Returns whether it did.
-    async fn change_character(
-        &self,
-        sql: String,
-        account: &str,
-        character_id: u32,
-        time: f64,
-    ) -> Result<bool, StoreError> {
-        let stmt = self
-            .shard
-            .prepare(sql)
-            .bind(&[
-                JsValue::from_str(account),
-                JsValue::from_f64(character_id.into()),
-                JsValue::from_f64(time),
-            ])
-            .map_err(err)?;
+    async fn change_character(&self, sql: String, params: &[JsValue]) -> Result<bool, StoreError> {
+        let stmt = self.shard.prepare(sql).bind(params).map_err(err)?;
         let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
         Ok(id.is_some())
     }
@@ -320,8 +338,15 @@ impl Store for D1Store {
         character_id: u32,
         delete_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
-        let sql = shard_sql::delete_character(None);
-        Box::pin(self.change_character(sql, account, character_id, delete_at))
+        Box::pin(SendFuture::new(async move {
+            let params = [
+                JsValue::from_str(account),
+                JsValue::from_f64(character_id.into()),
+                JsValue::from_f64(delete_at),
+            ];
+            self.change_character(shard_sql::delete_character(None), &params)
+                .await
+        }))
     }
 
     fn restore_character<'a>(
@@ -330,23 +355,33 @@ impl Store for D1Store {
         character_id: u32,
         now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
-        let sql = shard_sql::restore_character(None);
-        Box::pin(self.change_character(sql, account, character_id, now))
+        Box::pin(SendFuture::new(async move {
+            let params = [
+                JsValue::from_str(account),
+                JsValue::from_f64(character_id.into()),
+                JsValue::from_f64(now),
+            ];
+            self.change_character(shard_sql::restore_character(None), &params)
+                .await
+        }))
     }
 
     fn remove_deleted(
         &self,
         now: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            let statements = shard_sql::remove_deleted(None).map(|sql| {
+            let select = shard_sql::removable_characters(None);
+            let statements = std::iter::once(select).chain(shard_sql::remove_deleted(None));
+            let statements = statements.map(|sql| {
                 let stmt = self.shard.prepare(sql);
                 stmt.bind(&[JsValue::from_f64(now)]).map_err(err)
             });
-            let statements = statements.into_iter().collect::<Result<_, _>>()?;
+            let statements = statements.collect::<Result<_, _>>()?;
             // D1 runs a batch as one transaction.
             let results = SendFuture::new(self.shard.batch(statements)).await;
-            for result in results.map_err(err)? {
+            let results = results.map_err(err)?;
+            for result in &results {
                 if !result.success() {
                     let error = result.error();
                     return Err(StoreError::new(
@@ -354,8 +389,47 @@ impl Store for D1Store {
                     ));
                 }
             }
-            Ok(())
+            let removed = results
+                .first()
+                .ok_or_else(|| StoreError::new("remove_deleted returned nothing"))?;
+            let removed: Vec<IdRow> = removed.results().map_err(err)?;
+            Ok(removed.into_iter().map(|row| row.id).collect())
         })
+    }
+
+    fn allegiance_members(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<MemberRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(shard_sql::allegiance_members(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<MemberRow> = result.results().map_err(err)?;
+            Ok(rows.into_iter().map(Into::into).collect())
+        })
+    }
+
+    fn swear(
+        &self,
+        vassal: u32,
+        patron: u32,
+        sworn_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(SendFuture::new(async move {
+            let params = [vassal.into(), patron.into(), sworn_at].map(JsValue::from_f64);
+            self.change_character(shard_sql::swear(None), &params).await
+        }))
+    }
+
+    fn break_oath(
+        &self,
+        vassal: u32,
+        patron: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(SendFuture::new(async move {
+            let params = [vassal, patron].map(|id| JsValue::from_f64(id.into()));
+            self.change_character(shard_sql::break_oath(None), &params)
+                .await
+        }))
     }
 
     fn world_info(
