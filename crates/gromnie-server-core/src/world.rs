@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc;
@@ -55,7 +56,10 @@ pub struct World {
     pub(crate) accounts: Arc<Accounts>,
     /// Whether the world has the oaths that are in the store. Hold this while
     /// changing them. Lock it before `state`.
-    oaths_known: tokio::sync::Mutex<bool>,
+    ///
+    /// A panic can't leave a wrong value: it's false during changes, so the
+    /// oaths would be loaded again.
+    oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
 }
 
 /// What others see of a character.
@@ -230,7 +234,7 @@ impl Default for World {
                 unsaved_time: HashMap::new(),
             }),
             accounts: Arc::default(),
-            oaths_known: tokio::sync::Mutex::new(false),
+            oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
         }
     }
 }
@@ -1003,5 +1007,13 @@ mod tests {
         state.fellowships.assert_consistent();
         assert!(state.sessions.is_empty());
         assert!(state.fellowships.is_empty());
+    }
+
+    /// Cloudflare's runtime needs this for whatever a Durable Object keeps. It
+    /// only shows in a deployment build, which CI doesn't do.
+    #[test]
+    fn the_world_can_outlast_a_panic() {
+        fn check<T: std::panic::RefUnwindSafe + std::panic::UnwindSafe>() {}
+        check::<Arc<World>>();
     }
 }
