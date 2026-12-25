@@ -294,10 +294,15 @@ fn trim_invisible(text: &str) -> &str {
     })
 }
 
+/// Whether something that shows text could start another line at this character,
+/// or do something else than show it.
+pub(crate) fn is_break(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// `text` as at most `max` characters on one line, so that it can't pass for
 /// more than one line of a log or of chat.
 fn clean(text: &str, max: usize) -> String {
-    let is_break = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     let line = text.replace(is_break, " ");
     let line: String = line.trim().chars().take(max).collect();
     line.trim_end().into()
