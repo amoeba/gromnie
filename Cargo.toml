@@ -9,6 +9,7 @@ members = [
   "crates/gromnie-server-storage",
   "crates/gromnie-cli",
   "crates/gromnie-client",
+  "crates/gromnie-client-driver",
   "crates/gromnie-events",
   "crates/gromnie-ios-bridge",
   "crates/gromnie-proxy",
