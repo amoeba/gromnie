@@ -25,8 +25,9 @@ Sources of truth, in order:
      (packet/fragment limits and layout)
    - `DerethDateTime.cs`, `Entity/Timers.cs` (portal time)
 4. **Automated tests**:
-   - `crates/gromnie-server-core/tests/crypto.rs` verifies the retail
-     checksum/ISAAC path and multi-fragment checksums.
+   - `crates/gromnie-server-core/tests/crypto.rs` verifies the
+     checksums of the packets we build, with and without encryption.
+     asheron-rs tests the checksum and ISAAC keys against a retail capture.
    - `tests/flow.rs`, `tests/unit_protocol.rs`, `tests/boundary.rs`, and
      `crates/gromnie-server-storage/tests/e2e_flows.rs` cover the login flow,
      ACK behavior, queue packing, and early EnterWorldRequest ordering.
@@ -90,16 +91,16 @@ Confirmed in the 108-capture sample:
 
 ## Checksums and ISAAC
 
-ACE's checksum is documented in `crates/gromnie-server-core/src/protocol.rs`
-and verified against both a known-good retail packet and gromnie-built packets
-in `tests/crypto.rs`:
+The checksum and ISAAC keys come from `asheron_rs::network::crypto`, which is
+tested against a known-good retail packet. The packets gromnie builds with them
+are tested in `crates/gromnie-server-core/tests/crypto.rs`:
 
-- `ac_checksum(buffer, size)` starts with `size << 16`, adds little-endian
+- `checksum(data)` starts with `data.len() << 16`, adds little-endian
   `u32` words, then adds any trailing bytes shifted into higher positions.
 - A packet header checksum is computed over the 20-byte header with the
   checksum field replaced by `0xbadd70dd`.
 - Payload checksum is the wrapping sum over every fragment of:
-  `ac_checksum(fragment_header_16, 16) + ac_checksum(fragment_data, len)`.
+  `checksum(fragment_header) + checksum(fragment_data)`.
   Summing per fragment matters for multi-fragment packets.
 - Plain packet checksum = header checksum + payload checksum.
 - Encrypted packet checksum = header checksum + (payload checksum XOR ISAAC
@@ -108,8 +109,8 @@ in `tests/crypto.rs`:
   a fresh outgoing seed per connection.
 
 `tests/crypto.rs` asserts that:
-- the retail capture's checksum verifies with the expected ISAAC key;
-- gromnie's single- and multi-fragment encrypted packets verify the same way;
+- gromnie's single- and multi-fragment encrypted packets verify the way the
+  retail client checks them;
 - unencrypted packets use the plain checksum.
 
 ## Portal time

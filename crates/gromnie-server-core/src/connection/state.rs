@@ -2,7 +2,7 @@
 //! scratch space that carries sequence numbers and identity across datagrams.
 
 use crate::appearance::CharacterSetup;
-use crate::crypto::ISAAC;
+use asheron_rs::network::crypto::Isaac;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
@@ -49,7 +49,7 @@ pub(crate) struct FlowState {
     /// built. The retail client verifies every packet after the handshake with
     /// this seed (ACDiscovery: ServerSeed).
     pub(crate) outgoing_seed: u32,
-    pub(crate) issac: Option<ISAAC>,
+    pub(crate) isaac: Option<Isaac>,
     pub(crate) seed_counter: u32,
     /// Per-attribute update sequence numbers (1-based, per attribute).
     pub(crate) attribute_sequence: [u8; 6],
@@ -81,7 +81,7 @@ impl FlowState {
             world_info_sent: false,
             game_event_sequence: 0,
             outgoing_seed: 0,
-            issac: None,
+            isaac: None,
             seed_counter: 0,
             attribute_sequence: [0; 6],
             vital_sequence: [0; 3],

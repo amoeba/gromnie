@@ -5,7 +5,7 @@ use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::writers::ACWritable;
 
 use crate::client::constants::*;
-use crate::crypto::magic_number::get_magic_number;
+use asheron_rs::network::crypto::checksum;
 
 /// Extension trait for C2SPacket to add serialization with checksum
 /// TODO: Consider putting this in acprotocol
@@ -255,11 +255,8 @@ impl C2SPacketExt for C2SPacket {
         if header_size > 0 {
             // Step 1: Checksum optional headers if present
             if option_size > 0 && option_size <= header_size {
-                let option_checksum = get_magic_number(
-                    &buffer[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + option_size],
-                    option_size,
-                    true,
-                );
+                let option_checksum =
+                    checksum(&buffer[PACKET_HEADER_SIZE..PACKET_HEADER_SIZE + option_size]);
                 checksum_result = checksum_result.wrapping_add(option_checksum);
             }
 
@@ -267,11 +264,7 @@ impl C2SPacketExt for C2SPacket {
             let remaining = header_size.saturating_sub(option_size);
             if remaining > 0 {
                 let payload_start = PACKET_HEADER_SIZE + option_size;
-                let payload_checksum = get_magic_number(
-                    &buffer[payload_start..payload_start + remaining],
-                    remaining,
-                    true,
-                );
+                let payload_checksum = checksum(&buffer[payload_start..payload_start + remaining]);
                 checksum_result = checksum_result.wrapping_add(payload_checksum);
             }
         }
@@ -281,8 +274,7 @@ impl C2SPacketExt for C2SPacket {
             .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
 
         // Step 4: Checksum the entire packet header (with placeholder in checksum field)
-        let header_checksum =
-            get_magic_number(&buffer[0..PACKET_HEADER_SIZE], PACKET_HEADER_SIZE, true);
+        let header_checksum = checksum(&buffer[0..PACKET_HEADER_SIZE]);
         checksum_result = checksum_result.wrapping_add(header_checksum);
 
         // Step 5: Write final checksum back to the packet

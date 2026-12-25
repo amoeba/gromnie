@@ -1,7 +1,6 @@
 //! Packet builders: encode every S2C datagram the server sends.
 
 use super::Connection;
-use crate::crypto::ISAAC;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
@@ -16,6 +15,7 @@ use asheron_rs::messages::s2c::{
     CharacterCharacterError, DDDInterrogationMessage, DDDOnEndDDD, EffectsPlayerTeleport,
     LoginCreatePlayer, LoginEnterGameServerReady, LoginLoginCharacterSet, LoginWorldInfo,
 };
+use asheron_rs::network::crypto::Isaac;
 use asheron_rs::types::{CharacterIdentity, ObjectId, PackableList};
 
 // ACE's PortalYearTicks are seconds since the final retail day, midnight
@@ -30,7 +30,7 @@ impl Connection {
     pub(crate) fn build_time_sync(&mut self, server_time: f64) -> Vec<u8> {
         let key = self
             .flow
-            .issac
+            .isaac
             .as_mut()
             .map(|isaac| isaac.next_key())
             .unwrap_or(0);
@@ -63,7 +63,7 @@ impl Connection {
             // Every packet after the handshake is encrypted (ACE: NetworkBundle
             // sets both flags for game messages). The key for this packet is its
             // sequence: the generator hands out one key per new packet.
-            let key = self.flow.issac.as_mut().map(|isaac| isaac.next_key());
+            let key = self.flow.isaac.as_mut().map(|isaac| isaac.next_key());
             let meta = protocol::S2CPacketMeta {
                 sequence: self.flow.server_sequence,
                 table: self.flow.table,
@@ -108,7 +108,7 @@ impl Connection {
             .wrapping_add(self.flow.seed_counter as u64 ^ 0x1B4D_31A5_542A_EFD3u64);
         let outgoing_seed = mix as u32 ^ (mix >> 32) as u32;
         self.flow.outgoing_seed = outgoing_seed;
-        self.flow.issac = Some(ISAAC::new(outgoing_seed));
+        self.flow.isaac = Some(Isaac::new(outgoing_seed));
 
         // The retail client requires the connect request to carry sequence 0
         // (retail: ClientNet::HandleConnectionRequest); the low 16 bits of the
