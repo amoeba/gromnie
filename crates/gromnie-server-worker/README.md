@@ -58,7 +58,7 @@ about the account of the character that they name:
 | `@boot character[, reason]` | End their connections |
 | `@ban character, time[, reason]` | Keep them out for a time like `30m`, `12h` or `7d`, or `forever` |
 | `@unban character` | |
-| `@gag character[, time[, reason]]` | Keep them from talking, for 5 minutes by default |
+| `@gag character[, time[, reason]]` | Keep them from talking and using commands, for 5 minutes by default |
 | `@ungag character` | |
 | `@reports` | Read the latest reports by players |
 

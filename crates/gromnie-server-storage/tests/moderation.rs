@@ -112,6 +112,21 @@ async fn an_account_only_keeps_its_latest_reports() {
     }
 }
 
+/// The limit on all reports is about how many there are, not how many there
+/// ever were.
+#[tokio::test]
+async fn nobody_can_push_out_the_reports_of_others() {
+    for store in stores() {
+        store.add_report(&report("ann", 0.0)).await.unwrap();
+        for at in 1..=1100 {
+            store.add_report(&report("eve", at.into())).await.unwrap();
+        }
+        let reports = store.recent_reports().await.unwrap();
+        assert_eq!(reports.len(), 6);
+        assert_eq!(reports[5], report("ann", 0.0));
+    }
+}
+
 #[tokio::test]
 async fn the_log_and_all_reports_are_limited() {
     let dir = TempDir::new("limits");

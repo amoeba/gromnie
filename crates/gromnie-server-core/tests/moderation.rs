@@ -406,7 +406,8 @@ async fn nobody_acts_on_their_equals_or_superiors() {
         assert_eq!(answer, format!("You can't do that to {name}."));
     }
     command(&mut admin, "@gag Mo").await;
-    assert_eq!(staff.command("@ungag Mo").await, "You can't do that to Mo.");
+    let answer = staff.command("@ungag Mo").await;
+    assert!(answer.starts_with("Your chat privileges are"), "{answer}");
     command(&mut admin, "@ban Mo, 1d").await;
     boot_reason(&staff.moderator.send(talk("@boot Bob")).await);
 }
@@ -488,6 +489,29 @@ async fn a_gagged_player_has_no_way_to_talk() {
     staff.server.wait(3600);
     let received = again.send(talk("Sorry")).await;
     assert!(opcodes(&received).contains(&HEAR_SPEECH));
+}
+
+/// Their reasons would reach other players.
+#[tokio::test]
+async fn a_gagged_moderator_cannot_use_commands() {
+    let (mut staff, bob) = staff().await;
+    let mut bob = staff.server.enter("bob", bob).await;
+    let ada = staff.store.find("Ada").await;
+    let mut admin = staff.server.enter("ada", ada).await;
+    command(&mut admin, "@gag Mo, 1h").await;
+    bob.pushed();
+    staff.moderator.pushed();
+    for text in [
+        "@boot Bob, hi",
+        "@ban Bob, 1d, hi",
+        "@gag Bob, 5m, hi",
+        "@reports",
+    ] {
+        let answer = staff.command(text).await;
+        assert!(answer.starts_with("Your chat privileges are"), "{answer}");
+    }
+    assert_eq!(bob.pushed(), []);
+    assert_eq!(staff.log().len(), 1);
 }
 
 #[tokio::test]

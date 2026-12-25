@@ -175,9 +175,10 @@ pub fn add_report<'a>(prefix: Option<&str>, report: &'a Report) -> Vec<Statement
             ),
             vec![Value::Text(&report.account)],
         ),
+        // The deletion above leaves gaps, so this can't go by the IDs alone.
         (
             format!(
-                "DELETE FROM {reports} WHERE id <= (SELECT MAX(id) FROM {reports}) - {MAX_REPORTS}"
+                "DELETE FROM {reports} WHERE id <= (SELECT id FROM {reports} ORDER BY id DESC LIMIT 1 OFFSET {MAX_REPORTS})"
             ),
             Vec::new(),
         ),

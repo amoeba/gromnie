@@ -165,6 +165,10 @@ impl Connection {
         if role == Role::Player {
             return Err(unknown());
         }
+        // The reasons that moderators give reach other players.
+        if let Some(notice) = self.gag_notice() {
+            return Err(notice);
+        }
         match Command::parse(command).map_err(|err| err.to_string())? {
             Command::Reports => self.list_reports(now).await,
             Command::Act {
