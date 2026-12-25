@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod client;
 mod pcap;
 
 /// Directory holding the iOS XcodeGen project, relative to the repo root.
@@ -33,6 +34,8 @@ enum Commands {
         #[command(subcommand)]
         command: IosCommands,
     },
+    /// Run the real game client against a local gromnie-server and control it
+    Client(client::ClientArgs),
     /// Inspect an AC network capture (.pcap)
     Pcap {
         /// PCAP file to parse
@@ -86,6 +89,7 @@ fn main() -> Result<()> {
             IosCommands::BuildApp => build_ios_app()?,
             IosCommands::Test => test_ios_app()?,
         },
+        Commands::Client(args) => client::run(args)?,
         Commands::Pcap { file, raw, limit } => pcap::inspect(&file, raw, limit)?,
     }
 
