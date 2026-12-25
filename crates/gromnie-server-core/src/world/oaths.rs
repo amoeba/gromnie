@@ -41,7 +41,7 @@ impl World {
             let members = store.allegiance_members().await?;
             let charters = store.allegiance_charters().await?;
             self.lock().allegiances.load(members, charters);
-            self.prune_charters(store, &[]).await?;
+            self.prune_charters(store).await?;
             let mut state = self.lock();
             let everyone = state.sessions.keys().copied().collect();
             state.tell_affected(&everyone);
@@ -50,10 +50,9 @@ impl World {
         Ok(known)
     }
 
-    /// Make the charters agree with the oaths, here and in the store. `removed`
-    /// are characters that don't exist anymore.
-    async fn prune_charters(&self, store: &dyn Store, removed: &[u32]) -> Result<(), StoreError> {
-        let changed = self.lock().allegiances.prune(removed);
+    /// Make the charters agree with the oaths, here and in the store.
+    async fn prune_charters(&self, store: &dyn Store) -> Result<(), StoreError> {
+        let changed = self.lock().allegiances.prune();
         for (monarch, charter) in changed {
             if !store.change_allegiance(monarch, &charter, &[]).await? {
                 return Err(StoreError::new("couldn't change a charter"));
@@ -80,7 +79,7 @@ impl World {
         // Otherwise, the next one to need the oaths loads them without these.
         if !removed.is_empty() && before {
             self.lock().remove_members(&removed);
-            self.prune_charters(store, &removed).await?;
+            self.prune_charters(store).await?;
         }
         *known = before;
         Ok(())
@@ -375,7 +374,7 @@ impl Presence {
             return stored.map(|_| ());
         }
         self.world.lock().swear(vassal, patron, now);
-        self.world.prune_charters(store, &[]).await?;
+        self.world.prune_charters(store).await?;
         *known = true;
         Ok(())
     }
@@ -411,7 +410,7 @@ impl Presence {
             let affected = state.allegiances.break_oath(vassal);
             state.tell_affected(&affected);
         }
-        self.world.prune_charters(store, &[]).await?;
+        self.world.prune_charters(store).await?;
         *known = true;
         Ok(())
     }
@@ -482,7 +481,7 @@ impl Presence {
         }
         self.world.lock().follow(plan, changes);
         if changes {
-            self.world.prune_charters(store, &[]).await?;
+            self.world.prune_charters(store).await?;
             *known = true;
         }
         Ok(())
@@ -701,7 +700,7 @@ mod tests {
             let mut fresh = crate::allegiance::Allegiances::default();
             let charters = store.allegiance_charters().await.unwrap();
             fresh.load(store.allegiance_members().await.unwrap(), charters);
-            assert!(fresh.prune(&[]).is_empty(), "the store is behind");
+            assert!(fresh.prune().is_empty(), "the store is behind");
             for (id, ..) in &players {
                 let sorted = |allegiances: &crate::allegiance::Allegiances| {
                     let mut profile = allegiances.profile(*id, |_| true)?;

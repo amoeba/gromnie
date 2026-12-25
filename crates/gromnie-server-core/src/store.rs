@@ -225,7 +225,8 @@ pub trait Store: Send + Sync + 'static {
 
     /// Remove the deleted characters whose time has come, and all that's stored
     /// about them, completely or not at all. That includes oaths from and to
-    /// them. Returns their IDs.
+    /// them, their charters, and that they're approved in others. Returns their
+    /// IDs.
     fn remove_deleted(
         &self,
         now: f64,
@@ -573,6 +574,9 @@ impl Store for MemoryStore {
                 !removed.contains(vassal) && !removed.contains(&oath.patron)
             });
             charters.retain(|monarch, _| !removed.contains(monarch));
+            for charter in charters.values_mut() {
+                removed.iter().for_each(|id| charter.forget(*id));
+            }
             Ok(removed)
         })
     }

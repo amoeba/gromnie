@@ -798,21 +798,27 @@ async fn a_boot_can_be_for_one_character_or_the_whole_account() {
 
 #[tokio::test]
 async fn an_approval_ends_with_the_character() {
-    let server = Server::new();
-    let (mut players, ids) = court(&server, 2).await;
-    let e = server.add("e", "Char e").await;
-    players[0].order(&server, APPROVE, &named("Char e")).await;
-    let deleted = server.store.delete_character("e", e, server.now()).await;
-    assert!(deleted.unwrap());
-    server.wait(24 * 60 * 60);
-    server.log_in("z").await;
-    let show = words(&[SHOW_APPROVED]);
-    let nobody = "Nobody is approved to join your allegiance.";
-    assert_eq!(players[0].order(&server, LOCK, &show).await, [nobody]);
-    drop(players);
-    let server = Server::with_store(server.store.clone());
-    let mut monarch = server.enter("a", ids[0]).await;
-    assert_eq!(monarch.order(&server, LOCK, &show).await, [nobody]);
+    // Whether or not the world knows the allegiances by then
+    for restarts in [false, true] {
+        let mut server = Server::new();
+        let (mut players, ids) = court(&server, 2).await;
+        let e = server.add("e", "Char e").await;
+        players[0].order(&server, APPROVE, &named("Char e")).await;
+        let deleted = server.store.delete_character("e", e, server.now()).await;
+        assert!(deleted.unwrap());
+        if restarts {
+            players.clear();
+            server = Server::with_store(server.store.clone());
+        }
+        server.wait(24 * 60 * 60);
+        server.log_in("z").await;
+        let left = server.store.list_characters("e").await.unwrap();
+        assert!(left.is_empty());
+        let mut monarch = server.enter("a", ids[0]).await;
+        let show = words(&[SHOW_APPROVED]);
+        let nobody = "Nobody is approved to join your allegiance.";
+        assert_eq!(monarch.order(&server, LOCK, &show).await, [nobody]);
+    }
 }
 
 #[tokio::test]

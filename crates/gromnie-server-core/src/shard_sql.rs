@@ -190,7 +190,7 @@ pub fn removable_characters(prefix: Option<&str>) -> String {
 
 /// Statements that have to run in one transaction, in this order. Parameter of
 /// each: the time.
-pub fn remove_deleted(prefix: Option<&str>) -> [String; 6] {
+pub fn remove_deleted(prefix: Option<&str>) -> [String; 7] {
     let Tables {
         characters,
         stats,
@@ -206,6 +206,9 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 6] {
         ),
         format!("DELETE FROM {oaths} WHERE vassal_id IN ({removed}) OR patron_id IN ({removed})"),
         format!("DELETE FROM {charters} WHERE monarch_id IN ({removed})"),
+        format!(
+            "UPDATE {charters} SET charter = json_set(charter, '$.approved', NULL) WHERE CASE WHEN json_valid(charter) THEN json_extract(charter, '$.approved.id') END IN ({removed})"
+        ),
         format!("DELETE FROM {stats} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {characters} WHERE id IN ({removed})"),
         format!("DELETE FROM {deletions} WHERE delete_at <= ?1"),

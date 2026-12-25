@@ -230,6 +230,28 @@ async fn removed_characters_leave_no_charter_behind() {
     }
 }
 
+#[tokio::test]
+async fn removed_characters_are_not_approved_anymore() {
+    let approving = |id: Option<u32>| -> Charter {
+        let approved = id.map(|id| serde_json::json!({ "id": id, "name": "Char" }));
+        let json = serde_json::json!({ "locked": true, "approved": approved });
+        serde_json::from_value(json).unwrap()
+    };
+    for store in stores() {
+        let ids = add(&*store, 4).await;
+        for (monarch, approved) in [(ids[0], ids[2]), (ids[1], ids[3])] {
+            let charter = approving(Some(approved));
+            let changed = store.change_allegiance(monarch, &charter, &[]).await;
+            assert!(changed.unwrap());
+        }
+        let deleted = store.delete_character("account 2", ids[2], 5.0).await;
+        assert!(deleted.unwrap());
+        store.remove_deleted(5.0).await.unwrap();
+        let expected = [(ids[0], approving(None)), (ids[1], approving(Some(ids[3])))];
+        assert_eq!(charters(&*store).await, expected);
+    }
+}
+
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {
@@ -282,4 +304,7 @@ async fn databases_that_exist_already_get_oaths() {
     shard().execute(sql, []).unwrap();
     let expected = [(7, Charter::unreadable()), (8, Charter::default())];
     assert_eq!(charters(&open()).await, expected);
+    // Nor from removing characters.
+    assert!(open().delete_character("cy", 9, 1.0).await.unwrap());
+    assert_eq!(open().remove_deleted(1.0).await.unwrap(), [9]);
 }

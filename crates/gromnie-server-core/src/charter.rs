@@ -199,6 +199,11 @@ impl Charter {
         format!("{name} is approved to join your allegiance.")
     }
 
+    /// This character doesn't exist anymore.
+    pub(crate) fn forget(&mut self, id: u32) {
+        self.approved.take_if(|approved| approved.id == id);
+    }
+
     pub(crate) fn is_banned(&self, account: &str) -> bool {
         self.bans.iter().any(|ban| ban.account == account)
     }

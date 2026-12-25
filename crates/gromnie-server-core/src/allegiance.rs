@@ -463,6 +463,9 @@ impl Allegiances {
     /// they have no followers. Returns who may notice.
     pub(crate) fn remove(&mut self, id: u32) -> Affected {
         self.charters.remove(&id);
+        for charter in self.charters.values_mut() {
+            charter.forget(id);
+        }
         let vassals = self.members.get(&id).map(|member| member.vassals.clone());
         let mut affected = self.break_oath(id);
         for vassal in vassals.unwrap_or_default() {
@@ -613,8 +616,7 @@ impl Allegiances {
     /// Make the charters agree with the oaths: someone who left isn't an officer
     /// anymore, even if they come back. Returns the charters that changed, by
     /// monarch. They have to get to the store before any other oath does.
-    /// `removed` are characters that don't exist anymore.
-    pub(crate) fn prune(&mut self, removed: &[u32]) -> Vec<(u32, Charter)> {
+    pub(crate) fn prune(&mut self) -> Vec<(u32, Charter)> {
         let mut changed = Vec::new();
         let mut charters = std::mem::take(&mut self.charters);
         for (monarch, charter) in &mut charters {
@@ -625,8 +627,7 @@ impl Allegiances {
                 let is_member = |id: u32| self.monarch_of(id) == Some(*monarch);
                 charter.officers.retain(|id, _| is_member(*id));
                 let approved = charter.approved.take();
-                charter.approved =
-                    approved.filter(|a| !is_member(a.id) && !removed.contains(&a.id));
+                charter.approved = approved.filter(|a| !is_member(a.id));
                 // Nobody uses the name now, so another allegiance may.
                 if !is_member(*monarch) {
                     charter.name.clear();
