@@ -48,6 +48,11 @@ pub(super) fn write_position(out: &mut Vec<u8>, state: &Snapshot) {
 /// The payload of Movement_PositionEvent. PositionFlags' orientation bits are
 /// inverted (`OrientationHasNoW/X/Y/Z`), so all of them clear means that W, X,
 /// Y and Z are there.
+///
+/// It's always grounded, even for someone who says that they're in the air for
+/// longer than any jump. The retail server sent a velocity with positions in
+/// the air, but there's none to send here, and nobody should be able to hide
+/// where they are.
 fn encode_position(id: u32, state: &Snapshot) -> Vec<u8> {
     let mut out = Vec::new();
     write_u32s(&mut out, &[id, 0x04]); // PositionFlags::IsGrounded

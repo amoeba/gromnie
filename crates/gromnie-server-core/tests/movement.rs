@@ -169,7 +169,21 @@ fn rounded(value: f32) -> f32 {
     (value * 1e4).round() / 1e4
 }
 
-fn read_messages(datagrams: Vec<Vec<u8>>) -> Vec<Seen> {
+/// The latest sequence numbers that a client has for each character:
+/// position, movement and vector. It ignores messages that aren't newer.
+#[derive(Default)]
+struct Known(HashMap<u32, [u16; 3]>);
+
+impl Known {
+    fn update(&mut self, id: u32, which: usize, sequence: u16) {
+        let known = &mut self.0.get_mut(&id).expect("a known character")[which];
+        let ahead = sequence.wrapping_sub(*known);
+        assert!((1..0x8000).contains(&ahead), "{sequence} after {known}");
+        *known = sequence;
+    }
+}
+
+fn read_messages(known: &mut Known, datagrams: Vec<Vec<u8>>) -> Vec<Seen> {
     let mut partial: HashMap<u32, Vec<u8>> = HashMap::new();
     let mut seen = Vec::new();
     for datagram in datagrams {
@@ -182,7 +196,7 @@ fn read_messages(datagrams: Vec<Vec<u8>>) -> Vec<Seen> {
             let data = partial.entry(sequence).or_default();
             data.extend_from_slice(&rest[16..size]);
             if index + 1 == count {
-                seen.extend(read_message(&partial.remove(&sequence).unwrap()));
+                seen.extend(read_message(known, &partial.remove(&sequence).unwrap()));
             }
             rest = &rest[size..];
         }
@@ -190,7 +204,7 @@ fn read_messages(datagrams: Vec<Vec<u8>>) -> Vec<Seen> {
     seen
 }
 
-fn read_message(message: &[u8]) -> Option<Seen> {
+fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
     let mut reader = Cursor::new(message);
     let opcode = read_u32(&mut reader).unwrap();
     let reader = &mut reader;
@@ -209,11 +223,15 @@ fn read_message(message: &[u8]) -> Option<Seen> {
             reader.set_position(reader.position() + 16); // Tables and setup
             let sequences: [u16; 9] = std::array::from_fn(|_| read_u16(reader).unwrap());
             (place.teleport, place.force) = (sequences[4], sequences[6]);
+            known
+                .0
+                .insert(id, [sequences[0], sequences[1], sequences[3]]);
             return Some(Seen::Appeared(id, place));
         }
         0xF747 => {
             let id = read_u32(reader).unwrap();
             read_u32(reader).unwrap(); // instance
+            known.0.remove(&id);
             Seen::Gone(id)
         }
         0xF748 => {
@@ -227,6 +245,9 @@ fn read_message(message: &[u8]) -> Option<Seen> {
             let sequences: [u16; 4] = std::array::from_fn(|_| read_u16(reader).unwrap());
             assert_eq!(sequences[0], 1, "instance");
             (place.teleport, place.force) = (sequences[2], sequences[3]);
+            if place.origin != SPAWN || sequences != [1, 0, 0, 0] {
+                known.update(id, 0, sequences[1]); // Everything but the login
+            }
             Seen::At(id, place)
         }
         0xF74C => {
@@ -235,6 +256,7 @@ fn read_message(message: &[u8]) -> Option<Seen> {
                 panic!("not an interpreted motion");
             };
             assert_eq!(data.autonomous, 1);
+            known.update(event.object_id.0, 1, data.object_movement_sequence);
             assert_eq!(data.stance as u16, 0x3D, "stance");
             let state = data.state;
             assert!(state.commands.is_empty(), "no animations");
@@ -256,7 +278,8 @@ fn read_message(message: &[u8]) -> Option<Seen> {
             let velocity = std::array::from_fn(|_| read_f32(reader).unwrap());
             let omega: [f32; 3] = std::array::from_fn(|_| read_f32(reader).unwrap());
             assert_eq!(omega, [0.0; 3]);
-            read_u32(reader).unwrap(); // sequences
+            assert_eq!(read_u16(reader).unwrap(), 1, "instance");
+            known.update(id, 2, read_u16(reader).unwrap());
             Seen::Jumps(id, velocity)
         }
         0xF751 => {
@@ -315,6 +338,7 @@ impl Server {
         .with_world(self.world.clone());
         let mut player = Player {
             conn,
+            known: Known::default(),
             id: 0,
             sequence: 0,
             teleport: 0,
@@ -353,6 +377,7 @@ impl Server {
 
 struct Player {
     conn: Connection,
+    known: Known,
     id: u32,
     /// The number of the last game action.
     sequence: u32,
@@ -367,7 +392,8 @@ struct Player {
 
 impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
-        read_messages(self.conn.handle_datagram(&datagram).await)
+        let replies = self.conn.handle_datagram(&datagram).await;
+        read_messages(&mut self.known, replies)
     }
 
     async fn act(&mut self, opcode: u32, data: &[u8]) -> Vec<Seen> {
@@ -380,7 +406,7 @@ impl Player {
     fn pushed(&mut self) -> Vec<Seen> {
         let next = pin!(self.conn.next_push());
         match next.poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(datagrams) => read_messages(datagrams),
+            Poll::Ready(datagrams) => read_messages(&mut self.known, datagrams),
             Poll::Pending => Vec::new(),
         }
     }
@@ -740,15 +766,32 @@ async fn new_arrivals_see_a_jump_that_just_started() {
     let [mut jumper, _other] = server.two().await;
     jumper.press(RUNNING).await;
     jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
-    let (_, seen) = server.enter("third").await;
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
     let appeared = Seen::Appeared(jumper.id, jumper.place());
-    let at = seen.iter().position(|seen| *seen == appeared).unwrap();
+    let from_jumper = |seen: Vec<Seen>| {
+        let start = seen.iter().position(|seen| *seen == appeared).unwrap();
+        seen[start + 1..].to_vec()
+    };
+    let (_, seen) = server.enter("third").await;
+    assert_eq!(from_jumper(seen)[..2], [stops.clone(), jumps.clone()]);
+
+    // Pressing another key before the character has moved
+    let turning = Keys {
+        turn: Some(TURN_RIGHT),
+        ..Keys::default()
+    };
+    let position = [jumper.position(), jumper.stamps(Some(0))].concat();
+    let data = [raw_motion(turning), position].concat();
+    jumper.act(MOVE_TO_STATE, &data).await;
+    let (_, seen) = server.enter("fourth").await;
+    let turns = Moves {
+        turn: Some((Command::TurnRight, 1.0)),
+        ..Moves::default()
+    };
     assert_eq!(
-        seen[at + 1..][..2],
-        [
-            Seen::Moves(jumper.id, Moves::default()),
-            Seen::Jumps(jumper.id, [0.0, 0.0, 10.0])
-        ]
+        from_jumper(seen)[..3],
+        [stops, jumps, Seen::Moves(jumper.id, turns)]
     );
 }
 
