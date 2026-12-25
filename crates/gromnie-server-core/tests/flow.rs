@@ -409,7 +409,7 @@ async fn login_messages_keep_their_group_wire_values() {
             (0xF746, 0xA), // CreatePlayer
             (0xF745, 0xA), // ItemCreateObject
             (0xF748, 0xA), // PositionEvent
-            (0x02CF, 0xA), // PrivateUpdateInt64
+            (0x02CF, 0x9), // PrivateUpdateInt64
         ]
     );
 }

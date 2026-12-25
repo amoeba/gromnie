@@ -349,11 +349,7 @@ impl Connection {
         let mut payload = Vec::with_capacity(12 + event_payload.len());
         write_u32s(&mut payload, &[character_id, sequence, event_opcode]);
         payload.extend_from_slice(event_payload);
-        self.build_s2c_message_in_group(
-            OPCODE_ORDERED_GAME_EVENT,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_ORDERED_GAME_EVENT, &payload)
     }
 
     pub(crate) fn build_character_description(
@@ -417,11 +413,7 @@ impl Connection {
         chat_type: ChatFragmentType,
     ) -> Vec<Vec<u8>> {
         let payload = encode_textbox_string(text, chat_type);
-        self.build_s2c_message_in_group(
-            OPCODE_COMMUNICATION_TEXTBOX_STRING,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_COMMUNICATION_TEXTBOX_STRING, &payload)
     }
 
     pub(crate) fn build_player_create_object(
@@ -454,18 +446,14 @@ impl Connection {
     pub(crate) fn build_age_update(&mut self, age: u32) -> Vec<Vec<u8>> {
         let mut payload = vec![0]; // sequence
         write_u32s(&mut payload, &[PropertyInt::Age as u32, age]);
-        self.build_s2c_message_in_group(
-            OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT, &payload)
     }
 
     pub(crate) fn build_player_position_event(&mut self, character_id: u32) -> Vec<Vec<u8>> {
         let mut payload = Vec::new();
         payload.extend_from_slice(&character_id.to_le_bytes());
         payload.extend_from_slice(&encode_position_pack(&SPAWN_POSITION));
-        self.build_s2c_message(protocol::OPCODE_MOVEMENT_POSITION_EVENT, &payload)
+        self.build_object_message(protocol::OPCODE_MOVEMENT_POSITION_EVENT, &payload)
     }
 
     pub(crate) fn build_player_position_and_movement_event(
@@ -494,7 +482,7 @@ impl Connection {
         payload.extend_from_slice(&0u32.to_le_bytes()); // state flags: no commands/styles
         align4(&mut payload);
 
-        self.build_s2c_message(
+        self.build_object_message(
             protocol::OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT,
             &payload,
         )

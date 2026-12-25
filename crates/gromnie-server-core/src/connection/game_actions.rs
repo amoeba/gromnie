@@ -220,7 +220,7 @@ impl Connection {
                 }),
             ),
         };
-        self.build_s2c_message(opcode, &payload)
+        self.build_ui_message(opcode, &payload)
     }
 
     /// Squelch another player, or stop doing so. Returns what the client is
@@ -400,11 +400,7 @@ impl Connection {
             key: PropertyBool::Afk,
             value: afk,
         });
-        self.build_s2c_message_in_group(
-            OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, &payload)
     }
 
     /// Set what others are told while the player is away. Returns what the
