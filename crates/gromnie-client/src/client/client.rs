@@ -107,7 +107,8 @@ pub struct Client {
     pub(crate) character: Option<String>,
     /// Pending auto-login action to be processed after character list is received
     pub(crate) pending_auto_login: Option<gromnie_events::SimpleClientAction>,
-    /// Cached trade registration data (set when server sends TradeRegisterTrade)
+    /// The open trade, from the server's TradeRegisterTrade. Only TradeCloseTrade or
+    /// leaving the world ends it: a declined or failed trade can still be accepted.
     pub(crate) pending_trade: Option<PendingTradeState>,
     /// Set by `ClientCommand::Disconnect`: send a Disconnect packet when the loop exits.
     pub(crate) send_disconnect_on_exit: bool,
@@ -990,6 +991,7 @@ impl Client {
         // Clear session state
         self.session.connection = None;
         self.pending_fragments.clear();
+        self.pending_trade = None;
 
         // Reset sequence counters for fresh connection
         self.send_count = 0;
@@ -2081,7 +2083,6 @@ impl GameEventHandler<TradeAcceptTradeEvent> for Client {
 impl GameEventHandler<TradeDeclineTradeEvent> for Client {
     fn handle(&mut self, _event: TradeDeclineTradeEvent) {
         info!(target: "net", "Trade declined");
-        self.pending_trade = None;
     }
 }
 
@@ -2094,7 +2095,6 @@ impl GameEventHandler<TradeResetTradeEvent> for Client {
 impl GameEventHandler<TradeTradeFailure> for Client {
     fn handle(&mut self, event: TradeTradeFailure) {
         info!(target: "net", "Trade failure: {:?}", event);
-        self.pending_trade = None;
     }
 }
 
@@ -2176,6 +2176,8 @@ mod tests {
     use super::*;
     use crate::client::message_handlers::parse_boot_reason;
     use crate::transport::TransportFuture;
+    use asheron_rs::message::GameEventMessage;
+    use asheron_rs::types::ObjectId;
 
     /// A transport that never talks to the network.
     struct NoopTransport;
@@ -2822,6 +2824,78 @@ mod tests {
             }
         }
         assert!(event_rx.try_recv().is_err(), "each arrives once");
+    }
+
+    /// A client in a trade the server has just opened.
+    async fn trading_client() -> (Client, mpsc::Receiver<ClientEvent>) {
+        let (mut client, event_rx, _action_tx) = test_client().await;
+        client.handle_message(game_event_wire_message(
+            GameEventMessage::TradeRegisterTrade(TradeRegisterTrade {
+                initiator_id: ObjectId(0x5000_0001),
+                partner_id: ObjectId(0x5000_0002),
+                stamp: 42,
+            }),
+            GameEventType::TradeRegisterTrade,
+        ));
+        assert!(client.pending_trade().is_some(), "the trade is open");
+        (client, event_rx)
+    }
+
+    /// Retail servers and ACE keep the trade open after these, and players go on to
+    /// accept it without opening it again.
+    #[tokio::test]
+    async fn a_trade_stays_open_until_the_server_closes_it() {
+        for (event, event_type) in [
+            (
+                GameEventMessage::TradeDeclineTrade(TradeDeclineTradeEvent {
+                    object_id: ObjectId(0x5000_0002),
+                }),
+                GameEventType::TradeDeclineTrade,
+            ),
+            (
+                GameEventMessage::TradeTradeFailure(TradeTradeFailure {
+                    object_id: ObjectId(0x8000_0001),
+                    reason: 0,
+                }),
+                GameEventType::TradeTradeFailure,
+            ),
+        ] {
+            let (mut client, _event_rx) = trading_client().await;
+            let name = format!("{event_type:?}");
+            client.handle_message(game_event_wire_message(event, event_type));
+            let trade = client
+                .pending_trade()
+                .unwrap_or_else(|| panic!("{name} closed the trade"));
+            assert_eq!(trade.initiator_id, 0x5000_0001);
+            assert_eq!(trade.partner_id, 0x5000_0002);
+            assert_eq!(trade.stamp, 42);
+        }
+
+        let (mut client, _event_rx) = trading_client().await;
+        client.handle_message(game_event_wire_message(
+            GameEventMessage::TradeCloseTrade(TradeCloseTrade {
+                reason: asheron_rs::enums::EndTradeReason::Normal,
+            }),
+            GameEventType::TradeCloseTrade,
+        ));
+        assert!(client.pending_trade().is_none());
+    }
+
+    /// The server doesn't send a close to a player who leaves.
+    #[tokio::test]
+    async fn leaving_the_world_ends_the_trade() {
+        let (mut client, _event_rx) = trading_client().await;
+        client.handle_message(raw_message(
+            S2CMessage::LoginLogOffCharacter as u32,
+            (S2CMessage::LoginLogOffCharacter as u32)
+                .to_le_bytes()
+                .to_vec(),
+        ));
+        assert!(client.pending_trade().is_none(), "after logging off");
+
+        let (mut client, _event_rx) = trading_client().await;
+        client.enter_disconnected();
+        assert!(client.pending_trade().is_none(), "after disconnecting");
     }
 
     #[tokio::test]

@@ -613,6 +613,8 @@ fn handle_ordered_game_event(client: &mut Client, message: RawMessage) {
 }
 
 fn handle_character_logoff(client: &mut Client, _message: RawMessage) {
+    // The server doesn't send a TradeCloseTrade to a player who logs off.
+    client.pending_trade = None;
     client.emit_protocol(gromnie_events::S2CEvent::CharacterLogOff);
 }
 
