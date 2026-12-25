@@ -31,6 +31,7 @@ const CHANNEL_BROADCAST: u32 = 0x147;
 
 const TALK: u32 = 0x15;
 const TELL: u32 = 0x5D;
+const TELL_BY_ID: u32 = 0x32;
 const TURBINE_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
@@ -569,6 +570,11 @@ impl Player {
     async fn tell(&mut self, target: &str, text: &str) -> Vec<Seen> {
         let data = [string_bytes(text), string_bytes(target)].concat();
         self.send(game_action(TELL, &data)).await
+    }
+
+    async fn tell_id(&mut self, target: u32, text: &str) -> Vec<Seen> {
+        let data = [&string_bytes(text)[..], &target.to_le_bytes()].concat();
+        self.send(game_action(TELL_BY_ID, &data)).await
     }
 
     async fn create(&mut self, name: &str) -> Vec<Seen> {
@@ -1209,6 +1215,88 @@ async fn only_the_recipient_gets_a_tell() {
             sender.id,
             "Note".into()
         )]
+    );
+}
+
+#[tokio::test]
+async fn a_tell_can_be_for_a_player_with_an_id() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let mut friend = server.enter("friend").await;
+    let mut bystander = server.enter("bystander").await;
+    sender.pushed();
+    assert_eq!(
+        sender.tell_id(friend.id, "Psst").await,
+        [Seen::Told("You tell friend, \"Psst\"".into())]
+    );
+    let told = |from: &Player, to: u32, text: &str| {
+        Seen::Tell(from.id, from.name.clone(), to, text.into())
+    };
+    assert_eq!(friend.pushed(), [told(&sender, friend.id, "Psst")]);
+    assert_eq!(bystander.pushed(), []);
+
+    // To oneself, it's only shown once.
+    let note = told(&sender, sender.id, "Note");
+    assert_eq!(sender.tell_id(sender.id, "Note").await, [note]);
+}
+
+#[tokio::test]
+async fn tells_by_id_do_not_say_who_exists() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let gone = server.enter("gone").await;
+    let offline = gone.id;
+    drop(gone);
+    sender.pushed();
+    for target in [offline, 0, 999, 0x5000_0001, u32::MAX] {
+        assert_eq!(
+            sender.tell_id(target, "Psst").await,
+            [Seen::Error(CHARACTER_NOT_AVAILABLE)],
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tells_by_id_have_the_same_rules_as_those_by_name() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    player.act(SET_AFK_MODE, 1).await;
+    let told = Seen::Told("You tell player, \"Hi\"".into());
+    let [away] = is_away(DEFAULT_AFK_MESSAGE);
+    assert_eq!(pest.tell_id(player.id, "Hi").await, [told.clone(), away]);
+    player.pushed();
+
+    assert_eq!(pest.tell_id(player.id, " ").await, []);
+    assert_eq!(
+        pest.tell_id(player.id, &"a".repeat(1001)).await,
+        [text("That message is too long.")]
+    );
+    let whole = [&string_bytes("Hi")[..], &player.id.to_le_bytes()].concat();
+    for length in 0..whole.len() {
+        let truncated = game_action(TELL_BY_ID, &whole[..length]);
+        assert_eq!(pest.send(truncated).await, [], "{length}");
+    }
+
+    player.squelch(true, pest.id, "", TELLS).await;
+    let blocked = Seen::ErrorAbout(MESSAGE_BLOCKED, "player has you squelched.".into());
+    assert_eq!(pest.tell_id(player.id, "Hi").await, [told, blocked]);
+
+    let mut new = server.enter("pest").await;
+    pest.tell_id(new.id, "Boo").await;
+    assert!(
+        !new.pushed()
+            .iter()
+            .any(|seen| matches!(seen, Seen::Tell(..)))
+    );
+    assert_eq!(
+        player
+            .pushed()
+            .iter()
+            .filter(|seen| matches!(seen, Seen::Tell(..)))
+            .count(),
+        0
     );
 }
 

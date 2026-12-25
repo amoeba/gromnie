@@ -20,7 +20,7 @@ A mechanic that isn't listed is **undecided**.
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
-| Tells | Tells by name | Tells by object ID |
+| Tells | Tells by name, and to the selected player | |
 | Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
 | Squelches | By character, by account and for everyone; offline players too | |
 | AFK | AFK mode and message | |
