@@ -80,8 +80,15 @@ impl Connection {
         packets
     }
 
-    /// Build the packets for a single message.
-    pub(crate) fn build_s2c_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+    /// Build the packets for a message to the player: text, or news about their
+    /// own character. The retail client drops messages in the wrong queue.
+    pub(crate) fn build_ui_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+        self.build_s2c_message_in_group(opcode, payload, GameMessageGroup::UIQueue)
+    }
+
+    /// Build the packets for a message about an object in the world, such as
+    /// where it is.
+    pub(crate) fn build_object_message(&mut self, opcode: u32, payload: &[u8]) -> Vec<Vec<u8>> {
         self.build_s2c_message_in_group(opcode, payload, GameMessageGroup::SmartBox)
     }
 
@@ -131,7 +138,7 @@ impl Connection {
     pub(crate) fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<Vec<u8>> {
         let msg = CharacterCharacterError { reason };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
+        self.build_ui_message(OPCODE_CHARACTER_CHARACTER_ERROR, &payload)
     }
 
     /// Build an ACK packet for a consumed client message. Retail ACK packets
@@ -321,7 +328,7 @@ impl Connection {
             character_id: ObjectId(character_id),
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_LOGIN_CREATE_PLAYER, &payload)
+        self.build_object_message(OPCODE_LOGIN_CREATE_PLAYER, &payload)
     }
 
     /// Send the Effects_PlayerTeleport event so the client applies the teleport.
@@ -330,6 +337,6 @@ impl Connection {
             object_teleport_sequence: sequence,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_EFFECTS_PLAYER_TELEPORT, &payload)
+        self.build_object_message(OPCODE_EFFECTS_PLAYER_TELEPORT, &payload)
     }
 }

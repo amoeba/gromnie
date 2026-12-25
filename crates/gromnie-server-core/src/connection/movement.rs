@@ -194,7 +194,7 @@ impl Connection {
 
     pub(super) fn build_position(&mut self, id: u32, state: &Snapshot) -> Vec<Vec<u8>> {
         let payload = encode_position(id, state);
-        self.build_s2c_message(OPCODE_MOVEMENT_POSITION_EVENT, &payload)
+        self.build_object_message(OPCODE_MOVEMENT_POSITION_EVENT, &payload)
     }
 
     fn build_motion(
@@ -205,7 +205,7 @@ impl Connection {
         sequences: &Sequences,
     ) -> Vec<Vec<u8>> {
         let payload = encode_motion(id, motion, movement, sequences);
-        self.build_s2c_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
+        self.build_object_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
     }
 
     /// Show the client a character that it doesn't know yet.
@@ -267,7 +267,7 @@ impl Connection {
             let movement = jump.movement_sequence;
             outputs.extend(self.build_motion(id, &still, movement, &state.sequences));
             let payload = encode_jump(id, &jump, &state.sequences);
-            outputs.extend(self.build_s2c_message(OPCODE_MOVEMENT_VECTOR_UPDATE, &payload));
+            outputs.extend(self.build_object_message(OPCODE_MOVEMENT_VECTOR_UPDATE, &payload));
         }
         if motion {
             let movement = state.sequences.movement;

@@ -408,6 +408,17 @@ impl Server {
 /// Something that the server sent: its opcode and payload.
 pub type Received = (u32, Vec<u8>);
 
+/// The queue that retail sent a message in. The retail client drops a message
+/// that comes in another one.
+fn queue_of(opcode: u32) -> u16 {
+    match opcode {
+        0xF7DE => 4,                    // Chat channels
+        0xF7E2..=0xF7EB => 5,           // Data files
+        0xF619 | 0xF745..=0xF751 => 10, // Objects and how they move
+        _ => 9,
+    }
+}
+
 pub fn opcodes(received: &[Received]) -> Vec<u32> {
     received.iter().map(|(opcode, _)| *opcode).collect()
 }
@@ -506,6 +517,7 @@ impl Player {
                 if index + 1 == count {
                     let data = self.partial.remove(&sequence).unwrap();
                     let opcode = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    assert_eq!(u16_at(14), queue_of(opcode), "queue of 0x{opcode:04X}");
                     received.push((opcode, data[4..].to_vec()));
                 }
                 rest = &rest[size..];
