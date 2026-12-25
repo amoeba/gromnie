@@ -26,6 +26,8 @@ const REAPER_INTERVAL: Duration = Duration::from_secs(5);
 /// How long movement that was held back can stay unseen if nobody does
 /// anything.
 const WORLD_INTERVAL: Duration = Duration::from_millis(500);
+/// How often to see if a client that seemed to say goodbye is really gone.
+const LEAVING_INTERVAL: Duration = Duration::from_secs(1);
 
 pub struct ServerArgs {
     pub host: String,
@@ -175,15 +177,6 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
 
         debug_inbound_datagram(&datagram, from_world, peer, datagram.len());
 
-        let is_login = is_login_request(&datagram);
-        if is_login {
-            info!("connect attempt from {peer}");
-            if let Some(stale) = connections.remove(&peer) {
-                info!("resetting stale connection for {peer}");
-                connections.retain(|_, handle| !handle.tx.same_channel(&stale.tx));
-            }
-        }
-
         // The ConnectResponse is the first packet a client sends to the world
         // port. Like ACE, find its connection by cookie and IP address, as its
         // port can differ from the one that logged in.
@@ -200,7 +193,16 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             connections.insert(peer, handle);
         }
 
-        if !connections.contains_key(&peer) {
+        if connections.get(&peer).is_none_or(|c| c.tx.is_closed()) {
+            // Anything else would only be dropped, and doesn't have to make us
+            // hold a connection for whoever sends it. A login to a connection
+            // that exists is up to that connection, like all other datagrams.
+            // It must not end it, since anyone can send one.
+            if !is_login_request(&datagram) {
+                debug!("dropping datagram from {peer}, who isn't connected");
+                continue;
+            }
+            info!("connect attempt from {peer}");
             if connections.len() >= MAX_CONNECTIONS {
                 warn!("connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer}");
                 continue;
@@ -213,33 +215,14 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         // Non-blocking forward: a full queue or dead task drops the datagram
         // for that peer only (UDP is lossy; other peers are unaffected).
         let msg = ConnectionMsg::Datagram {
-            datagram: datagram.clone(),
+            datagram,
             peer,
             from_world,
         };
-        let mut delivered = false;
-        if let Some(handle) = connections.get_mut(&peer) {
-            match handle.tx.try_send(msg) {
-                Ok(()) => delivered = true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    warn!("connection task for {peer} is overloaded; dropping datagram");
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    debug!("stale connection handle for {peer}; respawning");
-                    connections.remove(&peer);
-                }
-            }
-        }
-        if !delivered && !connections.contains_key(&peer) {
-            let handle = ConnectionHandle::spawn(peer, ctx());
-            debug!("respawned connection task for {peer}");
-            let tx = handle.tx.clone();
-            connections.insert(peer, handle);
-            let _ = tx.try_send(ConnectionMsg::Datagram {
-                datagram,
-                peer,
-                from_world,
-            });
+        if let Some(handle) = connections.get(&peer)
+            && let Err(mpsc::error::TrySendError::Full(_)) = handle.tx.try_send(msg)
+        {
+            warn!("connection task for {peer} is overloaded; dropping datagram");
         }
     }
 }
@@ -273,34 +256,33 @@ async fn connection_task(
     .with_cookie(cookie)
     .with_world(ctx.world.clone());
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
-    // Where the client's last datagram came from, and which port it was for.
+    // Where the last datagram that's surely from the client came from, and which
+    // port it was for.
     let mut client = (peer, false);
+    let mut leaving = tokio::time::interval(LEAVING_INTERVAL);
+    leaving.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    loop {
+    while !conn.is_over() {
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
                 let ConnectionMsg::Datagram { datagram, peer, from_world } = msg;
-                client = (peer, from_world);
-
                 let replies = conn.handle_datagram(&datagram).await;
-                ctx.send(replies, client).await;
-                if conn.is_over() {
-                    break;
+                if conn.trusts_sender() {
+                    client = (peer, from_world);
+                    // Handling the datagram can outlast the timeout, and that
+                    // time isn't the client's.
+                    idle = idle.rearm();
                 }
-
-                // Handling the datagram can outlast the timeout, and that time
-                // isn't the client's.
-                idle = idle.rearm();
+                ctx.send(replies, client).await;
             }
             // This says nothing about the client, so it doesn't count as
             // activity.
             pushes = conn.next_push() => {
                 ctx.send(pushes, client).await;
-                if conn.is_over() {
-                    break;
-                }
             }
+            // To see if it has left by now
+            _ = leaving.tick(), if conn.is_leaving() => {}
             _ = &mut idle.child => {
                 info!("connection {peer} idle > {:?}; shutting down", ctx.idle_timeout);
                 break;
@@ -369,6 +351,7 @@ mod tests {
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
     use gromnie_server_core::appearance::CharacterSetup;
+    use gromnie_server_core::client_packets::PacketSealer;
     use gromnie_server_core::protocol::{
         build_c2s_fragment_packet, build_c2s_packet, parse_fragment,
     };
@@ -386,7 +369,9 @@ mod tests {
         write_string(&mut cursor, "").unwrap();
         write_string32l(&mut cursor, "pw", false).unwrap();
         let size = payload.len() as u16;
-        build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
+        let flags = PacketHeaderFlags::LOGIN_REQUEST;
+        let packet = build_c2s_packet(0, flags, 0, 0, size, 0, &payload);
+        PacketSealer::default().seal(&packet)
     }
 
     async fn test_ctx(idle_timeout: Duration) -> ConnectionCtx {
@@ -409,6 +394,7 @@ mod tests {
         socket: UdpSocket,
         world_port: SocketAddr,
         id: u32,
+        sealer: std::sync::Mutex<PacketSealer>,
     }
 
     impl Client {
@@ -422,12 +408,17 @@ mod tests {
                 from_world: false,
             };
             assert!(handle.tx.send(login).await.is_ok());
+            let mut sealer = PacketSealer::default();
+            let mut connect_request = [0; 1024];
+            let len = login_socket.recv(&mut connect_request).await.unwrap();
+            sealer.receive(&connect_request[..len]);
             let cookie = handle.cookie.to_le_bytes();
             let mut client = Self {
                 handle,
                 socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
                 world_port: ctx.world_socket.local_addr().unwrap(),
                 id: 0,
+                sealer: sealer.into(),
             };
             let flags = PacketHeaderFlags::CONNECT_RESPONSE;
             client
@@ -450,6 +441,7 @@ mod tests {
         }
 
         async fn send(&self, datagram: Vec<u8>) {
+            let datagram = self.sealer.lock().unwrap().seal(&datagram);
             let sent = self.handle.tx.send(ConnectionMsg::Datagram {
                 datagram,
                 peer: self.socket.local_addr().unwrap(),
@@ -522,6 +514,32 @@ mod tests {
         assert!(friend.handle.tx.is_closed(), "pushes kept it connected");
         assert!(!leader.handle.tx.is_closed());
         assert_eq!(leader.receive(0xA3).await, friend.id.to_le_bytes());
+    }
+
+    /// Anyone can send a datagram that seems to come from a player.
+    #[tokio::test]
+    async fn others_cannot_keep_a_client_connected_or_take_its_replies() {
+        let ctx = test_ctx(Duration::from_secs(1)).await;
+        let leader = Client::enter(&ctx, "leader").await;
+        let friend = Client::enter(&ctx, "friend").await;
+        leader.action(0xA2, CREATE_FELLOWSHIP).await;
+        leader.recruit(&friend).await;
+
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for i in 0..15u32 {
+            let forged = friend.handle.tx.try_send(ConnectionMsg::Datagram {
+                datagram: build_c2s_fragment_packet(3, 1, 0, 1, 0xF7C8, &[]),
+                peer: other.local_addr().unwrap(),
+                from_world: true,
+            });
+            // Its queue closes once it's gone.
+            assert!(forged.is_ok() || i > 5);
+            leader.action(0x291, &((i + 1) % 2).to_le_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        friend.receive(0x28B).await; // Fellows still hear about each other
+        assert!(friend.handle.tx.is_closed(), "forgeries kept it connected");
+        assert!(other.try_recv(&mut [0; 1024]).is_err());
     }
 
     #[tokio::test]

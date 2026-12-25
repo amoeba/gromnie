@@ -11,6 +11,7 @@ use std::io::{Cursor, Read, Write};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use asheron_rs::enums::PacketHeaderFlags;
@@ -20,6 +21,7 @@ use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
 
 /// The ID of the first character on a new server.
@@ -420,7 +422,9 @@ fn login_request_with(account: &str, password: &str) -> Vec<u8> {
     write_string(&mut cursor, "").unwrap();
     write_string32l(&mut cursor, password, false).unwrap();
     let size = payload.len() as u16;
-    build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
+    let flags = PacketHeaderFlags::LOGIN_REQUEST;
+    let packet = build_c2s_packet(0, flags, 0, 0, size, 0, &payload);
+    PacketSealer::default().seal(&packet)
 }
 
 #[tokio::test]
@@ -512,7 +516,7 @@ fn words(values: &[u32]) -> Vec<u8> {
 }
 
 /// A client that knows about skills, which `GromnieClient` doesn't.
-struct SkillClient(UdpSocket);
+struct SkillClient(UdpSocket, Mutex<PacketSealer>);
 
 impl SkillClient {
     /// Log in, and get to character select.
@@ -523,12 +527,14 @@ impl SkillClient {
         socket.connect(("127.0.0.1", port)).unwrap();
         socket.send(&login_request("worker-skills")).unwrap();
         let mut reply = [0; 2048];
-        socket.recv(&mut reply).unwrap();
+        let size = socket.recv(&mut reply).unwrap();
+        let mut sealer = PacketSealer::default();
+        sealer.receive(&reply[..size]);
         // The cookie is after the header and the time.
         let flags = PacketHeaderFlags::CONNECT_RESPONSE;
         let answer = build_c2s_packet(0, flags, 0, 0, 8, 0, &reply[28..36]);
-        socket.send(&answer).unwrap();
-        let client = Self(socket);
+        socket.send(&sealer.seal(&answer)).unwrap();
+        let client = Self(socket, sealer.into());
         client.send(0xF7E6, &words(&[0, 0])); // No data files
         client.wait_for(&0xF658u32.to_le_bytes()); // The list of characters
         client
@@ -536,6 +542,7 @@ impl SkillClient {
 
     fn send(&self, opcode: u32, payload: &[u8]) {
         let packet = build_c2s_fragment_packet(2, 0, 0, 1, opcode, payload);
+        let packet = self.1.lock().unwrap().seal(&packet);
         self.0.send(&packet).unwrap();
     }
 
@@ -746,6 +753,7 @@ async fn players_meet_across_worker_invocations() {
 /// A client that only sends what it's told to, unlike `GromnieClient`.
 struct QuietClient {
     socket: UdpSocket,
+    sealer: Mutex<PacketSealer>,
     id: u32,
 }
 
@@ -757,13 +765,19 @@ impl QuietClient {
         socket.set_read_timeout(timeout).unwrap();
         socket.send(&login_request(account)).unwrap();
         let mut reply = [0; 2048];
-        socket.recv(&mut reply).unwrap();
+        let size = socket.recv(&mut reply).unwrap();
+        let mut sealer = PacketSealer::default();
+        sealer.receive(&reply[..size]);
         let cookie = &reply[28..36];
         let flags = PacketHeaderFlags::CONNECT_RESPONSE;
         let response = build_c2s_packet(0, flags, 0, 0, 8, 0, cookie);
-        socket.send(&response).unwrap();
+        socket.send(&sealer.seal(&response)).unwrap();
 
-        let client = Self { socket, id };
+        let client = Self {
+            socket,
+            sealer: sealer.into(),
+            id,
+        };
         client.message(0xF7E6, &[]); // DDD_InterrogationResponse
         client.message(0xF7C8, &[]); // Login_SendEnterWorldRequest
         client.receive(0xF7DF).expect("EnterGameServerReady");
@@ -775,6 +789,7 @@ impl QuietClient {
 
     fn message(&self, opcode: u32, payload: &[u8]) {
         let packet = build_c2s_fragment_packet(2, 1, 0, 1, opcode, payload);
+        let packet = self.sealer.lock().unwrap().seal(&packet);
         self.socket.send(&packet).unwrap();
         // Too many at once could get lost.
         std::thread::sleep(Duration::from_millis(3));

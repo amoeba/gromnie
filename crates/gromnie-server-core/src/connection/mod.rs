@@ -10,6 +10,7 @@
 //! [`Connection::next_push`], and [`Connection::close`], which a host has to
 //! await before it drops a connection.
 
+mod admission;
 mod allegiance;
 mod builders;
 mod character_deletion;
@@ -29,9 +30,10 @@ mod titles;
 mod training;
 mod world_entry;
 
+use admission::Admission;
 use game_actions::OPEN_CHANNELS;
 use moderation::Refusal;
-use state::{FlowState, Phase};
+use state::{FirstReply, FlowState, Phase};
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -75,6 +77,8 @@ pub struct Connection {
     presence: Option<Presence>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
+    /// Whether the last datagram was from the client for sure.
+    trusts_sender: bool,
 }
 
 impl Connection {
@@ -95,6 +99,7 @@ impl Connection {
             world: Arc::default(),
             presence: None,
             login: None,
+            trusts_sender: false,
         }
     }
 
@@ -198,13 +203,24 @@ impl Connection {
     }
 
     /// Handle one inbound datagram; returns the outbound datagrams to send
-    /// back on the same connection.
+    /// back on the same connection. Check `is_over` and `trusts_sender`
+    /// afterwards.
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        self.trusts_sender = false;
         // This comes first, so that nobody can do anything once they're booted.
         let mut outputs = self.follow_order();
-        if self.is_over() {
+        if self.flow.phase == Phase::Over {
             return outputs;
         }
+
+        let packet = match self.admit(datagram) {
+            Admission::Accepted(packet) => packet,
+            Admission::Answered(answer) => {
+                outputs.extend(answer);
+                return outputs;
+            }
+        };
+        self.trusts_sender = true;
 
         self.log(&format!(
             "INBOUND phase={} len={}",
@@ -212,12 +228,13 @@ impl Connection {
             datagram.len()
         ));
 
-        // DISCONNECT: the client is leaving the session, and so the world.
-        // This comes first because clients can also ACK in the same datagram.
-        let disconnects = PacketHeader::read(&mut Cursor::new(datagram))
-            .is_ok_and(|header| header.flags.contains(PacketHeaderFlags::DISCONNECT));
-        if disconnects {
+        // The client is leaving the session, and so the world. This comes first
+        // because clients can also ACK in the same datagram. Retail clients
+        // sent the second kind when they switched to another server.
+        let leaving = PacketHeaderFlags::DISCONNECT | PacketHeaderFlags::NET_ERROR_DISCONNECT;
+        if packet.header.flags.intersects(leaving) {
             self.log("DISCONNECT received");
+            self.flow.leaves_at = Some((self.now_fn)());
             self.leave_world().await;
             return outputs;
         }
@@ -227,25 +244,19 @@ impl Connection {
             self.save_time_played(id, self.take_time_played()).await;
         }
 
-        // Client-sent TIME_SYNC pings: ignore silently.
-        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
-            && header.flags.contains(PacketHeaderFlags::TIME_SYNC)
-            && !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
-        {
-            return outputs;
-        }
-
-        // Plain ACK pings (no fragments): the client piggybacks these on
-        // keep-alive traffic in every phase. Log and ignore them.
-        if let Ok(header) = PacketHeader::read(&mut Cursor::new(datagram))
-            && header.flags.contains(PacketHeaderFlags::ACK_SEQUENCE)
-            && !header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
-        {
-            self.log("ACK received (client keep-alive)");
-            return outputs;
-        }
-
-        let Some(fragments) = protocol::parse_fragments(datagram) else {
+        let Some(fragments) = packet.fragments else {
+            // Pings without a message: the client sends these in every phase.
+            if packet.header.flags.contains(PacketHeaderFlags::TIME_SYNC) {
+                return outputs;
+            }
+            if packet
+                .header
+                .flags
+                .contains(PacketHeaderFlags::ACK_SEQUENCE)
+            {
+                self.log("ACK received (client keep-alive)");
+                return outputs;
+            }
             outputs.extend(self.handle_message(datagram, None).await);
             return outputs;
         };
@@ -268,7 +279,8 @@ impl Connection {
         } else {
             CharacterErrorType::AccountInvalid
         };
-        let mut outputs = vec![self.build_connect_request((self.now_fn)())];
+        let mut outputs = Vec::new();
+        outputs.extend(self.build_connect_request((self.now_fn)()));
         outputs.extend(self.build_character_error(reason));
         outputs
     }
@@ -307,10 +319,10 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = ParsedLoginRequest::parse(datagram) {
-                    let Some(password) = &req.password else {
+                    let Some(password) = req.password else {
                         return self.refuse_without_password(&req.account);
                     };
-                    let authenticated = match self.ensure_account(&req.account, password).await {
+                    let authenticated = match self.ensure_account(&req.account, &password).await {
                         Ok(ok) => ok,
                         Err(err) => {
                             self.log(&format!(
@@ -330,7 +342,7 @@ impl Connection {
                             self.log(&format!("LOGIN_FAILED {} (banned)", req.account));
                             // The client can only read the reason with the seed
                             // in here.
-                            outputs.push(self.build_connect_request((self.now_fn)()));
+                            outputs.extend(self.build_connect_request((self.now_fn)()));
                             outputs.extend(self.refuse_banned(&ban));
                             return outputs;
                         }
@@ -348,13 +360,18 @@ impl Connection {
                     ));
                     self.flow.account = Some(req.account.clone());
                     let server_time = (self.now_fn)();
-                    outputs.push(self.build_connect_request(server_time));
+                    outputs.extend(self.build_connect_request(server_time));
                     self.log("sent ConnectRequest");
                     if self.flow.has_world_port {
                         self.flow.phase = Phase::AwaitConnectResponse;
                     } else {
                         self.start_session(&mut outputs);
                     }
+                    self.flow.first_reply = Some(FirstReply {
+                        account: req.account,
+                        password,
+                        datagrams: outputs.clone(),
+                    });
                 } else {
                     self.log_unhandled(
                         phase_name,
@@ -375,6 +392,7 @@ impl Connection {
                         return outputs;
                     }
                     self.log("CONNECT_RESPONSE received");
+                    self.flow.first_reply = None;
                     self.start_session(&mut outputs);
                 } else {
                     self.log_unhandled(

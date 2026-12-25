@@ -4,6 +4,7 @@
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
 use crate::moderation::Role;
+use crate::packet_keys::PacketKeys;
 use crate::throttle::Throttle;
 use asheron_rs::network::crypto::Isaac;
 
@@ -40,6 +41,13 @@ impl Phase {
     }
 }
 
+/// What the server answered to a login, for if that gets lost.
+pub(crate) struct FirstReply {
+    pub(crate) account: String,
+    pub(crate) password: String,
+    pub(crate) datagrams: Vec<Vec<u8>>,
+}
+
 pub(crate) struct FlowState {
     pub(crate) server_sequence: u32,
     pub(crate) fragment_sequence: u32,
@@ -66,7 +74,14 @@ pub(crate) struct FlowState {
     /// this seed (ACDiscovery: ServerSeed).
     pub(crate) outgoing_seed: u32,
     pub(crate) isaac: Option<Isaac>,
-    pub(crate) seed_counter: u32,
+    /// What the client's packets are verified with, once it got the seed.
+    pub(crate) client_keys: Option<PacketKeys>,
+    /// Kept until the client shows that it arrived.
+    pub(crate) first_reply: Option<FirstReply>,
+    /// When the client is gone, unless we hear from it until then.
+    pub(crate) leaves_at: Option<f64>,
+    /// How many datagrams were dropped because they can't be from the client.
+    pub(crate) dropped: u64,
     /// Per-attribute update sequence numbers (1-based, per attribute).
     pub(crate) attribute_sequence: [u8; 6],
     /// Per-vital update sequence numbers (1-based, per vital).
@@ -117,7 +132,10 @@ impl FlowState {
             game_event_sequence: 0,
             outgoing_seed: 0,
             isaac: None,
-            seed_counter: 0,
+            client_keys: None,
+            first_reply: None,
+            leaves_at: None,
+            dropped: 0,
             attribute_sequence: [0; 6],
             vital_sequence: [0; 3],
             int64_sequence: [0; 2],

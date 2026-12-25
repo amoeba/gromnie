@@ -38,10 +38,11 @@ struct Target {
 }
 
 impl Connection {
-    /// Whether a moderator or a ban ended this connection. It won't answer
-    /// anymore, so the host can drop it.
+    /// Whether a moderator or a ban ended this connection, or the client left.
+    /// The host should drop it then.
     pub fn is_over(&self) -> bool {
-        self.flow.phase == Phase::Over
+        let has_left = |at| (self.now_fn)() >= at;
+        self.flow.phase == Phase::Over || self.flow.leaves_at.is_some_and(has_left)
     }
 
     fn end(&mut self) {

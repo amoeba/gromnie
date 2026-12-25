@@ -1,3 +1,5 @@
+use asheron_rs::network::crypto::Isaac;
+
 use crate::instant::Instant;
 
 /// Session state received from the server's ConnectRequest packet
@@ -7,6 +9,8 @@ pub struct ConnectionState {
     pub cookie: u64,
     pub client_id: u16,
     pub table: u16, // Table/iteration value from packet header
+    /// The keys for the checksums of our packets, one for each sequence number.
+    pub keys: Isaac,
 }
 
 /// Account credentials

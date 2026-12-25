@@ -68,6 +68,7 @@
 mod allegiance;
 pub mod appearance;
 mod charter;
+pub mod client_packets;
 mod connection;
 mod examine;
 pub mod experience;
@@ -77,6 +78,7 @@ pub mod looks;
 pub mod moderation;
 mod movement;
 mod name;
+mod packet_keys;
 pub mod protocol;
 pub mod shard_sql;
 pub mod skills;

@@ -16,6 +16,7 @@ use asheron_rs::readers::{ACDataType, read_f32, read_string, read_u16, read_u32}
 use asheron_rs::types::MovementData;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_core::world::World;
 
@@ -358,6 +359,7 @@ impl Server {
         .with_world(self.world.clone());
         let mut player = Player {
             conn,
+            sealer: PacketSealer::default(),
             known: Known::default(),
             id: 0,
             sequence: 0,
@@ -398,6 +400,7 @@ impl Server {
 
 struct Player {
     conn: Connection,
+    sealer: PacketSealer,
     known: Known,
     id: u32,
     /// The number of the last game action.
@@ -416,7 +419,9 @@ struct Player {
 
 impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
+        let datagram = self.sealer.seal(&datagram);
         let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         read_messages(&mut self.known, replies)
     }
 

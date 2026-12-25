@@ -23,6 +23,7 @@ use common::{TestServer, temp_data_dir};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
 use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent};
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::protocol::{
     OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_LOGIN_CHARACTER_SET, build_c2s_fragment_packet,
     build_c2s_packet,
@@ -231,6 +232,7 @@ struct TwoSocketClient {
     account: &'static str,
     login: tokio::net::UdpSocket,
     world: tokio::net::UdpSocket,
+    sealer: std::sync::Mutex<PacketSealer>,
 }
 
 fn contains(datagram: &[u8], part: &[u8]) -> bool {
@@ -257,11 +259,15 @@ impl TwoSocketClient {
             account,
             login,
             world,
+            sealer: Default::default(),
         }
     }
 
-    /// Returns the cookie from the server's reply.
-    async fn request_login(&self) -> u64 {
+    fn seal(&self, packet: &[u8]) -> Vec<u8> {
+        self.sealer.lock().unwrap().seal(packet)
+    }
+
+    fn login_request(&self) -> Vec<u8> {
         let mut payload = Vec::new();
         let mut cursor = Cursor::new(&mut payload);
         write_string(&mut cursor, "1802").unwrap();
@@ -274,36 +280,29 @@ impl TwoSocketClient {
         write_string32l(&mut cursor, "pw", false).unwrap();
         let size = payload.len() as u16;
         let flags = PacketHeaderFlags::LOGIN_REQUEST;
-        self.login
-            .send(&build_c2s_packet(0, flags, 0, 0, size, 0, &payload))
-            .await
-            .unwrap();
+        self.seal(&build_c2s_packet(0, flags, 0, 0, size, 0, &payload))
+    }
+
+    /// Returns the cookie from the server's reply.
+    async fn request_login(&self) -> u64 {
+        self.login.send(&self.login_request()).await.unwrap();
         // The cookie follows the header and an 8-byte time.
         let reply = recv(&self.login).await;
+        self.sealer.lock().unwrap().receive(&reply);
         u64::from_le_bytes(reply[28..36].try_into().unwrap())
     }
 
     async fn respond(&self, cookie: u64) {
         let flags = PacketHeaderFlags::CONNECT_RESPONSE;
-        self.world
-            .send(&build_c2s_packet(
-                0,
-                flags,
-                0,
-                0,
-                8,
-                1,
-                &cookie.to_le_bytes(),
-            ))
-            .await
-            .unwrap();
+        let packet = build_c2s_packet(0, flags, 0, 0, 8, 1, &cookie.to_le_bytes());
+        self.world.send(&self.seal(&packet)).await.unwrap();
         recv(&self.world).await;
     }
 
     /// Returns the packet with the character list.
     async fn roster(&self) -> Vec<u8> {
         let ddd = build_c2s_fragment_packet(2, 1, 0, 1, OPCODE_DDD_RESPONSE_UP_TO_DATE, &[0; 12]);
-        self.login.send(&ddd).await.unwrap();
+        self.login.send(&self.seal(&ddd)).await.unwrap();
         loop {
             let packet = recv(&self.login).await;
             if contains(&packet, &OPCODE_LOGIN_LOGIN_CHARACTER_SET.to_le_bytes()) {
@@ -332,4 +331,23 @@ async fn clients_can_use_a_socket_per_port() {
             client.account
         );
     }
+}
+
+/// Anyone can send a login that seems to come from a player's address.
+#[tokio::test]
+async fn another_login_does_not_end_a_connection() {
+    let server = TestServer::spawn("second-login", None);
+    let mut client = TwoSocketClient::connect(&server, "account-a").await;
+    let cookie = client.request_login().await;
+    client.respond(cookie).await;
+    client.roster().await;
+
+    client.account = "account-b";
+    client.login.send(&client.login_request()).await.unwrap();
+    client.login.send(b"garbage").await.unwrap();
+
+    let ask = build_c2s_fragment_packet(3, 1, 0, 2, 0xF7C8, &[]);
+    client.login.send(&client.seal(&ask)).await.unwrap();
+    let ready = 0xF7DFu32.to_le_bytes(); // Login_EnterGameServerReady
+    while !contains(&recv(&client.login).await, &ready) {}
 }
