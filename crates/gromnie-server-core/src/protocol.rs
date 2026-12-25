@@ -72,6 +72,7 @@ pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute2nd);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL: u32 = message_opcode!(QualitiesPrivateUpdateBool);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = message_opcode!(QualitiesPrivateUpdateInt64);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL: u32 = message_opcode!(QualitiesPrivateUpdateSkill);
 
 pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
     C2SMessage::CharacterSendCharGenResult as u32;
@@ -129,6 +130,9 @@ pub const GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION: u32 =
     action_opcode!(MovementAutonomousPosition);
 pub const GAME_ACTION_MOVEMENT_JUMP: u32 = action_opcode!(MovementJump);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
+pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
+pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
+    action_opcode!(TrainTrainSkillAdvancementClass);
 
 pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
 pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);
@@ -1083,44 +1087,46 @@ pub struct ParsedCharGenResult {
     pub heritage_group: u32,
     pub gender: u32,
     pub setup_id: u32,
+    /// The `SkillAdvancementClass` of every skill, by number.
+    pub skills: Vec<u32>,
     /// Which template the character started from, by number.
     pub template: u32,
 }
 
 impl ParsedCharGenResult {
-    /// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
+    /// Parse a Character_SendCharGenResult in the layout of protocol.xml or
+    /// the one that ACE reads. asheron-rs can't read the skills: numbers that
+    /// aren't skills have class 0, which its `SkillAdvancementClass` lacks.
     pub fn parse(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        safe_parse(|| Self::from_standard(payload).or_else(|| Self::from_ace(payload)))
-    }
-
-    fn from_standard(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        let mut cursor = Cursor::new(payload);
-        let outer_account = read_string(&mut cursor).ok()?;
-        let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
-        let heritage_group = result.heritage_group as u32;
-        let gender = result.gender as u32;
-        Some(ParsedCharGenResult {
-            account: outer_account,
-            name: result.name,
-            heritage_group,
-            gender,
-            template: result.template_num,
-            setup_id: crate::appearance::setup_id_for(heritage_group, gender),
+        safe_parse(|| {
+            let mut cursor = Cursor::new(payload);
+            let account = read_string(&mut cursor).ok()?;
+            // Only protocol.xml repeats the account.
+            let mut standard = cursor.clone();
+            if read_string(&mut standard).is_ok_and(|inner| inner == account)
+                && let Some(parsed) = Self::read(&account, standard, true)
+            {
+                return Some(parsed);
+            }
+            Self::read(&account, cursor, false)
         })
     }
 
-    /// ACE does not include the redundant inner account string and encodes
-    /// heritage/gender as u32. Read the known field layout so we can keep the
-    /// appearance setup fields and then read the name string.
-    fn from_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        let mut cursor = Cursor::new(payload);
-        let outer_account = read_string(&mut cursor).ok()?;
-
-        // one, heritage, gender, then 14 more u32 style/color fields
-        let one = read_u32(&mut cursor).ok()?;
-        let _ = one;
-        let heritage_group = read_u32(&mut cursor).ok()?;
-        let gender = read_u32(&mut cursor).ok()?;
+    /// Read what follows the account. The heritage and gender are bytes in
+    /// protocol.xml (`narrow`), and u32s for ACE.
+    fn read(account: &str, mut cursor: Cursor<&[u8]>, narrow: bool) -> Option<Self> {
+        let _one = read_u32(&mut cursor).ok()?;
+        let mut next = || {
+            if narrow {
+                asheron_rs::readers::read_u8(&mut cursor)
+                    .ok()
+                    .map(u32::from)
+            } else {
+                read_u32(&mut cursor).ok()
+            }
+        };
+        let (heritage_group, gender) = (next()?, next()?);
+        // 14 style/color fields
         for _ in 0..14 {
             let _ = read_u32(&mut cursor).ok()?;
         }
@@ -1133,25 +1139,33 @@ impl ParsedCharGenResult {
         for _ in 0..8 {
             let _ = read_u32(&mut cursor).ok()?;
         }
-        // skills: u32 count + u32 per skill. A sane character has a few skills;
-        // reject anything larger before the loop rather than trusting the wire.
+        // skills: u32 count + u32 per skill. Reject a count that's far too
+        // large before the loop rather than trusting the wire.
         let count = read_u32(&mut cursor).ok()? as usize;
         if count > 1024 {
             return None;
         }
-        for _ in 0..count {
-            let _ = read_u32(&mut cursor).ok()?;
-        }
+        let skills = (0..count).map(|_| read_u32(&mut cursor).ok());
+        let skills = skills.collect::<Option<_>>()?;
         let name = read_string(&mut cursor).ok()?;
         Some(ParsedCharGenResult {
-            account: outer_account,
+            account: account.to_string(),
             name,
             heritage_group,
             gender,
             template,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
+            skills,
         })
     }
+}
+
+/// Parse `TrainTrainSkill` or `TrainTrainSkillAdvancementClass`: a skill's
+/// number, and the experience or credits to spend.
+pub(crate) fn parse_train_skill(data: &[u8]) -> Option<(u32, u32)> {
+    let mut cursor = Cursor::new(data);
+    let skill = read_u32(&mut cursor).ok()?;
+    Some((skill, read_u32(&mut cursor).ok()?))
 }
 
 /// Parse `SocialSetDisplayCharacterTitle`: the number of a title.

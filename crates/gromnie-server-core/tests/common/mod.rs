@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+mod messages;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,6 +23,7 @@ use gromnie_server_core::store::{
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
+use messages::queue_of;
 
 pub const CREATE_OBJECT: u32 = 0xF745;
 pub const DELETE_OBJECT: u32 = 0xF747;
@@ -204,14 +206,18 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.create_account(name, password, now))
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         now: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> StoreFuture<'a, AddCharacter> {
-        self.unless_failing(self.inner.add_character(account, name, setup, now))
+        self.unless_failing(
+            self.inner
+                .create_character(account, name, setup, now, stats),
+        )
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -407,17 +413,6 @@ impl Server {
 
 /// Something that the server sent: its opcode and payload.
 pub type Received = (u32, Vec<u8>);
-
-/// The queue that retail sent a message in. The retail client drops a message
-/// that comes in another one.
-fn queue_of(opcode: u32) -> u16 {
-    match opcode {
-        0xF7DE => 4,                    // Chat channels
-        0xF7E2..=0xF7EB => 5,           // Data files
-        0xF619 | 0xF745..=0xF751 => 10, // Objects and how they move
-        _ => 9,
-    }
-}
 
 pub fn opcodes(received: &[Received]) -> Vec<u32> {
     received.iter().map(|(opcode, _)| *opcode).collect()

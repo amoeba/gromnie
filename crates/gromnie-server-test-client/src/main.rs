@@ -288,8 +288,9 @@ fn ace_character_creation(account: &str, name: &str) -> Result<Vec<u8>, String> 
     write_packable_list(
         &mut cursor,
         &PackableList {
-            count: 1,
-            list: vec![2u32],
+            // One for each skill. All of them are inactive.
+            count: 55,
+            list: vec![0u32; 55],
         },
     )
     .map_err(write_error)?;

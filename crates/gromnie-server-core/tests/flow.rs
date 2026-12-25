@@ -16,6 +16,10 @@ use gromnie_server_core::store::{
 };
 use gromnie_server_core::{Connection, protocol};
 
+#[path = "common/messages.rs"]
+mod messages;
+use messages::messages;
+
 // ---------- datagram constructors ----------
 
 fn string_bytes(s: &str) -> Vec<u8> {
@@ -153,9 +157,8 @@ fn chargen_payload_with_setup(
     for _ in 0..9 {
         payload.extend_from_slice(&0u32.to_le_bytes());
     }
-    payload.extend_from_slice(&2u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&55u32.to_le_bytes());
+    payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
     payload
 }
@@ -179,9 +182,8 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
     for _ in 0..9 {
         payload.extend_from_slice(&0u32.to_le_bytes());
     }
-    payload.extend_from_slice(&2u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&55u32.to_le_bytes());
+    payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
     payload
 }
@@ -218,13 +220,9 @@ impl TestConn {
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
-        datagrams
-            .iter()
-            .map(|d| {
-                protocol::parse_fragment(d)
-                    .map(|(_id, opcode, _payload)| opcode)
-                    .unwrap_or(0)
-            })
+        messages(datagrams)
+            .into_iter()
+            .map(|(opcode, _)| opcode)
             .collect()
     }
 
@@ -297,7 +295,7 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
         ))
         .await;
     assert_eq!(
-        replies.len(),
+        messages(&replies).len(),
         19,
         "expected world-entry events + player object + position + experience updates"
     );
@@ -392,6 +390,7 @@ async fn login_messages_keep_their_group_wire_values() {
     let mut groups: Vec<(u32, u16)> = replies
         .iter()
         .flat_map(|datagram| fragment_summaries(datagram))
+        .filter(|(_, _, _, index, _)| *index == 0) // Only these have the opcode
         .map(|(_, opcode, _, _, group)| (opcode, group))
         .collect();
     groups.dedup();
@@ -591,10 +590,9 @@ async fn character_creation_setup_reaches_world_entry() {
         "world object setup must match character creation heritage/gender"
     );
 
-    let desc_payload = replies
-        .iter()
-        .find_map(|datagram| {
-            let (_, opcode, payload) = protocol::parse_fragment(datagram)?;
+    let desc_payload = messages(&replies)
+        .into_iter()
+        .find_map(|(opcode, payload)| {
             if opcode != 0xF7B0 || payload.len() < 12 {
                 return None;
             }
@@ -943,11 +941,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-world")))
         .await;
 
-    let fragments: Vec<(u32, Vec<u8>)> = replies
-        .iter()
-        .filter_map(|d| protocol::parse_fragment(d))
-        .map(|(_, opcode, payload)| (opcode, payload))
-        .collect();
+    let fragments = messages(&replies);
 
     // OrderedGameEvent payloads: object_id, sequence, event opcode, body.
     let mut events: Vec<(u32, u32, Vec<u8>)> = Vec::new();
@@ -1255,14 +1249,16 @@ impl Store for FlakyStore {
         self.inner.create_account(name, password, created_at)
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> StoreFuture<'a, AddCharacter> {
-        self.inner.add_character(account, name, setup, created_at)
+        self.inner
+            .create_character(account, name, setup, created_at, stats)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -1417,7 +1413,7 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
     // The client can try again.
     store.failing.store(false, Ordering::Relaxed);
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
-    assert_eq!(t.handle(&enter).await.len(), 19);
+    assert_eq!(messages(&t.handle(&enter).await).len(), 19);
 }
 
 #[tokio::test]
@@ -1485,12 +1481,11 @@ async fn characters_need_a_permitted_name_that_nobody_has() {
 }
 
 /// The players that appear and disappear in `replies`.
-fn sightings(t: &TestConn, replies: &[Vec<u8>]) -> Vec<(u32, Option<String>)> {
+fn sightings(replies: &[Vec<u8>]) -> Vec<(u32, Option<String>)> {
     use asheron_rs::messages::s2c::{ItemCreateObject, ItemDeleteObject};
     use asheron_rs::readers::ACDataType;
     let mut seen = Vec::new();
-    for (datagram, opcode) in replies.iter().zip(t.codes(replies)) {
-        let payload = t.payload_of(datagram);
+    for (opcode, payload) in messages(replies) {
         let mut cursor = std::io::Cursor::new(&payload[..]);
         if opcode == 0xF745 {
             let object = ItemCreateObject::read(&mut cursor).unwrap();
@@ -1526,7 +1521,7 @@ async fn players_see_who_enters_and_leaves_the_world() {
         t.handle(&c2s_fragment(0xF7C8, &[])).await;
         let enter = c2s_fragment(0xF657, &enter_world_payload(id, account));
         let replies = t.handle(&enter).await;
-        sightings(t, &replies)
+        sightings(&replies)
     };
     let (mut first, mut second) = (connect(), connect());
     assert_eq!(
@@ -1536,9 +1531,9 @@ async fn players_see_who_enters_and_leaves_the_world() {
     // First oneself, and then the others.
     assert_eq!(enter(&mut second, "flow-two", 2).await, [bo.clone(), ari]);
     let pushed = first.conn.next_push().await;
-    assert_eq!(sightings(&first, &pushed), [bo]);
+    assert_eq!(sightings(&pushed), [bo]);
 
     drop(second);
     let pushed = first.conn.next_push().await;
-    assert_eq!(sightings(&first, &pushed), [(2, None)]);
+    assert_eq!(sightings(&pushed), [(2, None)]);
 }

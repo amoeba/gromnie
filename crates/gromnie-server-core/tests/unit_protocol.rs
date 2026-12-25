@@ -225,6 +225,26 @@ fn string_bytes(s: &str) -> Vec<u8> {
 }
 
 #[test]
+fn parse_char_gen_result_reads_the_layout_of_protocol_xml() {
+    // It repeats the account, and has bytes for the heritage and gender.
+    let mut payload = string_bytes("account");
+    payload.extend(string_bytes("account"));
+    payload.extend(1u32.to_le_bytes());
+    payload.extend([5, 2]);
+    payload.extend([0; 14 * 4 + 6 * 8 + 9 * 4]);
+    let classes: Vec<u32> = (0..55).map(|id| id % 4).collect();
+    payload.extend(55u32.to_le_bytes());
+    payload.extend(classes.iter().flat_map(|class| class.to_le_bytes()));
+    payload.extend(string_bytes("Shade"));
+    payload.extend([0; 4 * 4]);
+
+    let parsed = protocol::ParsedCharGenResult::parse(&payload).unwrap();
+    assert_eq!(parsed.name, "Shade");
+    assert_eq!((parsed.heritage_group, parsed.gender), (5, 2));
+    assert_eq!(parsed.skills, classes, "0 is for numbers without a skill");
+}
+
+#[test]
 fn parse_char_gen_result_extracts_heritage_gender_and_setup() {
     // ACE layout: outer account, one, heritage, gender, 14 style/color fields.
     let mut payload = string_bytes("setup-account");

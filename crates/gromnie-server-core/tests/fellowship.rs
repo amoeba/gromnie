@@ -298,8 +298,11 @@ impl Inbox {
         let opcode = read_u32(&mut reader).unwrap();
         let seen = match opcode {
             0x13 => {
+                let description = &message[16..];
+                let mut reader = Cursor::new(description);
                 let login = LoginPlayerDescription::read(&mut reader).unwrap();
-                Seen::Options(login.player_module.option_flags.unwrap())
+                assert_eq!(reader.position(), description.len() as u64);
+                return Some(Seen::Options(login.player_module.option_flags.unwrap()));
             }
             0x2BE => Seen::Full(Box::new(
                 FellowshipFullUpdate::read(&mut reader).unwrap().fellowship,

@@ -243,13 +243,17 @@ async fn an_account_cannot_flood_others_by_logging_off_and_on() {
 async fn sequences_start_over_with_the_next_character() {
     const TRAIN_VITAL: u32 = 0x44;
     const SET_AFK_MODE: u32 = 0xF;
-    const UPDATES: [u32; 4] = [0x2CF, 0x2D1, 0x2E3, 0x2E7]; // Int64, bool, attribute, vital
+    const TRAIN_SKILL: u32 = 0x47;
+    // Int, int64, bool, skill, attribute, vital
+    const UPDATES: [u32; 6] = [0x2CD, 0x2CF, 0x2D1, 0x2DD, 0x2E3, 0x2E7];
     /// Enter the world and get one of each numbered message.
     async fn sequences(player: &mut Player, id: u32) -> Vec<(u32, Vec<u8>)> {
         let mut received = player.enter(id).await;
         received.extend(player.send(train()).await);
         let vital = [1u32, 100].map(u32::to_le_bytes).concat();
         received.extend(player.send(game_action(TRAIN_VITAL, &vital)).await);
+        let cooking = [39u32, 4].map(u32::to_le_bytes).concat();
+        received.extend(player.send(game_action(TRAIN_SKILL, &cooking)).await);
         let afk = game_action(SET_AFK_MODE, &1u32.to_le_bytes());
         received.extend(player.send(afk).await);
         for wanted in [&[GAME_EVENT][..], &UPDATES].concat() {
