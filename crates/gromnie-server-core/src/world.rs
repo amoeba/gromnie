@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
+use crate::throttle::Throttle;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -22,6 +23,9 @@ const DEFAULT_AFK_MESSAGE: &str = "I am currently away from the keyboard.";
 /// How much of a mailbox is only for other events than chat, so that
 /// strangers who flood it can't keep those out.
 const RESERVED: usize = MAILBOX_SIZE / 2;
+/// How often an account can enter the world: this many times at once, and then
+/// once per interval, in seconds. Everyone here is told each time.
+const ENTRIES: (u32, f64) = (5, 10.0);
 
 pub struct World {
     state: Mutex<State>,
@@ -116,6 +120,8 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
+    /// By account.
+    entries: Throttle,
 }
 
 /// A character that's in the world, and the connection that plays it.
@@ -148,6 +154,7 @@ impl Default for World {
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context),
+                entries: Throttle::new(ENTRIES.0, ENTRIES.1),
             }),
         }
     }
@@ -171,6 +178,12 @@ impl World {
         // The state is only at risk if there's a bug. Don't let that stop
         // every other player.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `account` can enter the world, or did so too often lately. If it
+    /// can, this counts as once.
+    pub(crate) fn admit(&self, now: f64, account: &str) -> bool {
+        self.lock().entries.allow(now, account)
     }
 
     /// Bring a character into the world, until the returned guard is dropped.
@@ -307,6 +320,11 @@ impl Presence {
         let session = state.sessions.get(&self.character);
         let current = session.is_some_and(|session| session.token == self.token);
         current.then_some(state)
+    }
+
+    /// Whether this still is the connection that plays the character.
+    pub(crate) fn is_current(&self) -> bool {
+        self.world().is_some()
     }
 
     /// Do something as this character.

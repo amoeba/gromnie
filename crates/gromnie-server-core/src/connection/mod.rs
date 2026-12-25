@@ -11,6 +11,7 @@
 mod builders;
 mod fellowship;
 mod game_actions;
+mod log_off;
 mod state;
 mod training;
 mod world_entry;
@@ -33,7 +34,7 @@ use crate::fragments::FragmentAssembler;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT, OPCODE_COMMUNICATION_TURBINE_CHAT,
-    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_SEND_ENTER_WORLD,
+    OPCODE_DDD_RESPONSE_UP_TO_DATE, OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_LOGIN_SEND_ENTER_WORLD,
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION, hex_preview,
     name_of_c2s_opcode,
 };
@@ -164,7 +165,7 @@ impl Connection {
             && header.flags.contains(PacketHeaderFlags::DISCONNECT)
         {
             self.log("DISCONNECT received");
-            self.presence = None;
+            self.leave_world();
             return outputs;
         }
 
@@ -387,6 +388,16 @@ impl Connection {
                         // Use the account that logged in, not the one that the
                         // client names here.
                         let account = self.flow.account.clone().unwrap_or_default();
+                        if !self.world.admit((self.now_fn)(), &account) {
+                            self.log(&format!(
+                                "ENTER_WORLD_REJECTED account={account}: too often"
+                            ));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCouldntPlaceCharacter,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
                         let Some(character) = self
                             .character_record_for(&account, parsed_enter.character_id)
                             .await
@@ -421,7 +432,12 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let leveled = stats.gain_experience(WELCOME_EXPERIENCE);
+                        let welcome = if self.flow.welcomed.insert(parsed_enter.character_id) {
+                            WELCOME_EXPERIENCE
+                        } else {
+                            0
+                        };
+                        let leveled = stats.gain_experience(welcome);
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -514,6 +530,11 @@ impl Connection {
                 None => self.log_unhandled(phase_name, datagram, None),
             },
             Phase::Ready => match &parsed {
+                Some((_id, opcode, _payload)) if *opcode == OPCODE_LOGIN_LOG_OFF_CHARACTER => {
+                    outputs.extend(self.handle_log_off().await);
+                }
+                // This tells the client if another one plays its character now.
+                Some(_) if !self.is_in_world() => outputs.extend(self.drain_mailbox()),
                 Some((_id, opcode, payload)) if *opcode == OPCODE_ORDERED_GAME_ACTION => {
                     self.handle_ordered_game_action(payload, &mut outputs).await;
                 }

@@ -23,8 +23,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | --- | --- | --- |
 | Sessions | C2S | `OrderedGameAction` |
 | Sessions | S2C | `OrderedGameEvent` |
-| Character select | C2S | `DDDInterrogationResponseMessage`, `DDDOnEndDDD`, `CharacterSendCharGenResult`, `LoginSendEnterWorldRequest`, `LoginSendEnterWorld` |
-| Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError` |
+| Character select | C2S | `DDDInterrogationResponseMessage`, `DDDOnEndDDD`, `CharacterSendCharGenResult`, `LoginSendEnterWorldRequest`, `LoginSendEnterWorld`, `LoginLogOffCharacter` |
+| Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError`, `LoginLogOffCharacter` |
 | World entry | Action | `CharacterLoginCompleteNotification` |
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
 | World entry | Event | `LoginPlayerDescription`, `SocialFriendsUpdate`, `SocialCharacterTitleTable` |
@@ -56,8 +56,6 @@ The server handles or sends these today, as far as the mechanic needs them.
 | --- | --- | --- |
 | Sessions | Action | `CharacterRequestPing` |
 | Sessions | Event | `CharacterReturnPing` |
-| Character select | C2S | `LoginLogOffCharacter` |
-| Character select | S2C | `LoginLogOffCharacter` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
 | Tells | Action | `CommunicationTalkDirect` |

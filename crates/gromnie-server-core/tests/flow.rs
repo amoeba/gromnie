@@ -732,7 +732,7 @@ async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-unhandled", 1).await;
 
-    let replies = t.handle(&c2s_fragment(0xF653, &[])).await; // Login_LogOffCharacter
+    let replies = t.handle(&c2s_fragment(0xF7E3, &[])).await; // DDD_RequestDataMessage
     assert!(replies.is_empty());
     assert!(t.log_contains("UNHANDLED_MESSAGE"));
 }
