@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::enums::Command;
+use asheron_rs::enums::{Command, MovementOption};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::readers::{ACDataType, read_f32, read_string, read_u16, read_u32};
 use asheron_rs::types::MovementData;
@@ -162,6 +162,8 @@ struct Moves {
     forward: Option<(Command, f32)>,
     sidestep: Option<(Command, f32)>,
     turn: Option<(Command, f32)>,
+    /// Whether they crouch for a jump.
+    charging: bool,
 }
 
 /// Without rounding errors.
@@ -270,6 +272,7 @@ fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
                     forward: motion(state.forward_command, state.forward_speed),
                     sidestep: motion(state.sidestep_command, state.sidestep_speed),
                     turn: motion(state.turn_command, state.turn_speed),
+                    charging: data.option_flags == MovementOption::StandingLongJump,
                 },
             )
         }
@@ -758,6 +761,36 @@ async fn landing_puts_a_jumper_back_on_the_ground_and_on_their_way() {
     let runs = Seen::Moves(jumper.id, runs);
     assert_eq!(newcomer.pushed(), [landed.clone(), runs.clone()]);
     assert_eq!(watcher.pushed()[..2], [landed, runs]);
+}
+
+#[tokio::test]
+async fn others_see_a_player_charge_a_jump() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    let charge = async |jumper: &mut Player| {
+        let position = [jumper.position(), jumper.stamps(Some(3))].concat();
+        let data = [raw_motion(Keys::default()), position].concat();
+        jumper.act(MOVE_TO_STATE, &data).await;
+    };
+    let charging = Moves {
+        charging: true,
+        ..Moves::default()
+    };
+    let charges = Seen::Moves(jumper.id, charging);
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let velocity = [0.0, 0.0, 10.0];
+    // As many jumps as are allowed at once, and one that's refused
+    for _ in 0..4 {
+        charge(&mut jumper).await;
+        assert!(watcher.pushed().contains(&charges));
+        jumper.jump(1.0, velocity).await;
+        let jumps = Seen::Jumps(jumper.id, velocity);
+        assert_eq!(watcher.pushed(), [stops.clone(), jumps]);
+    }
+    charge(&mut jumper).await;
+    assert!(watcher.pushed().contains(&charges));
+    jumper.jump(1.0, velocity).await;
+    assert_eq!(watcher.pushed(), [stops]);
 }
 
 #[tokio::test]

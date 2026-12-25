@@ -544,7 +544,7 @@ impl Body {
         let sequences = self.state.sequences;
         let teleported = report.teleport != sequences.teleport;
         if teleported || report.force_position != sequences.force_position {
-            if now - self.corrected_at < CORRECTION_INTERVAL {
+            if (0.0..CORRECTION_INTERVAL).contains(&(now - self.corrected_at)) {
                 return None;
             }
             // The last message may have been lost.
@@ -572,7 +572,8 @@ impl Body {
             // Others saw the character stop for the jump.
             bump(&mut self.state.sequences.movement);
         }
-        let silent = self.state.jump.is_some() && now - self.jumped_at < AIRBORNE_SILENCE;
+        let silent =
+            self.state.jump.is_some() && (0.0..AIRBORNE_SILENCE).contains(&(now - self.jumped_at));
         // Someone who came during a jump saw the character in the air, so
         // landing counts even if it's where the jump started.
         if landed || self.told != position && !silent {
@@ -592,19 +593,23 @@ impl Body {
         None
     }
 
-    /// Whether this isn't a replay, or older than the last report of its kind.
-    /// The kinds can overtake each other: the retail client puts positions
-    /// last in a packet.
+    /// Whether this isn't a replay, or older than the last report of its kind
+    /// or the last jump. Other kinds can overtake each other: the retail
+    /// client puts positions last in a packet.
     fn is_next(&mut self, report: &Report) -> bool {
-        let last = &mut self.last_reports[match report.kind {
+        const JUMP: usize = 2;
+        let kind = match report.kind {
             Kind::Position => 0,
             Kind::Motion(_) => 1,
-            Kind::Jump(_) => 2,
-        }];
-        let ahead = last.map_or(1, |last| report.sequence.wrapping_sub(last));
-        let is_next = (1..=u32::MAX / 2).contains(&ahead);
+            Kind::Jump(_) => JUMP,
+        };
+        let is_next = [kind, JUMP].iter().all(|kind| {
+            let last = self.last_reports[*kind];
+            let ahead = last.map_or(1, |last| report.sequence.wrapping_sub(last));
+            (1..=u32::MAX / 2).contains(&ahead)
+        });
         if is_next {
-            *last = Some(report.sequence);
+            self.last_reports[kind] = Some(report.sequence);
         }
         is_next
     }
@@ -930,6 +935,35 @@ mod tests {
         body.follow(101.5, &report(3, Kind::Position, [110.0, 108.0, 0.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
         assert_eq!(body.state.jump, None, "it's over");
+    }
+
+    #[test]
+    fn a_report_from_before_a_jump_does_not_end_it() {
+        let mut body = Body::default();
+        let here = Position::SPAWN.origin;
+        body.follow(10.0, &report(5, Kind::Jump([0.0, 5.0, 5.0]), here));
+        let jumping = body.state;
+        body.follow(10.1, &report(3, Kind::Position, here));
+        let running = Motion {
+            forward: Some(Forward::Run),
+            ..Motion::default()
+        };
+        body.follow(10.1, &report(4, Kind::Motion(running), here));
+        assert_eq!(body.state, jumping);
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_does_not_delay_news() {
+        let mut body = Body::default();
+        let here = Position::SPAWN.origin;
+        body.follow(100.0, &report(1, Kind::Jump([0.0, 5.0, 5.0]), here));
+        let told = body.state.sequences.position;
+        body.follow(50.0, &airborne(2, 109.0));
+        assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+
+        body.teleport(100.0, Position::SPAWN);
+        let correction = body.follow(50.0, &report(3, Kind::Position, here));
+        assert!(matches!(correction, Some(Correction::Teleport(_))));
     }
 
     #[test]
