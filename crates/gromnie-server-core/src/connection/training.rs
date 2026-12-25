@@ -75,9 +75,9 @@ impl Connection {
     }
 
     /// `update_stats` for a request to train something, unless the player is
-    /// replaced while the store is busy. Entering the world changes the stats
-    /// as well, so a write that began before that fails, and the next attempt
-    /// notices it here.
+    /// replaced while the store is busy. A write that began before that can
+    /// still succeed, but not if the new session changed something: then it
+    /// fails, and the next attempt notices it here.
     pub(crate) async fn train<T>(
         &self,
         character_id: u32,

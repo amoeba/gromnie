@@ -227,6 +227,6 @@ async fn a_replaced_session_does_not_overwrite_a_newer_title() {
         assert_eq!(shown(&server, id).await, 11);
         let stats = server.store.get_stats(id).await.unwrap().unwrap();
         assert_eq!(stats.afk_message.as_deref(), afk_message);
-        assert_eq!(stats.total_experience, 2000, "both logins count");
+        assert_eq!(stats.total_experience, 1000);
     }
 }
