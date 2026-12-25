@@ -18,20 +18,20 @@ A mechanic that isn't listed is **undecided**.
 | Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | Everyone enters at one fixed spawn point | |
-| Seeing players | Players appear and disappear for each other | Appearance changes |
-| Local chat | Speech and emotes, heard by everyone in the world | Hearing by distance (#166) |
+| Seeing players | Players appear and disappear for others who are near | Appearance changes |
+| Local chat | Speech and emotes, heard within 96 m | |
 | Tells | Tells by name | Tells by object ID |
 | Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
 | Squelches | By character, by account and for everyone; offline players too | |
 | AFK | AFK mode and message | |
 | Fellowships | Create, recruit, dismiss, quit, leader, openness, chat | Updates for a single member |
 | Attribute training | Spend experience on attributes and vitals | |
-| Movement | | Walking, running and jumping; telling players where others are (#166). The server checks that what clients report is plausible, then passes it on. It doesn't simulate it |
+| Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls | Run speeds that depend on skill |
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
 | Titles | One title, from the template chosen at creation; choosing which one to show | |
-| Allegiances | Swear with the patron's consent, break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | Swearing by distance |
+| Allegiances | Swear to someone within 5 m, with their consent; break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags | |
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | | Training skills and spending experience on them |
 | Character info | `/age` and `/birth`, about the player's own character | |

@@ -1,5 +1,5 @@
 //! Game actions carried by the ordered-game-action envelope: chat,
-//! squelches, AFK mode, teleports, training — and character creation.
+//! squelches, AFK mode, movement, teleports, training — and character creation.
 
 use std::collections::BTreeSet;
 
@@ -26,9 +26,11 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT, GAME_ACTION_FELLOWSHIP_RECRUIT,
     GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
-    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_QUERY_AGE,
-    GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE,
-    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
+    GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
+    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
+    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
@@ -110,20 +112,13 @@ fn encode_squelches(squelches: &Squelches, filter: Kinds) -> Vec<u8> {
 }
 
 impl Connection {
-    /// Handle a teleport game action: relocate the actor to the sentinel origin.
-    pub(crate) fn handle_teleport(&mut self, outputs: &mut Vec<Vec<u8>>, name: &str) {
-        let (id, actor_name) = self.actor_identity();
-        self.log(&format!("Teleporting {} ({}) via {}", actor_name, id, name));
-        outputs.extend(self.build_player_position_and_movement_event(id));
-        outputs.extend(self.build_effects_player_teleport());
-    }
     pub(crate) fn actor_identity(&self) -> (u32, String) {
         let id = self.flow.character_id.unwrap_or_default();
         let name = self.flow.character_name.clone().unwrap_or_default();
         (id, name)
     }
 
-    /// Say something to everyone here. Returns what the client is told.
+    /// Say something to everyone near. Returns what the client is told.
     fn handle_speech(&mut self, kind: SpeechKind, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(text) = protocol::parse_communication_talk(action_data) else {
             return Vec::new();
@@ -599,7 +594,7 @@ impl Connection {
     }
 
     /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
-    /// allegiances, squelches, AFK mode, options, and teleports.
+    /// allegiances, squelches, AFK mode, options, movement, and teleports.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
@@ -629,10 +624,17 @@ impl Connection {
                 | GAME_ACTION_HOUSE_TELE_TO_HOUSE
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
-                    self.handle_teleport(
-                        outputs,
-                        &name_of_game_action_opcode(action.action_opcode),
-                    );
+                    let name = name_of_game_action_opcode(action.action_opcode);
+                    outputs.extend(self.handle_recall(&name));
+                }
+                opcode @ (GAME_ACTION_MOVEMENT_MOVE_TO_STATE
+                | GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION
+                | GAME_ACTION_MOVEMENT_JUMP) => {
+                    outputs.extend(self.handle_movement(
+                        opcode,
+                        action.sequence,
+                        &action.action_data,
+                    ));
                 }
                 opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {

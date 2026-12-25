@@ -1,9 +1,13 @@
-//! The world that connections share: who is in it, their fellowships and their
-//! allegiances.
-//! Everyone in it is in the same place, so they all see each other.
+//! The world that connections share: who is in it, where they are, their
+//! fellowships and their allegiances. Players only see and hear those who are
+//! near.
 //!
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
+
+mod movement;
+
+pub(crate) use movement::Changes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -17,6 +21,7 @@ use crate::appearance::CharacterSetup;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::moderation::Accounts;
+use crate::movement::{Body, Position, Sequences, Snapshot};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::MemberRecord;
 use crate::throttle::Throttle;
@@ -79,13 +84,13 @@ pub(crate) enum News {
     Heard(Arc<Speech>),
     /// Someone sent this player a tell. It may have been this player.
     Told(Tell),
-    /// Players came or went. Use `Presence::look` to find out who.
+    /// Players came, went or moved. Use `Presence::look` to find out who.
     Players,
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
 }
 
-/// Chat that everyone here gets.
+/// Chat that everyone near, or in a channel, gets.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Speech {
     pub(crate) kind: SpeechKind,
@@ -148,10 +153,11 @@ pub(crate) enum TellError {
     Blocked(String),
 }
 
-/// A change in whom a player sees.
+/// A change in what a player sees.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
-    Appeared(Avatar),
+    Appeared(Avatar, Snapshot),
+    Moved(u32, Changes),
     Left(u32),
 }
 
@@ -195,6 +201,7 @@ struct Session {
     afk: bool,
     afk_message: Option<String>,
     muted_channels: BTreeSet<u32>,
+    body: Body,
     clock: Clock,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
@@ -245,12 +252,14 @@ impl World {
     }
 
     /// Drop invitations and offers that nobody answered in time, and tell the
-    /// players. Also tell them about friends who came or went. All of these
-    /// happen at other times too, so a host only has to call this now and then.
+    /// players. Also tell them about friends who came or went, and about
+    /// movement that was held back. All of these also happen when players do
+    /// something, so a host only has to call this a few times per second.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
+        state.announce_all(now);
         state.tell_friends(now);
         state.expire_offers(now);
     }
@@ -376,6 +385,7 @@ impl World {
                 afk: false,
                 afk_message: stats.afk_message,
                 muted_channels: stats.muted_channels,
+                body: Body::default(),
                 clock,
                 mailbox: sender,
                 has_players_news: false,
@@ -388,7 +398,7 @@ impl World {
         );
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
-        state.tell_others(character);
+        state.tell_near([Position::SPAWN; 2], Some(character));
         state.watch.note(character);
         drop(state);
         Presence {
@@ -464,15 +474,6 @@ impl State {
         }
     }
 
-    /// Tell everyone but `character` that players came or went.
-    fn tell_others(&mut self, character: u32) {
-        for (id, session) in &mut self.sessions {
-            if *id != character {
-                session.tell_about_players();
-            }
-        }
-    }
-
     /// Remember time that isn't stored, for when the character comes back.
     fn keep_time(&mut self, character: u32, seconds: u32) {
         if seconds > 0 {
@@ -488,7 +489,8 @@ impl State {
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
             self.leave_allegiance(character, &session.avatar.name);
-            self.tell_others(character);
+            let places = [*session.body.announced(), *session.body.position()];
+            self.tell_near(places, None);
         }
     }
 }
@@ -500,8 +502,9 @@ pub(crate) struct Presence {
     /// Proves that this is still the connection that plays the character.
     token: u64,
     mailbox: mpsc::Receiver<News>,
-    /// The tokens of the characters that the client was told about.
-    seen: BTreeMap<u32, u64>,
+    /// The tokens of the characters that the client was told about, and what
+    /// it was told last.
+    seen: BTreeMap<u32, (u64, Sequences)>,
 }
 
 impl Presence {
@@ -643,7 +646,7 @@ impl Presence {
         Some(channels.clone())
     }
 
-    /// Say something to everyone here whom this kind of speech reaches, this
+    /// Say something to everyone whom this kind of speech reaches, this
     /// character included. Someone with a lot of events waiting misses it, and
     /// so does anyone who squelched this character or doesn't listen to the
     /// channel.
@@ -728,7 +731,7 @@ impl Presence {
         }
     }
 
-    /// What changed since the last time in whom this character sees.
+    /// What changed since the last time in what this character sees.
     pub(crate) fn look(&mut self) -> Vec<Sighting> {
         let mut state = self.world.lock();
         let Some(session) = state
@@ -739,25 +742,36 @@ impl Presence {
             return Vec::new();
         };
         session.has_players_news = false;
+        let here = *session.body.position();
         let mut sightings = Vec::new();
-        // Someone who came back has another token, and is a new object.
-        self.seen.retain(|id, token| {
-            let stayed = state.sessions.get(id).is_some_and(|s| s.token == *token);
-            if !stayed {
+        self.seen.retain(|id, (token, told)| {
+            // Someone who came back has another token, and is a new object.
+            let session = state.sessions.get(id).filter(|session| {
+                session.token == *token && here.can_see(session.body.position(), true)
+            });
+            let Some(session) = session else {
                 sightings.push(Sighting::Left(*id));
+                return false;
+            };
+            if let Some(changes) = Changes::since(told, session.body.state()) {
+                sightings.push(Sighting::Moved(*id, changes));
+                *told = changes.state.sequences;
             }
-            stayed
+            true
         });
         let mut arrivals: Vec<&Session> = state
             .sessions
             .iter()
             .filter(|(id, _)| **id != self.character && !self.seen.contains_key(id))
             .map(|(_, session)| session)
+            .filter(|session| here.can_see(session.body.position(), false))
             .collect();
         arrivals.sort_by_key(|session| session.token);
         for session in arrivals {
-            self.seen.insert(session.avatar.id, session.token);
-            sightings.push(Sighting::Appeared(session.avatar.clone()));
+            let body = *session.body.state();
+            self.seen
+                .insert(session.avatar.id, (session.token, body.sequences));
+            sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
         sightings
     }
@@ -836,7 +850,8 @@ mod tests {
 
     fn names(sightings: &[Sighting]) -> Vec<String> {
         let name = |sighting: &Sighting| match sighting {
-            Sighting::Appeared(avatar) => format!("+{}", avatar.id),
+            Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
+            Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Left(id) => format!("-{id}"),
         };
         sightings.iter().map(name).collect()

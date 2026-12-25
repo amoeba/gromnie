@@ -52,12 +52,14 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Allegiances | Event | `AllegianceAllegianceUpdate`, `AllegianceAllegianceUpdateDone`, `AllegianceAllegianceLoginNotificationEvent`, `AllegianceAllegianceInfoResponseEvent` |
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementJump` |
+| Movement | S2C | `MovementSetObjectMovement`, `MovementVectorUpdate` |
 | Titles | Action | `SocialSetDisplayCharacterTitle` |
 | Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle` |
 | Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
 | Character info | Event | `CharacterQueryAgeResponse` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
-| Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
+| Recall commands | S2C | `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
 | Admin and moderation | Action | `CharacterAbuseLogRequest` |
@@ -76,8 +78,8 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
 | System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
-| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementAutonomyLevel`, `MovementJump`, `MovementJumpNonAutonomous` |
-| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
+| Movement | Action | `MovementAutonomyLevel`, `MovementJumpNonAutonomous` |
+| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementPositionAndMovementEvent` |
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
