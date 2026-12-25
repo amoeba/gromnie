@@ -526,6 +526,7 @@ impl Connection {
                             Some(_) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
+                                    stats.settle_ranks();
                                     stats.welcome()
                                 })
                                 .await
