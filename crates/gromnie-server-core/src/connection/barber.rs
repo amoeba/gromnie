@@ -26,7 +26,6 @@ const NOT_NOW: &str = "The barber isn't here right now. Try again.";
 const REFUSED: &str = "The barber can't do that.";
 const NOT_SAVED: &str = "Your new look couldn't be saved. Try again.";
 const NOT_SHOWN: &str = "Your new look is saved, but it can't be shown.";
-const NOT_SHOWN_YET: &str = "Your new look is saved, but it can't be shown yet.";
 
 impl Connection {
     /// Show the client's barber, with what the character looks like now. The
@@ -85,6 +84,15 @@ impl Connection {
         let Some(table) = table else {
             return self.say_at_barber(NO_BARBER);
         };
+        let looks = self.flow.wardrobe.looks.as_ref();
+        if let Some(looks) = table.valid_looks(looks, setup) {
+            // The barber changes no clothes, so these are also those of the new look.
+            let clothes = self.flow.wardrobe.clothes.clone();
+            let loaded = self.load_clothing(&looks, &table, &clothes);
+            if loaded.await.is_err() {
+                return self.say_at_barber(NOT_SAVED);
+            }
+        }
         // `train` doesn't change anything for someone who's replaced meanwhile. As
         // with everything that it stores, someone who's replaced right while it
         // does shows what was there before until they enter the world again.
@@ -104,19 +112,11 @@ impl Connection {
         };
         self.log(&format!("New look of {name} ({id})"));
 
-        let Some(look) = self.look_from(&table, setup, &new).await else {
+        let wardrobe = &mut self.flow.wardrobe;
+        (wardrobe.looks, wardrobe.table) = (Some(new), Some(table));
+        let Some(look) = wardrobe.look(setup) else {
             return self.say_at_barber(NOT_SHOWN);
         };
-        if self.flow.look_is_outdated {
-            // The store failed to load the clothes.
-            self.show_look_later();
-            let mut outputs = self.say_at_barber(NOT_SHOWN_YET);
-            if self.has_character() {
-                let look = Some(look);
-                outputs.extend(self.build_motion_table(&Appearance { setup, look }));
-            }
-            return outputs;
-        }
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let restyled = presence.and_then(|p| p.restyle(now, look.clone()));
@@ -124,14 +124,13 @@ impl Connection {
         let appearance = Appearance { setup, look };
         let Some(number) = restyled else {
             // If a swap took clothes, the look comes with the news of that.
-            self.flow.look_is_outdated = true;
             return match self.has_character() {
                 true => self.build_motion_table(&appearance),
                 false => Vec::new(),
             };
         };
-        // The client may have another one than what was stored, if the look
-        // couldn't be loaded when the character entered.
+        // The client may have another one than what was stored, if the operator
+        // imported the looks after the character entered.
         let mut outputs = self.build_motion_table(&appearance);
         outputs.extend(self.build_look(id, &appearance, number));
         outputs
@@ -148,14 +147,13 @@ impl Connection {
 
     /// Tell the client how its character moves now, if the heritage has more than
     /// one way.
-    pub(super) fn build_motion_table(&mut self, appearance: &Appearance) -> Vec<Vec<u8>> {
+    fn build_motion_table(&mut self, appearance: &Appearance) -> Vec<Vec<u8>> {
         let setup = appearance.setup;
         if setup.heritage_group != HeritageGroup::Empyrean as u32 {
             return Vec::new();
         }
         let usual = body_for(setup.heritage_group, setup.gender).motion_table_id;
         let look = appearance.look.as_ref();
-        self.flow.has_no_look = false;
         let motion_table_id = look.and_then(|look| look.motion_table_id).unwrap_or(usual);
         let sequence = self.flow.motion_table_sequence.wrapping_add(1);
         self.flow.motion_table_sequence = sequence;

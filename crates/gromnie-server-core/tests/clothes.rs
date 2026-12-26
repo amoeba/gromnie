@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{EquipMask, ItemType};
+use asheron_rs::enums::{EquipMask, ItemType, WeenieError};
 use common::items::{
     APPLE, CAP, DAGGER, PANTS, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear,
 };
@@ -151,28 +151,42 @@ async fn only_worn_clothes_change_a_look() {
     test.keep(wear(cap, EquipMask::HEAD)).await;
 }
 
-/// Not knowing what something looks like doesn't keep anyone from wearing it.
+/// Nothing changes if the server can't load what something looks like.
 #[tokio::test]
-async fn clothes_can_be_worn_without_the_tables() {
-    let mut test = Dressing::new(CHOICE).await;
+async fn clothes_that_fail_to_load_cant_be_put_on() {
+    let mut test = Dressing::new(DRESSED).await;
     let cap = test.give(CAP).await;
+    let on = || wear(cap, EquipMask::HEAD);
+    let before = test.store.inner.list_items(test.id).await.unwrap();
     test.store.failing_clothing.store(true, Ordering::Relaxed);
-    test.keep(wear(cap, EquipMask::HEAD)).await;
-    test.store.failing_clothing.store(false, Ordering::Relaxed);
-    let me = test.id;
-    // The next change to any item tries again.
+    let told = tell(&mut test.player, on()).await;
+    assert_eq!(told, [Told::Refused(cap, WeenieError::ActionCancelled)]);
+    assert!(test.watcher.pushed().is_empty());
+    let items = test.store.inner.list_items(test.id).await.unwrap();
+    assert_eq!(items, before);
+    // It's not about a weapon, which has no clothing.
     let dagger = test.give(DAGGER).await;
-    let (parts, _) = test.change(put(dagger, me, 0)).await;
-    assert_eq!(parts, [(HEAD, CAP_MODEL)]);
+    let told = tell(&mut test.player, wear(dagger, EquipMask::MELEE_WEAPON)).await;
+    assert!(!told.contains(&Told::Refused(dagger, WeenieError::ActionCancelled)));
+    test.watcher.pushed();
+    test.store.failing_clothing.store(false, Ordering::Relaxed);
+    let with_cap = [(CHEST, 0x802), (HEAD, CAP_MODEL), (LEG, 0x804)];
+    assert_eq!(test.change(on()).await.0, with_cap);
+}
+
+/// Everything that a look can go back to is loaded when the character enters.
+#[tokio::test]
+async fn clothes_come_off_without_loading_anything() {
+    let mut test = Dressing::new(DRESSED).await;
+    let me = test.id;
+    let cap = test.give(CAP).await;
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    test.store.failing_clothing.store(true, Ordering::Relaxed);
     test.store.failing_looks.store(true, Ordering::Relaxed);
-    test.keep(put(cap, me, 0)).await;
-    test.store.failing_looks.store(false, Ordering::Relaxed);
-    assert_eq!(test.change(put(cap, me, 1)).await.0, [HAIR]);
-    test.keep(put(cap, me, 0)).await;
-    assert_eq!(
-        test.change(wear(cap, EquipMask::HEAD)).await.0,
-        [(HEAD, CAP_MODEL)]
-    );
+    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+    assert_eq!(test.change(put(cap, me, 0)).await.0, chosen);
+    // The same clothes don't have to be loaded again either.
+    test.change(wear(cap, EquipMask::HEAD)).await;
 }
 
 /// If the operator's import doesn't have them, nothing tries that again and again.
@@ -307,187 +321,65 @@ impl Dressing {
     }
 }
 
-/// The swap can also happen while the server loads the look for something else.
+/// The swap can happen at any time while the player's move uses the store. It's once
+/// one that takes something off, and once one that has to load what it puts on.
 #[tokio::test]
 async fn nobody_sees_clothes_that_a_swap_just_took() {
-    for uses in 3..=5 {
-        let mut test = Dressing::new(CHOICE).await;
-        let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
-        test.change(wear(cap, EquipMask::HEAD)).await;
-        test.change(wear(shirt_id, shirt())).await;
-        let agree = test.last_consent(cap).await;
-        let moving = test.player.send(put(shirt_id, test.id, 0));
-        let moving = test.store.start_after(uses, moving);
-        test.watcher.send(agree).await;
-        let mut received = moving.await;
-        received.extend(test.player.pushed());
-        assert_eq!(looks(&received), 1, "after {uses} uses");
-        assert_eq!(shown(&changed(&received).1).0, [HAIR]);
-        assert_eq!(looks(&test.watcher.pushed()), 1);
-    }
-}
-
-/// A store that fails right after the swap only delays that they come off. Nobody
-/// sees a look without the other clothes meanwhile.
-#[tokio::test]
-async fn swapped_clothes_come_off_once_the_store_works_again() {
-    for part in ["stats", "looks", "clothing"] {
-        let mut test = Dressing::new(DRESSED).await;
-        let cap = test.give(CAP).await;
-        test.change(wear(cap, EquipMask::HEAD)).await;
-        let agree = test.offer(cap).await;
-        test.keep(agree).await;
-        let store = test.store.clone();
-        let failing = match part {
-            "stats" => &store.failing,
-            "looks" => &store.failing_looks,
-            _ => &store.failing_clothing,
-        };
-        failing.store(true, Ordering::Relaxed);
-        for _ in 0..2 {
-            assert_eq!(looks(&test.player.pushed()), 0, "{part}");
-            assert_eq!(looks(&test.watcher.pushed()), 0, "{part}");
-            test.server.wait(10);
+    for (takes_off, uses) in [(true, 0..4), (false, 0..5)] {
+        for uses in uses {
+            let mut test = Dressing::new(CHOICE).await;
+            let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
+            test.change(wear(cap, EquipMask::HEAD)).await;
+            let mut message = wear(shirt_id, shirt());
+            if takes_off {
+                test.change(message).await;
+                message = put(shirt_id, test.id, 0);
+            }
+            let agree = test.last_consent(cap).await;
+            let moving = test.player.send(message);
+            let moving = test.store.start_after(uses, moving);
+            test.watcher.send(agree).await;
+            let mut received = moving.await;
+            received.extend(test.player.pushed());
+            let seen = test.watcher.pushed();
+            // A move that the swap made outdated does nothing.
+            let refused = Told::Refused(shirt_id, WeenieError::ActionCancelled);
+            let mut others = received.clone();
+            others.retain(|it| it.0 != OBJ_DESC_EVENT);
+            let refused = told(&others).contains(&refused);
+            let mut expected = vec![HAIR];
+            if takes_off == refused {
+                expected.insert(0, (CHEST, SHIRT_MODEL));
+            }
+            for received in [received, seen] {
+                let all = received.iter().filter(|it| it.0 == OBJ_DESC_EVENT);
+                let all: Vec<_> = all
+                    .map(|it| shown(&changed(std::slice::from_ref(it)).1).0)
+                    .collect();
+                let mut last = all.last().unwrap().clone();
+                last.sort_unstable();
+                assert_eq!(last, expected, "{takes_off} after {uses} uses");
+                let cap = (HEAD, CAP_MODEL);
+                assert!(
+                    !all.concat().contains(&cap),
+                    "{takes_off} after {uses} uses"
+                );
+            }
         }
-        failing.store(false, Ordering::Relaxed);
-        let received = test.player.pushed();
-        assert_eq!(looks(&received), 1, "{part}");
-        let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
-        assert_eq!(shown(&changed(&received).1).0, chosen, "{part}");
-        assert_eq!(looks(&test.watcher.pushed()), 1, "{part}");
-        test.server.wait(10);
-        assert_eq!(looks(&test.player.pushed()), 0, "{part}");
     }
 }
 
-/// Nobody sees a character without its other clothes because the store failed, and
-/// the player doesn't have to do anything for the right look to come.
+/// The player who loses them may not even be the one who agreed last.
 #[tokio::test]
-async fn a_failing_store_undresses_nobody() {
+async fn swapped_clothes_come_off_without_the_store() {
     let mut test = Dressing::new(DRESSED).await;
-    let me = test.id;
     let cap = test.give(CAP).await;
-    let apple = test.give(APPLE).await;
-    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
-    let with_cap = [chosen[0], (HEAD, CAP_MODEL), chosen[2]];
-    let changes = [
-        (wear(cap, EquipMask::HEAD), with_cap),
-        (put(cap, me, 0), chosen),
-    ];
-    for (message, expected) in changes {
-        test.store.failing_clothing.store(true, Ordering::Relaxed);
-        test.keep(message).await;
-        test.keep(put(apple, me, 0)).await;
-        test.server.wait(10);
-        assert_eq!(looks(&test.player.pushed()), 0);
-        test.store.failing_clothing.store(false, Ordering::Relaxed);
-        test.server.wait(10);
-        let own = changed(&test.player.pushed());
-        assert_eq!(shown(&own.1).0, expected);
-        assert_eq!(changed(&test.watcher.pushed()), own);
-        test.server.wait(10);
-        assert_eq!(looks(&test.player.pushed()), 0);
-    }
-}
-
-/// Someone has to look like something to enter, but the clothes come later.
-#[tokio::test]
-async fn clothes_that_failed_to_load_at_login_come_later() {
-    let mut test = Dressing::new(DRESSED).await;
-    test.player.log_off().await;
-    test.server.wait(60);
-    test.watcher.pushed();
-    test.store.failing_clothing.store(true, Ordering::Relaxed);
-    let mut player = test.server.enter("Bones", test.id).await;
-    assert_eq!(looks(&player.pushed()), 0);
-    assert_eq!(shown(&look(&test.watcher.pushed(), test.id).0).0, [HAIR]);
-    test.store.failing_clothing.store(false, Ordering::Relaxed);
-    test.server.wait(10);
-    let own = changed(&player.pushed());
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    let agree = test.last_consent(cap).await;
+    test.watcher.send(agree).await;
+    test.store.failing.store(true, Ordering::Relaxed);
+    let own = changed(&test.player.pushed());
     let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
     assert_eq!(shown(&own.1).0, chosen);
     assert_eq!(changed(&test.watcher.pushed()), own);
-}
-
-/// The same if the server can't even load what the player could choose from.
-#[tokio::test]
-async fn a_look_that_failed_to_load_at_login_comes_later() {
-    let mut test = Dressing::new(DRESSED).await;
-    test.player.log_off().await;
-    test.server.wait(60);
-    test.watcher.pushed();
-    test.store.failing_looks.store(true, Ordering::Relaxed);
-    let mut player = test.server.enter("Bones", test.id).await;
-    assert_eq!(looks(&player.pushed()), 0);
-    assert_eq!(shown(&look(&test.watcher.pushed(), test.id).0).0, []);
-    test.store.failing_looks.store(false, Ordering::Relaxed);
-    test.server.wait(10);
-    let own = changed(&player.pushed());
-    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
-    assert_eq!(shown(&own.1).0, chosen);
-    assert_eq!(changed(&test.watcher.pushed()), own);
-    test.server.wait(10);
-    assert_eq!(looks(&player.pushed()), 0);
-}
-
-/// Hosts often stop waiting for a push, to do something else and wait again.
-#[tokio::test]
-async fn a_slow_store_only_delays_a_late_look() {
-    let mut test = Dressing::new(DRESSED).await;
-    let cap = test.give(CAP).await;
-    test.change(wear(cap, EquipMask::HEAD)).await;
-    let agree = test.offer(cap).await;
-    test.keep(agree).await;
-    // The other news doesn't wait for it.
-    test.store.stick_after(Some(0));
-    assert!(test.player.pushed().is_empty());
-    test.watcher.send(talk("hello")).await;
-    assert_eq!(test.player.pushed().len(), 1);
-    // Each time, the store only gets one thing done.
-    let mut received = Vec::new();
-    for _ in 0..5 {
-        test.store.stick_after(Some(1));
-        received.extend(test.player.pushed());
-    }
-    test.store.stick_after(None);
-    assert_eq!(looks(&received), 1);
-    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
-    assert_eq!(shown(&changed(&received).1).0, chosen);
-    assert_eq!(looks(&test.watcher.pushed()), 1);
-}
-
-/// What the player puts on while a look loads is on in what everyone sees.
-#[tokio::test]
-async fn a_late_look_has_the_latest_clothes() {
-    let mut test = Dressing::new(CHOICE).await;
-    let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
-    test.change(wear(cap, EquipMask::HEAD)).await;
-    let agree = test.offer(cap).await;
-    test.keep(agree).await;
-    test.store.stick_after(Some(1));
-    assert_eq!(looks(&test.player.pushed()), 0);
-    test.store.stick_after(None);
-    let (parts, _) = test.change(wear(shirt_id, shirt())).await;
-    assert_eq!(parts, [HAIR, (CHEST, SHIRT_MODEL)]);
-    test.server.wait(10);
-    let received = [test.player.pushed(), test.watcher.pushed()].concat();
-    assert_eq!(looks(&received), 0);
-}
-
-/// Whatever the client sends meanwhile, the store isn't asked again and again.
-#[tokio::test]
-async fn a_failing_store_is_not_asked_for_a_look_all_the_time() {
-    let mut test = Dressing::new(CHOICE).await;
-    let cap = test.give(CAP).await;
-    test.change(wear(cap, EquipMask::HEAD)).await;
-    let agree = test.offer(cap).await;
-    test.keep(agree).await;
-    test.store.failing_looks.store(true, Ordering::Relaxed);
-    for _ in 0..5 {
-        test.player.pushed();
-    }
-    assert_eq!(
-        test.player.log().matches("STORE_ERROR look_table").count(),
-        1
-    );
 }

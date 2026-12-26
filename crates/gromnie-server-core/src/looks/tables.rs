@@ -191,7 +191,7 @@ impl LookTable {
         &self,
         looks: &Looks,
         setup: CharacterSetup,
-        worn: &[(Worn, Clothing)],
+        worn: &[(Worn, &Clothing)],
     ) -> Option<Look> {
         let hair = pick(&self.hair_styles, looks.hair_style)?;
         let eyes = pick(&self.eyes, looks.eyes)?.on(hair);

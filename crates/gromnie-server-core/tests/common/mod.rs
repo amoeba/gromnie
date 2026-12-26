@@ -207,12 +207,6 @@ impl FlakyStore {
         }
     }
 
-    /// Make everything wait after it used this store `uses` times, or go on.
-    pub fn stick_after(&self, uses: Option<usize>) {
-        self.uses_left.store(uses.unwrap_or(0), Ordering::Relaxed);
-        self.stuck.store(uses.is_some(), Ordering::Relaxed);
-    }
-
     /// Run `future` until it waits for this store, and return the rest of it.
     pub fn start<'a, T>(
         &self,

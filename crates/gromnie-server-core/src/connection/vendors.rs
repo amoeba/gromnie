@@ -284,13 +284,12 @@ impl Connection {
                 return Err(Refused::Impossible);
             }
         };
-        let settled = self.settle_exchange("Deal", vendor, inventory, exchange, moved);
-        Ok(settled.await)
+        Ok(self.settle_exchange("Deal", vendor, inventory, exchange, moved))
     }
 
     /// The rest of `store_deal`, after `exchange` was stored: `what` it was, for
     /// the log, and with whom.
-    pub(super) async fn settle_exchange(
+    pub(super) fn settle_exchange(
         &mut self,
         what: &str,
         with: u32,
@@ -317,8 +316,7 @@ impl Connection {
             sum(&exchange.taken),
         ));
         let received = received.unwrap_or_default();
-        let told = self.build_received(received, inventory.items(), &after);
-        told.await
+        self.build_received(received, inventory.items(), &after)
     }
 
     /// Tell the client about new items, each in front of the one before it.

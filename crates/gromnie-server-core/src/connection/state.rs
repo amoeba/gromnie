@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
-use crate::looks::clothing::Worn;
+use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
 use crate::throttle::Throttle;
@@ -192,17 +192,8 @@ pub(crate) struct FlowState {
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// What the player carries, as far as the client knows.
     pub(crate) load: Load,
-    /// The clothes that the character's look has, apart from those that the
-    /// player chose at creation.
-    pub(crate) clothes: Vec<Worn>,
-    /// Whether others still see the character without its latest `clothes`,
-    /// because the store failed or a swap just took some.
-    pub(crate) look_is_outdated: bool,
-    /// When a push may show an outdated look again.
-    pub(crate) next_look_at: f64,
-    /// Whether the character entered without its look because the store failed, and
-    /// the client doesn't know yet how that look moves.
-    pub(crate) has_no_look: bool,
+    /// What the character wears and looks like.
+    pub(crate) wardrobe: Wardrobe,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -259,10 +250,7 @@ impl FlowState {
             page_changes: Throttle::new(PAGE_CHANGES.0, PAGE_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),
-            clothes: Vec::new(),
-            look_is_outdated: false,
-            next_look_at: 0.0,
-            has_no_look: false,
+            wardrobe: Wardrobe::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }
@@ -288,10 +276,7 @@ impl FlowState {
         self.motion_table_sequence = 0;
         self.item_sequences.clear();
         self.load = Load::default();
-        self.clothes.clear();
-        self.look_is_outdated = false;
-        self.next_look_at = 0.0;
-        self.has_no_look = false;
+        self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
     }
 }
@@ -302,23 +287,18 @@ mod tests {
 
     use super::*;
     use crate::looks::Hue;
+    use crate::looks::clothing::Worn;
 
     #[test]
     fn the_next_character_does_not_wear_the_clothes_of_the_last() {
         let mut flow = FlowState::new();
-        flow.clothes = vec![Worn {
+        flow.wardrobe.clothes = vec![Worn {
             coverage: CoverageMask::HEAD,
             clothing_id: 1,
             palette_template: 1,
             hue: Hue::from_bits(0).unwrap(),
         }];
-        flow.look_is_outdated = true;
-        flow.next_look_at = 10.0;
-        flow.has_no_look = true;
         flow.forget_character();
-        assert!(flow.clothes.is_empty());
-        assert!(!flow.look_is_outdated);
-        assert_eq!(flow.next_look_at, 0.0);
-        assert!(!flow.has_no_look);
+        assert!(flow.wardrobe.clothes.is_empty());
     }
 }

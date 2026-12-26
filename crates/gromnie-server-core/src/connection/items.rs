@@ -31,6 +31,7 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
+use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::world::gifts::Deliveries;
@@ -670,6 +671,9 @@ impl Connection {
             Request::Wear(wear) => {
                 let id = wear.object_id.0;
                 let (planned, _) = inventory.wear(id, wear.slot).map_err(reason)?;
+                let after = inventory.after(&planned, &[]);
+                let prepared = self.prepare_clothes(&after).await;
+                prepared.map_err(|()| WeenieError::ActionCancelled)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
                 let (mut outputs, _) = changed.await?;
                 if from_ground {
@@ -793,7 +797,7 @@ impl Connection {
             let new = lying(&inventory.after(planned, &moved.new_ids));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
-        let (mut outputs, old) = self.build_received(received, &before, &after).await;
+        let (mut outputs, old) = self.build_received(received, &before, &after);
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -826,12 +830,13 @@ impl Connection {
     /// Tell the client what others did for the player before it hears about a change
     /// to what they carry. That was `before` and is now `after`. The client's totals
     /// are in `flow.load` then. Returns those it had until the change, too.
-    pub(super) async fn build_received(
+    pub(super) fn build_received(
         &mut self,
         received: Deliveries,
         before: &[Item],
         after: &[Item],
     ) -> (Vec<Vec<u8>>, Load) {
+        let clothes = self.flow.wardrobe.clothes.clone();
         let mut outputs = Vec::new();
         for id in received.left_ground {
             outputs.extend(self.build_ground_item_gone(id));
@@ -881,7 +886,8 @@ impl Connection {
         if let Some(presence) = &self.presence {
             presence.hold(&kept);
         }
-        outputs.extend(self.change_clothes(&kept).await);
+        self.flow.wardrobe.clothes = worn_clothes(&kept);
+        outputs.extend(self.show_clothes(&clothes));
         (outputs, old)
     }
 
