@@ -155,6 +155,10 @@ pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
     action_opcode!(AllegianceAllegianceInfoRequest);
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
+pub const GAME_ACTION_ADD_TO_CHANNEL: u32 = action_opcode!(CommunicationAddToChannel);
+pub const GAME_ACTION_REMOVE_FROM_CHANNEL: u32 = action_opcode!(CommunicationRemoveFromChannel);
+pub const GAME_ACTION_CHANNEL_LIST: u32 = action_opcode!(CommunicationChannelList);
+pub const GAME_ACTION_CHANNEL_INDEX: u32 = action_opcode!(CommunicationChannelIndex);
 
 pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 

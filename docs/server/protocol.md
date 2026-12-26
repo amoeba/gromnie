@@ -65,8 +65,9 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Recall commands | S2C | `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
-| Admin and moderation | Action | `CharacterAbuseLogRequest` |
+| Admin and moderation | Action | `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex` |
 | Admin and moderation | S2C | `LoginAccountBanned`, `LoginAccountBooted` |
+| Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex` |
 
 ## In scope, not supported yet
 
@@ -86,9 +87,9 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
-| Admin and moderation | Action | `AdvocateTeleport`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
+| Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
-| Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
+| Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 
 ## Out
 

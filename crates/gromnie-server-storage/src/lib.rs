@@ -35,7 +35,7 @@ use gromnie_server_core::store::{
     FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo,
     add_time_played_sql, auth_schema, shard_schema, world_schema,
 };
-use rusqlite::{Connection, OptionalExtension, Params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_iter};
 
 /// The alias of the shard database.
 const SHARD: Option<&str> = Some("shard");
@@ -161,21 +161,21 @@ impl SqliteStore {
     /// Give `account` a role, for the operator. Returns whether there's such an
     /// account.
     pub fn set_role(&self, account: &str, role: Role) -> Result<bool, StoreError> {
-        let conn = self.lock()?;
-        let exists: bool = conn
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        execute_all(
+            &transaction,
+            moderation_store::set_role(DATABASE, account, role),
+        )?;
+        // In the same transaction, so that nobody can register it in between.
+        let exists = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM auth.accounts WHERE name = ?1)",
                 [account],
                 |row| row.get(0),
             )
             .map_err(err)?;
-        let changed = if role == Role::Player {
-            conn.execute(&moderation_store::remove_role(DATABASE), [account])
-        } else {
-            let sql = moderation_store::set_role(DATABASE);
-            conn.execute(&sql, [account, role.as_str()])
-        };
-        changed.map_err(err)?;
+        transaction.commit().map_err(err)?;
         Ok(exists)
     }
 
@@ -183,12 +183,7 @@ impl SqliteStore {
     fn run(&self, statements: Vec<Statement>) -> Result<(), StoreError> {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        for (sql, values) in statements {
-            let values = values.into_iter().map(parameter);
-            transaction
-                .execute(&sql, params_from_iter(values))
-                .map_err(err)?;
-        }
+        execute_all(&transaction, statements)?;
         transaction.commit().map_err(err)
     }
 
@@ -197,6 +192,19 @@ impl SqliteStore {
             .lock()
             .map_err(|_| StoreError::new("a panic interrupted an earlier use of the database"))
     }
+}
+
+fn execute_all(
+    transaction: &Transaction<'_>,
+    statements: Vec<Statement>,
+) -> Result<(), StoreError> {
+    for (sql, values) in statements {
+        let values = values.into_iter().map(parameter);
+        transaction
+            .execute(&sql, params_from_iter(values))
+            .map_err(err)?;
+    }
+    Ok(())
 }
 
 /// The alias of the database with accounts and what moderators do.

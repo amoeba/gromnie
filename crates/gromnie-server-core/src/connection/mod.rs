@@ -22,6 +22,7 @@ mod log_off;
 mod moderation;
 mod movement;
 mod skills;
+mod staff;
 mod state;
 mod titles;
 mod training;
@@ -586,6 +587,7 @@ impl Connection {
                         let account = self.flow.account.clone().unwrap_or_default();
                         let presence = self.world.enter(fellow, setup, account, stats.clone());
                         let friends = presence.meet_friends((self.now_fn)(), friends);
+                        presence.serve_as(self.flow.role);
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));
