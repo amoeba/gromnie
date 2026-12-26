@@ -14,6 +14,7 @@ use common::examining::*;
 use common::items::{APPLE, SACK, Test, Told, drop_item, give, inscribe, put, read, tell};
 use common::*;
 use gromnie_server_core::items::FIRST_ITEM_ID;
+use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::Store;
@@ -45,6 +46,19 @@ async fn a_player_examines_what_they_carry() {
     ];
     let expected = Seen::new(&known, &[]);
     assert_eq!(examine(&mut ari, guide).await, expected);
+
+    // A book that someone wrote one page in.
+    let book = test.give(364, 1).await;
+    let page = PageChange::Add { author: "Ari" };
+    let added = test.store.inner.change_page(test.ari, book, 0, page).await;
+    assert!(added.unwrap());
+    let known = [
+        (VALUE, 450),
+        (BURDEN, 460),
+        (PropertyInt::AppraisalPages, 1),
+        (PropertyInt::AppraisalMaxPages, 50),
+    ];
+    assert_eq!(examine(&mut ari, book).await, Seen::new(&known, &[]));
 
     // A pack weighs as much as it does with everything in it.
     let expected = Seen::new(&[(VALUE, 65), (BURDEN, 15)], &[]);

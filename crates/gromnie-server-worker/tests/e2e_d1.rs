@@ -1338,7 +1338,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
 
 /// What's in books is in the world database, line breaks included.
 #[tokio::test]
-async fn worker_d1_opens_books() {
+async fn worker_d1_opens_books_and_keeps_what_is_written() {
     if !gate() {
         return;
     }
@@ -1383,7 +1383,45 @@ async fn worker_d1_opens_books() {
     client.wait_for(&words(&[contain, BOOK, FIRST_ID]));
     client.send(0xF7B1, &words(&[0, use_item, BOOK]));
     client.wait_for(&words(&[open, BOOK, count]));
+
+    // Then they write in one of their own.
+    const OWN: u32 = BOOK + 1;
+    let sql = "INSERT INTO items (id, class, amount, owner) VALUES (?1, 364, 1, ?2)";
+    assert_eq!(shard.execute(sql, [OWN, FIRST_ID]), Ok(1));
+    let add = GameAction::WritingBookAddPage as u32;
+    let added = GameEvent::WritingBookAddPageResponse as u32;
+    for page in 0..2 {
+        client.send(0xF7B1, &words(&[0, add, OWN]));
+        client.wait_for(&words(&[added, OWN, page, 1]));
+    }
+    let write = GameAction::WritingBookModifyPage as u32;
+    let text = string_bytes("It's\nwritten");
+    client.send(0xF7B1, &[words(&[0, write, OWN, 1]), text].concat());
+    let written = GameEvent::WritingBookModifyPageResponse as u32;
+    client.wait_for(&words(&[written, OWN, 1, 1]));
+    let remove = GameAction::WritingBookDeletePage as u32;
+    client.send(0xF7B1, &words(&[0, remove, OWN, 0]));
+    let removed = GameEvent::WritingBookDeletePageResponse as u32;
+    client.wait_for(&words(&[removed, OWN, 0, 1]));
+    client.send(0xF7B1, &words(&[0, ask, OWN, 0]));
+    client.wait_for(b"It's\nwritten");
+    let whole = GameAction::WritingBookData as u32;
+    client.send(0xF7B1, &words(&[0, whole, OWN]));
+    client.wait_for(&words(&[open, OWN, 50, 50, 1000, 1, FIRST_ID]));
     drop(worker);
+
+    // Pages go with their book. workerd without wrangler can't run this.
+    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+        let count = || {
+            let sql = "SELECT COUNT(*) FROM item_pages";
+            shard
+                .query_row(sql, [], |row| row.get::<_, u32>(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 1);
+        run_on_d1(&persist, &format!("DELETE FROM items WHERE id = {OWN}"));
+        assert_eq!(count(), 0);
+    }
     let _ = std::fs::remove_dir_all(&persist);
 }
 
