@@ -3,7 +3,7 @@
 use asheron_rs::types::PackedMotionCommand;
 
 use super::{Presence, Session, State, VANISHING_TIME};
-use crate::movement::{Correction, Position, Report, Sequences, Snapshot, Visibility};
+use crate::movement::{Correction, Motion, Position, Report, Sequences, Snapshot, Visibility};
 
 /// What to tell a client about a character that it sees already.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,13 +31,19 @@ impl Changes {
         let jump = state.jump.filter(|_| new.vector != told.vector);
         // A jump replaces the motions before it.
         let motion = match jump {
-            Some(jump) => jump.movement_sequence != new.movement,
+            Some(jump) => state.motion_goes_with(&jump),
             None => new.movement != told.movement,
         };
+        // Clients keep a position for when the character is on the ground, so
+        // it would go back to the start of the jump after it.
+        let is_held_back = jump.is_some_and(|jump| {
+            let missed = jump.needs_position.wrapping_sub(told.position);
+            !(1..0x8000).contains(&missed)
+        });
         let changes = Self {
             state: *state,
             visibility: (state.hidden != visibility.hidden).then(|| visibility.next(state.hidden)),
-            position: new.position != told.position,
+            position: new.position != told.position && !is_held_back,
             jump: jump.is_some(),
             motion,
             gestures: state.gestures.since_split_at(
@@ -53,6 +59,43 @@ impl Changes {
             ..
         } = changes;
         (visibility.is_some() || position || jump || motion).then_some(changes)
+    }
+
+    /// What to tell someone who sees the character for the first time, after
+    /// where it is.
+    pub(crate) fn on_arrival(state: &Snapshot) -> Self {
+        // From anywhere else, the jump would go too far.
+        let place = |position: &Position| (position.cell, position.origin);
+        let jump = state
+            .jump
+            .filter(|jump| place(&jump.takeoff) == place(&state.position));
+        Self {
+            state: *state,
+            visibility: None,
+            position: false,
+            jump: jump.is_some(),
+            motion: match jump {
+                Some(jump) => state.motion_goes_with(&jump) && state.motion != Motion::default(),
+                None => state.motion != Motion::default(),
+            },
+            gestures: Default::default(),
+        }
+    }
+
+    /// What someone knows after hearing this. A motion that had to wait for
+    /// the jump is still new to them, and so are gestures without a motion.
+    pub(super) fn told(&self) -> Sequences {
+        let mut told = self.state.sequences;
+        if self.motion {
+            return told;
+        }
+        let gestures = self.gestures[1].len() as u16;
+        told.gestures = told.gestures.wrapping_sub(gestures);
+        let waits = gestures > 0 || self.state.motion != Motion::default();
+        if let Some(jump) = self.state.jump.filter(|_| self.jump && waits) {
+            told.movement = jump.movement_sequence;
+        }
+        told
     }
 }
 

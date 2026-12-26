@@ -1039,6 +1039,7 @@ async fn new_arrivals_see_a_jump_that_just_started() {
     assert_eq!(from_jumper(seen)[..2], [stops.clone(), jumps.clone()]);
 
     // Pressing another key before the character has moved
+    server.wait(0.3);
     let turning = Keys {
         turn: Some(TURN_RIGHT),
         ..Keys::default()
@@ -1058,6 +1059,67 @@ async fn new_arrivals_see_a_jump_that_just_started() {
 }
 
 #[tokio::test]
+async fn keys_pressed_right_after_a_jump_are_told_once_it_left_the_ground() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    watcher.pushed();
+    server.wait(0.1);
+    let position = [jumper.position(), jumper.stamps(Some(0))].concat();
+    let data = [raw_motion(RUNNING), position].concat();
+    jumper.act(MOVE_TO_STATE, &data).await;
+    assert_eq!(watcher.pushed(), [], "it would spoil the jump");
+    server.wait(0.1);
+    server.world.expire(server.now());
+    let runs = Moves {
+        forward: Some((Command::RunForward, NEW_RATE)),
+        ..Moves::default()
+    };
+    assert_eq!(watcher.pushed(), [Seen::Moves(jumper.id, runs)]);
+
+    // Letting go of them again is news, but not for someone who only hears
+    // about the jump now.
+    let position = [jumper.position(), jumper.stamps(Some(0))].concat();
+    let data = [raw_motion(Keys::default()), position].concat();
+    jumper.act(MOVE_TO_STATE, &data).await;
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    assert_eq!(watcher.pushed(), slice::from_ref(&stops));
+    let (mut newcomer, seen) = server.enter("third").await;
+    let times = seen.iter().filter(|seen| **seen == stops).count();
+    assert_eq!(times, 1, "{seen:?}");
+    server.enter("fourth").await;
+    assert!(!newcomer.pushed().contains(&stops), "it's not new");
+}
+
+#[tokio::test]
+async fn running_on_is_not_told_together_with_the_jump() {
+    let server = Server::new();
+    let [mut jumper, mut behind] = server.two().await;
+    jumper.press(RUNNING).await;
+    behind.pushed();
+    jumper.jump(1.0, [0.0, 5.0, 10.0]).await;
+    server.wait(0.3);
+    server.world.expire(server.now());
+
+    let about_jumper = |seen: Vec<Seen>| {
+        let about = |seen: &Seen| match seen {
+            Seen::Moves(id, moves) if *id == jumper.id => Some(moves.forward.is_some()),
+            Seen::Jumps(id, _) if *id == jumper.id => Some(false),
+            _ => None,
+        };
+        seen.iter().filter_map(about).collect::<Vec<bool>>()
+    };
+    let (mut newcomer, seen) = server.enter("third").await;
+    assert_eq!(about_jumper(seen), [false, false], "stops and jumps");
+    assert_eq!(about_jumper(behind.pushed()), [false, false]);
+
+    // It comes with the next news.
+    server.enter("fourth").await;
+    assert_eq!(about_jumper(newcomer.pushed()), [true]);
+    assert_eq!(about_jumper(behind.pushed()), [true]);
+}
+
+#[tokio::test]
 async fn new_arrivals_see_a_jump_of_someone_who_turned_since() {
     let server = Server::new();
     let [mut jumper, _other] = server.two().await;
@@ -1072,24 +1134,117 @@ async fn new_arrivals_see_a_jump_of_someone_who_turned_since() {
 }
 
 #[tokio::test]
-async fn a_watcher_who_is_behind_sees_a_jump_from_its_start() {
+async fn a_running_jump_goes_on_from_where_others_see_the_runner() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.press(RUNNING).await;
+    watcher.pushed();
+    server.wait(0.5);
+    jumper.origin[0] += 2.0;
+    jumper.jump(1.0, [0.0, 5.0, 10.0]).await;
+    // Clients would go back to the takeoff after landing.
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let seen = watcher.pushed();
+    assert!(
+        matches!(&seen[..], [first, Seen::Jumps(..)] if *first == stops),
+        "{seen:?}"
+    );
+
+    // The client doesn't say that it still runs, or that it landed, for up to
+    // a second.
+    server.world.expire(server.now());
+    assert_eq!(watcher.pushed(), [], "it would spoil the jump");
+    server.wait(0.2);
+    server.world.expire(server.now());
+    let forward = Some((Command::RunForward, NEW_RATE));
+    let runs = Moves {
+        forward,
+        ..Moves::default()
+    };
+    let runs = Seen::Moves(jumper.id, runs);
+    assert_eq!(watcher.pushed(), slice::from_ref(&runs));
+    server.wait(0.2);
+    server.world.expire(server.now());
+    assert_eq!(watcher.pushed(), [], "only once");
+
+    server.wait(2.0);
+    jumper.origin[0] += 10.0;
+    jumper.report().await;
+    let landed = Seen::At(jumper.id, jumper.place());
+    assert_eq!(watcher.pushed(), [landed, runs]);
+}
+
+#[tokio::test]
+async fn a_watcher_who_is_behind_sees_a_jump_and_not_what_was_before() {
     let server = Server::new();
     let [mut jumper, mut watcher] = server.two().await;
     jumper.origin[0] += 2.0;
     jumper.report().await;
     jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
-    let takeoff = Seen::At(jumper.id, jumper.place());
     server.wait(0.2);
     jumper.origin[0] += 3.0;
     let data = [jumper.position(), jumper.stamps(Some(0))].concat();
     jumper.act(AUTONOMOUS_POSITION, &data).await;
     let stops = Seen::Moves(jumper.id, Moves::default());
     let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
-    assert_eq!(watcher.pushed(), [takeoff, stops, jumps]);
+    assert_eq!(watcher.pushed(), [stops, jumps]);
 
     jumper.report().await;
     let landed = Seen::At(jumper.id, jumper.place());
     assert_eq!(watcher.pushed()[0], landed);
+}
+
+#[tokio::test]
+async fn others_see_a_jump_right_after_a_recall_from_the_new_place() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    jumper.run(&server, 50.0).await;
+    watcher.pushed();
+    jumper.act(RECALL, &[]).await;
+    jumper.teleport = 1;
+    jumper.origin = SPAWN;
+    jumper.jump(1.0, [0.0, 0.0, 10.0]).await;
+    let arrived = Seen::At(jumper.id, jumper.place());
+    let stops = Seen::Moves(jumper.id, Moves::default());
+    let jumps = Seen::Jumps(jumper.id, [0.0, 0.0, 10.0]);
+    assert_eq!(watcher.pushed(), [arrived, stops, jumps]);
+}
+
+#[tokio::test]
+async fn someone_who_only_jumps_is_not_hidden_for_long() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    let mut told = Vec::new();
+    for second in 0..10 {
+        jumper.origin[0] += 5.0;
+        jumper.jump(1.0, [0.0, 5.0, 5.0]).await;
+        let takeoff = Seen::At(jumper.id, jumper.place());
+        let seen = watcher.pushed();
+        if seen.contains(&takeoff) {
+            told.push(second);
+        }
+        server.wait(1.0);
+    }
+    assert_eq!(told, [5]);
+}
+
+#[tokio::test]
+async fn someone_who_lands_and_jumps_again_at_once_is_not_hidden() {
+    let server = Server::new();
+    let [mut jumper, mut watcher] = server.two().await;
+    let mut told = Vec::new();
+    for second in 0..4 {
+        jumper.origin[0] += 5.0;
+        // Others can only look after both.
+        jumper.report().await;
+        jumper.jump(1.0, [0.0, 5.0, 5.0]).await;
+        let landing = Seen::At(jumper.id, jumper.place());
+        if watcher.pushed().contains(&landing) {
+            told.push(second);
+        }
+        server.wait(1.0);
+    }
+    assert_eq!(told, [1, 2, 3], "every landing");
 }
 
 #[tokio::test]
@@ -1523,16 +1678,57 @@ async fn a_jump_does_not_hide_the_gesture_before_it() {
     player.jump(1.0, [0.0, 0.0, 5.0]).await;
     player.gesture_at(1.0, 0, &[(CHEER, 2)]).await;
     let cheers = gestures(&[(Command::Cheer, 2)]);
-    assert_eq!(watcher.sees_moves(), [Moves::default(), cheers]);
+    assert_eq!(watcher.sees_moves(), [Moves::default()]);
+    server.wait(0.2);
+    server.world.expire(server.now());
+    assert_eq!(watcher.sees_moves(), [cheers]);
 
     // On both sides of a jump
     server.wait(10.0);
     player.gesture(&[(WAVE, 3)]).await;
     player.jump(1.0, [0.0, 0.0, 5.0]).await;
     player.gesture_at(1.0, 0, &[(CHEER, 4)]).await;
+    server.wait(0.2);
+    server.world.expire(server.now());
     let waves = gestures(&[(Command::Wave, 3)]);
     let cheers = gestures(&[(Command::Cheer, 4)]);
     assert_eq!(watcher.sees_moves(), [waves, cheers]);
+}
+
+#[tokio::test]
+async fn a_gesture_in_a_running_jump_waits_with_the_motion() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    player.press(RUNNING).await;
+    watcher.pushed();
+    player.jump(1.0, [0.0, 5.0, 10.0]).await;
+    // Gestures and motions are in the same message, and this one keeps running.
+    let mut data = raw_motion(RUNNING);
+    let flags = u32::from_le_bytes(data[..4].try_into().unwrap()) | 1 << 11;
+    data[..4].copy_from_slice(&flags.to_le_bytes());
+    data.extend(WAVE.to_le_bytes());
+    data.extend(0x8001u16.to_le_bytes());
+    data.extend(1.0f32.to_le_bytes());
+    data.extend(player.position());
+    data.extend(player.stamps(Some(0)));
+    player.act(MOVE_TO_STATE, &data).await;
+    server.wait(0.2);
+    server.world.expire(server.now());
+    let waves = Moves {
+        forward: Some((Command::RunForward, NEW_RATE)),
+        ..gestures(&[(Command::Wave, 1)])
+    };
+    // This watcher only looks now, so it's told about the jump first.
+    assert_eq!(watcher.sees_moves(), [Moves::default()]);
+    let (mut newcomer, _) = server.enter("third").await;
+    assert_eq!(watcher.sees_moves(), slice::from_ref(&waves));
+    server.enter("fourth").await;
+    assert_eq!(watcher.sees_moves(), [], "only once");
+    let runs = Moves {
+        gestures: Vec::new(),
+        ..waves
+    };
+    assert_eq!(newcomer.sees_moves(), [runs], "it came later");
 }
 
 #[tokio::test]
