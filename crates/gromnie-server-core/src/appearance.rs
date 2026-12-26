@@ -4,7 +4,8 @@
 //! carried in its `PhysicsDesc` (`Item_CreateObject`). Character creation
 //! selects the body setup through the character's heritage and gender; the
 //! remaining CharGen fields only customize palettes/textures/models on top of
-//! that setup. This module maps heritage/gender to the retail setup ids
+//! that setup. Heritage and gender also select how the body moves, how it
+//! sounds, its effects, and its size. This module maps them to the retail values
 //! (extracted from `client_portal.dat`'s CharacterGenerator table) and keeps
 //! the mapping in one place for storage and world entry.
 
@@ -52,42 +53,78 @@ impl CharacterSetup {
     }
 }
 
+/// What a character's heritage and gender say about its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeritageBody {
+    pub(crate) setup_id: u32,
+    pub(crate) motion_table_id: u32,
+    pub(crate) sound_table_id: u32,
+    pub(crate) physics_table_id: u32,
+    scale_percent: u8,
+}
+
+impl HeritageBody {
+    /// How big the character is, as a factor. `None` if it's as big as its
+    /// setup: retail servers leave the scale out then, and so does ACE.
+    pub(crate) fn scale(&self) -> Option<f32> {
+        (self.scale_percent != 100).then(|| f32::from(self.scale_percent) / 100.0)
+    }
+}
+
 /// Retail body setup id for a heritage/gender pair.
+pub fn setup_id_for(heritage_group: u32, gender: u32) -> u32 {
+    body_for(heritage_group, gender).setup_id
+}
+
+/// The retail body for a heritage/gender pair, from the CharacterGenerator
+/// table (0x0E000002) in `client_portal.dat`.
 ///
 /// Human heritages (Aluvian, Gharu'ndim, Sho, Viamontian) share the same
-/// male/female setups; the other heritages have their own pair (Olthoi have
-/// one setup for both genders). Unknown/invalid pairs fall back to the
-/// default human male setup so a character still has a renderable body.
-pub fn setup_id_for(heritage_group: u32, gender: u32) -> u32 {
-    match (heritage_group, gender) {
-        // Aluvian, Gharu'ndim, Sho, Viamontian
-        (1..=4, 1) => 0x0200_0001,
-        (1..=4, 2) => 0x0200_004e,
-        // Shadowbound / Umbraen
-        (5, 1) => 0x0200_196f,
-        (5, 2) => 0x0200_1970,
-        // Gearknight
-        (6, 1) => 0x0200_1907,
-        (6, 2) => 0x0200_19ed,
-        // Tumerok
-        (7, 1) => 0x0200_1a1a,
-        (7, 2) => 0x0200_1a14,
-        // Lugian
-        (8, 1) => 0x0200_1a18,
-        (8, 2) => 0x0200_1a12,
-        // Empyrean
-        (9, 1) => 0x0200_1a16,
-        (9, 2) => 0x0200_1a10,
-        // Penumbraen
-        (10, 1) => 0x0200_196e,
-        (10, 2) => 0x0200_196d,
-        // Undead
-        (11, 1) => 0x0200_1a0e,
-        (11, 2) => 0x0200_1a0c,
-        // Olthoi / OlthoiAcid
-        (12, _) => 0x0200_1a21,
-        (13, _) => 0x0200_1a20,
-        _ => DEFAULT_SETUP_ID,
+/// male/female bodies; the other heritages have their own pair (Olthoi have
+/// one body for both genders). Unknown/invalid pairs fall back to the
+/// default human male body so a character still has a renderable one.
+///
+/// The client multiplies the steps in the motion table by the scale, and the
+/// tables make up for that: tall characters have shorter steps. So always use
+/// both from the same row.
+pub(crate) fn body_for(heritage_group: u32, gender: u32) -> HeritageBody {
+    let (setup_id, motion_table_id, sound_table_id, physics_table_id, scale_percent) =
+        match (heritage_group, gender) {
+            // Aluvian, Gharu'ndim, Sho, Viamontian
+            (1..=4, 1) => (0x0200_0001, 0x0900_0001, 0x2000_0001, 0x3400_0004, 100),
+            (1..=4, 2) => (0x0200_004e, 0x0900_0001, 0x2000_0002, 0x3400_0004, 100),
+            // Shadowbound / Umbraen
+            (5, 1) => (0x0200_196f, 0x0900_01ff, 0x2000_0001, 0x3400_00c9, 100),
+            (5, 2) => (0x0200_1970, 0x0900_01ff, 0x2000_0002, 0x3400_00c9, 100),
+            // Gearknight
+            (6, 1) => (0x0200_1907, 0x0900_020e, 0x2000_00d3, 0x3400_00ca, 120),
+            (6, 2) => (0x0200_19ed, 0x0900_020c, 0x2000_00d3, 0x3400_00ca, 110),
+            // Tumerok
+            (7, 1) => (0x0200_1a1a, 0x0900_0214, 0x2000_00d7, 0x3400_00d1, 110),
+            (7, 2) => (0x0200_1a14, 0x0900_0213, 0x2000_00d7, 0x3400_00d1, 100),
+            // Lugian
+            (8, 1) => (0x0200_1a18, 0x0900_0216, 0x2000_00d8, 0x3400_0004, 130),
+            (8, 2) => (0x0200_1a12, 0x0900_020e, 0x2000_00d8, 0x3400_0004, 120),
+            // Empyrean
+            (9, 1) => (0x0200_1a16, 0x0900_020b, 0x2000_0001, 0x3400_0004, 120),
+            (9, 2) => (0x0200_1a10, 0x0900_020a, 0x2000_0002, 0x3400_0004, 115),
+            // Penumbraen
+            (10, 1) => (0x0200_196e, 0x0900_0001, 0x2000_0001, 0x3400_00c9, 100),
+            (10, 2) => (0x0200_196d, 0x0900_0001, 0x2000_0002, 0x3400_00c9, 100),
+            // Undead
+            (11, 1) => (0x0200_1a0e, 0x0900_0001, 0x2000_00d4, 0x3400_00cb, 100),
+            (11, 2) => (0x0200_1a0c, 0x0900_0001, 0x2000_00d4, 0x3400_00cb, 100),
+            // Olthoi / OlthoiAcid
+            (12, _) => (0x0200_1a21, 0x0900_0206, 0x2000_000d, 0x3400_0021, 90),
+            (13, _) => (0x0200_1a20, 0x0900_0205, 0x2000_009e, 0x3400_00a6, 60),
+            _ => return body_for(DEFAULT_HERITAGE_GROUP, DEFAULT_GENDER),
+        };
+    HeritageBody {
+        setup_id,
+        motion_table_id,
+        sound_table_id,
+        physics_table_id,
+        scale_percent,
     }
 }
 
@@ -141,5 +178,57 @@ mod tests {
             CharacterSetup::from_heritage_gender(HeritageGroup::Sho, Gender::Female).setup_id,
             0x0200_004e
         );
+    }
+
+    #[test]
+    fn bodies_are_those_of_the_data_file() {
+        let row = |heritage, gender| {
+            let body = body_for(heritage, gender);
+            let tables = [
+                body.motion_table_id,
+                body.sound_table_id,
+                body.physics_table_id,
+            ];
+            (tables, body.scale())
+        };
+        for (heritages, gender, motion, sound, physics, scale) in [
+            (1..=4, 1, 0x001, 0x01, 0x04, None),
+            (1..=4, 2, 0x001, 0x02, 0x04, None),
+            (5..=5, 1, 0x1ff, 0x01, 0xc9, None),
+            (5..=5, 2, 0x1ff, 0x02, 0xc9, None),
+            (6..=6, 1, 0x20e, 0xd3, 0xca, Some(1.20)),
+            (6..=6, 2, 0x20c, 0xd3, 0xca, Some(1.10)),
+            (7..=7, 1, 0x214, 0xd7, 0xd1, Some(1.10)),
+            (7..=7, 2, 0x213, 0xd7, 0xd1, None),
+            (8..=8, 1, 0x216, 0xd8, 0x04, Some(1.30)),
+            (8..=8, 2, 0x20e, 0xd8, 0x04, Some(1.20)),
+            (9..=9, 1, 0x20b, 0x01, 0x04, Some(1.20)),
+            (9..=9, 2, 0x20a, 0x02, 0x04, Some(1.15)),
+            (10..=10, 1, 0x001, 0x01, 0xc9, None),
+            (10..=10, 2, 0x001, 0x02, 0xc9, None),
+            (11..=11, 1, 0x001, 0xd4, 0xcb, None),
+            (11..=11, 2, 0x001, 0xd4, 0xcb, None),
+            (12..=12, 1, 0x206, 0x0d, 0x21, Some(0.90)),
+            (12..=12, 2, 0x206, 0x0d, 0x21, Some(0.90)),
+            (13..=13, 1, 0x205, 0x9e, 0xa6, Some(0.60)),
+            (13..=13, 2, 0x205, 0x9e, 0xa6, Some(0.60)),
+        ] {
+            // The first byte says which kind of table it is.
+            let tables = [
+                0x0900_0000 | motion,
+                0x2000_0000 | sound,
+                0x3400_0000 | physics,
+            ];
+            for heritage in heritages {
+                assert_eq!(
+                    row(heritage, gender),
+                    (tables, scale),
+                    "{heritage} {gender}"
+                );
+            }
+        }
+        for (heritage, gender) in [(0, 0), (1, 0), (8, 3), (14, 1), (99, 2)] {
+            assert_eq!(body_for(heritage, gender), body_for(1, 1));
+        }
     }
 }

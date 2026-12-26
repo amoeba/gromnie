@@ -26,6 +26,8 @@ const TRAIN_SKILL: u32 = 0x47;
 const TRAIN_VITAL: u32 = 0x44;
 const TRAIN_ATTRIBUTE: u32 = 0x45;
 
+/// The ID of the first character on a new server.
+const FIRST_ID: u32 = 0x5000_0001;
 const CREATED: u32 = 1;
 const CORRUPT: u32 = 5;
 const DATABASE_DOWN: u32 = 6;
@@ -149,7 +151,7 @@ struct TestStore {
 
 impl TestStore {
     async fn stats(&self) -> CharacterStats {
-        self.inner.get_stats(1).await.unwrap().unwrap()
+        self.inner.get_stats(FIRST_ID).await.unwrap().unwrap()
     }
 }
 
@@ -468,7 +470,7 @@ impl Player {
 
     async fn enter(&mut self) -> Vec<Seen> {
         self.send(message(0xF7C8, &[])).await;
-        let mut payload = words(&[1]);
+        let mut payload = words(&[FIRST_ID]);
         payload.extend(string_bytes("player"));
         self.send(message(0xF657, &payload)).await
     }
@@ -744,7 +746,7 @@ async fn skills_have_a_highest_rank() {
     let (mut player, _) = Player::with_skills(&[(LIFE_MAGIC, SPECIALIZED)]).await;
     let mut stats = player.store.stats().await;
     stats.available_experience = 10_000_000_000;
-    player.store.save_stats(1, &stats).await.unwrap();
+    player.store.save_stats(FIRST_ID, &stats).await.unwrap();
 
     for (id, most, ranks, already, name, level) in [
         // Quickness, and then (Focus + Self) / 4
@@ -941,8 +943,8 @@ async fn older_characters_get_the_free_skills_and_all_credits() {
     // Level 6, and what it gets for having no skills stored. The tests of the
     // SQLite store check that it does.
     let mut old = CharacterStats::new();
-    old.gain_experience(15_000);
-    store.save_stats(1, &old).await.unwrap();
+    old.gain_experience(17_031);
+    store.save_stats(FIRST_ID, &old).await.unwrap();
 
     let seen = player.enter().await;
     // The same as a new character that chose nothing and got this far
@@ -964,6 +966,37 @@ async fn older_characters_get_the_free_skills_and_all_credits() {
     assert_eq!((total, left), (57, 53));
 }
 
+/// Level 20 used to take 190,000 experience, which is level 12 in retail.
+#[tokio::test]
+async fn characters_from_before_retail_levels_keep_them_and_their_credits() {
+    let (player, _) = Player::with_skills(&[(LIFE_MAGIC, SPECIALIZED)]).await;
+    let mut old = player.store.stats().await;
+    old.total_experience = 190_000;
+    old.available_experience = 0;
+    old.level = 20;
+    player.store.save_stats(FIRST_ID, &old).await.unwrap();
+
+    let mut again = Player::connect(&player.store, &Arc::default()).await;
+    let seen = again.enter().await;
+    let (total, left, _) = description(&seen);
+    assert_eq!((total, left), (52 + 14, 52 + 14 - 20));
+    assert_eq!(player.store.stats().await, old);
+}
+
+#[tokio::test]
+async fn the_highest_level_has_all_credits_and_experience() {
+    let (player, _) = Player::with_skills(&[]).await;
+    let mut stats = player.store.stats().await;
+    stats.gain_experience(u64::MAX - 1000);
+    player.store.save_stats(FIRST_ID, &stats).await.unwrap();
+
+    let mut again = Player::connect(&player.store, &Arc::default()).await;
+    let seen = again.enter().await;
+    let (total, left, _) = description(&seen);
+    assert_eq!((total, left), (52 + 46, 52 + 46));
+    assert!(seen.contains(&Seen::Experience(191_226_310_247)));
+}
+
 /// Every rank used to cost 100 more than the last, whatever it was for.
 #[tokio::test]
 async fn characters_from_before_retail_costs_keep_their_ranks_and_experience() {
@@ -974,7 +1007,7 @@ async fn characters_from_before_retail_costs_keep_their_ranks_and_experience() {
     old.attributes[0].experience_spent = 100;
     old.vitals[0].ranks = 3;
     old.vitals[0].experience_spent = 600;
-    player.store.save_stats(1, &old).await.unwrap();
+    player.store.save_stats(FIRST_ID, &old).await.unwrap();
 
     let mut again = Player::connect(&player.store, &Arc::default()).await;
     again.enter().await;

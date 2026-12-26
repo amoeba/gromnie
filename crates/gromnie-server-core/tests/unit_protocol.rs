@@ -231,7 +231,13 @@ fn parse_char_gen_result_reads_the_layout_of_protocol_xml() {
     payload.extend(string_bytes("account"));
     payload.extend(1u32.to_le_bytes());
     payload.extend([5, 2]);
-    payload.extend([0; 14 * 4 + 6 * 8 + 9 * 4]);
+    payload.extend((1..=14u32).flat_map(u32::to_le_bytes)); // Styles and colors
+    payload.extend(
+        [0.0, 0.1, 0.2, 0.3, 0.4, 0.5f64]
+            .map(f64::to_le_bytes)
+            .concat(),
+    );
+    payload.extend([0; 9 * 4]);
     let classes: Vec<u32> = (0..55).map(|id| id % 4).collect();
     payload.extend(55u32.to_le_bytes());
     payload.extend(classes.iter().flat_map(|class| class.to_le_bytes()));
@@ -242,6 +248,9 @@ fn parse_char_gen_result_reads_the_layout_of_protocol_xml() {
     assert_eq!(parsed.name, "Shade");
     assert_eq!((parsed.heritage_group, parsed.gender), (5, 2));
     assert_eq!(parsed.skills, classes, "0 is for numbers without a skill");
+    let shoes = parsed.looks.unwrap().shoes;
+    assert_eq!((shoes.style, shoes.palette_template), (13, 14));
+    assert_eq!(shoes.hue.unwrap().get(), 0.5);
 }
 
 #[test]

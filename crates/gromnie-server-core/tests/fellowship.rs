@@ -1391,7 +1391,7 @@ async fn tells_by_id_do_not_say_who_exists() {
     let offline = gone.id;
     drop(gone);
     sender.pushed();
-    for target in [offline, 0, 999, 0x5000_0001, u32::MAX] {
+    for target in [offline, 0, 999, 0x5000_0999, u32::MAX] {
         assert_eq!(
             sender.tell_id(target, "Psst").await,
             [Seen::Error(CHARACTER_NOT_AVAILABLE)],

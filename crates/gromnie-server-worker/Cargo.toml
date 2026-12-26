@@ -21,3 +21,4 @@ gromnie-client = { path = "../gromnie-client" }
 gromnie-events = { path = "../gromnie-events" }
 asheron-rs.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+rusqlite = { version = "0.44", features = ["bundled"] }

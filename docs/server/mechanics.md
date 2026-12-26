@@ -16,11 +16,11 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
-| Character select | List, create and enter with characters; logging off to character select | |
+| Character select | List, create and enter with characters; logging off to character select. The looks chosen at creation are stored, but nobody sees them yet | |
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
-| Tells | Tells by name, and to the selected player | |
+| Tells | Tells by name, and to the selected player; the client can reply to the last one | |
 | Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
 | Squelches | By character, by account and for everyone; offline players too | |
 | AFK | AFK mode and message | |

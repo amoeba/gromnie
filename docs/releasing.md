@@ -32,7 +32,7 @@ depend on unreleased `wisp-mux` 6.0.0 source (details below).
 
 | Dependency | Pinned by gromnie | Latest on crates.io | Status |
 | --- | --- | --- | --- |
-| `asheron-rs` | `=0.3.4` | `0.3.4` | Resolved |
+| `asheron-rs` | git branch `main` | `0.4.0` | Needs a release first |
 | `wisp-mux` | git rev `0c11678` (6.0.0) | `5.1.0` (2024) | Used only by private crates |
 
 Between releases, gromnie can depend on `asheron-rs` from GitHub to get fixes
