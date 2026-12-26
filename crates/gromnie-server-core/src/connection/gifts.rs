@@ -112,7 +112,8 @@ impl Connection {
         let label = stack.label();
         self.check_acceptance(&to, &label)?;
         let theirs = self.load_items(to.id).await;
-        let theirs = theirs.ok_or(WeenieError::ActionCancelled)?;
+        let mut theirs = theirs.ok_or(WeenieError::ActionCancelled)?;
+        theirs.close(self.recipient(to.id)?.offers);
         let too_much = || NoGift::About(WeenieErrorWithString::CannotCarryAnymore, to.name.clone());
         let planned = inventory.give(id, amount, to.id, &theirs);
         let (planned, left, mut new) = planned.map_err(|refusal| match refusal {
@@ -127,7 +128,11 @@ impl Connection {
             return Err(too_much());
         }
         // A lot can happen while the store is busy.
-        self.check_acceptance(&self.recipient(to.id)?, &label)?;
+        let to = self.recipient(to.id)?;
+        self.check_acceptance(&to, &label)?;
+        if to.offers.contains(&new.container) {
+            return Err(WeenieError::ActionCancelled.into());
+        }
         let changed = self.change_items(None, None, &inventory, &planned);
         let (mut outputs, moved) = changed.await?;
         if let Some(id) = moved.new_id {

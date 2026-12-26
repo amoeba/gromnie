@@ -46,8 +46,10 @@ impl Connection {
         if !self.has_character() {
             return Vec::new();
         }
+        // The client has to hear of everything in the order of the events' numbers.
+        let mut outputs = self.drain_mailbox();
         let now = (self.now_fn)();
-        let told = match opcode {
+        outputs.extend(match opcode {
             protocol::GAME_ACTION_OPEN_TRADE => self.open_trade(action_data),
             protocol::GAME_ACTION_ADD_TO_TRADE => self.offer_item(action_data).await,
             protocol::GAME_ACTION_ACCEPT_TRADE => self.accept_trade(action_data).await,
@@ -61,9 +63,8 @@ impl Connection {
                 }
                 Vec::new()
             }
-        };
-        let mut outputs = self.drain_mailbox();
-        outputs.extend(told);
+        });
+        outputs.extend(self.drain_mailbox());
         outputs
     }
 
@@ -166,8 +167,12 @@ impl Connection {
             Consent::Outdated
         };
         let (character_id, name) = self.actor_identity();
+        let outcome = match &consent {
+            Consent::Complete(_) => "both agree".into(),
+            other => format!("{other:?}"),
+        };
         self.log(&format!(
-            "Trade of {name} ({character_id}), who gives {own:?} for {others:?}: {consent:?}"
+            "Trade of {name} ({character_id}), who gives {own:?} for {others:?}: {outcome}"
         ));
         // The client shows that the player agreed until it hears otherwise.
         match consent {
@@ -185,7 +190,15 @@ impl Connection {
             }
             Consent::Complete(swap) => {
                 let result = self.swap(character_id, &swap).await;
-                self.log(&format!("Swap of {name} ({character_id}): {result:?}"));
+                let outcome = match &result {
+                    None => "the trade ended first".into(),
+                    Some(Ok(_)) => "done".into(),
+                    Some(Err(reason)) => format!("{reason:?}"),
+                };
+                let partner = swap.partner;
+                self.log(&format!(
+                    "Swap of {name} ({character_id}) with {partner}: {outcome}"
+                ));
                 // If the trade ended first, both know that.
                 if let (Some(result), Some(presence)) = (result, &self.presence) {
                     presence.finish_swap((self.now_fn)(), &swap, result);
@@ -280,10 +293,13 @@ impl Connection {
                 }
             }
             let got = got.iter().filter_map(|id| after.carried(*id).ok());
+            let mut got: Vec<Item> = got.cloned().collect();
+            // One of them can be a pack that another one is in.
+            got.sort_by_key(|item| item.container);
             swapped.push(Swapped {
                 partner,
                 gave: gave.clone(),
-                got: got.cloned().collect(),
+                got,
                 burden: changed(burdens),
                 coins: changed(both.map(total_coins)),
             });

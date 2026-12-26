@@ -130,6 +130,10 @@ pub enum Told {
 }
 
 pub fn told(received: &[Received]) -> Vec<Told> {
+    // Clients could ignore an event with a lower number than the one before.
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let numbers = events.map(|(_, payload)| u32::from_le_bytes(payload[4..8].try_into().unwrap()));
+    assert!(numbers.is_sorted_by(|before, after| before < after));
     let one = |(opcode, payload): &Received| {
         let is = |message: S2CMessage| *opcode == message as u32;
         if is(S2CMessage::QualitiesUpdateInstanceId) {

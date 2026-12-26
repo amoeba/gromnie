@@ -91,6 +91,8 @@ pub struct Inventory {
     items: Vec<Item>,
     /// Where on the ground something can come from or go to.
     spot: Option<movement::Position>,
+    /// The packs that nothing new can go into.
+    closed: Vec<u32>,
 }
 
 impl Inventory {
@@ -125,8 +127,14 @@ impl Inventory {
             records,
             items,
             spot: None,
+            closed: Vec::new(),
         };
         (inventory, wrong)
+    }
+
+    /// Don't put gifts into any of these.
+    pub(crate) fn close(&mut self, packs: Vec<u32>) {
+        self.closed = packs;
     }
 
     /// Also use this item, which lies on the ground at `spot`.
@@ -423,10 +431,12 @@ impl Inventory {
     /// Put all of these in, and add how items change to `changed`.
     fn receive(
         &mut self,
-        items: Vec<Item>,
+        mut items: Vec<Item>,
         theirs: bool,
         changed: &mut BTreeMap<u32, ChangedItem>,
     ) -> Result<(), Refusal> {
+        // The rest can go into new packs, whatever was offered first.
+        items.sort_by_key(|item| item.stack.capacity().is_none());
         for item in items {
             let room = self.first_room(&item.stack);
             let (container, place, moved) = room.ok_or(Refusal::BadContainer)?;
@@ -476,7 +486,9 @@ impl Inventory {
     fn first_room(&self, stack: &Stack) -> Option<(u32, u32, Vec<ChangedItem>)> {
         let packs = self.contents(0);
         let packs = packs.filter(|item| item.stack.capacity().is_some());
-        let mut containers = std::iter::once(0).chain(packs.map(|pack| pack.id));
+        let packs = packs.map(|pack| pack.id);
+        let packs = packs.filter(|id| !self.closed.contains(id));
+        let mut containers = std::iter::once(0).chain(packs);
         containers.find_map(|container| {
             let room = self.make_room(None, stack, container, 0);
             room.ok().map(|(place, _, moved)| (container, place, moved))
@@ -764,6 +776,29 @@ mod tests {
             assert_eq!(all(&items), before);
         }
         assert!(done > 50 && full > 50, "{done} {full}");
+    }
+
+    /// What comes in a new pack's company can go into it, whatever is offered first.
+    #[test]
+    fn new_packs_have_room_for_the_rest() {
+        let mut items = Items::default();
+        for _ in 0..102 {
+            items.give(OWNER, stack(APPLE, 1)).unwrap();
+        }
+        let mut theirs = Items::default();
+        theirs.give(8, stack(SACK, 1)).unwrap();
+        theirs.give(8, stack(BREAD, 1)).unwrap();
+        let definitions = by_class(temporary().into());
+        let records = theirs.list(8).into_iter().map(|record| ItemRecord {
+            id: record.id + 1000,
+            ..record
+        });
+        let (theirs, _) = Inventory::new(records.collect(), &definitions);
+        let [sack, bread] = [0, 1].map(|index| theirs.items()[index].id);
+        for gets in [[sack, bread], [bread, sack]] {
+            let (_, [mine, _]) = has(&items).trade(&[], 8, &theirs, &gets).unwrap();
+            assert_eq!(mine.carried(bread).unwrap().container, sack);
+        }
     }
 
     #[test]

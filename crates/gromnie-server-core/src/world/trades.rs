@@ -197,6 +197,14 @@ impl Trades {
         self.open.iter().any(|trade| trade.has(player))
     }
 
+    /// The IDs of what a player offers.
+    pub(super) fn offers_of(&self, player: u32) -> Vec<u32> {
+        let sides = self.open.iter().flat_map(|trade| &trade.sides);
+        let own = sides.filter(|side| side.player == player);
+        let items = own.flat_map(|side| &side.items);
+        items.map(|item| item.id).collect()
+    }
+
     /// The trade of a player, if it can change now.
     fn get(&mut self, player: u32) -> Option<&mut Trade> {
         let mut open = self.open.iter_mut();
@@ -305,15 +313,8 @@ impl Presence {
     /// Whether the player offers this item in a trade, so that nothing else can
     /// happen to it.
     pub(crate) fn offers(&self, item: u32) -> bool {
-        let Some(mut state) = self.world() else {
-            return false;
-        };
-        let mut open = state.trades.open.iter_mut();
-        let trade = open.find(|trade| trade.has(self.character));
-        trade.is_some_and(|trade| {
-            let (own, _) = trade.sides_of(self.character);
-            own.items.iter().any(|offered| offered.id == item)
-        })
+        let state = self.world();
+        state.is_some_and(|state| state.trades.offers_of(self.character).contains(&item))
     }
 
     /// Offer an item of the player to the other one. Both are told, unless it's

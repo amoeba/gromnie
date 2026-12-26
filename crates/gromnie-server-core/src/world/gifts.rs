@@ -13,6 +13,9 @@ pub(crate) struct Recipient {
     pub(crate) name: String,
     /// Whether they want gifts.
     pub(crate) accepts: bool,
+    /// The items that they offer in a trade, by their IDs. Nothing can go into
+    /// those.
+    pub(crate) offers: Vec<u32>,
 }
 
 /// Why someone can't be given anything.
@@ -45,6 +48,7 @@ impl Presence {
             id,
             name: session.avatar.name.clone(),
             accepts: !session.refuses_gifts,
+            offers: state.trades.offers_of(id),
         })
     }
 

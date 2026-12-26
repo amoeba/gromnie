@@ -7,7 +7,9 @@ mod common;
 use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{ContainerProperties, EndTradeReason, GameAction, WeenieError};
+use asheron_rs::enums::{
+    ContainerProperties, EndTradeReason, GameAction, WeenieError, WeenieErrorWithString,
+};
 use asheron_rs::types::{ContentProfile, ObjectId, PackableList, Trade};
 use asheron_rs::writers::ACWritable;
 use gromnie_server_core::experience::CharacterStats;
@@ -878,4 +880,57 @@ async fn a_stored_swap_counts_even_if_someone_left() {
     bob.pushed();
     test.server.wait(10);
     start(&mut alice, &mut bob, bo).await;
+}
+
+/// The server sends what the other one did before an answer to something later.
+#[tokio::test]
+async fn refusals_come_after_what_happened_before() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let coin = test.give_to("Bo", PYREAL, 1).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    bob.send(offer(coin)).await;
+    let shown = [Told::New(coin, bo, 1), Told::Shows(coin)];
+    let told = tell(&mut alice, offer(0)).await;
+    assert_eq!(told, [shown, cannot_offer(0)].concat());
+    bob.send(reset()).await;
+    let failed = status("Trade confirmation failed...");
+    let told = tell(&mut alice, accept(stamp, &[], &[coin])).await;
+    assert_eq!(told, [Told::Resets(bo), Told::Accepts(0), failed]);
+}
+
+/// Otherwise, anyone could spoil the trade.
+#[tokio::test]
+async fn gifts_do_not_go_into_an_offered_pack() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let cy = test.server.add("cat", "Cy").await;
+    let apples = test.give_to("Cy", APPLE, 9).await;
+    let mut cat = test.server.enter("cat", cy).await;
+    for player in [&mut cat, &mut alice, &mut bob] {
+        player.pushed();
+    }
+    let sack = test.give(SACK, 1).await;
+    for _ in 0..102 {
+        test.give(PYREAL, 1).await;
+    }
+    start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(sack)).await;
+    let full = Told::Error(WeenieErrorWithString::CannotCarryAnymore, "Ari".into());
+    let told = tell(&mut cat, give(test.ari, apples, 1)).await;
+    assert_eq!(told[0], full);
+
+    // It's offered while the store is busy.
+    alice.send(reset()).await;
+    cat.pushed();
+    // It has read what both have, but not how much Ari can carry.
+    let giving = tell(&mut cat, give(test.ari, apples, 1));
+    let giving = test.store.start_after(4, giving);
+    alice.send(offer(sack)).await;
+    let cancelled = Told::Refused(apples, WeenieError::ActionCancelled);
+    assert_eq!(giving.await, [cancelled]);
+    assert!(test.has().await.iter().all(|item| item.2 == 0));
+
+    alice.send(close()).await;
+    let told = tell(&mut cat, give(test.ari, apples, 1)).await;
+    assert_eq!(told.last(), Some(&Told::Text("You give Ari Apple.".into())));
+    assert_eq!(test.has().await.last().unwrap().2, sack);
 }
