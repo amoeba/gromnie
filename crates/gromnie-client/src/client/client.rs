@@ -4,8 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AuthFlags, GameEvent as GameEventType, GameMessageGroup, MessageQueue, PacketHeaderFlags,
-    S2CMessage,
+    GameEvent as GameEventType, GameMessageGroup, MessageQueue, PacketHeaderFlags, S2CMessage,
 };
 
 use asheron_rs::gameactions::CharacterLoginCompleteNotification;
@@ -17,6 +16,11 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::message::{C2SMessage, GameActionMessage};
 use asheron_rs::messages::c2s::{LoginSendEnterWorld, LoginSendEnterWorldRequest};
+use asheron_rs::messages::s2c::{
+    CommunicationTurbineChat,
+    CommunicationTurbineChatType1BlobDispatchTypeVariant as TurbineChatEvent,
+    CommunicationTurbineChatType1BlobDispatchTypeVariantType1 as TurbineChatLine,
+};
 use tokio::sync::mpsc;
 
 use crate::client::event_queue::EventSender;
@@ -25,7 +29,7 @@ use crate::client::event_queue::EventSender;
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::pending_message::PendingMessage;
-use crate::client::protocol::{C2SPacketExt, CustomLoginRequest, encrypt_checksum};
+use crate::client::protocol::{C2SPacketExt, encode_login_request, encrypt_checksum};
 use crate::client::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError,
     ConnectingProgress as SceneConnectingProgress, ConnectingScene, EnteringWorldState, ErrorScene,
@@ -1430,28 +1434,22 @@ impl Client {
     /// Handle Communication_TurbineChat (0xF7DE).
     pub(crate) fn handle_turbine_chat(&mut self, message: RawMessage) {
         match parse_turbine_chat(&message.data) {
-            Some(Some((
-                room_id,
-                sender_name,
-                message,
-                speaker_id,
-                chat_type,
-                extra_data_size,
-                h_result,
-            ))) => {
-                info!(target: "net", "TurbineChat type={} from={}", chat_type, sender_name);
+            Ok(Some(line)) => {
+                info!(target: "net", "TurbineChat type={:?} from={}", line.chat_type, line.display_name.0);
                 self.emit_protocol(gromnie_events::S2CEvent::TurbineChat {
-                    room_id,
-                    sender_name,
-                    message,
-                    speaker_id,
-                    chat_type,
-                    extra_data_size,
-                    h_result,
+                    room_id: line.room_id,
+                    sender_name: line.display_name.0,
+                    message: line.text.0,
+                    speaker_id: line.speaker_id.0,
+                    chat_type: line.chat_type as u32,
+                    extra_data_size: line.extra_data_size,
+                    h_result: line.h_result,
                 });
             }
-            Some(None) => debug!(target: "net", "TurbineChat non-event blob ignored"),
-            None => warn!(target: "net", "TurbineChat parse failed ({} bytes)", message.data.len()),
+            Ok(None) => debug!(target: "net", "TurbineChat non-event blob ignored"),
+            Err(e) => {
+                warn!(target: "net", "TurbineChat parse failed ({} bytes): {e}", message.data.len())
+            }
         }
     }
 
@@ -1713,61 +1711,16 @@ impl Client {
         let account = self.account.name.to_lowercase();
         let password = self.account.password.clone();
 
-        // Calculate sizes with proper AC protocol string encoding
-        // For regular strings: 2 (i16 length) + string_len + padding to 4-byte alignment
-        let account_size = {
-            let str_len = account.len();
-            let bytes_written = 2 + str_len;
-            let padding = (4 - (bytes_written % 4)) % 4;
-            bytes_written + padding
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as u32;
+        #[cfg(target_arch = "wasm32")]
+        let timestamp = (js_sys::Date::now() / 1000.0) as u32;
 
-        // account_to_login_as is empty, so it's just a u32(0) = 4 bytes
-        let account_to_login_as_size = 4;
-
-        // For password: 4 (u32 length) + 1 (packed word if len <= 255) + string_len + padding
-        let password_size = {
-            let str_len = password.len();
-            let packed_word_size = if str_len > 255 { 2 } else { 1 };
-            let data_len = packed_word_size + str_len;
-            let padding = (4 - (data_len % 4)) % 4;
-            4 + data_len + padding
-        };
-
-        // Total length = login_type (4) + unknown (4) + timestamp (4) + account + account_to_login_as + password
-        let computed_length = 4 + 4 + 4 + account_size + account_to_login_as_size + password_size;
-
-        // Create custom LoginRequest with correct structure
-        let login_request = CustomLoginRequest {
-            client_version: "1802".to_string(),
-            length: computed_length as u32,
-            login_type: AuthFlags::AdminAccountOverride as u32,
-            unknown: 0,
-            timestamp: {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_secs() as i32
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    (js_sys::Date::now() / 1000.0) as i32
-                }
-            },
-            account,
-            password,
-        };
-
-        // Serialize the login request payload
-        let mut payload_buffer = Vec::new();
-        {
-            let mut payload_cursor = Cursor::new(&mut payload_buffer);
-            login_request
-                .write(&mut payload_cursor)
-                .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
-        }
+        let payload_buffer = encode_login_request(&account, &password, timestamp)
+            .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
 
         let payload_size = payload_buffer.len();
 
@@ -2114,61 +2067,17 @@ impl GameEventHandler<MagicRemoveEnchantment> for Client {
     }
 }
 
-/// Parse a Communication_TurbineChat (0xF7DE) message (including its opcode) using the
-/// layout ACE's GameMessageTurbineChat writes. Returns `Some(None)` for non-event blobs
-/// (e.g. send acknowledgements) and `None` if the bytes are malformed.
-#[allow(clippy::type_complexity)]
-fn parse_turbine_chat(d: &[u8]) -> Option<Option<(u32, String, String, u32, u32, u32, i32)>> {
-    fn u32_at(d: &[u8], p: &mut usize) -> Option<u32> {
-        let v = d.get(*p..*p + 4)?;
-        *p += 4;
-        Some(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-    }
-    fn wstr_at(d: &[u8], p: &mut usize) -> Option<String> {
-        let b0 = *d.get(*p)? as usize;
-        *p += 1;
-        let len = if b0 & 0x80 != 0 {
-            let b1 = *d.get(*p)? as usize;
-            *p += 1;
-            ((b0 & 0x7F) << 8) | b1
-        } else {
-            b0
-        };
-        let raw = d.get(*p..*p + len * 2)?;
-        *p += len * 2;
-        let units: Vec<u16> = raw
-            .chunks(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        Some(String::from_utf16_lossy(&units))
-    }
-    let mut p = 4usize; // opcode
-    let _size = u32_at(d, &mut p)?;
-    let blob_type = u32_at(d, &mut p)?;
-    let dispatch = u32_at(d, &mut p)?;
-    for _ in 0..5 {
-        u32_at(d, &mut p)?; // target type/id, transport type/id, cookie
-    }
-    let _payload = u32_at(d, &mut p)?;
-    if blob_type != 1 || dispatch != 1 {
-        return Some(None);
-    }
-    let room_id = u32_at(d, &mut p)?;
-    let sender_name = wstr_at(d, &mut p)?;
-    let text = wstr_at(d, &mut p)?;
-    let extra_data_size = u32_at(d, &mut p)?;
-    let speaker_id = u32_at(d, &mut p)?;
-    let h_result = u32_at(d, &mut p)? as i32;
-    let chat_type = u32_at(d, &mut p)?;
-    Some(Some((
-        room_id,
-        sender_name,
-        text,
-        speaker_id,
-        chat_type,
-        extra_data_size,
-        h_result,
-    )))
+/// Parse a Communication_TurbineChat (0xF7DE) message, including its opcode. Returns
+/// `None` for messages that aren't a line of chat, such as replies to the client's own.
+fn parse_turbine_chat(data: &[u8]) -> Result<Option<TurbineChatLine>, Box<dyn std::error::Error>> {
+    let payload = data.get(4..).ok_or("no opcode")?;
+    let CommunicationTurbineChat::Type1(chat) =
+        CommunicationTurbineChat::read(&mut Cursor::new(payload))?
+    else {
+        return Ok(None);
+    };
+    let TurbineChatEvent::Type1(line) = chat.blob_dispatch_type;
+    Ok(Some(line))
 }
 
 #[cfg(test)]
@@ -3693,6 +3602,7 @@ mod tests {
 #[cfg(test)]
 mod turbine_chat_tests {
     use super::parse_turbine_chat;
+    use asheron_rs::enums::ChatType;
 
     /// Mirror of ACE GameMessageTurbineChat (NETBLOB_EVENT_BINARY / SendToRoomChatEvent).
     fn ace_bytes(channel: u32, sender: &str, msg: &str, sender_id: u32, chat_type: u32) -> Vec<u8> {
@@ -3710,7 +3620,7 @@ mod turbine_chat_tests {
             if n < 128 {
                 w.push(n as u8);
             } else {
-                w.extend(((0x80 | (n << 8)) as u16).to_le_bytes());
+                w.extend([0x80 | (n >> 8) as u8, n as u8]);
             }
             for u in s.encode_utf16() {
                 w.extend(u.to_le_bytes());
@@ -3732,40 +3642,35 @@ mod turbine_chat_tests {
             0x5000_0001,
             2,
         );
-        let (room, name, text, id, ct, extra_data_size, h_result) =
-            parse_turbine_chat(&b).unwrap().unwrap();
-        assert_eq!(
-            (
-                room,
-                name.as_str(),
-                text.as_str(),
-                id,
-                ct,
-                extra_data_size,
-                h_result
-            ),
-            (
-                0x0B00_0002,
-                "Example Player",
-                "hello, anyone around?",
-                0x5000_0001,
-                2,
-                0x0C,
-                0
-            )
-        );
+        let line = parse_turbine_chat(&b).unwrap().unwrap();
+        assert_eq!(line.room_id, 0x0B00_0002);
+        assert_eq!(line.display_name.0, "Example Player");
+        assert_eq!(line.text.0, "hello, anyone around?");
+        assert_eq!(line.speaker_id.0, 0x5000_0001);
+        assert_eq!(line.chat_type, ChatType::General);
+        assert_eq!((line.extra_data_size, line.h_result), (0x0C, 0));
+    }
+
+    /// Lengths from 128 take 2 bytes, the high one first
+    #[test]
+    fn parses_a_long_line() {
+        let text = "é".repeat(200);
+        let b = ace_bytes(2, "a", &text, 1, 2);
+        assert_eq!(parse_turbine_chat(&b).unwrap().unwrap().text.0, text);
     }
 
     #[test]
-    fn non_event_blob_is_ignored() {
-        let mut b = ace_bytes(1, "a", "b", 1, 2);
-        b[8] = 5; // NETBLOB_RESPONSE_BINARY
-        assert_eq!(parse_turbine_chat(&b), Some(None));
+    fn a_reply_is_ignored() {
+        // Size, reply, dispatch type, target, transport, cookie and payload size,
+        // then context, response, method and result
+        let b = [0xF7DE, 48, 5, 2, 1, 0, 1, 0, 0, 16, 7, 2, 2, 0].map(u32::to_le_bytes);
+        assert_eq!(parse_turbine_chat(&b.concat()).unwrap(), None);
     }
 
     #[test]
-    fn truncated_is_none() {
+    fn truncated_is_an_error() {
         let b = ace_bytes(1, "abc", "hello", 1, 3);
-        assert_eq!(parse_turbine_chat(&b[..b.len() - 3]), None);
+        assert!(parse_turbine_chat(&b[..b.len() - 3]).is_err());
+        assert!(parse_turbine_chat(&b[..3]).is_err());
     }
 }

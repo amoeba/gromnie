@@ -140,6 +140,10 @@ database_id = "00000000-0000-0000-0000-000000000003"
                 .arg("127.0.0.1")
                 .arg("--port")
                 .arg(port_http.to_string())
+                // Any free port for debugging. By default, wrangler looks whether
+                // 9229 is free and only opens it later, so workers that start at
+                // the same time can fail with "Address already in use".
+                .args(["--inspector-port", "0"])
                 .arg("--persist-to")
                 .arg(persist);
         }
