@@ -32,8 +32,11 @@ impl Connection {
     /// Whether the last datagram was from the client for sure. If not, it could
     /// be from anyone, so a host shouldn't take it as a sign of life, or send
     /// anything to where it came from.
+    ///
+    /// That includes a login that was refused, or whoever repeats it could keep
+    /// the connection alive for good.
     pub fn trusts_sender(&self) -> bool {
-        self.trusts_sender
+        self.trusts_sender && self.flow.phase != Phase::AwaitLogin
     }
 
     /// Whether the client said that it leaves. `is_over` turns true after a

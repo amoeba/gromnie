@@ -696,6 +696,27 @@ mod tests {
         assert!((1..10).contains(&played), "{played}");
     }
 
+    /// Or it could take up room for as long as the client keeps trying.
+    #[tokio::test]
+    async fn repeating_a_wrong_password_does_not_keep_a_client_connected() {
+        let ctx = test_ctx(Duration::from_secs(1)).await;
+        let created = ctx.store.create_account("bob", "other", 0.0).await;
+        assert!(created.unwrap());
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = socket.local_addr().unwrap();
+        let handle = ConnectionHandle::spawn(peer, ctx);
+        for i in 0..15 {
+            let sent = handle.tx.try_send(ConnectionMsg::Datagram {
+                datagram: login_request("bob"),
+                peer,
+                from_world: false,
+            });
+            assert!(sent.is_ok() || i > 5);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(handle.tx.is_closed(), "logins kept it connected");
+    }
+
     /// Creating an account can take longer than the idle timeout on a slow disk.
     #[tokio::test(flavor = "multi_thread")]
     async fn time_spent_on_a_datagram_does_not_count_as_idle() {
