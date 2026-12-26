@@ -525,3 +525,25 @@ async fn the_animation_does_not_wait_for_the_store() {
     player.conn.close().await;
     assert_eq!(store.add_time_played(id, 0).await.unwrap(), 40);
 }
+
+/// Not even if it's time to store how long the character was played.
+#[tokio::test]
+async fn the_animation_does_not_wait_for_the_store_after_a_long_time_either() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let (mut player, id, mut watcher) = two(&server).await;
+    server.wait(300);
+    watcher.pushed();
+    store.hanging.store(true, Ordering::Relaxed);
+    let mut context = Context::from_waker(Waker::noop());
+    let started = pin!(player.start_log_off()).poll(&mut context);
+    let Poll::Ready(received) = started else {
+        panic!("it waits for the store");
+    };
+    assert_eq!(received, [log_out_motion(id, [1, 1, 1])]);
+    assert!(watcher.pushed().contains(&log_out_motion(id, [1, 1, 1])));
+    store.hanging.store(false, Ordering::Relaxed);
+    pass(&server, 5);
+    assert_eq!(opcodes(&player.pushed())[0], LOG_OFF);
+    assert_eq!(store.add_time_played(id, 0).await.unwrap(), 300);
+}

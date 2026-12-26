@@ -52,6 +52,7 @@ use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
 use crate::protocol;
+use crate::protocol::{ClientPacket, ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
@@ -59,7 +60,6 @@ use crate::protocol::{
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION,
     OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview, name_of_c2s_opcode,
 };
-use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::world::{Presence, World};
 
@@ -288,11 +288,19 @@ impl Connection {
             return outputs;
         }
 
+        self.count_time();
+        outputs.extend(self.handle_packet(datagram, packet).await);
+        // This comes last, so that logging off doesn't wait for the store.
         if self.count_time() {
             let (id, _) = self.actor_identity();
             self.save_time_played(id, self.take_time_played()).await;
         }
+        outputs
+    }
 
+    /// Handle a packet from the client that doesn't end the session.
+    async fn handle_packet(&mut self, datagram: &[u8], packet: ClientPacket) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
         // The client can ask for an echo in any packet of an open session.
         if let Some(client_time) = protocol::parse_echo_request(datagram) {
             outputs.push(self.build_echo_response(client_time));
