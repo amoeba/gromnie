@@ -42,7 +42,10 @@ repository = "https://github.com/amoeba/gromnie.git"
 license = "MIT"
 
 [workspace.dependencies]
-asheron-rs = "=0.4.0"
+# From GitHub's main branch between releases. Cargo.lock has the commit, and
+# `cargo update -p asheron-rs` moves to the newest. The release workflow fails
+# until this is a crates.io version again.
+asheron-rs = { git = "https://github.com/amoeba/asheron-rs", branch = "main" }
 anyhow = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
