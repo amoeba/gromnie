@@ -6,7 +6,9 @@
 //! New characters start with a few. Apart from that, nothing that a client sends
 //! can create an item out of nothing: a `Move` only puts what's already there
 //! somewhere else, such as on the ground, and a `Deal` with a vendor needs something
-//! of at least the same value for it. Only the operator can, outside of the game.
+//! of at least the same value for it. A reward for a quest can be worth more than the
+//! item that was handed in, but only comes with a `quests::Completion`, which limits
+//! how often. Only the operator can do more, outside of the game.
 
 pub mod books;
 pub mod deals;
@@ -102,6 +104,14 @@ pub struct Stack {
     pub(crate) amount: u16,
 }
 
+/// A number as retail wrote it: "1,500".
+pub(crate) fn grouped(number: u64) -> String {
+    match (number / 1000, number % 1000) {
+        (0, rest) => rest.to_string(),
+        (thousands, rest) => format!("{},{rest:03}", grouped(thousands)),
+    }
+}
+
 impl Stack {
     /// A new one. `None` if that many don't fit in a stack.
     pub fn new(definition: Definition, amount: u32) -> Option<Self> {
@@ -126,13 +136,8 @@ impl Stack {
         if self.amount == 1 {
             return name.clone();
         }
-        let plural = self.definition.plural.clone();
-        let plural = plural.unwrap_or_else(|| format!("{name}s"));
-        let amount = match (self.amount / 1000, self.amount % 1000) {
-            (0, rest) => rest.to_string(),
-            (thousands, rest) => format!("{thousands},{rest:03}"),
-        };
-        format!("{amount} {plural}")
+        let amount = grouped(self.amount.into());
+        format!("{amount} {}", self.definition.plural())
     }
 
     pub(crate) fn value(&self) -> u32 {

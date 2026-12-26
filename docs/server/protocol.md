@@ -29,10 +29,12 @@ also uses the messages about items, and `CommunicationWeenieError`. NPCs also us
 Tells, and the messages of Examining players. Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
-items and Examining players. Wearing and holding items also uses `LoginPlayerDescription`,
-`ItemCreateObject` and `ItemObjDescEvent`, and the messages of Carrying items.
-Items also use `ItemAppraise` and
-`ItemSetAppraiseInfo`, which are listed under Examining players.
+items and Examining players. Simple quests have no messages of their own: they use
+those of Carrying items, `CommunicationHearDirectSpeech` from Tells, and
+`QualitiesPrivateUpdateInt64` from Attribute training. Wearing
+and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
+`ItemObjDescEvent`, and the messages of Carrying items. Items also use `ItemAppraise`
+and `ItemSetAppraiseInfo`, which are listed under Examining players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -48,7 +50,7 @@ Items also use `ItemAppraise` and
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
 | World entry | Event | `LoginPlayerDescription` |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject`, `ItemObjDescEvent` |
-| Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
+| Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
@@ -151,10 +153,10 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Crafting | Event | `InventorySalvageOperationsResultData` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest` (to anyone but players), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
+| Items and inventory | Action | `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest` (to anyone but players and NPCs), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
 | Items and inventory | Event | `ItemStopViewingObjectContents`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
-| Quests and contracts | Action | `SocialAbandonContract` |
-| Quests and contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
+| Contracts | Action | `SocialAbandonContract` |
+| Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
 | Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateRestrictions`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
 | Chess | Action | `GameJoin`, `GameQuit`, `GameMove`, `GameMovePass`, `GameStalemate` |

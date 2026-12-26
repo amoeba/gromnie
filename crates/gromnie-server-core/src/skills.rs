@@ -191,6 +191,11 @@ pub fn total_credits(heritage: u32, level: u32) -> u32 {
     first + earned.count() as u32
 }
 
+/// The first level after this one that earns a skill credit.
+pub(crate) fn next_credit_level(level: u32) -> Option<u32> {
+    CREDIT_LEVELS.into_iter().find(|earned| *earned > level)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Advancement {

@@ -17,6 +17,7 @@ use super::items::{Load, Place, container_type, describe, total_burden};
 use crate::items::deals::{Exchange, NoDeal, PYREAL};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
+use crate::items::store::Moved;
 use crate::items::{Item, Stack};
 use crate::npcs::Npc;
 use crate::protocol;
@@ -271,7 +272,7 @@ impl Connection {
         inventory: &Inventory,
         exchange: &mut Exchange,
     ) -> Result<(Vec<Vec<u8>>, Load), Refused> {
-        let (character_id, name) = self.actor_identity();
+        let (character_id, _) = self.actor_identity();
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {
             Ok(Some(moved)) => moved,
             Ok(None) => {
@@ -283,6 +284,21 @@ impl Connection {
                 return Err(Refused::Impossible);
             }
         };
+        let settled = self.settle_exchange("Deal", vendor, inventory, exchange, moved);
+        Ok(settled.await)
+    }
+
+    /// The rest of `store_deal`, after `exchange` was stored: `what` it was, for
+    /// the log, and with whom.
+    pub(super) async fn settle_exchange(
+        &mut self,
+        what: &str,
+        with: u32,
+        inventory: &Inventory,
+        exchange: &mut Exchange,
+        moved: Moved,
+    ) -> (Vec<Vec<u8>>, Load) {
+        let (character_id, name) = self.actor_identity();
         // The new totals count what others gave the player until now.
         let received = self.presence.as_mut().map(Presence::take_deliveries);
         let after = exchange.after(inventory, &moved.new_ids);
@@ -296,13 +312,13 @@ impl Connection {
                 .collect()
         };
         self.log(&format!(
-            "Deal of {name} ({character_id}) with 0x{vendor:08X}: got {:?}, left of what was given: {:?}",
+            "{what} of {name} ({character_id}) with 0x{with:08X}: got {:?}, left of what was given: {:?}",
             sum(&exchange.given),
             sum(&exchange.taken),
         ));
         let received = received.unwrap_or_default();
         let told = self.build_received(received, inventory.items(), &after);
-        Ok(told.await)
+        told.await
     }
 
     /// Tell the client about new items, each in front of the one before it.
