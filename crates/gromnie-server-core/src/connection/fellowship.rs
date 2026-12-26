@@ -179,7 +179,7 @@ impl Connection {
                     self.build_appearance(id, &name, setup, state)
                 }
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
-                Sighting::Vanished(id, state) => self.build_visibility(id, &state, state.hidden),
+                Sighting::Vanished(id, state) => self.build_visibility(id, &state, true),
                 Sighting::Left(id) => self.build_player_delete_object(id),
             });
         }

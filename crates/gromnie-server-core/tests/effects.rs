@@ -235,6 +235,36 @@ async fn those_left_behind_see_the_player_vanish() {
     assert_eq!(watcher.pushed(), []);
 }
 
+/// Some load faster than others hear about it.
+#[tokio::test]
+async fn those_left_behind_see_players_vanish_who_load_at_once() {
+    let server = Server::new();
+    let (mut player, id, mut watcher) = two(&server).await;
+    go_east(&server, &mut watcher, 50, 250, 0).await;
+    go_east(&server, &mut player, 50, 250, 0).await;
+    watcher.pushed();
+    act(&mut player, RECALL, &[]).await;
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+    wait(&server, 4);
+    assert_eq!(watcher.pushed(), []);
+    wait(&server, 1);
+    assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
+}
+
+/// Hiding near someone who doesn't hear of it in time isn't made up for when
+/// the player walks away.
+#[tokio::test]
+async fn players_who_walk_away_do_not_vanish() {
+    let server = Server::new();
+    let (mut player, id, mut watcher) = two(&server).await;
+    act(&mut player, RECALL, &[]).await;
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    watcher.pushed();
+    go_east(&server, &mut player, 50, 250, 1).await;
+    assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
+}
+
 #[tokio::test]
 async fn a_player_who_vanished_can_come_back() {
     let server = Server::new();

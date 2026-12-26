@@ -314,6 +314,9 @@ pub(crate) struct Snapshot {
     /// Whether others can't see the character, as its client is still loading.
     /// Clients show an effect when this begins, and when it ends.
     pub(crate) hidden: bool,
+    /// How many times it was hidden by teleporting. Others can hear of that
+    /// after it's over.
+    pub(crate) hides: u16,
     pub(crate) sequences: Sequences,
 }
 
@@ -325,6 +328,7 @@ impl Default for Snapshot {
             run_rate: 1.0,
             jump: None,
             hidden: false,
+            hides: 0,
             sequences: Sequences::default(),
         }
     }
@@ -793,6 +797,7 @@ impl Body {
         bump(&mut sequences.server_control);
         if std::mem::take(&mut self.has_loaded) && self.flashes.spend(now, 1.0) {
             self.state.hidden = true;
+            bump(&mut self.state.hides);
         }
         // Teleporting again doesn't give anyone more time to be hidden.
         if !std::mem::replace(&mut self.loading, true) {
