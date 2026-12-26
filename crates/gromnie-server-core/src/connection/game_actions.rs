@@ -17,15 +17,16 @@ use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
-    GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_PAGE, GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_APPRAISE,
+    GAME_ACTION_ACCEPT_TRADE, GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_PAGE,
+    GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_ADD_TO_TRADE, GAME_ACTION_APPRAISE,
     GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
     GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
-    GAME_ACTION_CLEAR_FRIENDS, GAME_ACTION_COMMUNICATION_EMOTE,
+    GAME_ACTION_CLEAR_FRIENDS, GAME_ACTION_CLOSE_TRADE, GAME_ACTION_COMMUNICATION_EMOTE,
     GAME_ACTION_COMMUNICATION_SOUL_EMOTE, GAME_ACTION_COMMUNICATION_TALK,
     GAME_ACTION_COMMUNICATION_TALK_DIRECT, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
-    GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_DROP_ITEM,
+    GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_DECLINE_TRADE, GAME_ACTION_DROP_ITEM,
     GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
     GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
     GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
@@ -33,17 +34,17 @@ use crate::protocol::{
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_INSCRIBE, GAME_ACTION_MERGE_STACKS,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
     GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
-    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE,
+    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_OPEN_TRADE,
     GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
     GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT,
-    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION,
-    GAME_ACTION_SET_CHARACTER_OPTIONS, GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK,
-    GAME_ACTION_SPLIT_TO_GROUND, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
-    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE,
-    GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE, OPCODE_COMMUNICATION_HEAR_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
-    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
-    name_of_game_action_opcode,
+    GAME_ACTION_RESET_TRADE, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_SPLIT_TO_GROUND,
+    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
+    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, GAME_ACTION_WHOLE_BOOK,
+    GAME_ACTION_WRITE_PAGE, OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
+    OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_SELL};
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
@@ -323,7 +324,7 @@ impl Connection {
         self.update_stats(id, change).await.is_some()
     }
 
-    /// Change one option. Only those for chat channels, allegiances, gifts, being
+    /// Change one option. Only those for chat channels, allegiances, gifts, trades, being
     /// examined and appearing offline do something. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
@@ -340,6 +341,7 @@ impl Connection {
         }
         if self.handle_disclosure_option(action_data).await
             || self.handle_gift_option(option, on).await
+            || self.handle_trade_option(option, on).await
         {
             return Vec::new();
         }
@@ -384,6 +386,7 @@ impl Connection {
         self.set_allegiance_options(first).await;
         self.set_disclosure_options(first, options).await;
         self.set_gift_option(first).await;
+        self.set_trade_option(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -733,6 +736,14 @@ impl Connection {
                 GAME_ACTION_GIVE => {
                     outputs.extend(self.handle_gift(&action.action_data).await);
                 }
+                opcode @ (GAME_ACTION_OPEN_TRADE
+                | GAME_ACTION_CLOSE_TRADE
+                | GAME_ACTION_ADD_TO_TRADE
+                | GAME_ACTION_RESET_TRADE
+                | GAME_ACTION_ACCEPT_TRADE
+                | GAME_ACTION_DECLINE_TRADE) => {
+                    outputs.extend(self.handle_trade(opcode, &action.action_data).await);
+                }
                 GAME_ACTION_ADD_SHORTCUT => self.handle_add_shortcut(&action.action_data).await,
                 GAME_ACTION_REMOVE_SHORTCUT => {
                     self.handle_remove_shortcut(&action.action_data).await;
@@ -769,7 +780,9 @@ impl Connection {
                     let answer = self.handle_character_query(opcode, &action.action_data);
                     outputs.extend(answer.await);
                 }
-                GAME_ACTION_INSCRIBE => self.handle_inscribe(&action.action_data).await,
+                GAME_ACTION_INSCRIBE => {
+                    outputs.extend(self.handle_inscribe(&action.action_data).await);
+                }
                 GAME_ACTION_APPRAISE => {
                     outputs.extend(self.handle_examine(&action.action_data).await);
                 }

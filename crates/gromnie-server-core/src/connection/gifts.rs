@@ -1,10 +1,10 @@
 //! Giving items to other players. For NPCs, see `quests`.
 
-use asheron_rs::enums::{CharacterOptions1, PropertyInt, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{CharacterOptions1, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
 
 use super::Connection;
-use super::items::{container_id, container_type, parse, reason, total_burden, total_coins};
+use super::items::{container_id, container_type, parse, reason, total_burden};
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING, encode_weenie_error_with_string,
 };
@@ -42,7 +42,7 @@ impl From<NoRecipient> for NoGift {
         Self::Reason(match reason {
             NoRecipient::Unknown => WeenieError::NoObject,
             // TODO: In retail, the character went there first.
-            NoRecipient::TooFar => WeenieError::YouHaveMovedTooFar,
+            NoRecipient::TooFar(_) => WeenieError::YouHaveMovedTooFar,
         })
     }
 }
@@ -120,6 +120,9 @@ impl Connection {
         request: InventoryGiveObjectRequest,
     ) -> Result<Vec<Vec<u8>>, NoGift> {
         let (id, amount) = (request.object_id.0, request.amount);
+        if self.is_traded(id) {
+            return Err(WeenieError::TradeItemBeingTraded.into());
+        }
         let to = self.recipient(request.target_id.0)?;
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
@@ -127,7 +130,8 @@ impl Connection {
         let label = stack.label();
         self.check_acceptance(&to, &label)?;
         let theirs = self.load_items(to.id).await;
-        let theirs = theirs.ok_or(WeenieError::ActionCancelled)?;
+        let mut theirs = theirs.ok_or(WeenieError::ActionCancelled)?;
+        theirs.close(self.recipient(to.id)?.offers);
         let too_much = || NoGift::About(WeenieErrorWithString::CannotCarryAnymore, to.name.clone());
         let planned = inventory.give(id, amount, to.id, &theirs);
         let (planned, left, mut new) = planned.map_err(|refusal| match refusal {
@@ -143,7 +147,11 @@ impl Connection {
         // A lot can happen while the store is busy. This is when the other player
         // accepts the gift: if they turn gifts off or leave while it's stored, they
         // still get it.
-        self.check_acceptance(&self.recipient(to.id)?, &label)?;
+        let to = self.recipient(to.id)?;
+        self.check_acceptance(&to, &label)?;
+        if to.offers.contains(&new.container) {
+            return Err(WeenieError::ActionCancelled.into());
+        }
         let changed = self.change_items(None, None, &inventory, &planned);
         let (mut outputs, moved) = changed.await?;
         if let Some(id) = moved.new_ids.first() {
@@ -159,7 +167,7 @@ impl Connection {
         outputs.extend(self.build_textbox_string(&format!("You give {} {label}.", to.name)));
         if let Some(presence) = &self.presence {
             let (from, item) = (name, new);
-            presence.hand_over(to.id, Gift { from, item });
+            presence.hand_over((self.now_fn)(), to.id, Gift { from, item });
         }
         Ok(outputs)
     }
@@ -168,15 +176,7 @@ impl Connection {
     pub(super) fn build_gift(&mut self, gift: Gift) -> Vec<Vec<u8>> {
         let Gift { from, item } = gift;
         let mut outputs = Vec::new();
-        self.flow.load.add(&item);
-        if item.stack.burden() > 0 {
-            let burden = self.flow.load.burden();
-            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
-        }
-        if total_coins(std::slice::from_ref(&item)) > 0 {
-            let coins = self.flow.load.coins();
-            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
-        }
+        outputs.extend(self.build_new_totals(&[], std::slice::from_ref(&item)));
         let text = format!("{from} gives you {}.", item.stack.label());
         outputs.extend(self.build_textbox_string(&text));
         outputs.extend(self.build_given_item(&item));

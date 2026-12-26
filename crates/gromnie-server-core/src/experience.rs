@@ -276,6 +276,9 @@ pub struct CharacterStats {
     /// Whether the player doesn't want others to give them items.
     #[serde(default)]
     pub refuses_gifts: bool,
+    /// Whether nobody can ask the player to trade.
+    #[serde(default)]
+    pub ignores_trades: bool,
     /// The shortcut bar.
     #[serde(default)]
     pub shortcuts: Shortcuts,
