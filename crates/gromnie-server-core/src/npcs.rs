@@ -4,8 +4,8 @@
 //! NPC is like, and `npc_placements` where there is one. The server reads them
 //! once, so changes need a restart.
 //!
-//! TODO: They only stand still, say one line, and show what they sell (see
-//! `vendors`). What an NPC does besides that can become more columns, or tables
+//! TODO: They only stand still, say one line, show what they sell (see `vendors`),
+//! and take items for quests (see `quests`). What an NPC does besides that can become more columns, or tables
 //! with its `class`.
 
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use crate::appearance::CharacterSetup;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
 use crate::protocol;
+use crate::quests::{self, Quest, QuestRecord};
 use crate::vendors::{self, Shop, ShopRecord};
 
 /// The IDs that NPCs can have: ACE's range for what's part of the world
@@ -61,6 +62,8 @@ pub struct NpcRecord {
     pub qz: f32,
     /// If it's a vendor.
     pub shop: Option<ShopRecord>,
+    /// What it gives something for.
+    pub quests: Vec<QuestRecord>,
 }
 
 /// An NPC that clients can be told about.
@@ -76,16 +79,15 @@ pub(crate) struct Npc {
     pub(crate) greeting: String,
     pub(crate) position: Position,
     pub(crate) shop: Option<Shop>,
+    pub(crate) quests: Vec<Quest>,
 }
 
 impl NpcRecord {
-    /// `None` if clients couldn't be told about it. This leaves out its shop,
-    /// which needs more to be read.
+    /// `None` if clients couldn't be told about it. This leaves out its shop and
+    /// quests, which need more to be read.
     pub(crate) fn npc(self) -> Option<Npc> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
-        let is_readable =
-            |text: &String| protocol::is_encodable(text) && !text.contains(char::is_control);
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
             && self.class <= MAX_CLASS
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
@@ -93,7 +95,7 @@ impl NpcRecord {
             && self.greeting.chars().count() <= MAX_MESSAGE_LENGTH
             && [&self.name, &self.template, &self.greeting]
                 .into_iter()
-                .all(is_readable);
+                .all(|text| is_readable(text));
         fits.then(|| Npc {
             id: self.id,
             class: self.class,
@@ -105,13 +107,20 @@ impl NpcRecord {
             greeting: self.greeting,
             position,
             shop: None,
+            quests: Vec::new(),
         })
     }
+}
+
+/// Whether clients can show this in one line.
+pub(crate) fn is_readable(text: &str) -> bool {
+    protocol::is_encodable(text) && !text.contains(char::is_control)
 }
 
 /// TODO: These are temporary, until there's data for real ones. They're made up,
 /// and stand a few steps from the spawn point, facing it.
 pub fn temporary() -> [NpcRecord; 2] {
+    let [daily, once] = quests::temporary();
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -121,7 +130,7 @@ pub fn temporary() -> [NpcRecord; 2] {
         gender: 2,
         level: 10,
         health: 100,
-        greeting: "Welcome, traveler! There isn't much here yet, but you're in good company."
+        greeting: "Welcome, traveler! Do you have an apple? I sell them, so I can't eat my own. I'll make it worth your while."
             .into(),
         cell: 0xEDEE_0025,
         x: 105.5,
@@ -130,6 +139,7 @@ pub fn temporary() -> [NpcRecord; 2] {
         qw: -0.326123,
         qz: 0.945327,
         shop: Some(vendors::temporary()),
+        quests: vec![daily],
     };
     let wanderer = NpcRecord {
         id: 0x7EDE_E001,
@@ -140,13 +150,14 @@ pub fn temporary() -> [NpcRecord; 2] {
         gender: 1,
         level: 25,
         health: 150,
-        greeting: "I walked across this sand once. It took all day, and there was more sand."
+        greeting: "I walked across this sand once. It took all day, and I ran out of bread. I'd give my sack for a loaf."
             .into(),
         x: 108.0,
         y: 112.5,
         qw: 0.0,
         qz: 1.0,
         shop: None,
+        quests: vec![once],
         ..greeter.clone()
     };
     [greeter, wanderer]
@@ -161,6 +172,8 @@ pub(crate) enum Column {
     Name,
     /// From the first to the last.
     Real(i32, i32),
+    /// 0, or at least this.
+    ZeroOrFrom(u32),
 }
 
 impl Column {
@@ -177,11 +190,18 @@ impl Column {
                 "REAL",
                 format!("typeof({name}) = 'real' AND {name} BETWEEN {first} AND {last}"),
             ),
+            Self::ZeroOrFrom(first) => (
+                "INTEGER",
+                format!(
+                    "typeof({name}) = 'integer' AND ({name} = 0 OR {name} BETWEEN {first} AND {})",
+                    u32::MAX
+                ),
+            ),
         }
     }
 }
 
-const ANY: Column = Column::Number(0, u32::MAX);
+pub(crate) const ANY: Column = Column::Number(0, u32::MAX);
 pub(crate) const CLASS: Column = Column::Number(0, MAX_CLASS);
 const LENGTH: Column = Column::Real(-10_000, 10_000);
 
@@ -281,7 +301,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         ),
     ];
     let vendors = vendors::schema(prefix, &npcs);
-    format!("{definitions} {placements} {vendors}")
+    let quests = quests::schema(prefix, &npcs);
+    format!("{definitions} {placements} {vendors} {quests}")
 }
 
 /// Selects `npc`: an `NpcRecord` as JSON. Leaves out placements of a class that
@@ -297,8 +318,9 @@ pub fn list(prefix: Option<&str>) -> String {
         .collect();
     let fields = fields.join(", ");
     let shop = vendors::select(prefix, "p.class");
+    let quests = quests::select(prefix, "p.class");
     format!(
-        "SELECT json_object({fields}, 'shop', {shop}) AS npc FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'shop', {shop}, 'quests', {quests}) AS npc FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 

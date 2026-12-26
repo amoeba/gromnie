@@ -1,4 +1,4 @@
-//! Giving items to other players.
+//! Giving items to other players. For NPCs, see `quests`.
 
 use asheron_rs::enums::{CharacterOptions1, PropertyInt, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
@@ -9,7 +9,9 @@ use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING, encode_weenie_error_with_string,
 };
 use crate::experience::CharacterStats;
+use crate::items::Item;
 use crate::items::moves::Refusal;
+use crate::npcs::{FIRST_NPC_ID, LAST_NPC_ID};
 use crate::world::gifts::{Gift, NoRecipient, Recipient};
 
 /// The number of the option to accept gifts, from ACE's CharacterOption.
@@ -23,7 +25,7 @@ pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
 }
 
 /// Why someone doesn't get a gift.
-enum NoGift {
+pub(super) enum NoGift {
     Reason(WeenieError),
     /// It's about the one who should get it, and this is their name.
     About(WeenieErrorWithString, String),
@@ -46,8 +48,8 @@ impl From<NoRecipient> for NoGift {
 }
 
 impl Connection {
-    /// Give an item to another player. Returns what the client is told. It waits
-    /// for an answer, so there has to be one even if nothing happens.
+    /// Give an item to another player, or to an NPC. Returns what the client is
+    /// told. It waits for an answer, so there has to be one even if nothing happens.
     pub(super) async fn handle_gift(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(request) = parse::<InventoryGiveObjectRequest>(action_data) else {
             self.log(&format!("UNPARSEABLE_GIFT size={}", action_data.len()));
@@ -62,19 +64,35 @@ impl Connection {
         }
         let (character_id, name) = self.actor_identity();
         self.log(&format!("Gift of {name} ({character_id}): {request:?}"));
-        match self.give(character_id, name, request).await {
+        let is_npc = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&request.target_id.0);
+        let given = if is_npc {
+            self.give_to_npc(request).await
+        } else {
+            self.give(character_id, name, request).await
+        };
+        match given {
             Ok(outputs) => outputs,
             Err(NoGift::Reason(reason)) => self.build_item_refusal(id, reason),
             Err(NoGift::About(error, name)) => {
-                let payload = encode_weenie_error_with_string(error as u32, &name);
-                let event = EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING;
-                let mut outputs = self.build_ordered_game_event(character_id, event, &payload);
+                let mut outputs = self.build_error_about(error, &name);
                 // TODO: Retail repeated the error's number, but asheron-rs has no
                 // `WeenieError` for that. ACE sends `None` too.
                 outputs.extend(self.build_item_refusal(id, WeenieError::None));
                 outputs
             }
         }
+    }
+
+    /// Tell the client about an error that has to do with `name`.
+    pub(super) fn build_error_about(
+        &mut self,
+        error: WeenieErrorWithString,
+        name: &str,
+    ) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let payload = encode_weenie_error_with_string(error as u32, name);
+        let event = EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING;
+        self.build_ordered_game_event(character_id, event, &payload)
     }
 
     fn recipient(&self, id: u32) -> Result<Recipient, NoRecipient> {
@@ -149,7 +167,6 @@ impl Connection {
     /// Another player gave this one something.
     pub(super) fn build_gift(&mut self, gift: Gift) -> Vec<Vec<u8>> {
         let Gift { from, item } = gift;
-        let (character_id, _) = self.actor_identity();
         let mut outputs = Vec::new();
         self.flow.load.add(&item);
         if item.stack.burden() > 0 {
@@ -162,10 +179,17 @@ impl Connection {
         }
         let text = format!("{from} gives you {}.", item.stack.label());
         outputs.extend(self.build_textbox_string(&text));
+        outputs.extend(self.build_given_item(&item));
+        outputs
+    }
+
+    /// Someone gave the player this item. The client shows it in front.
+    pub(super) fn build_given_item(&mut self, item: &Item) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
         let container = container_id(item.container, character_id);
-        outputs.extend(self.build_new_item(&item, container));
+        let mut outputs = self.build_new_item(item, container);
         if item.stack.capacity().is_some() {
-            // Only empty ones can be given.
+            // Only empty ones are given.
             outputs.extend(self.build_contents(item.id, &[]));
         }
         outputs

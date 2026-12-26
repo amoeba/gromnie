@@ -93,6 +93,15 @@ impl Connection {
         Some((stats, outcome?))
     }
 
+    /// Let others know what the character earned.
+    pub(super) fn show_stats(&self, stats: &CharacterStats) {
+        if let Some(presence) = &self.presence {
+            let (character_id, name) = self.actor_identity();
+            presence.set_traits(Traits::of(stats));
+            presence.update((self.now_fn)(), Fellow::new(character_id, &name, stats));
+        }
+    }
+
     /// Pure mapping: wire `AttributeId` value (1..6) -> attribute index.
     pub(crate) fn attribute_index_of(id: u32) -> Option<usize> {
         match id {

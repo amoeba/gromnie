@@ -23,6 +23,7 @@ use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -31,7 +32,7 @@ use gromnie_server_core::store::{
 };
 use worker::{
     Env,
-    d1::{D1Database, D1PreparedStatement},
+    d1::{D1Database, D1PreparedStatement, D1Result},
     send::SendFuture,
     wasm_bindgen::JsValue,
 };
@@ -130,6 +131,19 @@ struct WorldRow {
 #[derive(serde::Deserialize)]
 struct StatsRow {
     stats: String,
+}
+
+/// What the first statement of `quests::complete` returns.
+#[derive(serde::Deserialize)]
+struct TimesRow {
+    #[expect(dead_code, reason = "only whether there's a row matters")]
+    times: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct ProgressRow {
+    times: u32,
+    completed_at: f64,
 }
 
 #[derive(serde::Deserialize)]
@@ -315,6 +329,18 @@ impl D1Store {
         &self,
         statements: Vec<D1PreparedStatement>,
     ) -> Result<Vec<T>, StoreError> {
+        let results = self.run_batch(statements).await?;
+        let first = results
+            .first()
+            .ok_or_else(|| StoreError::new("a batch returned nothing"))?;
+        first.results().map_err(err)
+    }
+
+    /// Run statements on the shard database, all or none of them.
+    async fn run_batch(
+        &self,
+        statements: Vec<D1PreparedStatement>,
+    ) -> Result<Vec<D1Result>, StoreError> {
         let results = SendFuture::new(self.shard.batch(statements)).await;
         let results = results.map_err(err)?;
         for result in &results {
@@ -325,10 +351,7 @@ impl D1Store {
                 ));
             }
         }
-        let first = results
-            .first()
-            .ok_or_else(|| StoreError::new("a batch returned nothing"))?;
-        first.results().map_err(err)
+        Ok(results)
     }
 
     /// Change what a character has, completely or not at all.
@@ -346,6 +369,77 @@ impl D1Store {
         };
         let rows: Vec<MovedRow> = self.change_rows(statements).await?;
         item_store::moved(planned, &rows)
+    }
+
+    async fn stored_stats(&self, character_id: u32) -> Result<Option<StatsRow>, StoreError> {
+        let stmt = self
+            .shard
+            .prepare("SELECT stats FROM character_stats WHERE character_id = ?")
+            .bind(&[JsValue::from_f64(character_id.into())])
+            .map_err(err)?;
+        SendFuture::new(stmt.first(None)).await.map_err(err)
+    }
+
+    /// Complete a quest, all of it or not at all.
+    async fn finish_quest(
+        &self,
+        character_id: u32,
+        completion: &Completion,
+    ) -> Result<Option<Moved>, StoreError> {
+        let Some(old) = self.stored_stats(character_id).await? else {
+            return Ok(None);
+        };
+        // As in `replace_stats`
+        let parsed: CharacterStats = serde_json::from_str(&old.stats).map_err(err)?;
+        if parsed != completion.old_stats {
+            return Ok(None);
+        }
+        let statements = {
+            let new = serde_json::to_string(&completion.stats).map_err(err)?;
+            let [old, new] = [old.stats, new].map(JsValue::from);
+            let items = quests::item_parameters(character_id, completion);
+            let [owners, before, changed] = items.map(JsValue::from);
+            let key = [
+                character_id.into(),
+                completion.quest.into(),
+                completion.after.times.into(),
+                completion.after.completed_at,
+            ];
+            let key = key.map(JsValue::from_f64);
+            let [old_times, old_time] = match completion.before {
+                Some(progress) => {
+                    [progress.times.into(), progress.completed_at].map(JsValue::from_f64)
+                }
+                None => [JsValue::NULL, JsValue::NULL],
+            };
+            let [record, change, clean_up, replace] = quests::complete(None);
+            let bind = |sql, rest: &[JsValue]| {
+                let params = [&key[..], rest].concat();
+                self.shard.prepare(sql).bind(&params).map_err(err)
+            };
+            vec![
+                bind(
+                    record,
+                    &[
+                        old_times,
+                        old_time,
+                        old.clone(),
+                        owners.clone(),
+                        before.clone(),
+                    ],
+                )?,
+                bind(change, &[owners, before, changed])?,
+                self.shard.prepare(clean_up),
+                bind(replace, &[old, new])?,
+            ]
+        };
+        let results = self.run_batch(statements).await?;
+        let [recorded, moved, ..] = &results[..] else {
+            return Err(StoreError::new("a batch returned nothing"));
+        };
+        let recorded: Vec<TimesRow> = recorded.results().map_err(err)?;
+        let moved: Vec<MovedRow> = moved.results().map_err(err)?;
+        quests::completed(completion, !recorded.is_empty(), &moved)
     }
 }
 
@@ -537,12 +631,7 @@ impl Store for D1Store {
         Box::pin(async move {
             let id = JsValue::from_f64(character_id.into());
             let new = JsValue::from_str(&serde_json::to_string(new).map_err(err)?);
-            let stmt = self
-                .shard
-                .prepare("SELECT stats FROM character_stats WHERE character_id = ?")
-                .bind(std::slice::from_ref(&id))
-                .map_err(err)?;
-            let stored: Option<StatsRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            let stored = self.stored_stats(character_id).await?;
             // Older characters were stored without some fields, so this
             // compares what the text means.
             let parsed: Option<CharacterStats> = stored
@@ -756,6 +845,31 @@ impl Store for D1Store {
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move { self.change_items(character_id, deal.change()).await })
+    }
+
+    fn quest_progress(
+        &self,
+        character_id: u32,
+        quest: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Progress>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let key = [character_id, quest].map(|id| JsValue::from_f64(id.into()));
+            let stmt = self.shard.prepare(quests::progress(None));
+            let stmt = stmt.bind(&key).map_err(err)?;
+            let row: Option<ProgressRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            Ok(row.map(|row| Progress {
+                times: row.times,
+                completed_at: row.completed_at,
+            }))
+        })
+    }
+
+    fn complete_quest<'a>(
+        &'a self,
+        character_id: u32,
+        completion: &'a Completion,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(self.finish_quest(character_id, completion))
     }
 
     fn list_friends<'a>(

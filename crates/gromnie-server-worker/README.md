@@ -101,7 +101,13 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 `vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
-Players can't buy or sell yet.
+
+`quests` says what an NPC gives something for, by its class: it takes one of the
+item `wants`, and gives `amount` of the item `gives`, `experience`, or both.
+`wait` is how many seconds later the same character can do that again: at least
+3600, or 0 for never. An NPC can have several quests that want different items.
+Give a new quest an `id` that none had before, as `character_quests` in the shard
+database has what characters did by that number.
 
 ## Moderators
 

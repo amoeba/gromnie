@@ -67,6 +67,8 @@ impl World {
             let records = store.npcs().await?;
             let shops = records.iter().filter_map(|npc| npc.shop.as_ref());
             let mut classes: Vec<u32> = shops.flat_map(|shop| shop.goods.clone()).collect();
+            let quests = records.iter().flat_map(|npc| &npc.quests);
+            classes.extend(quests.flat_map(|quest| [quest.wants, quest.gives]));
             classes.sort_unstable();
             classes.dedup();
             let definitions = match classes.is_empty() {
@@ -78,6 +80,7 @@ impl World {
             for mut record in records {
                 let id = record.id;
                 let shop = record.shop.take();
+                let quests = std::mem::take(&mut record.quests);
                 let Some(mut npc) = record.npc() else {
                     problems.push(format!("UNUSABLE_NPC 0x{id:08X}"));
                     continue;
@@ -91,6 +94,16 @@ impl World {
                             }
                         }
                         None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
+                    }
+                }
+                for quest in quests {
+                    let number = quest.id;
+                    match quest.quest(&definitions) {
+                        // Otherwise it's unclear which one a player wants.
+                        Some(quest) if npc.quests.iter().all(|q| q.wants != quest.wants) => {
+                            npc.quests.push(quest);
+                        }
+                        _ => problems.push(format!("UNUSABLE_QUEST {number} of 0x{id:08X}")),
                     }
                 }
                 npcs.insert(id, Arc::new(npc));

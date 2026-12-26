@@ -26,6 +26,7 @@ use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
+use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -184,6 +185,18 @@ impl Store for TestStore {
 
     fn make_deal<'a>(&'a self, id: u32, deal: &'a Deal) -> StoreFuture<'a, Option<Moved>> {
         self.inner.make_deal(id, deal)
+    }
+
+    fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
+        self.inner.quest_progress(id, quest)
+    }
+
+    fn complete_quest<'a>(
+        &'a self,
+        id: u32,
+        completion: &'a Completion,
+    ) -> StoreFuture<'a, Option<Moved>> {
+        self.inner.complete_quest(id, completion)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

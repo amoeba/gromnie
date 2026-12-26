@@ -32,6 +32,7 @@ use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
+use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -149,6 +150,8 @@ pub struct FlakyStore {
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
     pub failing_books: AtomicBool,
+    /// Only for completing quests.
+    pub failing_quests: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
     /// Only for inscriptions.
@@ -447,6 +450,30 @@ impl Store for FlakyStore {
                 assert!(self.inner.move_items(owner, &earlier).await?.is_some());
             }
             let moved = self.unless_failing(self.inner.make_deal(id, deal)).await?;
+            self.unless_stuck().await;
+            Ok(moved)
+        })
+    }
+
+    fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
+        self.unless_failing(self.inner.quest_progress(id, quest))
+    }
+
+    fn complete_quest<'a>(
+        &'a self,
+        id: u32,
+        completion: &'a Completion,
+    ) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_quests.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        let earlier = self.earlier_move.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some((owner, earlier)) = earlier {
+                assert!(self.inner.move_items(owner, &earlier).await?.is_some());
+            }
+            let moved = self.unless_failing(self.inner.complete_quest(id, completion));
+            let moved = moved.await?;
             self.unless_stuck().await;
             Ok(moved)
         })

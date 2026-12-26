@@ -128,25 +128,53 @@ pub fn remove_ground_items(prefix: Option<&str>) -> String {
 }
 
 /// Statements that have to run in one transaction, in this order. Parameters of
-/// the first: what `move_parameters` returns. It changes
-/// everything or nothing, and returns a `MovedRow` for each item that changed. It
-/// does nothing if someone who takes part doesn't have exactly what they had before, or
-/// if an item isn't where it was on the ground.
-///
-/// An item that's gone gets nobody as its owner. The second statement removes
-/// those, and has no parameters. So even if it did run alone, nothing that
-/// someone has would be lost.
+/// the first: what `move_parameters` returns. It changes everything or nothing, and
+/// returns a `MovedRow` for each item that changed. It
+/// does nothing if someone who takes part doesn't have exactly what they had
+/// before, or if an item isn't where it was on the ground. The second is
+/// `remove_gone`.
 pub fn move_items(prefix: Option<&str>) -> [String; 2] {
-    let items = table(prefix, "items");
-    let field = |index| format!("json_extract(value, '$[{index}]')");
-    let [id, class, amount, container, place, location, since, owner] =
-        [0, 1, 2, 3, 4, 5, 6, 7].map(field);
     [
-        format!(
-            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id, class, container, place"
-        ),
-        format!("DELETE FROM {items} WHERE owner = 0"),
+        change_items(prefix, ["?1", "?2", "?3"], "TRUE"),
+        remove_gone(prefix),
     ]
+}
+
+/// Removes what's gone: `change_items` gives it nobody as its owner. So even if
+/// this did run alone, nothing that someone has would be lost.
+pub(crate) fn remove_gone(prefix: Option<&str>) -> String {
+    let items = table(prefix, "items");
+    format!("DELETE FROM {items} WHERE owner = 0")
+}
+
+/// The fields of an item in `move_parameters`.
+fn fields() -> [String; 8] {
+    [0, 1, 2, 3, 4, 5, 6, 7].map(|index| format!("json_extract(value, '$[{index}]')"))
+}
+
+/// A condition: those who take part have exactly what they had before.
+/// `owners` and `before` are the parameters with that.
+pub(crate) fn has_all(prefix: Option<&str>, owners: &str, before: &str) -> String {
+    let items = table(prefix, "items");
+    let [id, class, amount, container, place, location, _, owner] = fields();
+    format!(
+        "(SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each({owners}))) = (SELECT COUNT(*) FROM json_each({before}) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each({before}) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length({before})"
+    )
+}
+
+/// The first statement of `move_items`, with these as its parameters, if
+/// `condition` is also met.
+pub(crate) fn change_items(
+    prefix: Option<&str>,
+    [owners, before, changed]: [&str; 3],
+    condition: &str,
+) -> String {
+    let items = table(prefix, "items");
+    let had_all = has_all(prefix, owners, before);
+    let [id, class, amount, container, place, location, since, owner] = fields();
+    format!(
+        "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each({changed}) WHERE {had_all} AND {condition} ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id, class, container, place"
+    )
 }
 
 /// Who takes part, what there was before and what changes, as JSON. It's all

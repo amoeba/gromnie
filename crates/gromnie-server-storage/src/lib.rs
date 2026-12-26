@@ -40,6 +40,7 @@ use gromnie_server_core::looks::tables::{LookTable, Tables as ImportedLooks};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -346,14 +347,7 @@ impl SqliteStore {
         let [change, clean_up] = item_store::move_items(SHARD);
         let rows: Vec<MovedRow> = {
             let mut stmt = transaction.prepare(&change).map_err(err)?;
-            let rows = stmt.query_map(params, |row| {
-                Ok(MovedRow {
-                    id: row.get("id")?,
-                    class: row.get("class")?,
-                    container: row.get("container")?,
-                    place: row.get("place")?,
-                })
-            });
+            let rows = stmt.query_map(params, moved_row);
             let rows = rows.map_err(err)?;
             rows.collect::<Result<_, _>>().map_err(err)?
         };
@@ -363,6 +357,88 @@ impl SqliteStore {
         transaction.commit().map_err(err)?;
         Ok(moved)
     }
+
+    /// Complete a quest, all of it or not at all. This runs every statement, also
+    /// if the first one did nothing, so that it's the same as D1.
+    fn finish_quest(
+        &self,
+        character_id: u32,
+        completion: &Completion,
+    ) -> Result<Option<Moved>, StoreError> {
+        let new = serde_json::to_string(&completion.stats).map_err(err)?;
+        let [owners, before, changed] = quests::item_parameters(character_id, completion);
+        let Progress {
+            times,
+            completed_at,
+        } = completion.after;
+        let old_times = completion.before.map(|progress| progress.times);
+        let old_time = completion.before.map(|progress| progress.completed_at);
+        let quest = completion.quest;
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        let old: Option<String> = transaction
+            .query_row(
+                "SELECT stats FROM shard.character_stats WHERE character_id = ?1",
+                [character_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some(old) = old else {
+            return Ok(None);
+        };
+        // As in `replace_stats`
+        let parsed: CharacterStats = serde_json::from_str(&old).map_err(err)?;
+        if parsed != completion.old_stats {
+            return Ok(None);
+        }
+        let [record, change, clean_up, replace] = quests::complete(SHARD);
+        let params = rusqlite::params![
+            character_id,
+            quest,
+            times,
+            completed_at,
+            old_times,
+            old_time,
+            old,
+            owners,
+            before
+        ];
+        let recorded: Option<u32> = transaction
+            .query_row(&record, params, |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        let rows: Vec<MovedRow> = {
+            let mut stmt = transaction.prepare(&change).map_err(err)?;
+            let params = rusqlite::params![
+                character_id,
+                quest,
+                times,
+                completed_at,
+                owners,
+                before,
+                changed
+            ];
+            let rows = stmt.query_map(params, moved_row).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        transaction.execute(&clean_up, []).map_err(err)?;
+        let params = (character_id, quest, times, completed_at, old, new);
+        transaction.execute(&replace, params).map_err(err)?;
+        // An error undoes it.
+        let moved = quests::completed(completion, recorded.is_some(), &rows)?;
+        transaction.commit().map_err(err)?;
+        Ok(moved)
+    }
+}
+
+fn moved_row(row: &rusqlite::Row) -> rusqlite::Result<MovedRow> {
+    Ok(MovedRow {
+        id: row.get("id")?,
+        class: row.get("class")?,
+        container: row.get("container")?,
+        place: row.get("place")?,
+    })
 }
 
 /// Read a character from its columns, in the order of the table.
@@ -765,6 +841,32 @@ impl Store for SqliteStore {
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move { self.change_items(character_id, deal.change()) })
+    }
+
+    fn quest_progress(
+        &self,
+        character_id: u32,
+        quest: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Progress>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            conn.query_row(&quests::progress(SHARD), [character_id, quest], |row| {
+                Ok(Progress {
+                    times: row.get(0)?,
+                    completed_at: row.get(1)?,
+                })
+            })
+            .optional()
+            .map_err(err)
+        })
+    }
+
+    fn complete_quest<'a>(
+        &'a self,
+        character_id: u32,
+        completion: &'a Completion,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.finish_quest(character_id, completion) })
     }
 
     fn list_friends<'a>(

@@ -221,7 +221,7 @@ impl Connection {
         self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL, &payload)
     }
 
-    fn build_private_update_credits(&mut self, credits: u32) -> Vec<Vec<u8>> {
+    pub(super) fn build_private_update_credits(&mut self, credits: u32) -> Vec<Vec<u8>> {
         let sequence = Some(&mut self.flow.skill_updates.credits);
         let mut payload = vec![next_sequence(sequence)];
         let property = PropertyInt::AvailableSkillCredits as u32;
