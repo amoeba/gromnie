@@ -118,7 +118,7 @@ impl ShopRecord {
 
 /// TODO: This is temporary, like the NPC that has it. The rates are those that
 /// retail vendors who sold apples, flour, water and baking pans had most often in
-/// the captures of January 2017. ACE-World has the same for 17 of its 41 vendors
+/// the captures of January 2017. ACE-World has the same for 15 of its 41 vendors
 /// who sell those.
 pub(crate) fn temporary() -> ShopRecord {
     ShopRecord {

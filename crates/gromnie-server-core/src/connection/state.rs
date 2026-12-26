@@ -42,7 +42,7 @@ const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 
 /// The same for adding and changing pages. Those that stay the same don't count.
 ///
-/// TODO: undecided. This is enough to write a book at the speed of typing.
+/// The maintainer chose this. It's enough to write a book at the speed of typing.
 const PAGE_CHANGES: (u32, f64) = (10, 3.0);
 
 /// Update sequence numbers of an item.
