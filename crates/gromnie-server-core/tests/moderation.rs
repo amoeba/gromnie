@@ -286,12 +286,12 @@ async fn a_ban_can_be_forever_and_lifted() {
 async fn a_wrong_password_does_not_tell_who_is_banned() {
     let (mut staff, _) = staff().await;
     staff.command("@ban Bob, 1d").await;
-    let store = &staff.store.inner;
-    // Any other password than the one that `log_in` uses
-    store.create_account("eve", "other", 0.0).await.unwrap();
-    let mut player = staff.server.connect("eve");
-    assert_eq!(player.log_in().await, []);
-    assert!(!player.conn.is_over());
+    let mut player = staff.server.connect("bob");
+    let login = login_request_with("bob", "wrong");
+    assert_eq!(player.send(login).await, []);
+    let connect = packet(CONNECT_RESPONSE, &1u64.to_le_bytes());
+    let reason = boot_reason(&player.send(connect).await);
+    assert!(reason.contains("password"), "{reason}");
 }
 
 /// A login can be halfway when the ban comes.

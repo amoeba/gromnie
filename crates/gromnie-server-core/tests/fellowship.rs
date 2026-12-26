@@ -20,6 +20,7 @@ use asheron_rs::types::{Fellowship, ObjectId};
 use asheron_rs::writers::write_wstring;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_core::world::World;
 
@@ -437,6 +438,7 @@ impl Server {
     async fn log_in(&self, account: &str) -> Player {
         let mut player = Player {
             conn: self.connect(),
+            sealer: PacketSealer::default(),
             id: 0,
             name: account.to_string(),
             inbox: Inbox::default(),
@@ -464,6 +466,7 @@ impl Server {
 
 struct Player {
     conn: Connection,
+    sealer: PacketSealer,
     id: u32,
     name: String,
     inbox: Inbox,
@@ -471,7 +474,18 @@ struct Player {
 
 impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
-        let replies = self.conn.handle_datagram(&datagram).await;
+        let mut datagrams = vec![datagram];
+        if datagrams[0].len() > 1024 {
+            // More than fits in a packet. Send each fragment in its own.
+            let fragments = datagrams[0][20..].chunks(16 + 448);
+            datagrams = fragments.map(|fragment| packet(4, fragment)).collect();
+        }
+        let mut replies = Vec::new();
+        for datagram in datagrams {
+            let datagram = self.sealer.seal(&datagram);
+            replies.extend(self.conn.handle_datagram(&datagram).await);
+        }
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         self.inbox.read(replies)
     }
 
@@ -1660,9 +1674,15 @@ async fn chat_and_departures_are_laid_out_as_in_retail() {
     let mut said = 0x800u32.to_le_bytes().to_vec();
     said.extend(string_bytes("Hey"));
     let said = game_action(CHANNEL_BROADCAST, &said);
-    let said = leader.conn.handle_datagram(&said).await;
+    let said = leader
+        .conn
+        .handle_datagram(&leader.sealer.seal(&said))
+        .await;
     let quit = game_action(QUIT, &0u32.to_le_bytes());
-    let quit = leader.conn.handle_datagram(&quit).await;
+    let quit = leader
+        .conn
+        .handle_datagram(&leader.sealer.seal(&quit))
+        .await;
 
     let event = |sequence: u32, words: &[u32], text: &[u8]| {
         let header = [0xF7B0, leader.id, sequence];
