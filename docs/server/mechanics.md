@@ -20,6 +20,7 @@ A mechanic that isn't listed is **undecided**.
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
+| Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
 | Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
 | Squelches | By character, by account and for everyone; offline players too | |
@@ -42,7 +43,7 @@ A mechanic that isn't listed is **undecided**.
 
 | Mechanic | Includes |
 | --- | --- |
-| Animations | Motions and stances other than walking, running and jumping. Emote text is in |
+| Animations | Motions and stances other than walking, running, jumping and chat emotes |
 | Physics | Collision, gravity, line of sight, projectiles, simulating objects |
 | Combat | Melee and missile attacks, damage, combat modes, health queries |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
