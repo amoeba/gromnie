@@ -21,7 +21,7 @@ use crate::protocol::{
 pub(super) const BARBER: &str = "barber";
 
 const TOO_OFTEN: &str = "The barber needs a break. Try again in a moment.";
-const NO_BARBER: &str = "There's no barber on this server.";
+const NO_BARBER: &str = "The barber isn't available, as this server has no looks to choose from. Its operator can import them.";
 const NOT_NOW: &str = "The barber isn't here right now. Try again.";
 const REFUSED: &str = "The barber can't do that.";
 const NOT_SAVED: &str = "Your new look couldn't be saved. Try again.";

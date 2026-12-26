@@ -26,7 +26,7 @@ const TEXTBOX_STRING: u32 = 0xF7E0;
 const REFUSED: &str = "The barber can't do that.";
 const TOO_OFTEN: &str = "The barber needs a break. Try again in a moment.";
 const NOT_SAVED: &str = "Your new look couldn't be saved. Try again.";
-const NO_BARBER: &str = "There's no barber on this server.";
+const NO_BARBER: &str = "The barber isn't available, as this server has no looks to choose from. Its operator can import them.";
 
 /// The IDs in both of the barber's messages, and its two options.
 type Form = [u32; 16];
