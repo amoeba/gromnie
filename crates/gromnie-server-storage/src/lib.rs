@@ -32,8 +32,8 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo,
-    add_time_played_sql, auth_schema, shard_schema, world_schema,
+    FriendRecord, MemberRecord, Oath, Store, StoreError, WorldInfo, add_time_played_sql,
+    auth_schema, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_iter};
 
@@ -114,7 +114,8 @@ impl SqliteStore {
         self.data_dir.as_deref()
     }
 
-    /// Apply the canonical schema to all three databases. Idempotent.
+    /// Apply the canonical schema to all three databases. Idempotent. Fails if
+    /// the characters have IDs from an older version.
     pub fn migrate(&self) -> Result<(), StoreError> {
         let conn = self.lock()?;
         conn.execute_batch(&auth_schema(Some("auth")))
@@ -155,7 +156,8 @@ impl SqliteStore {
                 conn.execute_batch(ddl).map_err(err)?;
             }
         }
-        Ok(())
+        let wrong = conn.query_row(&shard_sql::count_wrong_ids(SHARD), [], |row| row.get(0));
+        shard_sql::check_ids(wrong.map_err(err)?)
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an
@@ -351,16 +353,12 @@ impl Store for SqliteStore {
                 conn.commit().map_err(err)?;
                 return Ok(AddCharacter::Added(id));
             }
-            let count: u32 = conn
-                .query_row(&shard_sql::count_characters(SHARD), [account], |row| {
+            let reason: String = conn
+                .query_row(&shard_sql::why_not_added(SHARD), [account, name], |row| {
                     row.get(0)
                 })
                 .map_err(err)?;
-            Ok(if count as usize >= MAX_CHARACTERS {
-                AddCharacter::AccountFull
-            } else {
-                AddCharacter::NameInUse
-            })
+            shard_sql::not_added(&reason)
         })
     }
 

@@ -270,14 +270,15 @@ async fn databases_that_exist_already_get_oaths() {
     let old = "
         CREATE TABLE characters (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1);
         CREATE TABLE character_stats (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);
-        INSERT INTO characters (id, account, name, created_at) VALUES (7, 'alice', 'Ari', 1.0), (8, 'bob', 'Bo', 1.0);
-        INSERT INTO character_stats (character_id, stats) VALUES (8, 'not JSON');";
+        INSERT INTO characters (id, account, name, created_at) VALUES (0x50000007, 'alice', 'Ari', 1.0), (0x50000008, 'bob', 'Bo', 1.0);
+        INSERT INTO character_stats (character_id, stats) VALUES (0x50000008, 'not JSON');";
     shard().execute_batch(old).unwrap();
+    let [ari, bo, cy] = [0x5000_0007, 0x5000_0008, 0x5000_0009];
     let open = || SqliteStore::open_file(&dir.0).unwrap();
-    assert!(swear(&open(), 7, 8).await);
+    assert!(swear(&open(), ari, bo).await);
     // One character that can't be loaded doesn't keep the others from it.
-    assert_eq!(oaths(&open()).await, [(7, 8)]);
-    assert!(!swear(&open(), 8, 7).await);
+    assert_eq!(oaths(&open()).await, [(ari, bo)]);
+    assert!(!swear(&open(), bo, ari).await);
 
     // Neither do stats from before players had options about allegiances.
     let mut stats = serde_json::to_value(CharacterStats::new()).unwrap();
@@ -288,23 +289,23 @@ async fn databases_that_exist_already_get_oaths() {
             .remove("allegiance")
             .is_some()
     );
-    let sql = "INSERT INTO character_stats (character_id, stats) VALUES (7, ?1)";
+    let sql = "INSERT INTO character_stats (character_id, stats) VALUES (0x50000007, ?1)";
     shard().execute(sql, [stats.to_string()]).unwrap();
-    let stats = open().get_stats(7).await.unwrap();
+    let stats = open().get_stats(ari).await.unwrap();
     assert_eq!(stats, Some(CharacterStats::new()));
 
     // A loop that something else made isn't followed forever.
-    let sql = "INSERT INTO allegiance_oaths VALUES (8, 7, 0); INSERT INTO characters (id, account, name, created_at) VALUES (9, 'cy', 'Cy', 1.0);";
+    let sql = "INSERT INTO allegiance_oaths VALUES (0x50000008, 0x50000007, 0); INSERT INTO characters (id, account, name, created_at) VALUES (0x50000009, 'cy', 'Cy', 1.0);";
     shard().execute_batch(sql).unwrap();
-    assert!(!swear(&open(), 9, 8).await);
+    assert!(!swear(&open(), cy, bo).await);
 
     // A charter that can't be read doesn't keep the others from it, but it keeps
     // everyone out.
-    let sql = "INSERT INTO allegiance_charters VALUES (7, NULL, 'not JSON'), (8, NULL, '{}')";
+    let sql = "INSERT INTO allegiance_charters VALUES (0x50000007, NULL, 'not JSON'), (0x50000008, NULL, '{}')";
     shard().execute(sql, []).unwrap();
-    let expected = [(7, Charter::unreadable()), (8, Charter::default())];
+    let expected = [(ari, Charter::unreadable()), (bo, Charter::default())];
     assert_eq!(charters(&open()).await, expected);
     // Nor from removing characters.
-    assert!(open().delete_character("cy", 9, 1.0).await.unwrap());
-    assert_eq!(open().remove_deleted(1.0).await.unwrap(), [9]);
+    assert!(open().delete_character("cy", cy, 1.0).await.unwrap());
+    assert_eq!(open().remove_deleted(1.0).await.unwrap(), [cy]);
 }

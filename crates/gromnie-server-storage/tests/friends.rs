@@ -102,13 +102,14 @@ fn racing_additions_all_count() {
 
 #[tokio::test]
 async fn databases_without_friends_still_open() {
+    const ID: u32 = 0x5000_0001;
     let dir = std::env::temp_dir().join(format!("gromnie-friends-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let old = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
     old.execute_batch(
         "CREATE TABLE characters (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL);
-         INSERT INTO characters VALUES (1, 'old', 'Old', 0);",
+         INSERT INTO characters VALUES (0x50000001, 'old', 'Old', 0);",
     )
     .unwrap();
     drop(old);
@@ -116,10 +117,10 @@ async fn databases_without_friends_still_open() {
     for _ in 0..2 {
         let store = SqliteStore::open_file(&dir).unwrap();
         assert_eq!(store.list_characters("old").await.unwrap()[0].name, "Old");
-        store.add_friend(1, &friend(2, "Bob"), 50).await.unwrap();
+        store.add_friend(ID, &friend(2, "Bob"), 50).await.unwrap();
     }
     let store = SqliteStore::open_file(&dir).unwrap();
-    assert_eq!(store.list_friends(1).await.unwrap(), [friend(2, "Bob")]);
+    assert_eq!(store.list_friends(ID).await.unwrap(), [friend(2, "Bob")]);
     drop(store); // Windows can't delete open files
     std::fs::remove_dir_all(&dir).unwrap();
 }

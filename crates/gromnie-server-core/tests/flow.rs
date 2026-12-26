@@ -164,6 +164,9 @@ fn chargen_payload_with_setup(
     payload
 }
 
+/// The ID of the first character on a new server.
+const FIRST_ID: u32 = 0x5000_0001;
+
 fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&character_id.to_le_bytes());
@@ -361,7 +364,10 @@ async fn full_login_flow() {
     assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
 
     let replies = t
-        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-alice")))
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(FIRST_ID, "flow-alice"),
+        ))
         .await;
     assert_eq!(
         t.codes(&replies),
@@ -383,7 +389,7 @@ async fn login_messages_keep_their_group_wire_values() {
     replies.extend(
         t.handle(&c2s_fragment(
             0xF657,
-            &enter_world_payload(1, "flow-groups"),
+            &enter_world_payload(FIRST_ID, "flow-groups"),
         ))
         .await,
     );
@@ -417,7 +423,7 @@ async fn login_messages_keep_their_group_wire_values() {
 #[tokio::test]
 async fn chat_echo_as_hearing_speech() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-chat", 1).await;
+    enter_world_ready(&mut t, "flow-chat", FIRST_ID).await;
 
     let action_data = string_bytes("hello world");
     let replies = t
@@ -438,7 +444,7 @@ async fn chat_echo_as_hearing_speech() {
 #[tokio::test]
 async fn emote_echo() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-emote", 1).await;
+    enter_world_ready(&mut t, "flow-emote", FIRST_ID).await;
 
     let action_data = string_bytes("looks over the bridge");
     let replies = t
@@ -454,7 +460,7 @@ async fn emote_echo() {
 #[tokio::test]
 async fn soul_emote_echo() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-souleemote", 1).await;
+    enter_world_ready(&mut t, "flow-souleemote", FIRST_ID).await;
 
     let action_data = string_bytes("soul tremble");
     let replies = t
@@ -470,7 +476,7 @@ async fn soul_emote_echo() {
 #[tokio::test]
 async fn teleport_ack() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-teleport", 1).await;
+    enter_world_ready(&mut t, "flow-teleport", FIRST_ID).await;
 
     let replies = t
         .handle(&c2s_fragment(
@@ -496,7 +502,7 @@ async fn teleport_ack() {
 #[tokio::test]
 async fn unknown_game_action_is_logged() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-unknown", 1).await;
+    enter_world_ready(&mut t, "flow-unknown", FIRST_ID).await;
 
     let replies = t
         .handle(&c2s_fragment(
@@ -534,7 +540,7 @@ async fn character_creation_sends_roster() {
     let replies = t
         .handle(&c2s_fragment(
             0xF657,
-            &enter_world_payload(1, "flow-created"),
+            &enter_world_payload(FIRST_ID, "flow-created"),
         ))
         .await;
     assert_eq!(
@@ -570,7 +576,10 @@ async fn character_creation_setup_reaches_world_entry() {
 
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
     let replies = t
-        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, account)))
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(FIRST_ID, account),
+        ))
         .await;
 
     use asheron_rs::readers::ACDataType;
@@ -583,7 +592,7 @@ async fn character_creation_setup_reaches_world_entry() {
         .expect("player ItemCreateObject at world entry");
     let mut cursor = std::io::Cursor::new(create_obj);
     let obj = asheron_rs::messages::s2c::ItemCreateObject::read(&mut cursor).unwrap();
-    assert_eq!(obj.object_id.0, 1);
+    assert_eq!(obj.object_id.0, FIRST_ID);
     assert_eq!(obj.weenie_description.name, "Shade");
     assert_eq!(
         obj.physics_description.setup_id,
@@ -663,7 +672,10 @@ async fn early_enter_world_request_still_sends_world_info() {
     assert_eq!(t.codes(&replies), vec![0xF7DF]);
 
     let replies = t
-        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-early")))
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(FIRST_ID, "flow-early"),
+        ))
         .await;
     assert_eq!(
         t.codes(&replies),
@@ -679,7 +691,7 @@ async fn early_enter_world_request_still_sends_world_info() {
 #[tokio::test]
 async fn plain_ack_ping_is_logged_and_ignored() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-ack-ping", 1).await;
+    enter_world_ready(&mut t, "flow-ack-ping", FIRST_ID).await;
 
     // ACK_SEQUENCE (0x4000), no fragments, with acked sequence in the body.
     let mut ping = plain_header(4, 0x0000_4000, 4);
@@ -693,7 +705,7 @@ async fn plain_ack_ping_is_logged_and_ignored() {
 #[tokio::test]
 async fn disconnect_is_logged_and_ignored() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-disconnect", 1).await;
+    enter_world_ready(&mut t, "flow-disconnect", FIRST_ID).await;
 
     let datagram = plain_header(4, 0x0000_8000, 0); // DISCONNECT
     let replies = t.handle(&datagram).await;
@@ -705,7 +717,7 @@ async fn disconnect_is_logged_and_ignored() {
 #[tokio::test]
 async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-unhandled", 1).await;
+    enter_world_ready(&mut t, "flow-unhandled", FIRST_ID).await;
 
     let replies = t.handle(&c2s_fragment(0xF7E3, &[])).await; // DDD_RequestDataMessage
     assert!(replies.is_empty());
@@ -752,7 +764,7 @@ async fn account_persists_across_connections() {
 #[tokio::test]
 async fn world_entry_grants_welcome_experience() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-welcome", 1).await;
+    enter_world_ready(&mut t, "flow-welcome", FIRST_ID).await;
     assert!(t.log_contains("WELCOME_EXPERIENCE"));
     assert!(t.log_contains("total=1000"));
     assert!(t.log_contains("level=2"), "1000 welcome XP -> level 2");
@@ -794,7 +806,7 @@ fn advancement((opcode, payload): &(u32, Vec<u8>)) -> &str {
 #[tokio::test]
 async fn raising_an_attribute_costs_what_the_client_shows() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-attr", 1).await;
+    enter_world_ready(&mut t, "flow-attr", FIRST_ID).await;
     let seen = raise(&mut t, 0x45, 1, 110).await;
     assert_eq!(seen[0], experience_left(2, 890));
     assert_eq!(seen[1], raised(0x2E3, 1, &[1, 1, 10, 110]));
@@ -809,7 +821,7 @@ async fn raising_an_attribute_costs_what_the_client_shows() {
 #[tokio::test]
 async fn raising_a_vital_costs_what_the_client_shows() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-vital", 1).await;
+    enter_world_ready(&mut t, "flow-vital", FIRST_ID).await;
     let seen = raise(&mut t, 0x44, 1, 73).await;
     assert_eq!(seen[0], experience_left(2, 927));
     // Only the maximum is higher.
@@ -823,7 +835,7 @@ async fn raising_a_vital_costs_what_the_client_shows() {
 #[tokio::test]
 async fn nothing_is_raised_without_enough_experience() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-denied", 1).await;
+    enter_world_ready(&mut t, "flow-denied", FIRST_ID).await;
     let seen = raise(&mut t, 0x44, 1, 2472).await;
     let same = raised(0x2E7, 1, &[1, 0, 50, 0, 50]);
     assert_eq!(seen, [experience_left(2, 1000), same]);
@@ -836,7 +848,7 @@ async fn nothing_is_raised_without_enough_experience() {
 #[tokio::test]
 async fn training_with_unknown_attribute_id_logs_invalid() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-invalid", 1).await;
+    enter_world_ready(&mut t, "flow-invalid", FIRST_ID).await;
 
     let mut action_data = Vec::new();
     action_data.extend_from_slice(&0xFFu32.to_le_bytes());
@@ -928,7 +940,7 @@ async fn time_sync_ping_is_ignored_silently() {
 #[tokio::test]
 async fn unknown_vital_id_in_training_is_logged_and_rejected() {
     let mut t = TestConn::new();
-    enter_world_ready(&mut t, "flow-invalid-vital", 1).await;
+    enter_world_ready(&mut t, "flow-invalid-vital", FIRST_ID).await;
 
     let mut action_data = Vec::new();
     action_data.extend_from_slice(&0xFFu32.to_le_bytes()); // unknown vital id
@@ -959,7 +971,10 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     assert!(roster.use_turbine_chat, "chat channels are on");
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
     let replies = t
-        .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-world")))
+        .handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(FIRST_ID, "flow-world"),
+        ))
         .await;
 
     let fragments = messages(&replies);
@@ -973,7 +988,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         let object_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
         let sequence = u32::from_le_bytes(payload[4..8].try_into().unwrap());
         let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
-        assert_eq!(object_id, 1);
+        assert_eq!(object_id, FIRST_ID);
         events.push((event, sequence, payload[12..].to_vec()));
     }
     let event_opcodes: Vec<u32> = events.iter().map(|(op, _, _)| *op).collect();
@@ -1062,7 +1077,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     let obj: asheron_rs::messages::s2c::ItemCreateObject =
         asheron_rs::messages::s2c::ItemCreateObject::read(&mut cursor).unwrap();
     assert_eq!(cursor.position() as usize, create_obj.1.len());
-    assert_eq!(obj.object_id.0, 1);
+    assert_eq!(obj.object_id.0, FIRST_ID);
     assert_eq!(obj.weenie_description.name, "Hero");
     assert!(
         obj.weenie_description
@@ -1113,7 +1128,7 @@ fn echoes(replies: &[Vec<u8>], texts: &[&str]) -> bool {
 #[tokio::test]
 async fn split_message_is_handled_once_all_of_it_arrives() {
     let mut conn = TestConn::new();
-    enter_world_ready(&mut conn, "split", 1).await;
+    enter_world_ready(&mut conn, "split", FIRST_ID).await;
     let text = "x".repeat(1000);
     let message = talk_message(&text);
     let pieces: Vec<&[u8]> = message.chunks(448).collect();
@@ -1151,7 +1166,7 @@ async fn split_message_is_handled_once_all_of_it_arrives() {
 #[tokio::test]
 async fn every_message_in_a_packet_is_handled() {
     let mut conn = TestConn::new();
-    enter_world_ready(&mut conn, "bundle", 1).await;
+    enter_world_ready(&mut conn, "bundle", FIRST_ID).await;
     let mut body = fragment(9, 1, 0, &talk_message("first words"));
     body.extend_from_slice(&fragment(10, 1, 0, &talk_message("second words")));
 
@@ -1163,7 +1178,7 @@ async fn every_message_in_a_packet_is_handled() {
 #[tokio::test]
 async fn message_in_a_time_sync_packet_is_handled() {
     let mut conn = TestConn::new();
-    enter_world_ready(&mut conn, "timesync", 1).await;
+    enter_world_ready(&mut conn, "timesync", FIRST_ID).await;
     let mut body = 1234.5f64.to_le_bytes().to_vec();
     body.extend_from_slice(&fragment(9, 1, 0, &talk_message("on time")));
 
@@ -1397,8 +1412,8 @@ impl Store for FlakyStore {
 async fn failing_to_load_stats_does_not_overwrite_them() {
     let store = Arc::new(FlakyStore::default());
     let mut t = TestConn::with_store(store.clone());
-    enter_world_ready(&mut t, "flow-flaky", 1).await;
-    let saved = store.inner.get_stats(1).await.unwrap();
+    enter_world_ready(&mut t, "flow-flaky", FIRST_ID).await;
+    let saved = store.inner.get_stats(FIRST_ID).await.unwrap();
     assert!(saved.is_some());
 
     store.failing.store(true, Ordering::Relaxed);
@@ -1410,7 +1425,7 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
         let payload = ordered_game_action_payload(action, train.clone());
         let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
         assert!(replies.is_empty());
-        assert_eq!(store.inner.get_stats(1).await.unwrap(), saved);
+        assert_eq!(store.inner.get_stats(FIRST_ID).await.unwrap(), saved);
     }
 
     // Squelching someone who isn't here gets an answer.
@@ -1420,16 +1435,16 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
     let payload = ordered_game_action_payload(0x58, squelch);
     let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
     assert_eq!(t.codes(&replies), vec![0xF7E0]);
-    assert_eq!(store.inner.get_stats(1).await.unwrap(), saved);
+    assert_eq!(store.inner.get_stats(FIRST_ID).await.unwrap(), saved);
 
     // Entering the world.
     let mut t = TestConn::with_store(store.clone());
     complete_handshake(&mut t, "flow-flaky").await;
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
-    let enter = c2s_fragment(0xF657, &enter_world_payload(1, "flow-flaky"));
+    let enter = c2s_fragment(0xF657, &enter_world_payload(FIRST_ID, "flow-flaky"));
     let replies = t.handle(&enter).await;
     assert_eq!(t.codes(&replies), vec![0xF659], "Character_CharacterError");
-    assert_eq!(store.inner.get_stats(1).await.unwrap(), saved);
+    assert_eq!(store.inner.get_stats(FIRST_ID).await.unwrap(), saved);
 
     // The client can try again.
     store.failing.store(false, Ordering::Relaxed);
@@ -1534,8 +1549,8 @@ async fn players_see_who_enters_and_leaves_the_world() {
         store.create_account(account, "pw", 0.0).await.unwrap();
         add_character(&*store, account, name).await;
     }
-    let ari = (1, Some("Ari".to_string()));
-    let bo = (2, Some("Bo".to_string()));
+    let ari = (FIRST_ID, Some("Ari".to_string()));
+    let bo = (FIRST_ID + 1, Some("Bo".to_string()));
 
     let enter = async |t: &mut TestConn, account: &str, id: u32| {
         complete_handshake(t, account).await;
@@ -1546,17 +1561,20 @@ async fn players_see_who_enters_and_leaves_the_world() {
     };
     let (mut first, mut second) = (connect(), connect());
     assert_eq!(
-        enter(&mut first, "flow-one", 1).await,
+        enter(&mut first, "flow-one", FIRST_ID).await,
         std::slice::from_ref(&ari)
     );
     // First oneself, and then the others.
-    assert_eq!(enter(&mut second, "flow-two", 2).await, [bo.clone(), ari]);
+    assert_eq!(
+        enter(&mut second, "flow-two", FIRST_ID + 1).await,
+        [bo.clone(), ari]
+    );
     let pushed = first.conn.next_push().await;
     assert_eq!(sightings(&pushed), [bo]);
 
     drop(second);
     let pushed = first.conn.next_push().await;
-    assert_eq!(sightings(&pushed), [(2, None)]);
+    assert_eq!(sightings(&pushed), [(FIRST_ID + 1, None)]);
 }
 
 /// The setup, motion, sound and physics tables, and scale of a character.
@@ -1638,12 +1656,12 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
                 .await
         };
         let (mut watcher, mut player) = (connect(), connect());
-        enter(&mut watcher, "flow-watcher", 1).await;
-        let own = enter(&mut player, "flow-look", 2).await;
+        enter(&mut watcher, "flow-watcher", FIRST_ID).await;
+        let own = enter(&mut player, "flow-look", FIRST_ID + 1).await;
         let pushed = watcher.conn.next_push().await;
 
         let expected = ([setup, motion, sound, physics].map(Some), scale);
-        assert_eq!(look_of(2, &own), expected, "to the player");
-        assert_eq!(look_of(2, &pushed), expected, "to others");
+        assert_eq!(look_of(FIRST_ID + 1, &own), expected, "to the player");
+        assert_eq!(look_of(FIRST_ID + 1, &pushed), expected, "to others");
     }
 }
