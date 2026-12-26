@@ -10,7 +10,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::books::Page;
+use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::store::Moved;
@@ -351,6 +351,20 @@ impl Store for TestStore {
 
     fn inscribe<'a>(&'a self, item: u32, inscription: &'a Inscription) -> StoreFuture<'a, bool> {
         self.inner.inscribe(item, inscription)
+    }
+
+    fn item_pages(&self, item: u32) -> StoreFuture<'_, Vec<Page>> {
+        self.inner.item_pages(item)
+    }
+
+    fn change_page<'a>(
+        &'a self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange<'a>,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.change_page(owner, item, page, change)
     }
 
     fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {
