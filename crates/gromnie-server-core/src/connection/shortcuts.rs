@@ -33,7 +33,10 @@ impl Connection {
             return;
         };
         let (slot, id) = (shortcut.index, shortcut.object_id.0);
-        let (player, _) = self.actor_identity();
+        let (player, name) = self.actor_identity();
+        self.log(&format!(
+            "Shortcut of {name} ({player}) in slot {slot}: {id}"
+        ));
         // Spells have a bar of their own, which isn't supported.
         let is_possible = slot < SLOTS
             && shortcut.spell_id == NO_SPELL
@@ -41,7 +44,8 @@ impl Connection {
         if !is_possible {
             self.log(&format!("Ignoring an impossible shortcut: {shortcut:?}"));
         } else if self.may_change_shortcuts() {
-            self.save(|stats| stats.shortcuts.set(slot, id)).await;
+            self.change_shortcuts(|shortcuts| shortcuts.set(slot, id))
+                .await;
         }
     }
 
@@ -50,9 +54,22 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_SHORTCUT size={}", action_data.len()));
             return;
         };
+        let (player, name) = self.actor_identity();
+        self.log(&format!("No shortcut of {name} ({player}) in slot {index}"));
         if index < SLOTS && self.may_change_shortcuts() {
-            self.save(|stats| stats.shortcuts.clear(index)).await;
+            self.change_shortcuts(|shortcuts| shortcuts.clear(index))
+                .await;
         }
+    }
+
+    /// Store a change, unless the player is replaced while the store is busy.
+    async fn change_shortcuts(&self, change: impl Fn(&mut Shortcuts)) {
+        self.save(|stats| {
+            if self.has_character() {
+                change(&mut stats.shortcuts);
+            }
+        })
+        .await;
     }
 
     /// Whether this connection still plays the character, and hasn't changed too
