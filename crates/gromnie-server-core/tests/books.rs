@@ -122,7 +122,10 @@ async fn a_player_opens_a_book_and_reads_its_pages() {
     assert_eq!(open.max_num_pages, pages.max_num_pages);
     assert_eq!(pages.max_num_chars_per_page, 1000);
     assert_eq!(pages.pages.count as usize, pages.pages.list.len());
-    assert!((2..=pages.max_num_pages).contains(&pages.pages.count));
+    assert!(pages.pages.count >= 2);
+    // Otherwise, the client turns to a blank page after the last one, and
+    // tries to add it.
+    assert_eq!(pages.max_num_pages, pages.pages.count, "it's full");
     for page in &pages.pages.list {
         assert_eq!(page.author_id, NOBODY);
         assert_eq!(page.version, 0xFFFF_0002);

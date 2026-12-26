@@ -129,6 +129,9 @@ impl Connection {
 
     /// How many pages a book can have, and those that it has. `None` if it isn't
     /// a book, or the character doesn't have it.
+    ///
+    /// A book that comes with text is full, as retail's guide was. Otherwise the
+    /// client would turn to a blank page after the last one, and try to add it.
     async fn find_book(
         &self,
         character_id: u32,
@@ -147,7 +150,11 @@ impl Connection {
         match self.store.book_pages(class).await {
             Ok(mut pages) => {
                 pages.truncate(max_pages.into());
-                Ok(Some((max_pages.into(), pages)))
+                let count = match pages.len() as u32 {
+                    0 => max_pages.into(),
+                    count => count,
+                };
+                Ok(Some((count, pages)))
             }
             Err(err) => {
                 self.log(&format!("STORE_ERROR book_pages({class}): {err}"));

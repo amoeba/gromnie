@@ -1272,7 +1272,8 @@ async fn worker_d1_opens_books() {
     let use_item = GameAction::InventoryUseEvent as u32;
     client.send(0xF7B1, &words(&[0, use_item, BOOK]));
     let open = GameEvent::WritingBookOpen as u32;
-    client.wait_for(&words(&[open, BOOK, 12, 12, 1000, pages.len() as u32]));
+    let count = pages.len() as u32;
+    client.wait_for(&words(&[open, BOOK, count, count, 1000, count]));
     let ask = GameAction::WritingBookPageData as u32;
     client.send(0xF7B1, &words(&[0, ask, BOOK, 1]));
     let (heading, _) = pages[1].text.split_at(40);
