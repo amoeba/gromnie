@@ -98,7 +98,10 @@ impl World {
                 }
                 for quest in quests {
                     let number = quest.id;
-                    match quest.quest(&definitions) {
+                    // The client sells what a player drops on a vendor, and never
+                    // gives it.
+                    let quest = quest.quest(&definitions).filter(|_| npc.shop.is_none());
+                    match quest {
                         // Otherwise it's unclear which one a player wants.
                         Some(quest) if npc.quests.iter().all(|q| q.wants != quest.wants) => {
                             npc.quests.push(quest);

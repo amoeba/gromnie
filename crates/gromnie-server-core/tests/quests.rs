@@ -17,16 +17,17 @@ fn text(text: &str) -> Told {
     Told::Text(text.into())
 }
 
-fn orla() -> NpcRecord {
-    let [orla, _] = temporary();
-    orla
+fn tomas() -> NpcRecord {
+    let [_, tomas] = temporary();
+    tomas
 }
 
-/// Orla with this quest instead.
+/// Tomas with only his first quest, changed like this.
 fn with(change: impl FnOnce(&mut QuestRecord)) -> NpcRecord {
-    let mut orla = orla();
-    change(&mut orla.quests[0]);
-    orla
+    let mut tomas = tomas();
+    tomas.quests.truncate(1);
+    change(&mut tomas.quests[0]);
+    tomas
 }
 
 /// Ari with 5 apples, in the world, and their ID.
@@ -56,36 +57,36 @@ impl Test {
     }
 }
 
-/// What the client is told when Orla looks at an apple and doesn't take it.
+/// What the client is told when Tomas looks at an apple and doesn't take it.
 fn shown(apples: u32) -> [Told; 2] {
     [
-        text("You allow Orla the Greeter to examine your Apple."),
+        text("You allow Tomas Reed to examine your Apple."),
         Told::Refused(apples, WeenieError::TradeAiRefuseEmote),
     ]
 }
 
-/// Orla wants an apple every 20 hours, for 25 pyreals and 200 experience.
+/// Tomas wants an apple every 20 hours, for 25 pyreals and 200 experience.
 #[tokio::test]
 async fn an_npc_takes_the_item_that_it_wants_and_gives_a_reward() {
     let test = Test::with_npcs(temporary().into()).await;
     let apples = test.give(APPLE, 5).await;
     let mut ari = test.play().await;
     let before = test.store.get_stats(test.ari).await.unwrap().unwrap();
-    let quest = &orla().quests[0];
+    let quest = &tomas().quests[0];
     let coins = apples + 1;
     assert_eq!(
-        tell(&mut ari, give(orla().id, apples, 5)).await,
+        tell(&mut ari, give(tomas().id, apples, 5)).await,
         [
-            text("You allow Orla the Greeter to examine your Apple."),
+            text("You allow Tomas Reed to examine your Apple."),
             Told::Refused(apples, WeenieError::TradeAiRefuseEmote),
             Told::Burden(200),
             text("You hand over 1 of your Apples."),
-            Told::Says(orla().id, quest.thanks.clone()),
+            Told::Says(tomas().id, quest.thanks.clone()),
             Told::Experience(before.total_experience as i64 + 200),
             Told::Unspent(before.available_experience as i64 + 200),
             text("You've earned 200 experience."),
             Told::Coins(25),
-            text("Orla the Greeter gives you 25 Pyreals."),
+            text("Tomas Reed gives you 25 Pyreals."),
             Told::New(coins, test.ari, 25),
             Told::Size(apples, 4, 28),
         ]
@@ -97,10 +98,10 @@ async fn an_npc_takes_the_item_that_it_wants_and_gives_a_reward() {
 
 #[tokio::test]
 async fn a_quest_can_be_completed_again_after_the_wait() {
-    let (test, mut ari, apples) = ready(orla()).await;
-    let again = orla().quests[0].again.clone();
+    let (test, mut ari, apples) = ready(tomas()).await;
+    let again = tomas().quests[0].again.clone();
     let start = test.server.now();
-    assert_eq!(tell(&mut ari, give(orla().id, apples, 1)).await.len(), 12);
+    assert_eq!(tell(&mut ari, give(tomas().id, apples, 1)).await.len(), 12);
     let once = test.progress().await.unwrap();
     assert_eq!(once.times, 1);
     assert!((once.completed_at - start).abs() < 1.0);
@@ -109,11 +110,11 @@ async fn a_quest_can_be_completed_again_after_the_wait() {
     let has = test.has().await;
     let [look, refusal] = shown(apples);
     assert_eq!(
-        tell(&mut ari, give(orla().id, apples, 1)).await,
+        tell(&mut ari, give(tomas().id, apples, 1)).await,
         [
             look,
             refusal,
-            Told::Says(orla().id, again),
+            Told::Says(tomas().id, again),
             text("You must wait 19h 58m 20s to complete this quest again."),
         ]
     );
@@ -125,7 +126,7 @@ async fn a_quest_can_be_completed_again_after_the_wait() {
     drop(ari);
     test.server.wait(20 * 60 * 60 - 100);
     let mut ari = test.play().await;
-    assert_eq!(tell(&mut ari, give(orla().id, apples, 1)).await.len(), 12);
+    assert_eq!(tell(&mut ari, give(tomas().id, apples, 1)).await.len(), 12);
     assert_eq!(test.progress().await.unwrap().times, 2);
     assert_eq!(test.experience().await, 1400);
 }
@@ -179,21 +180,21 @@ async fn a_quest_can_have_no_reward_but_a_level() {
 #[tokio::test]
 async fn an_npc_does_not_take_what_it_does_not_want() {
     let quiet = NpcRecord {
-        id: orla().id + 1,
+        id: tomas().id + 1,
         quests: vec![],
-        ..orla()
+        ..tomas()
     };
-    let test = Test::with_npcs(vec![orla(), quiet.clone()]).await;
+    let test = Test::with_npcs(vec![with(|_| {}), quiet.clone()]).await;
     let apples = test.give(APPLE, 5).await;
     let bread = test.give(BREAD, 1).await;
     let mut ari = test.play().await;
-    for (npc, item) in [(orla().id, bread), (quiet.id, apples)] {
+    for (npc, item) in [(tomas().id, bread), (quiet.id, apples)] {
         let error = WeenieErrorWithString::DoesntKnowWhatToDoWithThat;
         assert_eq!(
             tell(&mut ari, give(npc, item, 1)).await,
             [
                 Told::Refused(item, WeenieError::TradeAiDoesntWant),
-                Told::Error(error, orla().name),
+                Told::Error(error, tomas().name),
             ]
         );
     }
@@ -203,19 +204,19 @@ async fn an_npc_does_not_take_what_it_does_not_want() {
 #[tokio::test]
 async fn an_impossible_request_is_refused() {
     let far = NpcRecord {
-        id: orla().id + 1,
+        id: tomas().id + 1,
         y: 108.0 + 5.5,
         x: 108.0,
-        ..orla()
+        ..tomas()
     };
     let hidden = NpcRecord {
-        id: orla().id + 2,
+        id: tomas().id + 2,
         cell: 0x0101_0001,
         x: 1.0,
         y: 1.0,
-        ..orla()
+        ..tomas()
     };
-    let test = Test::with_npcs(vec![orla(), far.clone(), hidden.clone()]).await;
+    let test = Test::with_npcs(vec![tomas(), far.clone(), hidden.clone()]).await;
     let apples = test.give(APPLE, 5).await;
     test.server.add("bob", "Bo").await;
     let theirs = test.give_to("Bo", APPLE, 1).await;
@@ -223,17 +224,17 @@ async fn an_impossible_request_is_refused() {
     for (npc, item, amount, reason) in [
         (far.id, apples, 1, WeenieError::YouHaveMovedTooFar),
         (hidden.id, apples, 1, WeenieError::NoObject),
-        (orla().id + 3, apples, 1, WeenieError::NoObject),
+        (tomas().id + 3, apples, 1, WeenieError::NoObject),
         (
-            orla().id,
+            tomas().id,
             theirs,
             1,
             WeenieError::IllegalInventoryTransaction,
         ),
-        (orla().id, 0, 1, WeenieError::IllegalInventoryTransaction),
-        (orla().id, apples, 0, WeenieError::BadParam),
-        (orla().id, apples, 6, WeenieError::BadParam),
-        (orla().id, apples, u32::MAX, WeenieError::BadParam),
+        (tomas().id, 0, 1, WeenieError::IllegalInventoryTransaction),
+        (tomas().id, apples, 0, WeenieError::BadParam),
+        (tomas().id, apples, 6, WeenieError::BadParam),
+        (tomas().id, apples, u32::MAX, WeenieError::BadParam),
     ] {
         test.server.wait(10);
         assert_eq!(
@@ -247,18 +248,18 @@ async fn an_impossible_request_is_refused() {
 
 #[tokio::test]
 async fn a_player_without_room_keeps_the_item() {
-    let (test, mut ari, apples) = ready(orla()).await;
-    // One place is left, but the apples stay where they are.
+    let (test, mut ari, apples) = ready(tomas()).await;
+    // The main pack is full, and the stack of apples keeps its place.
     for _ in 0..101 {
         test.give(BREAD, 1).await;
     }
     let has = test.has().await;
     let [look, refusal] = shown(apples);
     let reason = text(
-        "Orla the Greeter tries to give you 25 Pyreals, but you don't have enough room in your main pack.",
+        "Tomas Reed tries to give you 25 Pyreals, but you don't have enough room in your main pack.",
     );
     assert_eq!(
-        tell(&mut ari, give(orla().id, apples, 1)).await,
+        tell(&mut ari, give(tomas().id, apples, 1)).await,
         [look, refusal, reason]
     );
     assert_eq!(test.has().await, has);
@@ -272,8 +273,7 @@ async fn a_player_who_could_not_carry_the_reward_keeps_the_item() {
     let npc = with(|quest| (quest.gives, quest.amount) = (APPLE, 87));
     let (test, mut ari, apples) = ready(npc.clone()).await;
     let [look, refusal] = shown(apples);
-    let reason =
-        text("Orla the Greeter tries to give you 87 Apples, but you can't carry that much.");
+    let reason = text("Tomas Reed tries to give you 87 Apples, but you can't carry that much.");
     assert_eq!(
         tell(&mut ari, give(npc.id, apples, 1)).await,
         [look, refusal, reason]
@@ -288,15 +288,15 @@ async fn a_player_who_could_not_carry_the_reward_keeps_the_item() {
 
 #[tokio::test]
 async fn nothing_changes_if_the_store_fails() {
-    let (test, mut ari, apples) = ready(orla()).await;
+    let (test, mut ari, apples) = ready(tomas()).await;
     let cancelled = [Told::Refused(apples, WeenieError::ActionCancelled)];
     for flag in [&test.store.failing, &test.store.failing_quests] {
         flag.store(true, Ordering::Relaxed);
-        assert_eq!(tell(&mut ari, give(orla().id, apples, 1)).await, cancelled);
+        assert_eq!(tell(&mut ari, give(tomas().id, apples, 1)).await, cancelled);
         flag.store(false, Ordering::Relaxed);
         test.is_as_before(apples).await;
     }
-    assert_eq!(tell(&mut ari, give(orla().id, apples, 1)).await.len(), 12);
+    assert_eq!(tell(&mut ari, give(tomas().id, apples, 1)).await.len(), 12);
 }
 
 /// Everything that a request reads can change before it's stored.
@@ -304,8 +304,8 @@ async fn nothing_changes_if_the_store_fails() {
 async fn nothing_changes_if_something_else_did_meanwhile() {
     // What's read: items, definitions, progress, stats. Then it's stored.
     for uses in 1..=4 {
-        let (test, mut ari, apples) = ready(orla()).await;
-        let request = ari.send(give(orla().id, apples, 1));
+        let (test, mut ari, apples) = ready(tomas()).await;
+        let request = ari.send(give(tomas().id, apples, 1));
         let waiting = test.store.start_after(uses, request);
         let stats = test.store.inner.get_stats(test.ari).await.unwrap().unwrap();
         let mut richer = stats.clone();
@@ -333,11 +333,11 @@ async fn nothing_changes_if_something_else_did_meanwhile() {
 #[tokio::test]
 async fn two_sessions_complete_a_quest_once() {
     for uses in 0..=4 {
-        let (test, mut first, apples) = ready(orla()).await;
-        let request = first.send(give(orla().id, apples, 1));
+        let (test, mut first, apples) = ready(tomas()).await;
+        let request = first.send(give(tomas().id, apples, 1));
         let waiting = test.store.start_after(uses, request);
         let mut second = test.play().await;
-        let received = tell(&mut second, give(orla().id, apples, 1)).await;
+        let received = tell(&mut second, give(tomas().id, apples, 1)).await;
         assert_eq!(received.len(), 12, "after {uses}: {received:?}");
         waiting.await;
         let coins = apples + 1;
@@ -351,8 +351,8 @@ async fn two_sessions_complete_a_quest_once() {
 /// A player who left before anything is stored keeps the item.
 #[tokio::test]
 async fn someone_who_was_replaced_completes_nothing() {
-    let (test, mut first, apples) = ready(orla()).await;
-    let request = first.send(give(orla().id, apples, 1));
+    let (test, mut first, apples) = ready(tomas()).await;
+    let request = first.send(give(tomas().id, apples, 1));
     let waiting = test.store.start_after(3, request);
     let _second = test.play().await;
     waiting.await;
@@ -361,10 +361,10 @@ async fn someone_who_was_replaced_completes_nothing() {
 
 #[tokio::test]
 async fn requests_are_limited() {
-    let (test, mut ari, apples) = ready(orla()).await;
+    let (test, mut ari, apples) = ready(tomas()).await;
     let mut busy = 0;
     for _ in 0..100 {
-        let received = tell(&mut ari, give(orla().id, apples, 1)).await;
+        let received = tell(&mut ari, give(tomas().id, apples, 1)).await;
         busy += u32::from(received == [Told::Refused(apples, WeenieError::YoureTooBusy)]);
     }
     assert!(busy > 50, "{busy}");
@@ -373,7 +373,7 @@ async fn requests_are_limited() {
 
 #[tokio::test]
 async fn quests_that_make_no_sense_are_left_out() {
-    let mut npc = orla();
+    let mut npc = with(|_| {});
     let [good] = &npc.quests[..] else { panic!() };
     let endless = QuestRecord {
         id: 7,
@@ -426,4 +426,26 @@ async fn an_npc_does_not_take_a_pack_that_is_not_empty() {
     let received = tell(&mut ari, give(npc.id, sack, 1)).await;
     assert_eq!(received.last(), Some(&Told::Gone(sack)));
     assert_eq!(test.has().await[0], (apples, 5, 0));
+}
+
+/// The client never offers a vendor anything, so nobody could complete it.
+#[tokio::test]
+async fn a_vendor_can_not_have_quests() {
+    let [orla, tomas] = temporary();
+    let vendor = NpcRecord {
+        shop: orla.shop,
+        ..tomas
+    };
+    let (test, mut ari, apples) = ready(vendor.clone()).await;
+    let received = tell(&mut ari, give(vendor.id, apples, 1)).await;
+    let refusal = Told::Refused(apples, WeenieError::TradeAiDoesntWant);
+    assert_eq!(received[0], refusal);
+    test.is_as_before(apples).await;
+}
+
+#[test]
+fn the_temporary_quests_belong_to_who_can_complete_them() {
+    let [orla, tomas] = temporary();
+    assert!(orla.shop.is_some() && orla.quests.is_empty());
+    assert!(tomas.shop.is_none() && tomas.quests.len() == 2);
 }

@@ -298,15 +298,18 @@ async fn the_operator_decides_which_quests_there_are() {
                  VALUES (9, 1000001, 166, 0, 0, 5, 0, 'Yes', 'No');",
         )
         .unwrap();
-    let [orla, tomas] = temporary();
+    let [_, tomas] = temporary();
     let npcs = dir.open().npcs().await.unwrap();
-    let [first, last] = &npcs[0].quests[..] else {
+    let [first, second] = &npcs[1].quests[..] else {
+        panic!("{npcs:?}")
+    };
+    let [last] = &npcs[0].quests[..] else {
         panic!("{npcs:?}")
     };
     assert_eq!(first.thanks, "It's mine.");
-    assert_eq!(first.again, orla.quests[0].again);
+    assert_eq!(first.again, tomas.quests[0].again);
     assert_eq!((last.id, last.wants, last.experience), (9, 166, 5));
-    assert_eq!(npcs[1].quests, tomas.quests);
+    assert_eq!(*second, tomas.quests[1]);
 }
 
 #[test]

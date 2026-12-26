@@ -1607,9 +1607,9 @@ async fn worker_d1_completes_quests_once() {
 
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [orla, _] = temporary();
+    let [_, tomas] = temporary();
     let give = GameAction::InventoryGiveObjectRequest as u32;
-    let request = words(&[0, give, orla.id, 0x8000_0000, 1]);
+    let request = words(&[0, give, tomas.id, 0x8000_0000, 1]);
     for _ in 0..3 {
         client.send(0xF7B1, &request);
     }

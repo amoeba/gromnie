@@ -62,7 +62,7 @@ pub struct NpcRecord {
     pub qz: f32,
     /// If it's a vendor.
     pub shop: Option<ShopRecord>,
-    /// What it gives something for.
+    /// What it gives something for. Vendors can't have any: see `quests`.
     pub quests: Vec<QuestRecord>,
 }
 
@@ -130,7 +130,7 @@ pub fn temporary() -> [NpcRecord; 2] {
         gender: 2,
         level: 10,
         health: 100,
-        greeting: "Welcome, traveler! Do you have an apple? I sell them, so I can't eat my own. I'll make it worth your while."
+        greeting: "Welcome, traveler! There isn't much here yet, but you're in good company."
             .into(),
         cell: 0xEDEE_0025,
         x: 105.5,
@@ -139,7 +139,7 @@ pub fn temporary() -> [NpcRecord; 2] {
         qw: -0.326123,
         qz: 0.945327,
         shop: Some(vendors::temporary()),
-        quests: vec![daily],
+        quests: vec![],
     };
     let wanderer = NpcRecord {
         id: 0x7EDE_E001,
@@ -150,14 +150,14 @@ pub fn temporary() -> [NpcRecord; 2] {
         gender: 1,
         level: 25,
         health: 150,
-        greeting: "I walked across this sand once. It took all day, and I ran out of bread. I'd give my sack for a loaf."
+        greeting: "I walked across this sand once. It took all day, and I ran out of food. I'd give my sack for a loaf of bread, and I pay for apples."
             .into(),
         x: 108.0,
         y: 112.5,
         qw: 0.0,
         qz: 1.0,
         shop: None,
-        quests: vec![once],
+        quests: vec![daily, once],
         ..greeter.clone()
     };
     [greeter, wanderer]

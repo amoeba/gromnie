@@ -5,6 +5,9 @@
 //! each quest, and when it last did, is in `character_quests` in the shard
 //! database, by the number of the quest.
 //!
+//! A vendor can't have quests. The client sells what a player drops on a vendor, and
+//! never asks to give it.
+//!
 //! Taking the item, giving the reward and recording it is one change in the
 //! store: see `Completion`.
 //!
@@ -170,7 +173,7 @@ pub(crate) fn temporary() -> [QuestRecord; 2] {
         experience: 200,
         // Nearly all quests in the captures that said how long it takes had this.
         wait: 20 * 60 * 60,
-        thanks: "An apple! Thank you. Here, buy yourself something nice.".into(),
+        thanks: "An apple! Thank you. Here, buy yourself something nice from Orla.".into(),
         again: "That's kind of you, but one apple a day is enough for me.".into(),
     };
     let once = QuestRecord {
