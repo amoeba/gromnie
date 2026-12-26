@@ -1656,12 +1656,12 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
                 .await
         };
         let (mut watcher, mut player) = (connect(), connect());
-        enter(&mut watcher, "flow-watcher", 1).await;
-        let own = enter(&mut player, "flow-look", 2).await;
+        enter(&mut watcher, "flow-watcher", FIRST_ID).await;
+        let own = enter(&mut player, "flow-look", FIRST_ID + 1).await;
         let pushed = watcher.conn.next_push().await;
 
         let expected = ([setup, motion, sound, physics].map(Some), scale);
-        assert_eq!(look_of(2, &own), expected, "to the player");
-        assert_eq!(look_of(2, &pushed), expected, "to others");
+        assert_eq!(look_of(FIRST_ID + 1, &own), expected, "to the player");
+        assert_eq!(look_of(FIRST_ID + 1, &pushed), expected, "to others");
     }
 }
