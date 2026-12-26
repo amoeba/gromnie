@@ -99,14 +99,15 @@ impl Clothing {
     }
 }
 
-/// Data files count single colors, and descriptions groups of 8.
+/// Data files count single colors, and descriptions groups of 8. There, a length
+/// of 0 means all 256 groups, which no clothes from character creation dye.
 fn groups(offset: u32, colors: u32) -> Result<(u8, u8), String> {
     let group = |colors: u32| {
         let groups = (colors % 8 == 0).then_some(colors / 8);
         groups.and_then(|groups| u8::try_from(groups).ok())
     };
     group(offset)
-        .zip(group(colors))
+        .zip(group(colors).filter(|length| *length != 0))
         .ok_or_else(|| format!("it dyes {colors} colors from {offset}"))
 }
 
@@ -173,7 +174,7 @@ mod tests {
 
     #[test]
     fn ranges_that_descriptions_cant_have_are_refused() {
-        for (offset, colors) in [(321, 192), (320, 191), (2048, 8), (0, 2048)] {
+        for (offset, colors) in [(321, 192), (320, 191), (2048, 8), (0, 2048), (320, 0)] {
             assert!(read(&table(offset, colors)).is_err(), "{offset} {colors}");
         }
     }
