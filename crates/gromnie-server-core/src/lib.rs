@@ -30,7 +30,8 @@
 //!      LoginCreatePlayer + ItemCreateObject + MovementPositionEvent + XP updates
 //!
 //! Also supports character creation (Character_SendCharGenResult) including
-//! heritage/gender-based player setup persisted for world entry, movement
+//! heritage/gender-based player setup persisted for world entry, storing the
+//! chosen looks (nobody sees them yet), movement
 //! (Movement_MoveToState, Movement_AutonomousPosition and Movement_Jump), local
 //! chat and emotes that everyone nearby gets (Communication_Talk,
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
@@ -69,6 +70,7 @@ mod connection;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod looks;
 pub mod moderation;
 mod movement;
 mod name;

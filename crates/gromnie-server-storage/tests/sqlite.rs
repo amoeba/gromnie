@@ -295,6 +295,15 @@ async fn an_older_database_gets_a_place_for_time_played() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn older_characters_load_without_looks() {
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("looks").is_some());
+    let stats: CharacterStats = serde_json::from_value(old).unwrap();
+    assert_eq!(stats, CharacterStats::new());
+    assert_eq!(stats.looks, None);
+}
+
 #[tokio::test]
 async fn titles_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();

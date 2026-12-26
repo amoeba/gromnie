@@ -20,6 +20,7 @@ use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
 use asheron_rs::writers::{ACWritable, write_string, write_wstring};
 
 use crate::fellowship::Action;
+use crate::looks::Looks;
 use crate::squelch;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
@@ -1100,6 +1101,8 @@ pub struct ParsedCharGenResult {
     pub skills: Vec<u32>,
     /// Which template the character started from, by number.
     pub template: u32,
+    /// `None` if there's no such heritage or gender.
+    pub looks: Option<Looks>,
 }
 
 impl ParsedCharGenResult {
@@ -1135,13 +1138,13 @@ impl ParsedCharGenResult {
             }
         };
         let (heritage_group, gender) = (next()?, next()?);
-        // 14 style/color fields
-        for _ in 0..14 {
-            let _ = read_u32(&mut cursor).ok()?;
+        let mut styles = [0; 14];
+        for style in &mut styles {
+            *style = read_u32(&mut cursor).ok()?;
         }
-        // six u64 shades
-        for _ in 0..6 {
-            let _ = read_u64(&mut cursor).ok()?;
+        let mut hues = [0; 6];
+        for hue in &mut hues {
+            *hue = read_u64(&mut cursor).ok()?;
         }
         let template = read_u32(&mut cursor).ok()?;
         // eight attribute/class u32s
@@ -1165,6 +1168,7 @@ impl ParsedCharGenResult {
             template,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
             skills,
+            looks: Looks::chosen(heritage_group, gender, styles, hues),
         })
     }
 }
