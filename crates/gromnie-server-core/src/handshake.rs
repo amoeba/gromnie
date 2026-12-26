@@ -10,7 +10,8 @@ use crate::Connection;
 use crate::protocol::parse_login_request;
 
 /// How many logins from an address can be answered at once. The oldest makes
-/// room for a new one.
+/// room for a new one, but those that were refused go first. They're only kept
+/// to answer repeats.
 pub const MAX_LOGINS: usize = 64;
 
 pub struct Handshake {
@@ -50,10 +51,11 @@ impl Handshake {
                     }
                     self.logins.retain(|connection| !connection.is_over());
                 }
-                if self.logins.len() == MAX_LOGINS {
-                    self.logins.pop_front();
-                }
                 self.logins.push_back(connection);
+                if self.logins.len() > MAX_LOGINS {
+                    let refused = self.logins.iter().position(Connection::is_refused);
+                    self.logins.remove(refused.unwrap_or(0));
+                }
             }
             return answer;
         }

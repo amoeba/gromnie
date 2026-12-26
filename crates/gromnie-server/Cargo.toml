@@ -22,3 +22,4 @@ tracing-subscriber.workspace = true
 gromnie-client = { path = "../gromnie-client" }
 gromnie-events = { path = "../gromnie-events" }
 asheron-rs.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }

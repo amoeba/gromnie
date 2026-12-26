@@ -67,6 +67,13 @@ wasmtime-wasi = "48.0"
 wit-bindgen = "0.64"
 wisp-mux = { git = "https://github.com/MercuryWorkshop/epoxy-tls", package = "wisp-mux", rev = "0c11678d72a636c3a4bc723db87e03e7b888eaf9", default-features = false, features = ["wasm", "tokio-tungstenite"] }
 
+# Hashing a password takes about a second without this, and tests log in a lot.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 lto = "thin"
