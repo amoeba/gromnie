@@ -17,9 +17,10 @@ use crate::protocol;
 /// The IDs that NPCs can have: ACE's range for what's part of the world
 /// (`ObjectGuid.cs`, `StaticObjectMin` and `StaticObjectMax`). Players and items
 /// have others. Retail did the same, with the landblock in the middle: 0x7AABB000
-/// is the first in landblock AABB.
+/// is the first in landblock AABB. The IDs from 0x7F000000 aren't for NPCs, but
+/// for what vendors will sell, which needs IDs that no item has.
 pub const FIRST_NPC_ID: u32 = 0x7000_0000;
-pub const LAST_NPC_ID: u32 = 0x7FFF_FFFF;
+pub const LAST_NPC_ID: u32 = 0x7EFF_FFFF;
 
 /// The client can't get a higher class than this.
 const MAX_CLASS: u32 = 0x7FFF_FFFF;
@@ -295,8 +296,9 @@ mod tests {
     fn clients_are_not_told_about_npcs_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().npc().is_some());
-        let changes: [fn(&mut NpcRecord); 12] = [
+        let changes: [fn(&mut NpcRecord); 13] = [
             |npc| npc.id = 0x5000_0001, // A player's
+            |npc| npc.id = 0x7F00_0000, // For what vendors sell
             |npc| npc.id = 0x8000_0000, // An item's
             |npc| npc.class = MAX_CLASS + 1,
             |npc| npc.name = String::new(),
