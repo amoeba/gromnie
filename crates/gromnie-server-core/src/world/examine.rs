@@ -278,7 +278,7 @@ mod tests {
     }
 
     fn walk(presence: &Presence, east: f32) {
-        let mut to = Position::SPAWN;
+        let mut to = Position::HOLTBURG;
         to.origin[0] += east;
         let mut state = presence.world.lock();
         let session = state.sessions.get_mut(&presence.character).unwrap();

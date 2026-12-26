@@ -571,6 +571,12 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
                 return;
             };
+            // ACE refuses it like this too. The client can't choose any other.
+            let Some(starting_town) = parsed.starting_town else {
+                self.log(&format!("CHARGEN_REJECTED: {name:?} in an unknown town"));
+                outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
+                return;
+            };
             let skills = match Skills::choose(&parsed.skills, parsed.heritage_group) {
                 Ok(skills) => skills,
                 Err(err) => {
@@ -585,6 +591,7 @@ impl Connection {
                 skills,
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
                 looks: Some(looks),
+                starting_town,
                 ..CharacterStats::new()
             };
             let now = (self.now_fn)();

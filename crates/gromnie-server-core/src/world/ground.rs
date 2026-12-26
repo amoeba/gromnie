@@ -368,7 +368,7 @@ mod tests {
     }
 
     fn east(meters: f32) -> Position {
-        let mut position = Position::SPAWN;
+        let mut position = Position::HOLTBURG;
         position.origin[0] += meters;
         position
     }
@@ -380,13 +380,13 @@ mod tests {
             ground.put(item(id), at(east(-0.25 * id as f32), 0.0));
         }
         let mut seen = BTreeMap::new();
-        let changed = ground.look(&Position::SPAWN, &mut seen);
+        let changed = ground.look(&Position::HOLTBURG, &mut seen);
         let ids: Vec<u32> = changed.new.iter().map(|(item, _)| item.id).collect();
         assert_eq!(ids, Vec::from_iter(0..200));
 
         // The next one has its turn when one is gone.
         ground.items.remove(&7);
-        let changed = ground.look(&Position::SPAWN, &mut seen);
+        let changed = ground.look(&Position::HOLTBURG, &mut seen);
         assert_eq!(changed.gone, [7]);
         assert_eq!(changed.new[0].0.id, 200);
         assert_eq!(seen.len(), MAX_SEEN);
@@ -412,7 +412,7 @@ mod tests {
             };
             Vec::from_iter(sightings.into_iter().filter_map(about_item))
         };
-        let spot = at(Position::SPAWN, 0.0);
+        let spot = at(Position::HOLTBURG, 0.0);
 
         let turn = world.ground(&store, 0.0).await.unwrap();
         turn.finish(&[], vec![item(5), item(6)], spot, Some(&mut first));
@@ -433,19 +433,19 @@ mod tests {
         let store = crate::store::MemoryStore::new();
         let turn = world.ground(&store, 0.0).await.unwrap();
         for id in 0..MAX_ITEMS as u32 {
-            assert!(turn.has_room(&Position::SPAWN));
+            assert!(turn.has_room(&Position::HOLTBURG));
             // None of them are near.
-            let mut far = Position::SPAWN;
+            let mut far = Position::HOLTBURG;
             far.cell = 0x1010_0001;
             world.lock().ground.put(item(id), at(far, 0.0));
         }
-        assert!(!turn.has_room(&Position::SPAWN));
+        assert!(!turn.has_room(&Position::HOLTBURG));
     }
 
     #[test]
     fn items_get_old_even_if_the_clock_goes_back_a_lot() {
         let mut ground = Ground::default();
-        ground.put(item(1), at(Position::SPAWN, 1000.0));
+        ground.put(item(1), at(Position::HOLTBURG, 1000.0));
         for (now, is_due) in [
             (1000.0, false),
             (1599.0, false),

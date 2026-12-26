@@ -403,8 +403,8 @@ pub fn give(to: u32, item: u32, amount: u32) -> Vec<u8> {
     action(GameAction::InventoryGiveObjectRequest, &[to, item, amount])
 }
 
-pub const SPAWN_CELL: u32 = 0xEDEE_0025;
-pub const SPAWN: [f32; 3] = [108.0, 108.0, 0.005];
+pub const SPAWN_CELL: u32 = 0xA9B4_0019;
+pub const SPAWN: [f32; 3] = [84.0, 7.1, 94.005];
 
 /// Say that the character is at `origin` now, which can be in the landblock to the
 /// west. `number` has to be higher than in the last one.

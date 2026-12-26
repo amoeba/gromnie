@@ -36,6 +36,7 @@ use asheron_rs::writers::{ACWritable, write_string};
 use crate::fellowship::Action;
 use crate::looks::Looks;
 use crate::squelch;
+use crate::towns::StartingTown;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 const FRAGMENT_HEADER_SIZE: usize = 16;
@@ -1296,6 +1297,8 @@ pub struct ParsedCharGenResult {
     pub template: u32,
     /// `None` if there's no such heritage or gender.
     pub looks: Option<Looks>,
+    /// `None` if there's no such town.
+    pub starting_town: Option<StartingTown>,
 }
 
 impl ParsedCharGenResult {
@@ -1353,6 +1356,7 @@ impl ParsedCharGenResult {
         let skills = (0..count).map(|_| read_u32(&mut cursor).ok());
         let skills = skills.collect::<Option<_>>()?;
         let name = read_string(&mut cursor).ok()?;
+        let town = read_u32(&mut cursor).ok()?;
         Some(ParsedCharGenResult {
             account: account.to_string(),
             name,
@@ -1362,6 +1366,7 @@ impl ParsedCharGenResult {
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
             skills,
             looks: Looks::chosen(heritage_group, gender, styles, hues),
+            starting_town: StartingTown::from_number(town),
         })
     }
 }

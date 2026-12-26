@@ -168,10 +168,10 @@ async fn stand(server: &Server, player: &mut Player, meters: f32) {
     const ORDERED_GAME_ACTION: u32 = 0xF7B1;
     const AUTONOMOUS_POSITION: u32 = 0xF753;
     server.wait(1);
-    let place = [108.0 + meters, 108.0, 0.005, 1.0, 0.0, 0.0, 0.0];
+    let place = [84.0 + meters, 7.1, 94.005, 1.0, 0.0, 0.0, 0.0];
     // The server ignores reports that aren't newer.
     let sequence = server.now() as u32;
-    let mut data = words(&[sequence, AUTONOMOUS_POSITION, 0xEDEE_0025]);
+    let mut data = words(&[sequence, AUTONOMOUS_POSITION, 0xA9B4_0019]);
     data.extend(place.into_iter().flat_map(f32::to_le_bytes));
     data.extend([1, 0, 0, 0, 1, 0].into_iter().flat_map(u16::to_le_bytes));
     player.send(message(ORDERED_GAME_ACTION, &data)).await;
