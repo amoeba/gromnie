@@ -64,6 +64,18 @@ pub trait C2SPacketExt {
     ) -> Self;
 }
 
+/// Encrypt the checksum of a serialized packet that has its plain one. The key
+/// only applies to the part that isn't about the header.
+pub fn encrypt_checksum(packet: &mut [u8], key: u32) {
+    let checksum_field = CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4;
+    let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
+    let plain = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    header[checksum_field.clone()].copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+    let header = checksum(&header);
+    let encrypted = header.wrapping_add(plain.wrapping_sub(header) ^ key);
+    packet[checksum_field].copy_from_slice(&encrypted.to_le_bytes());
+}
+
 impl C2SPacketExt for C2SPacket {
     /// Calculate the size of optional headers based on which fields are present
     fn calculate_option_size(&self) -> usize {

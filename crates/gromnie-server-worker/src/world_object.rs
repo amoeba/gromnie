@@ -11,9 +11,11 @@
 use std::panic::AssertUnwindSafe;
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use gromnie_server_core::Connection;
+use gromnie_server_core::handshake::Handshake;
 use gromnie_server_core::looks;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
@@ -21,8 +23,8 @@ use tokio::sync::OnceCell;
 use worker::wasm_bindgen; // `durable_object` needs it in scope
 use worker::wasm_bindgen_futures::spawn_local;
 use worker::{
-    Date, Delay, DurableObject, Env, Error, Request, Response, Result, State, WebSocket,
-    WebSocketPair, WebsocketEvent, console_log, durable_object,
+    Date, Delay, DurableObject, Env, Error, EventStream, Request, Response, Result, State,
+    WebSocket, WebSocketPair, WebsocketEvent, console_log, durable_object,
 };
 
 use crate::d1_store::D1Store;
@@ -32,6 +34,10 @@ pub(crate) const BINDING: &str = "WORLD_OBJECT";
 
 /// There is one world, so there is one object.
 pub(crate) const NAME: &str = "world";
+
+/// How long a client can take to log in. Otherwise datagrams from someone else
+/// could keep us waiting forever.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn now() -> f64 {
     Date::now().as_millis() as f64 / 1000.0
@@ -95,22 +101,59 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
 
 /// Run one client's connection until its socket closes.
 async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> Result<()> {
-    let mut connection = Connection::new(now, |msg| console_log!("{}", msg), store)
-        .with_world(world.clone())
-        // Cloudflare only gives most plans one UDP port, and a second one would
-        // be a separate flow that can't share this connection.
-        .without_world_port();
-    let result = relay_datagrams(socket, &mut connection, &world).await;
+    let mut events = socket.events()?;
+    let connect = {
+        let world = world.clone();
+        move || {
+            Connection::new(now, |msg| console_log!("{}", msg), store.clone())
+                .with_world(world.clone())
+                // Cloudflare only gives most plans one UDP port, and a second
+                // one would be a separate flow that can't share this
+                // connection.
+                .without_world_port()
+        }
+    };
+    let connection = tokio::select! {
+        connection = shake_hands(socket, &mut events, connect) => connection?,
+        () = Delay::from(HANDSHAKE_TIMEOUT) => None,
+    };
+    let Some(mut connection) = connection else {
+        return Ok(());
+    };
+    let result = relay_datagrams(socket, &mut events, &mut connection, &world).await;
     connection.close().await;
     result
 }
 
+/// Relay datagrams until it's clear which connection is the client's. Returns
+/// nothing if the socket closes first.
+async fn shake_hands(
+    socket: &WebSocket,
+    events: &mut EventStream<'_>,
+    connect: impl Fn() -> Connection + 'static,
+) -> Result<Option<Connection>> {
+    let mut handshake = Handshake::new(connect);
+    while let Some(event) = events.next().await {
+        let WebsocketEvent::Message(message) = event? else {
+            break;
+        };
+        let datagram = relay::datagram(&message)?;
+        for answer in handshake.handle_datagram(&datagram).await {
+            socket.send_with_bytes(answer)?;
+        }
+        if let Some(connection) = handshake.take_connection() {
+            return Ok(Some(connection));
+        }
+    }
+    Ok(None)
+}
+
 async fn relay_datagrams(
     socket: &WebSocket,
+    events: &mut EventStream<'_>,
     connection: &mut Connection,
     world: &World,
 ) -> Result<()> {
-    let mut events = socket.events()?;
     // Each connection does this for the whole world, so that no timer keeps the
     // object awake once everyone has left.
     let mut upkeep = pin!(Delay::from(UPKEEP_INTERVAL));

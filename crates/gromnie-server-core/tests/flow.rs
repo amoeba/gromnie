@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -185,6 +186,7 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
 // ---------- test harness ----------
 
 struct TestConn {
+    sealer: PacketSealer,
     conn: Connection,
     store: Arc<dyn Store>,
     logs: Arc<Mutex<Vec<String>>>,
@@ -199,6 +201,7 @@ impl TestConn {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let logs2 = logs.clone();
         Self {
+            sealer: PacketSealer::default(),
             conn: Connection::new(
                 || 1_700_000_000.0,
                 move |msg| logs2.lock().unwrap().push(msg.to_string()),
@@ -210,7 +213,16 @@ impl TestConn {
     }
 
     async fn handle(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
-        self.conn.handle_datagram(datagram).await
+        let datagram = self.sealer.seal(datagram);
+        let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
+        replies
+    }
+
+    /// Like `handle`, but with a plain checksum, as retail clients sent some.
+    async fn handle_plain(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        let datagram = PacketSealer::default().seal(datagram);
+        self.conn.handle_datagram(&datagram).await
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
@@ -647,7 +659,7 @@ async fn ddd_on_end_echo_is_acked() {
             .contains(asheron_rs::enums::PacketHeaderFlags::ACK_SEQUENCE),
         "ack must carry the ACK_SEQUENCE flag"
     );
-    assert_eq!(ack.ack_sequence, Some(2), "ack carries the client sequence");
+    assert_eq!(ack.ack_sequence, Some(3), "ack carries the client sequence");
     assert!(t.log_contains("DDD_OnEndDDD received; sent ACK"));
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
@@ -681,28 +693,34 @@ async fn early_enter_world_request_still_sends_world_info() {
 }
 
 #[tokio::test]
-async fn plain_ack_ping_is_logged_and_ignored() {
+async fn ack_pings_get_no_reply() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-ack-ping", FIRST_ID).await;
 
     // ACK_SEQUENCE (0x4000), no fragments, with acked sequence in the body.
     let mut ping = plain_header(4, 0x0000_4000, 4);
     ping.extend_from_slice(&3u32.to_le_bytes());
-    let replies = t.handle(&ping).await;
-    assert!(replies.is_empty());
+    assert!(t.handle_plain(&ping).await.is_empty());
+    assert!(!t.log_contains("ACK received"), "anyone can send those");
+    assert!(t.handle(&ping).await.is_empty());
     assert!(t.log_contains("ACK received"));
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
+    assert!(!t.log_contains("DROPPED"));
 }
 
 #[tokio::test]
-async fn disconnect_is_logged_and_ignored() {
+async fn disconnects_are_logged_and_get_no_reply() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-disconnect", FIRST_ID).await;
 
     let datagram = plain_header(4, 0x0000_8000, 0); // DISCONNECT
-    let replies = t.handle(&datagram).await;
-    assert!(replies.is_empty());
-    assert!(t.log_contains("DISCONNECT received"));
+    assert!(t.handle_plain(&datagram).await.is_empty());
+    assert!(t.log_contains("DISCONNECT received, but it isn't encrypted"));
+    assert!(!t.conn.is_over());
+    assert!(t.handle(&datagram).await.is_empty());
+    let logs = t.logs.lock().unwrap().clone();
+    assert!(logs.iter().any(|line| line == "DISCONNECT received"));
+    assert!(t.conn.is_over());
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
@@ -919,21 +937,16 @@ async fn logins_without_a_password_are_refused() {
 #[tokio::test]
 async fn time_sync_ping_is_ignored_silently() {
     let mut t = TestConn::new();
-    let mut ping = Vec::new();
-    ping.extend_from_slice(&0u32.to_le_bytes()); // sequence
-    ping.extend_from_slice(&0x01000000u32.to_le_bytes()); // TIME_SYNC
-    ping.extend_from_slice(&0u32.to_le_bytes()); // checksum
-    ping.extend_from_slice(&0u16.to_le_bytes()); // id
-    ping.extend_from_slice(&0u16.to_le_bytes()); // time
-    ping.extend_from_slice(&0u16.to_le_bytes()); // size
-    ping.extend_from_slice(&0u16.to_le_bytes()); // iteration
+    enter_world_ready(&mut t, "flow-time-sync", FIRST_ID).await;
+    let before = t.logs.lock().unwrap().len();
 
-    let replies = t.handle(&ping).await;
+    let replies = t.handle(&packet(TIME_SYNC, &1234.5f64.to_le_bytes())).await;
 
     assert!(replies.is_empty(), "TimeSync pings get no reply");
+    let logs = t.logs.lock().unwrap()[before..].to_vec();
     assert!(
-        !t.log_contains("UNHANDLED_MESSAGE") && !t.log_contains("LOGIN_REQUEST"),
-        "TimeSync pings are ignored silently"
+        matches!(&logs[..], [line] if line.starts_with("INBOUND")),
+        "{logs:?}"
     );
 }
 
@@ -1508,11 +1521,11 @@ async fn characters_need_a_permitted_name_that_nobody_has() {
     const NAME_BANNED: u32 = 4;
     let store = Arc::new(MemoryStore::new());
     let mut t = TestConn::with_store(store.clone());
-    t.handle(&login_request_datagram("flow-names", "pw")).await;
     let mut other = TestConn::with_store(store.clone());
-    other
-        .handle(&login_request_datagram("flow-rival", "pw"))
-        .await;
+    for (conn, account) in [(&mut t, "flow-names"), (&mut other, "flow-rival")] {
+        conn.handle(&login_request_datagram(account, "pw")).await;
+        conn.handle(&connect_response_datagram(1)).await;
+    }
 
     for name in ["", "R2-D2", "+Admin", "Bob  Bold"] {
         assert_eq!(
@@ -1557,9 +1570,19 @@ async fn players_see_who_enters_and_leaves_the_world() {
     let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
     let world = Arc::new(gromnie_server_core::world::World::new());
     let connect = || {
-        let TestConn { conn, store, logs } = TestConn::with_store(store.clone());
+        let TestConn {
+            conn,
+            store,
+            logs,
+            sealer,
+        } = TestConn::with_store(store.clone());
         let conn = conn.with_world(world.clone());
-        TestConn { conn, store, logs }
+        TestConn {
+            conn,
+            store,
+            logs,
+            sealer,
+        }
     };
     for (account, name) in [("flow-one", "Ari"), ("flow-two", "Bo")] {
         store.create_account(account, "pw", 0.0).await.unwrap();
@@ -1653,9 +1676,9 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
         let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
         let world = Arc::new(gromnie_server_core::world::World::new());
         let connect = || {
-            let TestConn { conn, store, logs } = TestConn::with_store(store.clone());
-            let conn = conn.with_world(world.clone());
-            TestConn { conn, store, logs }
+            let mut t = TestConn::with_store(store.clone());
+            t.conn = t.conn.with_world(world.clone());
+            t
         };
         for (account, setup) in [
             ("flow-watcher", CharacterSetup::default()),
