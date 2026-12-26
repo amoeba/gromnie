@@ -974,7 +974,7 @@ async fn characters_from_before_retail_levels_keep_them_and_their_credits() {
     old.total_experience = 190_000;
     old.available_experience = 0;
     old.level = 20;
-    player.store.save_stats(1, &old).await.unwrap();
+    player.store.save_stats(FIRST_ID, &old).await.unwrap();
 
     let mut again = Player::connect(&player.store, &Arc::default()).await;
     let seen = again.enter().await;
@@ -988,7 +988,7 @@ async fn the_highest_level_has_all_credits_and_experience() {
     let (player, _) = Player::with_skills(&[]).await;
     let mut stats = player.store.stats().await;
     stats.gain_experience(u64::MAX - 1000);
-    player.store.save_stats(1, &stats).await.unwrap();
+    player.store.save_stats(FIRST_ID, &stats).await.unwrap();
 
     let mut again = Player::connect(&player.store, &Arc::default()).await;
     let seen = again.enter().await;

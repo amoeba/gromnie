@@ -417,7 +417,10 @@ async fn looks_after_creation(
     hues: [f64; 6],
 ) -> [serde_json::Value; 2] {
     let looks = async |store: &TestStore| {
-        let stats = store.get_stats(1).await.expect("the stats are readable");
+        let stats = store
+            .get_stats(FIRST_ID)
+            .await
+            .expect("the stats are readable");
         serde_json::to_value(stats.unwrap()).unwrap()["looks"].clone()
     };
     let (store, dir) = make_store(account, true);
@@ -438,7 +441,7 @@ async fn looks_after_creation(
     let roster = first_fragment_payload(&roster[1]);
     assert!(roster.windows(7).any(|name| name == b"Newling"));
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
-    let enter = c2s_fragment(0xF657, &enter_world_payload(1, account));
+    let enter = c2s_fragment(0xF657, &enter_world_payload(FIRST_ID, account));
     let replies = t.handle(&enter).await;
     assert!(t.codes(&replies).contains(&0xF745), "in the world");
     assert!(!t.log_contains("STORE_ERROR"));
