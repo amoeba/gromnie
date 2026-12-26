@@ -27,6 +27,8 @@ struct Player {
     events: Receiver<ClientEvent>,
     id: u32,
     name: String,
+    /// What the events so far say about the player's fellowship.
+    fellowship: FellowshipInfo,
 }
 
 impl Player {
@@ -51,6 +53,20 @@ impl Player {
             events,
             id,
             name,
+            fellowship: FellowshipInfo::default(),
+        }
+    }
+
+    fn follow_fellowship(&mut self, event: &GameEventMsg) {
+        match event {
+            GameEventMsg::FellowshipUpdated { fellowship } => self.fellowship = fellowship.clone(),
+            GameEventMsg::FellowshipMemberUpdated { member, .. } => {
+                let members = &mut self.fellowship.members;
+                members.retain(|m| m.id != member.id);
+                members.push(member.clone());
+                members.sort_by_key(|m| m.id);
+            }
+            _ => {}
         }
     }
 
@@ -62,10 +78,11 @@ impl Player {
                 .await
                 .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
                 .expect("event stream");
-            if let ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) = event
-                && let Some(found) = pick(&event.event)
-            {
-                return found;
+            if let ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) = event {
+                self.follow_fellowship(&event.event);
+                if let Some(found) = pick(&event.event) {
+                    return found;
+                }
             }
         }
     }
@@ -75,13 +92,17 @@ impl Player {
         what: &str,
         matches: impl Fn(&FellowshipInfo) -> bool,
     ) -> FellowshipInfo {
-        self.wait_for(what, |event| match event {
-            GameEventMsg::FellowshipUpdated { fellowship } if matches(fellowship) => {
-                Some(fellowship.clone())
+        loop {
+            self.wait_for(what, |event| match event {
+                GameEventMsg::FellowshipUpdated { .. }
+                | GameEventMsg::FellowshipMemberUpdated { .. } => Some(()),
+                _ => None,
+            })
+            .await;
+            if matches(&self.fellowship) {
+                return self.fellowship.clone();
             }
-            _ => None,
-        })
-        .await
+        }
     }
 
     /// Wait for an invitation from `inviter` and return its context ID.

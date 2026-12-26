@@ -698,6 +698,9 @@ async fn players_meet_across_worker_invocations() {
             GameEventMsg::FellowshipUpdated { fellowship } => {
                 (fellowship.members.len() == 2).then_some(())
             }
+            GameEventMsg::FellowshipMemberUpdated { member, .. } => {
+                (member.id == friend_id).then_some(())
+            }
             _ => None,
         })
         .await;

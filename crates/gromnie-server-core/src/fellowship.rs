@@ -4,8 +4,8 @@
 //! operation says which character gets which [`Event`], and `crate::world`
 //! delivers them.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::experience::{CharacterStats, VITALS_COUNT};
@@ -21,6 +21,9 @@ const MAX_INVITATIONS: usize = 3;
 const INVITATION_LIFETIME: f64 = 30.0;
 /// How long a player who declines is safe from the same inviter, in seconds.
 const DECLINE_COOLDOWN: f64 = 30.0;
+/// The least time between two updates about the vitals of the same player, in
+/// seconds. Retail's were about this far apart.
+const VITALS_INTERVAL: f64 = 5.0;
 
 /// What a member's fellows can see about them.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +70,8 @@ pub(crate) enum Action {
     SetLeader {
         target: u32,
     },
-    /// Ask for the state of the fellowship, if `true`.
+    /// The client shows the fellowship panel now, or doesn't anymore. If it
+    /// does, it needs the state of the fellowship.
     RequestUpdate(bool),
     /// Accept or decline an invitation.
     Answer {
@@ -84,6 +88,10 @@ pub(crate) enum Event {
     /// The complete state of the player's fellowship.
     Update(Arc<Snapshot>),
     UpdateDone,
+    /// This player joined the fellowship.
+    Joined(Arc<Fellow>),
+    /// This member's vitals changed. It can be the player.
+    Vitals(Arc<Fellow>),
     /// A member left. It can be the player.
     Quit(u32),
     /// The leader removed a member. It can be the player.
@@ -176,6 +184,12 @@ pub(crate) struct Fellowships {
     next_context: u32,
     /// When an inviter can ask an invitee again.
     cooldowns: HashMap<(u32, u32), f64>,
+    /// Whose clients show the fellowship panel.
+    watching: HashSet<u32>,
+    /// Whose vitals changed since their fellows were told.
+    changed_vitals: HashSet<u32>,
+    /// When fellows can be told about someone's vitals again.
+    vitals_due: HashMap<u32, f64>,
 }
 
 impl Fellowships {
@@ -188,7 +202,8 @@ impl Fellowships {
         }
     }
 
-    /// Drop the invitations and cooldowns that are out of date at `now`.
+    /// Drop the invitations and cooldowns that are out of date at `now`, and
+    /// tell fellows about vitals that they couldn't be told about before.
     pub(crate) fn expire(&mut self, now: f64) -> Outbox {
         self.cooldowns.retain(|_, until| now < *until);
         let mut outbox = Vec::new();
@@ -201,12 +216,48 @@ impl Fellowships {
             outbox.push((invitation.inviter, Event::Error(Error::TimedOut)));
             false
         });
+        outbox.extend(self.tell_vitals(now));
         outbox
     }
 
-    /// Bring a character into the world, or change what others see of it.
+    /// Bring a character into the world.
     pub(crate) fn enter(&mut self, fellow: Fellow) {
         self.online.insert(fellow.id, fellow);
+    }
+
+    /// Change what others see of a character.
+    pub(crate) fn change(&mut self, now: f64, fellow: Fellow) -> Outbox {
+        let (id, vitals) = (fellow.id, (fellow.max_vitals, fellow.vitals));
+        let old = self.online.insert(id, fellow);
+        if old.is_some_and(|old| (old.max_vitals, old.vitals) != vitals) {
+            self.changed_vitals.insert(id);
+        }
+        self.tell_vitals(now)
+    }
+
+    /// Tell fellows whose panels are open about vitals that changed, unless they
+    /// were told about the same player a moment ago.
+    fn tell_vitals(&mut self, now: f64) -> Outbox {
+        // The second part is for a clock that was set back.
+        self.vitals_due
+            .retain(|_, due| now < *due && *due <= now + VITALS_INTERVAL);
+        let due = &self.vitals_due;
+        let ready = self.changed_vitals.extract_if(|id| !due.contains_key(id));
+        let ready: Vec<u32> = ready.collect();
+        let mut outbox = Vec::new();
+        for id in ready {
+            self.vitals_due.insert(id, now + VITALS_INTERVAL);
+            let fellowship = self.membership.get(&id);
+            let fellowship = fellowship.and_then(|id| self.fellowships.get(id));
+            let (Some(fellowship), Some(fellow)) = (fellowship, self.online.get(&id)) else {
+                continue;
+            };
+            let fellow = Arc::new(fellow.clone());
+            let members = fellowship.members.iter();
+            let watching = members.filter(|member| self.watching.contains(member));
+            outbox.extend(watching.map(|member| (*member, Event::Vitals(fellow.clone()))));
+        }
+        outbox
     }
 
     /// Do what a character asks for, or tell them why not.
@@ -220,7 +271,14 @@ impl Fellowships {
             Action::Dismiss { target } => self.dismiss(actor, target),
             Action::SetOpen(open) => self.set_open(actor, open),
             Action::SetLeader { target } => self.set_leader(actor, target),
-            Action::RequestUpdate(wanted) => Ok(self.request_update(actor, wanted)),
+            Action::RequestUpdate(wanted) => {
+                if wanted {
+                    self.watching.insert(actor);
+                } else {
+                    self.watching.remove(&actor);
+                }
+                Ok(self.request_update(actor, wanted))
+            }
             Action::Answer { context, accept } => self.answer(now, actor, context, accept),
             Action::Say(message) => self.say(actor, &message),
         };
@@ -247,6 +305,8 @@ impl Fellowships {
         self.invitations.remove(&character);
         let outbox = self.quit(character).unwrap_or_default();
         self.online.remove(&character);
+        self.watching.remove(&character);
+        self.changed_vitals.remove(&character);
         outbox
     }
 
@@ -365,9 +425,15 @@ impl Fellowships {
                 _ => Error::TimedOut,
             })?;
         let fellowship = self.fellowships.get_mut(&id).ok_or(Error::TimedOut)?;
+        let others = fellowship.members.clone();
         fellowship.members.push(actor);
         self.membership.insert(actor, id);
-        Ok(self.update(id))
+        let mut outbox = self.request_update(actor, true);
+        if let Some(fellow) = self.online.get(&actor).cloned().map(Arc::new) {
+            let tell = |member: &u32| (*member, Event::Joined(fellow.clone()));
+            outbox.extend(others.iter().map(tell));
+        }
+        Ok(outbox)
     }
 
     fn quit(&mut self, actor: u32) -> Result<Outbox, Error> {
@@ -660,6 +726,52 @@ mod tests {
         assert_eq!(f.act(NOW, 1, create(&"é€".repeat(16))).len(), 2);
     }
 
+    /// A fellow whose maximum health is this much higher.
+    fn healthier(id: u32, by: u32) -> Fellow {
+        let mut fellow = fellow(id);
+        fellow.max_vitals[0] += by;
+        fellow
+    }
+
+    fn vitals(fellow: Fellow) -> Event {
+        Event::Vitals(Arc::new(fellow))
+    }
+
+    #[test]
+    fn only_the_latest_vitals_are_told_after_a_while() {
+        let mut f = led_by_1(1..=3, &[2]);
+        f.act(NOW, 1, Action::RequestUpdate(true));
+        let told = |by| vec![(1, vitals(healthier(2, by)))];
+        assert_eq!(f.change(NOW, healthier(2, 1)), told(1));
+        assert_eq!(f.change(NOW + 1.0, healthier(2, 2)), []);
+        assert_eq!(f.change(NOW + 2.0, healthier(2, 3)), []);
+        // Each player has their own limit.
+        let own = [(1, vitals(healthier(1, 1)))];
+        assert_eq!(f.change(NOW + 2.0, healthier(1, 1)), own);
+        assert_eq!(f.expire(NOW + 4.9), []);
+        assert_eq!(f.expire(NOW + 5.0), told(3));
+        assert_eq!(f.expire(NOW + 100.0), []);
+        assert_eq!(f.change(NOW + 100.0, healthier(2, 3)), [], "the same");
+
+        // It's not for long if the clock is set back.
+        assert_eq!(f.change(NOW + 100.0, healthier(2, 4)), told(4));
+        assert_eq!(f.change(0.0, healthier(2, 5)), told(5));
+        f.expire(200.0);
+        assert!(f.vitals_due.is_empty() && f.changed_vitals.is_empty());
+    }
+
+    #[test]
+    fn nobody_watches_after_logging_in_again() {
+        let mut f = led_by_1(1..=3, &[2]);
+        f.act(NOW, 3, Action::RequestUpdate(true));
+        f.leave(3);
+        f.enter(fellow(3));
+        join(&mut f, 1, 3);
+        assert_eq!(f.change(NOW, healthier(2, 1)), []);
+        f.leave(2);
+        assert!(f.watching.is_empty() && f.changed_vitals.is_empty());
+    }
+
     fn error(character: u32, error: Error) -> Outbox {
         vec![(character, Event::Error(error))]
     }
@@ -709,15 +821,12 @@ mod tests {
         let mut f = led_by_1(1..=2, &[]);
         let context = invite(&mut f, NOW, 1, 2);
         let outbox = f.act(NOW, 2, answer(context, true));
-        let recipients: Vec<u32> = outbox.iter().map(|(id, _)| *id).collect();
-        assert_eq!(recipients, [1, 2]);
-        for (_, event) in outbox {
-            let Event::Update(snapshot) = event else {
-                panic!("{event:?}")
-            };
-            assert_eq!(snapshot.members, [fellow(1), fellow(2)]);
-            assert_eq!(snapshot.leader, 1);
-        }
+        let [(2, Event::Update(snapshot)), (1, Event::Joined(joined))] = &outbox[..] else {
+            panic!("{outbox:?}")
+        };
+        assert_eq!(snapshot.members, [fellow(1), fellow(2)]);
+        assert_eq!(snapshot.leader, 1);
+        assert_eq!(**joined, fellow(2));
         assert_eq!(
             f.act(NOW, 2, answer(context, true)),
             error(2, Error::TimedOut)

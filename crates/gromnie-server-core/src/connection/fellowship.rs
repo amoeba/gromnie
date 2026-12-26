@@ -1,8 +1,10 @@
 //! Fellowship game actions and events, as ACE encodes them.
 
-use asheron_rs::enums::Channel;
-use asheron_rs::gameevents::{CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit};
-use asheron_rs::types::ObjectId;
+use asheron_rs::enums::{Channel, FellowUpdateType};
+use asheron_rs::gameevents::{
+    CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit, FellowshipUpdateFellow,
+};
+use asheron_rs::types::{self, ObjectId};
 
 use super::Connection;
 use super::world_entry::{
@@ -19,6 +21,7 @@ const EVENT_FELLOWSHIP_UPDATE_DONE: u32 = 0x01C9;
 const EVENT_FELLOWSHIP_FULL_UPDATE: u32 = 0x02BE;
 
 const EVENT_FELLOWSHIP_DISBAND: u32 = 0x02BF;
+const EVENT_FELLOWSHIP_UPDATE_FELLOW: u32 = 0x02C0;
 const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_CHARACTER_CONFIRMATION_REQUEST: u32 = 0x0274;
 const EVENT_CHARACTER_CONFIRMATION_DONE: u32 = 0x0276;
@@ -84,6 +87,30 @@ fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
         push_u16(&mut out, 32);
     }
     out
+}
+
+/// The payload of Fellowship_UpdateFellow. Clients take all of it, whatever its
+/// type is: that only says what to draw again.
+fn encode_fellow(fellow: &Fellow, update_type: FellowUpdateType) -> Vec<u8> {
+    let [max_health, max_stamina, max_mana] = fellow.max_vitals;
+    let [current_health, current_stamina, current_mana] = fellow.vitals;
+    encode_message(&FellowshipUpdateFellow {
+        object_id: ObjectId(fellow.id),
+        fellow: types::Fellow {
+            xp_cached: 0,
+            lum_cached: 0,
+            level: fellow.level,
+            max_health,
+            max_stamina,
+            max_mana,
+            current_health,
+            current_stamina,
+            current_mana,
+            share_loot: false,
+            name: fellow.name.clone(),
+        },
+        update_type,
+    })
 }
 
 impl Connection {
@@ -174,6 +201,14 @@ impl Connection {
                 EVENT_FELLOWSHIP_FULL_UPDATE,
                 encode_full_update(&fellowship),
             ),
+            Event::Joined(fellow) => {
+                let payload = encode_fellow(&fellow, FellowUpdateType::FullUpdate);
+                (EVENT_FELLOWSHIP_UPDATE_FELLOW, payload)
+            }
+            Event::Vitals(fellow) => {
+                let payload = encode_fellow(&fellow, FellowUpdateType::UpdateVitals);
+                (EVENT_FELLOWSHIP_UPDATE_FELLOW, payload)
+            }
             Event::UpdateDone => (EVENT_FELLOWSHIP_UPDATE_DONE, Vec::new()),
             Event::Quit(id) => {
                 let object_id = ObjectId(id);
