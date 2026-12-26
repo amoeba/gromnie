@@ -140,6 +140,10 @@ impl Load {
         self.0.insert(item.id, (item.stack.burden(), coins));
     }
 
+    pub(super) fn has(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
+    }
+
     /// Returns whether it was there.
     fn remove(&mut self, id: u32) -> bool {
         self.0.remove(&id).is_some()

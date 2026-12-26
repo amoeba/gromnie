@@ -30,6 +30,7 @@ mod looks;
 mod moderation;
 mod movement;
 mod npcs;
+mod shortcuts;
 mod skills;
 mod staff;
 mod state;
@@ -601,10 +602,12 @@ impl Connection {
                         let items = self.load_items(id).await;
                         let heritage = self.flow.character_setup.heritage_group;
                         let gained = match (&friends, &items) {
-                            (Some(_), Some(_)) => {
+                            (Some(_), Some(items)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
+                                    let has = |item| item == id || items.has(item);
+                                    stats.shortcuts.retain(has);
                                     stats.welcome()
                                 })
                                 .await

@@ -26,6 +26,10 @@ const ITEM_MOVES: (u32, f64) = (30, 1.0);
 /// The same for turning the pages of books. Each one reads the database.
 const BOOK_READS: (u32, f64) = (30, 0.5);
 
+/// The same for changing the shortcut bar. Each one writes to the database.
+/// Dragging one item to a slot that has another is up to four.
+const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
+
 /// Update sequence numbers of an item.
 #[derive(Default)]
 pub(crate) struct ItemSequences {
@@ -156,6 +160,8 @@ pub(crate) struct FlowState {
     pub(crate) item_moves: Throttle,
     /// How often the player can turn a page.
     pub(crate) book_reads: Throttle,
+    /// How often the player can change the shortcut bar.
+    pub(crate) shortcut_changes: Throttle,
     /// What the client was told about each item that changed.
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// What the player carries, as far as the client knows.
@@ -210,6 +216,7 @@ impl FlowState {
             queries: Throttle::new(QUERIES.0, QUERIES.1),
             item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
             book_reads: Throttle::new(BOOK_READS.0, BOOK_READS.1),
+            shortcut_changes: Throttle::new(SHORTCUT_CHANGES.0, SHORTCUT_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),
             item_totals: HashMap::new(),

@@ -90,6 +90,7 @@ mod packet_keys;
 pub mod passwords;
 pub mod protocol;
 pub mod shard_sql;
+pub mod shortcuts;
 pub mod skills;
 pub mod squelch;
 pub mod store;
