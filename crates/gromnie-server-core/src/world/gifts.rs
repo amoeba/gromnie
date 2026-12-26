@@ -87,12 +87,8 @@ impl Presence {
         let mut left_world = Vec::new();
         for id in ids {
             let lay = self.seen_items.remove(&id).is_some();
-            // Someone who vanished may still have it for the client, besides who
-            // held it after them.
-            let mut was_held = false;
-            for seen in self.seen.values_mut() {
-                was_held |= seen.held.remove(&id).is_some();
-            }
+            let mut others = self.seen.values_mut();
+            let was_held = others.any(|seen| seen.held.remove(&id).is_some());
             left_world.extend((lay || was_held).then_some(id));
         }
         Gifts { left_world, gifts }

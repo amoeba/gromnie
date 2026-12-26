@@ -213,12 +213,22 @@ async fn worn_items_can_be_dropped_and_given_away() {
 /// What a player is told without asking, about items.
 fn hears(player: &mut Player) -> Vec<Told> {
     let about_item = |(opcode, payload): &Received| {
-        // The parent comes before the item in this one.
-        let id = if *opcode == 0xF749 { 7 } else { 3 };
-        (CREATE_OBJECT..=0xF74A).contains(opcode) && payload[id] & 0x80 != 0
+        let id = match *opcode {
+            0xF749 => 7, // The parent comes before the item in this one.
+            0x2DA => 4,
+            CREATE_OBJECT..=0xF74A => 3,
+            _ => return false,
+        };
+        payload[id] & 0x80 != 0
     };
     let received = player.pushed().into_iter().filter(about_item);
     told(&received.collect::<Vec<_>>())
+}
+
+/// What others are told when it leaves a hand. Without the first one, their client
+/// says that someone else wields it when they get it later.
+fn put_away(item: u32) -> [Told; 2] {
+    [Told::WielderIs(item, 0), Told::Taken(item)]
 }
 
 #[tokio::test]
@@ -247,7 +257,10 @@ async fn others_see_what_a_player_holds() {
 
     tell(&mut ari, put(dagger, me, 0)).await;
     tell(&mut ari, wear(other, HAND)).await;
-    assert_eq!(hears(&mut bob), [Told::Taken(dagger), in_hand(other)]);
+    assert_eq!(
+        hears(&mut bob),
+        [&put_away(dagger)[..], &[in_hand(other)]].concat()
+    );
     assert_eq!(examine(&mut bob, dagger).await, Seen::default());
 
     // Someone who comes later sees it too, and it leaves with whoever holds it.
@@ -290,7 +303,7 @@ async fn an_item_goes_from_a_hand_to_the_ground_or_to_someone_else() {
     assert_eq!(hears(&mut bob), [Told::Vanishes(dagger), in_hand.clone()]);
     tell(&mut ari, drop_item(dagger)).await;
     let lies = Told::Appears(dagger, 1, SPAWN);
-    assert_eq!(hears(&mut bob), [Told::Taken(dagger), lies]);
+    assert_eq!(hears(&mut bob), [&put_away(dagger)[..], &[lies]].concat());
     tell(&mut ari, wear(dagger, HAND)).await;
     hears(&mut bob);
 

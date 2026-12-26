@@ -197,7 +197,7 @@ impl Connection {
                 Sighting::ItemAppeared(item, spot) => self.build_ground_item(&item, spot),
                 Sighting::ItemLeft(id) => self.build_ground_item_gone(id),
                 Sighting::Holds(held) => self.build_held_item(&held),
-                Sighting::PutAway(id) => self.build_item_taken(id),
+                Sighting::PutAway(id) => self.build_put_away(id),
                 Sighting::Received(gift) => self.build_gift(gift),
             });
         }

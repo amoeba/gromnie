@@ -931,6 +931,18 @@ impl Connection {
         self.build_object_message(S2CMessage::InventoryPickupEvent as u32, &payload)
     }
 
+    /// Someone else doesn't hold an item anymore that the client saw in their hand.
+    ///
+    /// Retail servers mostly sent just the second message, and both if the item was
+    /// about to leave the player. This doesn't know where it goes. The client
+    /// would remember who held it, even when it hears about the item again, and
+    /// refuse to wield it or to pick it up (`ACCObjectMaint::SetWeenieDesc`).
+    pub(super) fn build_put_away(&mut self, id: u32) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_wielder(id, 0);
+        outputs.extend(self.build_item_taken(id));
+        outputs
+    }
+
     /// The number of the next message about where an item is in the world.
     pub(super) fn next_item_spot(&mut self, id: u32) -> u16 {
         let sequence = &mut self.flow.item_sequences.entry(id).or_default().position;

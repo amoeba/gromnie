@@ -53,7 +53,7 @@ impl Connection {
     /// choose it, or if the operator didn't import what players can choose from.
     /// None of these keep anyone out of the world.
     pub(super) async fn load_look(
-        &self,
+        &mut self,
         setup: CharacterSetup,
         looks: Option<&Looks>,
     ) -> Option<Arc<Look>> {
@@ -64,7 +64,7 @@ impl Connection {
 
     /// The same, with what players can choose from already loaded.
     pub(super) async fn look_from(
-        &self,
+        &mut self,
         table: &LookTable,
         setup: CharacterSetup,
         looks: &Looks,
@@ -95,7 +95,7 @@ impl Connection {
 
     /// What the character wears, in the order that it's put on. It goes without
     /// what can't be loaded.
-    async fn load_clothes(&self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
+    async fn load_clothes(&mut self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
         let worn = clothing::dress(table.outfit(looks), &self.flow.clothes);
         if worn.is_empty() {
             return Vec::new();
@@ -103,6 +103,7 @@ impl Connection {
         let ids = worn.iter().map(|worn| worn.clothing_id).collect();
         let clothing = self.store.clothing(ids).await.unwrap_or_else(|err| {
             self.log(&format!("STORE_ERROR clothing: {err}"));
+            self.flow.look_is_outdated = true;
             Default::default()
         });
         let clothes = worn.into_iter();

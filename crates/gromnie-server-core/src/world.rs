@@ -984,6 +984,10 @@ impl Presence {
                     true
                 }
                 (Some(_), None) if left_behind_by.contains(id) => {
+                    // This doesn't look at them until they're gone or back, but
+                    // someone else may get the item before.
+                    let held = std::mem::take(&mut seen.held);
+                    sightings.extend(held.into_keys().map(Sighting::PutAway));
                     let hidden = seen.visibility.next(true);
                     sightings.push(Sighting::Vanished(*id, hidden));
                     seen.gone_at = Some(now + VANISHING_TIME);
@@ -1279,36 +1283,43 @@ mod tests {
         assert_eq!(names(&new.look(0.0)), ["+1"]);
     }
 
-    /// The client still knows an item in the hand of someone who vanished, and
-    /// then sees it in another one, whose owner gives it to the player.
+    /// The item can turn up elsewhere while they're vanishing, but a client has one
+    /// place for it.
     #[test]
-    fn a_gift_that_two_others_held_is_not_put_away_again() {
+    fn someone_who_vanishes_does_not_keep_what_they_held() {
         let world = Arc::new(World::new());
-        let mut receiver = enter(&world, fellow(1), 0);
-        let _vanished = enter(&world, fellow(2), 0);
-        let giver = enter(&world, fellow(3), 0);
+        let mut watcher = enter(&world, fellow(1), 0);
+        let holder = enter(&world, fellow(2), 0);
         let mut definitions = crate::items::definitions::temporary().into_iter();
         let dagger = definitions.find(|kind| kind.name == "Dagger").unwrap();
-        let slots = EquipMask::MELEE_WEAPON;
         let mut item = Item {
             id: 0x8000_0001,
             stack: Stack::new(dagger, 1).unwrap(),
             container: WORN,
-            place: slots.bits(),
+            place: EquipMask::MELEE_WEAPON.bits(),
         };
-        giver.hold(std::slice::from_ref(&item));
-        receiver.look(0.0);
-        let vanished = receiver.seen.get_mut(&2).unwrap();
-        vanished.held.insert(item.id, slots);
-        vanished.gone_at = Some(0.0);
+        holder.hold(std::slice::from_ref(&item));
+        assert_eq!(names(&watcher.look(0.0)), ["+2", "2 holds 2147483649"]);
 
-        giver.hold(&[]);
+        let far = crate::movement::Position {
+            cell: 0x0101_0025,
+            ..crate::movement::Position::SPAWN
+        };
+        {
+            let mut state = world.lock();
+            let watching = state.sessions.get_mut(&1).unwrap();
+            watching.left_behind_by.insert(2);
+            watching.body.teleport(0.0, far);
+            watching.body.take_visibility();
+        }
+        let seen = names(&watcher.look(0.0));
+        assert_eq!(seen, ["2147483649 is put away", "~2"]);
+
+        holder.hold(&[]);
         (item.container, item.place) = (0, 0);
-        let from = "Player 3".into();
-        let id = item.id;
-        giver.hand_over(1, gifts::Gift { from, item });
-        assert_eq!(receiver.take_gifts().left_world, [id]);
-        assert_eq!(names(&receiver.look(0.0)), ["-2", "+2"]);
+        let from = "Player 2".into();
+        holder.hand_over(1, gifts::Gift { from, item });
+        assert_eq!(names(&watcher.look(0.0)), ["2147483649 from Player 2"]);
     }
 
     #[test]
