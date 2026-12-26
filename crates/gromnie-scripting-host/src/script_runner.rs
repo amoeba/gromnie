@@ -1018,6 +1018,19 @@ mod tests {
         heard
     }
 
+    /// WASI blocks when a script prints, which isn't allowed in async code, and a timer
+    /// needs the runtime.
+    #[tokio::test]
+    async fn scripts_can_print_and_use_timers_on_a_current_thread_runtime() {
+        let (mut runner, mut actions) = test_runner().await;
+        for command in ["print", "schedule timer"] {
+            who_hears(&mut runner, &mut actions, command).await;
+            let heard = who_hears(&mut runner, &mut actions, "later").await;
+            assert_eq!(heard, ["test_script", "my_script"], "{command}");
+        }
+        assert_eq!(runner.timer_manager.active_count(), 1);
+    }
+
     /// Whether it's the script that panics or the host while it runs a call.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_script_that_panics_is_stopped_and_named_in_the_log() {

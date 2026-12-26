@@ -52,10 +52,12 @@ pub struct ScriptContext {
     timer_manager: Arc<super::timer::TimerManager>,
     /// Timestamp when the current event occurred
     event_time: SystemTime,
+    /// Runs the timers, since a script's call may be on a thread outside of it
+    runtime: tokio::runtime::Handle,
 }
 
 impl ScriptContext {
-    /// Create a new script context
+    /// Create a new script context. This has to be called in a Tokio runtime.
     pub(crate) fn new(
         client: ClientLink,
         trade: Option<PendingTradeState>,
@@ -69,6 +71,7 @@ impl ScriptContext {
             action_tx,
             timer_manager,
             event_time,
+            runtime: tokio::runtime::Handle::current(),
         }
     }
 
@@ -208,12 +211,14 @@ impl ScriptContext {
 
     /// Schedule a one-shot timer that fires after a delay
     pub fn schedule_timer(&self, delay_secs: u64, name: impl Into<String>) -> TimerId {
+        let _runtime = self.runtime.enter();
         self.timer_manager
             .schedule_timer(Duration::from_secs(delay_secs), name.into())
     }
 
     /// Schedule a recurring timer that fires repeatedly at an interval
     pub fn schedule_recurring(&self, interval_secs: u64, name: impl Into<String>) -> TimerId {
+        let _runtime = self.runtime.enter();
         self.timer_manager
             .schedule_recurring(Duration::from_secs(interval_secs), name.into())
     }

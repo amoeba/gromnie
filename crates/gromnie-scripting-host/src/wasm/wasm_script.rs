@@ -163,7 +163,7 @@ impl WasmScript {
         &mut self,
         callback: &str,
         ctx: Arc<ScriptContext>,
-        call: impl FnOnce(&Guest, &mut Store<WasmScriptState>) -> wasmtime::Result<()>,
+        call: impl FnOnce(&Guest, &mut Store<WasmScriptState>) -> wasmtime::Result<()> + Send,
     ) {
         if self.stopped {
             return;
@@ -184,17 +184,18 @@ impl WasmScript {
 
 /// Run code of a script, and turn a panic of the host into an error. Otherwise it would
 /// end the task that runs all scripts.
-fn run_script<T>(run: impl FnOnce() -> wasmtime::Result<T>) -> Result<T> {
+fn run_script<T: Send>(run: impl FnOnce() -> wasmtime::Result<T> + Send) -> Result<T> {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
     // WASI blocks when a script prints something or uses files, which panics in async
-    // code without this. There's no such way out on a current-thread runtime, which none
-    // of gromnie's programs use: there, such a script is stopped with an error.
-    let run = || match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
-        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(run),
-        _ => run(),
+    // code without this. Only a multi-thread runtime can let its own thread block.
+    let run = AssertUnwindSafe(run);
+    let result = match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => catch_unwind(|| tokio::task::block_in_place(run)),
+        Ok(_) => std::thread::scope(|scope| scope.spawn(run).join()),
+        Err(_) => catch_unwind(run),
     };
-    match catch_unwind(AssertUnwindSafe(run)) {
+    match result {
         Ok(result) => Ok(result?),
         Err(panic) => {
             let message = panic
