@@ -10,8 +10,8 @@ use asheron_rs::enums::{
     GameAction, GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::gameactions::{
-    CharacterFinishBarber, CommunicationChannelBroadcast, CommunicationTalkDirect,
-    InventoryUseEvent, ItemAppraise,
+    CharacterFinishBarber, CombatQueryHealth, CommunicationChannelBroadcast,
+    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise,
 };
 use asheron_rs::messages::{
     c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
@@ -123,6 +123,7 @@ macro_rules! action_opcode {
 
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
+pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);
 pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
 pub const GAME_ACTION_USE_ON: u32 = action_opcode!(InventoryUseWithTargetEvent);
 pub const GAME_ACTION_BUY: u32 = action_opcode!(VendorBuy);
@@ -1387,6 +1388,12 @@ pub(crate) fn parse_finish_barber(action_data: &[u8]) -> Option<CharacterFinishB
 pub(crate) fn parse_appraise(action_data: &[u8]) -> Option<u32> {
     let appraise = ItemAppraise::read(&mut Cursor::new(action_data)).ok()?;
     Some(appraise.object_id.0)
+}
+
+/// Parse `CombatQueryHealth`: whose health to tell, or 0 for nobody.
+pub(crate) fn parse_query_health(action_data: &[u8]) -> Option<u32> {
+    let query = CombatQueryHealth::read(&mut Cursor::new(action_data)).ok()?;
+    Some(query.object_id.0)
 }
 
 /// Parse `InventoryUseEvent`: what to use.

@@ -25,12 +25,12 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{ItemRecord, Move, Position, Spot, store as item_store};
-use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::{
     OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
     build_c2s_packet, parse_fragment,
 };
 use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::{monsters, npcs};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -1425,9 +1425,9 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// D1 has to accept the schema for NPCs, and give all of it back.
+/// D1 has to accept the schemas for NPCs and monsters, and give all of them back.
 #[tokio::test]
-async fn worker_d1_shows_the_npcs() {
+async fn worker_d1_shows_the_npcs_and_monsters() {
     if !gate() {
         return;
     }
@@ -1440,11 +1440,10 @@ async fn worker_d1_shows_the_npcs() {
     let mut worker = WorkerGuard::new("npcs", udp, http, &persist, "npcs");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     let (client, mut events, _) = enter(udp, "ari", "Ari").await;
-    let mut expected: Vec<(u32, String)> = temporary()
-        .into_iter()
-        .map(|npc| (npc.id, npc.name))
-        .collect();
-    let npcs = async {
+    let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
+    let monsters = monsters::temporary().map(|monster| (monster.id, monster.name));
+    let mut expected = [npcs, monsters].concat();
+    let creatures = async {
         while !expected.is_empty() {
             let event = events.recv().await.unwrap();
             if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
@@ -1453,11 +1452,11 @@ async fn worker_d1_shows_the_npcs() {
                 ..
             })) = event
             {
-                expected.retain(|npc| *npc != (object_id, name.clone()));
+                expected.retain(|creature| *creature != (object_id, name.clone()));
             }
         }
     };
-    let seen = tokio::time::timeout(Duration::from_secs(20), npcs).await;
+    let seen = tokio::time::timeout(Duration::from_secs(20), creatures).await;
     assert!(seen.is_ok(), "never saw {expected:?}");
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
@@ -1547,7 +1546,7 @@ async fn worker_d1_makes_deals_with_vendors() {
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [vendor, _] = temporary();
+    let [vendor, _] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // An apple for 10, and a sack for 88. That leaves 2 of the first 100 pyreals.
     let wanted = [1, 0x7F00_0000, 1, 0x7F00_0002];
@@ -1594,7 +1593,7 @@ async fn worker_d1_makes_things_out_of_items() {
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [vendor, _] = temporary();
+    let [vendor, _] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // 3 flour for 13, and a water for 3
     let wanted = [3, 0x7F00_0003, 1, 0x7F00_0004];
@@ -1686,7 +1685,7 @@ async fn worker_d1_completes_quests_once() {
 
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [_, tomas] = temporary();
+    let [_, tomas] = npcs::temporary();
     let give = GameAction::InventoryGiveObjectRequest as u32;
     let request = words(&[0, give, tomas.id, 0x8000_0000, 1]);
     for _ in 0..3 {

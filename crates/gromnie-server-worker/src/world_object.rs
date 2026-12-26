@@ -18,10 +18,10 @@ use futures_util::StreamExt;
 use gromnie_server_core::Connection;
 use gromnie_server_core::handshake::Handshake;
 use gromnie_server_core::looks;
-use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
+use gromnie_server_core::{monsters, npcs};
 use tokio::sync::OnceCell;
 use worker::wasm_bindgen; // `durable_object` needs it in scope
 use worker::wasm_bindgen_futures::spawn_local;
@@ -103,7 +103,10 @@ impl DurableObject for WorldObject {
 async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError> {
     let Some(store) = D1Store::from_env(env) else {
         console_log!("gromnie-server: D1 bindings absent; using in-memory store");
-        return Ok(Arc::new(MemoryStore::new().with_npcs(temporary().to_vec())));
+        let store = MemoryStore::new()
+            .with_npcs(npcs::temporary().to_vec())
+            .with_monsters(monsters::temporary().to_vec());
+        return Ok(Arc::new(store));
     };
     store.migrate().await?;
     console_log!("gromnie-server: using D1 store");

@@ -25,6 +25,7 @@ use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, 
 use crate::items::Item;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
+use crate::monsters::Monster;
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
@@ -36,6 +37,7 @@ mod examine;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
+mod monsters;
 mod npcs;
 mod oaths;
 mod recipes;
@@ -95,6 +97,8 @@ pub struct World {
     /// The same for the items on the ground.
     ground_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     npcs: npcs::Npcs,
+    /// Whether the world has the monsters. A panic can't leave a wrong value.
+    monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
 }
 
@@ -210,6 +214,7 @@ pub(crate) enum Sighting {
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
+    MonsterAppeared(Arc<Monster>),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -252,6 +257,7 @@ impl Delivery {
 struct State {
     ground: ground::Ground,
     trades: trades::Trades,
+    monsters: monsters::Monsters,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -345,6 +351,7 @@ impl Default for World {
             state: Mutex::new(State {
                 ground: ground::Ground::default(),
                 trades: trades::Trades::default(),
+                monsters: monsters::Monsters::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -368,6 +375,7 @@ impl Default for World {
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
+            monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
         }
     }
@@ -580,6 +588,7 @@ impl World {
             seen: BTreeMap::new(),
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeSet::new(),
+            seen_monsters: BTreeSet::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -707,6 +716,8 @@ pub(crate) struct Presence {
     seen_items: BTreeMap<u32, u64>,
     /// The IDs of the NPCs that the client was told about.
     seen_npcs: BTreeSet<u32>,
+    /// The same for monsters.
+    seen_monsters: BTreeSet<u32>,
     attempts: examine::Attempts,
 }
 
@@ -1070,6 +1081,7 @@ impl Presence {
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
+        sightings.extend(state.monsters.look(&here, &mut self.seen_monsters));
         sightings
     }
 
@@ -1206,6 +1218,7 @@ mod tests {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
+            Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),

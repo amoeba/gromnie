@@ -1,0 +1,112 @@
+//! Monsters have to be the same in every store.
+
+use std::path::PathBuf;
+
+use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::store::{MemoryStore, Store, world_schema};
+use gromnie_server_storage::SqliteStore;
+use rusqlite::Connection;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let name = format!("gromnie-monsters-{tag}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+
+    fn open(&self) -> SqliteStore {
+        SqliteStore::open_file(&self.0).unwrap()
+    }
+
+    /// The world database, as the operator can open it.
+    fn world(&self) -> Connection {
+        Connection::open(self.0.join("world.db")).unwrap()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn monsters(store: &dyn Store) -> Vec<MonsterRecord> {
+    store.monsters().await.unwrap()
+}
+
+#[tokio::test]
+async fn every_store_has_the_temporary_monsters() {
+    let expected = temporary();
+    let reversed = expected.iter().rev().cloned().collect();
+    let memory = MemoryStore::new().with_monsters(reversed);
+    assert_eq!(monsters(&memory).await, expected);
+    let sqlite = SqliteStore::in_memory().unwrap();
+    assert_eq!(monsters(&sqlite).await, expected);
+}
+
+#[tokio::test]
+async fn the_operator_can_replace_and_move_monsters() {
+    let dir = TempDir::new("replace");
+    let [first, second] = temporary();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_definitions SET name = 'Bob''s Drudge', temporary = 0 WHERE class = {};
+             UPDATE monster_definitions SET name = 'Not for long' WHERE class = {};
+             UPDATE monster_placements SET x = 1, temporary = 0 WHERE id = {};
+             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz)
+                 SELECT id + 7, class, cell, x, y, z, qw, qz FROM monster_placements WHERE id = {};",
+            first.class, second.class, second.id, first.id
+        ))
+        .unwrap();
+    drop(world);
+
+    let mine = MonsterRecord {
+        name: "Bob's Drudge".into(),
+        ..first
+    };
+    let copy = MonsterRecord {
+        id: mine.id + 7,
+        ..mine.clone()
+    };
+    let moved = MonsterRecord { x: 1.0, ..second };
+    assert_eq!(monsters(&dir.open()).await, [mine, moved, copy]);
+}
+
+#[test]
+fn the_database_refuses_what_a_server_could_not_read() {
+    let dir = TempDir::new("checks");
+    drop(dir.open());
+    let world = dir.world();
+    for change in [
+        "UPDATE monster_placements SET id = 0x50000001 WHERE id = (SELECT MIN(id) FROM monster_placements)",
+        "UPDATE monster_placements SET id = 0x80000000 WHERE id = (SELECT MIN(id) FROM monster_placements)",
+        "UPDATE monster_placements SET x = 'here'",
+        "UPDATE monster_definitions SET name = ''",
+        "UPDATE monster_definitions SET health = 0",
+        "UPDATE monster_definitions SET level = -1",
+        "UPDATE monster_definitions SET scale = 9e999",
+        "UPDATE monster_definitions SET palette = 4294967296",
+    ] {
+        assert!(world.execute(change, []).is_err(), "{change}");
+    }
+}
+
+#[test]
+fn the_schema_only_writes_what_is_missing_or_outdated() {
+    let world = Connection::open_in_memory().unwrap();
+    let changed = || {
+        let before = world.total_changes();
+        world.execute_batch(&world_schema(None)).unwrap();
+        world.total_changes() - before
+    };
+    assert!(changed() > 0);
+    assert_eq!(changed(), 0);
+    let outdate = "UPDATE monster_definitions SET name = 'Old' WHERE class = 7";
+    assert_eq!(world.execute(outdate, []).unwrap(), 1);
+    assert_eq!(changed(), 1);
+}

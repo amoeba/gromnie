@@ -19,6 +19,7 @@ use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewIte
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::quests::{Completion, Progress};
@@ -1501,6 +1502,10 @@ impl Store for FlakyStore {
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         self.inner.npcs()
+    }
+
+    fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
+        self.inner.monsters()
     }
 
     fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {
