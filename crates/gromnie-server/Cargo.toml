@@ -22,3 +22,4 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 gromnie-client = { path = "../gromnie-client" }
 gromnie-events = { path = "../gromnie-events" }
+rusqlite = { version = "0.44", features = ["bundled"] }

@@ -239,6 +239,7 @@ async fn main() -> std::io::Result<()> {
         now: Arc::new(now_secs),
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),
+        passwords: Arc::new(server::hash_in_background()),
     })
     .await
 }

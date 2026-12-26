@@ -50,6 +50,16 @@ wrangler d1 execute gromnie-world --remote --file looks.sql
 Players look the way they chose the next time they enter the world. The file is
 made from the game's own, so don't publish it.
 
+## Passwords
+
+Passwords are stored as Argon2id hashes. Each login makes one, which takes about
+40 ms of CPU time and holds up everyone else in the world for as long.
+
+Older versions stored passwords as plain text, and this one refuses to use their
+databases. To start over, delete the databases for accounts (`gromnie-auth`) and
+characters (`gromnie-shard`) and create them again, as in `wrangler.toml`. On
+your own machine, delete `data` instead.
+
 ## Items
 
 Players can't create items. Only you can, one stack at a time. This gives a

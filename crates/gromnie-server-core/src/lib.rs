@@ -62,7 +62,7 @@
 //! characters can call themselves, `examine` what they see of each other,
 //! `time_played` how long they have been
 //! played, `world` what connections share, `throttle` how often things may
-//! happen, and `store` the persistence
+//! happen, `passwords` how those are stored, and `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -84,6 +84,7 @@ pub mod moderation;
 mod movement;
 mod name;
 mod packet_keys;
+pub mod passwords;
 pub mod protocol;
 pub mod shard_sql;
 pub mod skills;

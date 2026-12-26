@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gromnie_server_core::Connection;
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::protocol::{
     MAX_C2S_PACKET_SIZE, parse_connect_response, parse_login_request,
 };
@@ -41,6 +42,7 @@ pub struct ServerArgs {
     pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     pub idle_timeout: Duration,
+    pub passwords: Arc<Passwords>,
 }
 
 enum ConnectionMsg {
@@ -92,6 +94,7 @@ struct ConnectionCtx {
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     idle_timeout: Duration,
     world: Arc<World>,
+    passwords: Arc<Passwords>,
 }
 
 impl ConnectionCtx {
@@ -133,6 +136,15 @@ impl IdleTimer {
     }
 }
 
+/// Hash passwords on threads of their own. They leave at least half of the
+/// processor to everything else, and use less than 80 MiB.
+pub fn hash_in_background() -> Passwords {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    Passwords::new((processors / 2).clamp(1, 4), |job| {
+        tokio::task::spawn_blocking(job);
+    })
+}
+
 pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let ServerArgs {
         host,
@@ -141,6 +153,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         now,
         log_fn,
         idle_timeout,
+        passwords,
     } = args;
 
     let bind = format!("{host}:{port}");
@@ -161,6 +174,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         log_fn: log_fn.clone(),
         idle_timeout,
         world: world.clone(),
+        passwords: passwords.clone(),
     };
 
     // A host can have more than one UDP client connected at once (for example,
@@ -307,7 +321,8 @@ async fn connection_task(
         ctx.store.clone(),
     )
     .with_cookie(cookie)
-    .with_world(ctx.world.clone());
+    .with_world(ctx.world.clone())
+    .with_passwords(ctx.passwords.clone());
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
     // Where the last datagram that's surely from the client came from, and which
     // port it was for.
@@ -501,6 +516,7 @@ mod tests {
             log_fn: Arc::new(|_| {}),
             idle_timeout,
             world: Arc::new(World::new()),
+            passwords: Arc::new(hash_in_background()),
         }
     }
 
@@ -722,7 +738,8 @@ mod tests {
     #[tokio::test]
     async fn repeating_a_wrong_password_does_not_keep_a_client_connected() {
         let ctx = test_ctx(Duration::from_secs(1)).await;
-        let created = ctx.store.create_account("bob", "other", 0.0).await;
+        let hash = ctx.passwords.hash("other").await.unwrap();
+        let created = ctx.store.create_account("bob", &hash, 0.0).await;
         assert!(created.unwrap());
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let peer = socket.local_addr().unwrap();
@@ -737,6 +754,19 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(handle.tx.is_closed(), "logins kept it connected");
+    }
+
+    /// Otherwise nobody else could do anything while someone logs in.
+    #[tokio::test]
+    async fn hashing_a_password_does_not_keep_the_thread() {
+        let passwords = hash_in_background();
+        let hash = std::pin::pin!(passwords.hash("pw"));
+        tokio::select! {
+            biased;
+            _ = hash => panic!("this thread did it"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(passwords.hash("pw").await.is_ok());
     }
 
     /// Creating an account can take longer than the idle timeout on a slow disk.

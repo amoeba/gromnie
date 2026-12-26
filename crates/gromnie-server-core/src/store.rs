@@ -2,7 +2,7 @@
 //!
 //! Three databases (mirroring ACE deployments), backed by whichever adapter
 //! the driver chooses:
-//!   - **auth**  — accounts (name, password, created_at)
+//!   - **auth**  — accounts (name, hashed password, created_at)
 //!   - **shard** — characters (id, account, name, created_at)
 //!   - **world** — world info (key/value rows: name, max_connections)
 //!
@@ -85,11 +85,22 @@ impl std::fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 /// An account row (auth database).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct AccountRecord {
     pub name: String,
-    pub password: String,
+    /// By `Passwords::hash`
+    pub password_hash: String,
     pub created_at: f64,
+}
+
+/// The hash mustn't end up in a log.
+impl std::fmt::Debug for AccountRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountRecord")
+            .field("name", &self.name)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A character row (shard database).
@@ -225,11 +236,11 @@ pub trait Store: Send + Sync + 'static {
 
     /// Add an account, unless there's one with this name. Returns whether it was
     /// added. The check and the insertion have to be atomic, or two connections
-    /// could register the same name.
+    /// could register the same name. `password_hash` is by `Passwords::hash`.
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
@@ -444,9 +455,19 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
     };
     let moderation = moderation_store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
     )
 }
+
+/// Returns a row if the auth database is from an older version. Those stored
+/// passwords as plain text, in a column with another name. Check this before
+/// changing anything in the databases, and fail with `OLD_ACCOUNTS`.
+pub fn old_accounts_sql(prefix: Option<&str>) -> String {
+    let schema = prefix.map_or(String::new(), |prefix| format!(", '{prefix}'"));
+    format!("SELECT name FROM pragma_table_info('accounts'{schema}) WHERE name = 'password'")
+}
+
+pub const OLD_ACCOUNTS: &str = "this auth database is from an older version, which stored passwords as plain text. Delete it to start over. Delete the shard database too, or whoever registers the name of an old account first gets its characters";
 
 /// Canonical schema for the shard database (characters, their friends and items).
 /// Indexes are intentionally omitted: SQLite rejects schema-qualified table
@@ -611,7 +632,7 @@ impl Store for MemoryStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
@@ -624,7 +645,7 @@ impl Store for MemoryStore {
                 StoredAccount {
                     account: AccountRecord {
                         name: name.to_string(),
-                        password: password.to_string(),
+                        password_hash: password_hash.to_string(),
                         created_at,
                     },
                     characters: Vec::new(),

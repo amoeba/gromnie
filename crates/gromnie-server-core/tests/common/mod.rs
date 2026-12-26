@@ -22,6 +22,7 @@ use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -219,10 +220,10 @@ impl Store for FlakyStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         now: f64,
     ) -> StoreFuture<'a, bool> {
-        self.unless_failing(self.inner.create_account(name, password, now))
+        self.unless_failing(self.inner.create_account(name, hash, now))
     }
 
     fn create_character<'a>(
@@ -381,6 +382,12 @@ impl Store for FlakyStore {
     }
 }
 
+/// Add an account with the password that `login_request` uses.
+pub async fn register(store: &dyn Store, account: &str) {
+    let hash = Passwords::inline().hash("pw").await.unwrap();
+    store.create_account(account, &hash, 0.0).await.unwrap();
+}
+
 pub struct Server {
     pub store: Arc<dyn Store>,
     now: Arc<AtomicU64>,
@@ -415,7 +422,7 @@ impl Server {
 
     /// Give `account` a character, and return its ID.
     pub async fn add(&self, account: &str, name: &str) -> u32 {
-        self.store.create_account(account, "pw", 0.0).await.unwrap();
+        register(&*self.store, account).await;
         let setup = CharacterSetup::default();
         let added = self.store.add_character(account, name, setup, self.now());
         match added.await {
@@ -538,7 +545,9 @@ impl Player {
     /// What the server sends without being asked. Polls once and gives up.
     pub fn pushed(&mut self) -> Vec<Received> {
         let mut context = Context::from_waker(Waker::noop());
-        let next = pin!(self.conn.next_push()).poll(&mut context);
+        // Otherwise tokio makes tests that never wait do that at some point.
+        let next = tokio::task::unconstrained(self.conn.next_push());
+        let next = pin!(next).poll(&mut context);
         match next {
             Poll::Ready(datagrams) => self.read(datagrams),
             Poll::Pending => Vec::new(),
