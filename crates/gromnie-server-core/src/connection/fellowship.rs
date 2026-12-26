@@ -171,6 +171,10 @@ impl Connection {
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
+                Sighting::Shown(state) => {
+                    let (id, _) = self.actor_identity();
+                    self.build_visibility(id, &state, false)
+                }
                 Sighting::Appeared(Avatar { id, name, setup }, state) => {
                     self.build_appearance(id, &name, setup, state)
                 }

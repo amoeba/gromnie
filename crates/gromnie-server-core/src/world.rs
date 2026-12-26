@@ -90,7 +90,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Someone near reached the maximum of something.
     Fireworks(u32),
-    /// Players came, went or moved. Use `Presence::look` to find out who.
+    /// Players came, went or moved, or this one isn't hidden anymore. Use
+    /// `Presence::look` to find out who.
     Players,
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
@@ -171,6 +172,8 @@ pub(crate) enum TellError {
 /// A change in what a player sees.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
+    /// The player's own character isn't hidden anymore.
+    Shown(Snapshot),
     Appeared(Avatar, Snapshot),
     Moved(u32, Changes),
     /// Someone was teleported away. They're `Left` once the effect is over.
@@ -784,7 +787,8 @@ impl Presence {
         };
         session.has_players_news = false;
         let here = *session.body.position();
-        let mut sightings = Vec::new();
+        let own = session.body.take_visibility();
+        let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -938,6 +942,7 @@ mod tests {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::Moved(id, _) => format!("{id}"),
+            Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),
         };

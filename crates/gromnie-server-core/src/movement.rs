@@ -69,13 +69,13 @@ const AIRBORNE_SILENCE: f64 = 4.5;
 /// casting time, someone could otherwise fill everyone's screen with them.
 const FLASH_BURST: f64 = 3.0;
 const FLASH_RATE: f64 = 0.1;
-/// How long others can't see someone whose client is still loading, in seconds.
-/// In the captures, 99% of clients were done after 16. This is only for those
-/// who never say that they are.
-const MAX_HIDDEN: f64 = 30.0;
-/// How far someone who's hidden can go before others see them, in meters. A
-/// client that's loading doesn't go anywhere.
-const HIDDEN_RANGE: f64 = 1.0;
+/// How long clients have to load a place, in seconds. In the captures, 99% of
+/// them were done after 16. This is for when what they say about it is lost,
+/// or they never say it to stay hidden.
+const LOADING_TIME: f64 = 30.0;
+/// How far a character can go before its client must have loaded the place, in
+/// meters. While it's loading, it doesn't go anywhere.
+const LOADING_RANGE: f64 = 1.0;
 
 /// The number of a character's incarnation. Nothing changes it yet.
 pub(crate) const INSTANCE_SEQUENCE: u16 = 1;
@@ -576,13 +576,18 @@ pub(crate) struct Body {
     told: Position,
     /// When it jumped last.
     jumped_at: f64,
-    /// Whether its client has yet to load the place where it is.
+    /// Whether its client has yet to load the place where it is, and where and
+    /// when that started. Its player sees it hidden as long.
     loading: bool,
-    /// Where and since when it's hidden, if it is.
-    hidden_at: Position,
-    hidden_since: f64,
-    /// How many more times it can be hidden.
+    loading_at: Position,
+    loading_since: f64,
+    /// Whether its client said that it loaded the last place. If it didn't,
+    /// the character isn't hidden from others again.
+    has_loaded: bool,
+    /// How many more times it can be hidden from others.
     flashes: Budget,
+    /// Whether to tell the client that its character isn't hidden anymore.
+    owes_visibility: bool,
 }
 
 impl Body {
@@ -607,9 +612,11 @@ impl Body {
             told: Position::SPAWN,
             jumped_at: f64::NEG_INFINITY,
             loading: true,
-            hidden_at: Position::SPAWN,
-            hidden_since: now,
+            loading_at: Position::SPAWN,
+            loading_since: now,
+            has_loaded: false,
             flashes: Budget::new(FLASH_RATE, FLASH_BURST),
+            owes_visibility: false,
         }
     }
 }
@@ -663,7 +670,7 @@ impl Body {
         if position != self.state.position {
             self.state.position = position;
             self.has_news = true;
-            if self.state.hidden && position.distance(&self.hidden_at) > HIDDEN_RANGE {
+            if self.loading && position.distance(&self.loading_at) > LOADING_RANGE {
                 self.show();
             }
         }
@@ -784,13 +791,15 @@ impl Body {
         bump(&mut sequences.position);
         bump(&mut sequences.teleport);
         bump(&mut sequences.server_control);
-        // Someone whose client never finishes loading isn't hidden again.
-        if !self.loading && self.flashes.spend(now, 1.0) {
+        if std::mem::take(&mut self.has_loaded) && self.flashes.spend(now, 1.0) {
             self.state.hidden = true;
-            self.hidden_at = to;
-            self.hidden_since = now;
         }
-        self.loading = true;
+        // Teleporting again doesn't give anyone more time to be hidden.
+        if !std::mem::replace(&mut self.loading, true) {
+            self.loading_since = now;
+        }
+        self.loading_at = to;
+        self.owes_visibility = false;
         self.teleported()
     }
 
@@ -807,26 +816,41 @@ impl Body {
     /// The client has loaded the place where its character is. Returns what to
     /// tell it, unless that's no news.
     pub(crate) fn finish_loading(&mut self) -> Option<Snapshot> {
-        if !std::mem::take(&mut self.loading) {
-            return None;
+        self.has_loaded = true;
+        if self.loading {
+            self.show();
         }
-        self.show();
-        Some(self.state)
+        self.take_visibility()
     }
 
-    /// Stop hiding the character if it has been for too long.
+    /// Stop waiting for the client if it has been loading for too long.
     pub(crate) fn show_if_overdue(&mut self, now: f64) {
         // Hosts' clocks can be set back.
-        let is_due = !(0.0..MAX_HIDDEN).contains(&(now - self.hidden_since));
-        if self.state.hidden && is_due {
+        let is_due = !(0.0..LOADING_TIME).contains(&(now - self.loading_since));
+        if self.loading && is_due {
             self.show();
         }
     }
 
+    /// Stop hiding the character from everyone.
     fn show(&mut self) {
+        self.loading = false;
         self.state.hidden = false;
         bump(&mut self.state.sequences.state);
         self.has_news = true;
+        self.owes_visibility = true;
+    }
+
+    /// Whether the client has to be told that its character isn't hidden
+    /// anymore.
+    pub(crate) fn owes_visibility(&self) -> bool {
+        self.owes_visibility
+    }
+
+    /// The state to tell the client, if it has to be told that its character
+    /// isn't hidden anymore. After this, it doesn't.
+    pub(crate) fn take_visibility(&mut self) -> Option<Snapshot> {
+        std::mem::take(&mut self.owes_visibility).then_some(self.state)
     }
 
     /// Whether others should be told about the character now. If so, whoever
@@ -1216,10 +1240,19 @@ mod tests {
         assert!(body.state().hidden);
         body.show_if_overdue(130.0);
         assert!(!body.state().hidden);
-        // Its client is still loading, so this can't be used to stay hidden.
+        assert!(body.take_visibility().is_some(), "the client has to know");
+        assert_eq!(body.take_visibility(), None);
+        // Its client never said that it loaded, so this can't be used to stay
+        // hidden.
         body.teleport(200.0, Position::SPAWN);
         assert!(!body.state().hidden);
-        assert!(body.finish_loading().is_some(), "the client has to know");
+        body.finish_loading();
+        body.teleport(300.0, Position::SPAWN);
+        assert!(body.state().hidden);
+        // Neither can teleporting again.
+        body.teleport(320.0, Position::SPAWN);
+        body.show_if_overdue(330.0);
+        assert!(!body.state().hidden);
 
         // If the clock is set back, it doesn't take longer.
         let mut body = Body::enter(100.0);

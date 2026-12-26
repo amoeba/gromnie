@@ -129,7 +129,15 @@ async fn two(server: &Server) -> (Player, u32, Player) {
 }
 
 /// Go `meters` east of the spawn point, as fast as the server allows.
-async fn go_east(server: &Server, player: &mut Player, from: u32, meters: u32, teleport: u16) {
+/// Returns what the client is told.
+async fn go_east(
+    server: &Server,
+    player: &mut Player,
+    from: u32,
+    meters: u32,
+    teleport: u16,
+) -> Vec<Received> {
+    let mut received = Vec::new();
     for distance in (from..=meters).step_by(50) {
         wait(server, 10);
         let x = 108 + distance;
@@ -144,8 +152,9 @@ async fn go_east(server: &Server, player: &mut Player, from: u32, meters: u32, t
         for value in [1, 0, teleport, 0, 1, 0] {
             data.extend(u16::to_le_bytes(value));
         }
-        player.send(message(0xF7B1, &data)).await;
+        received.extend(player.send(message(0xF7B1, &data)).await);
     }
+    received
 }
 
 /// Change what's stored about a character that isn't in the world.
@@ -276,14 +285,19 @@ async fn nobody_stays_hidden() {
     assert_eq!(watcher.pushed(), []);
     wait(&server, 1);
     assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
+    // What the client said may have been lost, so it's told, too.
+    let received = player.pushed();
+    assert_eq!(effects(&received), [State(id, VISIBLE)]);
+    assert_eq!(state_numbers(&received), [1]);
     // Recalling doesn't hide them again, until they finish loading.
     for _ in 0..5 {
-        act(&mut player, RECALL, &[]).await;
+        let received = act(&mut player, RECALL, &[]).await;
+        assert_eq!(effects(&received), [State(id, HIDDEN)]);
         assert!(!effects(&watcher.pushed()).contains(&State(id, HIDDEN)));
         wait(&server, 100);
+        assert_eq!(effects(&player.pushed()), [State(id, VISIBLE)]);
     }
-    let received = act(&mut player, LOGIN_COMPLETE, &[]).await;
-    assert_eq!(effects(&received), [State(id, VISIBLE)]);
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
     watcher.pushed();
     act(&mut player, RECALL, &[]).await;
     assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
@@ -296,7 +310,8 @@ async fn walking_away_shows_a_hidden_player() {
     let id = server.add("actor", "Actor").await;
     let mut player = server.enter("actor", id).await;
     watcher.pushed();
-    go_east(&server, &mut player, 50, 50, 0).await;
+    let received = go_east(&server, &mut player, 50, 50, 0).await;
+    assert_eq!(effects(&received), [State(id, VISIBLE)]);
     assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
 }
 

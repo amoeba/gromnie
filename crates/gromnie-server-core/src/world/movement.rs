@@ -49,8 +49,11 @@ impl State {
     pub(super) fn announce_all(&mut self, now: f64) {
         for session in self.sessions.values_mut() {
             session.body.show_if_overdue(now);
-            if session.look_again_at.is_some_and(|at| at <= now) {
+            let is_due = session.look_again_at.is_some_and(|at| at <= now);
+            if is_due {
                 session.look_again_at = None;
+            }
+            if is_due || session.body.owes_visibility() {
                 session.tell_about_players();
             }
         }
@@ -105,6 +108,9 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         let correction = session.body.follow(now, report);
+        if session.body.owes_visibility() {
+            session.tell_about_players();
+        }
         state.announce(self.character, now);
         correction
     }
