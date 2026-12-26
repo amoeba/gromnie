@@ -253,7 +253,9 @@ player object in the 3D world:
 
 - `OrderedGameEvent` (0xF7B0, UIQueue 0x9): `Login_PlayerDescription` (0x0013)
   with name, level, experience, attributes/vitals, skills and skill credits,
-  player options, and empty inventory/equipped lists.
+  player options, the IDs of the items in the main pack, their total burden
+  (`EncumbranceVal`) and the total of the coins (`CoinValue`). The list of
+  equipped items is always empty.
 - `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1 followed
   by display title and PackableList of titles — confirmed by
   `entergameworld.pcap`) and `Social_FriendsUpdate` (0x0021, empty full list).
@@ -276,6 +278,8 @@ player object in the 3D world:
   PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
   the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
   provides shared retro-compatible decoders for gromnie-client and the test client.
+- `Item_CreateObject` for each item in the main pack, after the player and their
+  position. It names the player as its container and has no position.
 
 ## Character creation
 
@@ -330,5 +334,5 @@ Character creation establishes the player's appearance setup:
   the server currently sends an empty `ObjDesc` (no palette/texture/model
   overrides for hair or clothing yet).
 
-Inventory items and world objects are not sent yet because the prototype has
-no items; `PlayerDescription` advertises zero inventory/equipped items.
+Nobody can wear anything yet, and there are no objects in the world other than
+players.

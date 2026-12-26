@@ -20,6 +20,7 @@ mod examine;
 mod fellowship;
 mod friends;
 mod game_actions;
+mod items;
 mod log_off;
 mod moderation;
 mod movement;
@@ -547,9 +548,10 @@ impl Connection {
                         let id = parsed_enter.character_id;
                         let _lock = self.world.lock_friends(id).await;
                         let friends = self.load_friends(id).await;
+                        let items = self.load_items(id).await;
                         let heritage = self.flow.character_setup.heritage_group;
-                        let gained = match &friends {
-                            Some(_) => {
+                        let gained = match (&friends, &items) {
+                            (Some(_), Some(_)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
@@ -557,9 +559,11 @@ impl Connection {
                                 })
                                 .await
                             }
-                            None => None,
+                            _ => None,
                         };
-                        let (Some((stats, leveled)), Some(friends)) = (gained, friends) else {
+                        let (Some((stats, leveled)), Some(friends), Some(items)) =
+                            (gained, friends, items)
+                        else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
                             );
@@ -591,6 +595,7 @@ impl Connection {
                             &name,
                             &stats,
                             setup,
+                            &items,
                         ));
                         outputs.extend(
                             self.build_character_title_table(
@@ -640,6 +645,7 @@ impl Connection {
                         outputs.extend(
                             self.build_position(parsed_enter.character_id, &Snapshot::default()),
                         );
+                        outputs.extend(self.build_items(parsed_enter.character_id, &items));
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
                         outputs.extend(self.build_private_update_int64(

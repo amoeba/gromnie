@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 
@@ -186,6 +187,8 @@ struct State {
     /// The seconds that characters who left were played and that aren't stored,
     /// by character. They count when the character comes back.
     unsaved_time: HashMap<u32, u32>,
+    /// When `keep_current` last did something.
+    kept_current_at: f64,
     watch: friends::Watch,
     allegiances: Allegiances,
     /// Whether the store may have other oaths than `allegiances`.
@@ -265,12 +268,17 @@ impl Default for World {
                 held: HashSet::new(),
                 watch: friends::Watch::default(),
                 unsaved_time: HashMap::new(),
+                kept_current_at: f64::NEG_INFINITY,
             }),
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
         }
     }
 }
+
+/// How often a host should call `World::expire`: soon enough for others to see
+/// that someone runs on before the shortest jump ends.
+pub const UPKEEP_INTERVAL: Duration = Duration::from_millis(200);
 
 impl World {
     pub fn new() -> Self {
@@ -280,7 +288,7 @@ impl World {
     /// Drop invitations and offers that nobody answered in time, and tell the
     /// players. Also tell them about friends who came or went, and about vitals
     /// and movement that were held back. All of these also happen when players do
-    /// something, so a host only has to call this a few times per second.
+    /// something, so a host only has to call this every `UPKEEP_INTERVAL`.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         let outbox = state.fellowships.expire(now);
@@ -288,6 +296,21 @@ impl World {
         state.announce_all(now);
         state.tell_friends(now);
         state.expire_offers(now);
+    }
+
+    /// The same, for a host where every connection does it. It costs no more
+    /// with many connections than with a few. Returns whether it was time.
+    pub fn keep_current(&self, now: f64) -> bool {
+        // Not a whole interval, as timers aren't exact.
+        let recent = 0.0..UPKEEP_INTERVAL.as_secs_f64() / 2.0;
+        let mut state = self.lock();
+        if recent.contains(&(now - state.kept_current_at)) {
+            return false;
+        }
+        state.kept_current_at = now;
+        drop(state);
+        self.expire(now);
+        true
     }
 
     /// The names and accounts of the characters here that are called `name`, in
@@ -794,8 +817,8 @@ impl Presence {
                 return false;
             };
             if let Some(changes) = Changes::since(told, session.body.state()) {
+                *told = changes.told();
                 sightings.push(Sighting::Moved(*id, changes));
-                *told = changes.state.sequences;
             }
             true
         });
@@ -809,8 +832,8 @@ impl Presence {
         arrivals.sort_by_key(|session| session.token);
         for session in arrivals {
             let body = *session.body.state();
-            self.seen
-                .insert(session.avatar.id, (session.token, body.sequences));
+            let told = Changes::on_arrival(&body).told();
+            self.seen.insert(session.avatar.id, (session.token, told));
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
         sightings
@@ -875,6 +898,16 @@ mod tests {
 
     fn online(world: &World) -> usize {
         world.lock().sessions.len()
+    }
+
+    #[test]
+    fn many_connections_do_not_keep_the_world_current_more_often() {
+        let world = World::new();
+        let times = [10.0, 10.01, 10.09, 10.11, 10.2, 10.31, 5.0, 5.05];
+        let done = times.map(|now| world.keep_current(now));
+        // The clock goes back at the end.
+        let expected = [true, false, false, true, false, true, true, false];
+        assert_eq!(done, expected);
     }
 
     #[test]
