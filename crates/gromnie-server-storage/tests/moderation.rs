@@ -239,7 +239,7 @@ async fn older_databases_get_the_new_tables() {
     let dir = TempDir::new("old");
     dir.auth()
         .execute_batch(
-            "CREATE TABLE accounts (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); INSERT INTO accounts VALUES ('bob', 'pw', 1.25);",
+            "CREATE TABLE accounts (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); INSERT INTO accounts VALUES ('bob', 'pw', 1.25);",
         )
         .unwrap();
     let store = SqliteStore::open_file(&dir.0).unwrap();
@@ -259,7 +259,7 @@ async fn databases_with_roles_can_get_advocates() {
     let dir = TempDir::new("advocates");
     dir.auth()
         .execute_batch(
-            "CREATE TABLE accounts (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); INSERT INTO accounts VALUES ('bob', 'pw', 1.25), ('mo', 'pw', 1.25);
+            "CREATE TABLE accounts (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); INSERT INTO accounts VALUES ('bob', 'pw', 1.25), ('mo', 'pw', 1.25);
              CREATE TABLE account_roles (account TEXT PRIMARY KEY, account_created_at REAL NOT NULL, role TEXT NOT NULL CHECK (role IN ('moderator', 'admin'))); INSERT INTO account_roles VALUES ('mo', 1.25, 'moderator');",
         )
         .unwrap();
