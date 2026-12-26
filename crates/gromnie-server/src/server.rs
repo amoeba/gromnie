@@ -5,7 +5,7 @@
 //! re-armed on every inbound datagram — the seam for future per-connection
 //! children (write-behind, cache refresh, …).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gromnie_server_core::Connection;
-use gromnie_server_core::protocol::{is_login_request, parse_connect_response};
+use gromnie_server_core::passwords::Passwords;
+use gromnie_server_core::protocol::{
+    MAX_C2S_PACKET_SIZE, parse_connect_response, parse_login_request,
+};
 use gromnie_server_core::store::Store;
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use tokio::net::UdpSocket;
@@ -22,7 +25,15 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 const MAX_CONNECTIONS: usize = 10_000;
+/// How many logins can wait for the client to show that it's really at the
+/// address that they came from. The oldest makes room for a new one, so that
+/// someone who makes up lots of them can't keep players out.
+const MAX_HALF_OPEN: usize = 1_000;
+/// The same for one IP address, whose oldest makes room then.
+const MAX_HALF_OPEN_PER_IP: usize = 64;
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
+/// How often to see if a client that seemed to say goodbye is really gone.
+const LEAVING_INTERVAL: Duration = Duration::from_secs(1);
 
 pub struct ServerArgs {
     pub host: String,
@@ -31,6 +42,7 @@ pub struct ServerArgs {
     pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     pub idle_timeout: Duration,
+    pub passwords: Arc<Passwords>,
 }
 
 enum ConnectionMsg {
@@ -49,6 +61,31 @@ struct ConnectionHandle {
     cookie: u64,
 }
 
+/// A login that anyone could have sent so far. There can be more than one from
+/// an address, as someone else's must not get in the way of the player's.
+struct HalfOpen {
+    handle: ConnectionHandle,
+    account: String,
+    /// `None` if it came without one
+    password: Option<String>,
+}
+
+/// The oldest one makes room, so only that many later logins can push a player's
+/// out. Those with a wrong password count too, as made-up accounts would do the
+/// same.
+fn add_half_open(half_open: &mut VecDeque<HalfOpen>, login: HalfOpen) {
+    half_open.retain(|half_open| !half_open.handle.tx.is_closed());
+    let ip = login.handle.peer.ip();
+    let mut same_ip = (0..half_open.len()).filter(|&i| half_open[i].handle.peer.ip() == ip);
+    let oldest = same_ip.next();
+    if 1 + same_ip.count() >= MAX_HALF_OPEN_PER_IP {
+        oldest.map(|oldest| half_open.remove(oldest));
+    } else if half_open.len() >= MAX_HALF_OPEN {
+        half_open.pop_front();
+    }
+    half_open.push_back(login);
+}
+
 #[derive(Clone)]
 struct ConnectionCtx {
     login_socket: Arc<UdpSocket>,
@@ -58,6 +95,7 @@ struct ConnectionCtx {
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     idle_timeout: Duration,
     world: Arc<World>,
+    passwords: Arc<Passwords>,
 }
 
 impl ConnectionCtx {
@@ -99,6 +137,15 @@ impl IdleTimer {
     }
 }
 
+/// Hash passwords on threads of their own. They leave at least half of the
+/// processor to everything else, and use less than 80 MiB.
+pub fn hash_in_background() -> Passwords {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    Passwords::new((processors / 2).clamp(1, 4), |job| {
+        tokio::task::spawn_blocking(job);
+    })
+}
+
 pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let ServerArgs {
         host,
@@ -107,6 +154,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         now,
         log_fn,
         idle_timeout,
+        passwords,
     } = args;
 
     let bind = format!("{host}:{port}");
@@ -127,6 +175,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         log_fn: log_fn.clone(),
         idle_timeout,
         world: world.clone(),
+        passwords: passwords.clone(),
     };
 
     // A host can have more than one UDP client connected at once (for example,
@@ -135,6 +184,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     // not replace another session from the same IP address. A client that uses
     // a socket for each of our ports has an entry for each.
     let mut connections: HashMap<SocketAddr, ConnectionHandle> = HashMap::new();
+    let mut half_open: VecDeque<HalfOpen> = VecDeque::new();
     let mut login_buf = vec![0u8; 65535];
     let mut world_buf = vec![0u8; 65535];
     let mut reaper = tokio::time::interval(REAPER_INTERVAL);
@@ -150,6 +200,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                 res.map(|(len, peer)| (peer, true, world_buf[..len].to_vec()))
             }
             _ = reaper.tick() => {
+                half_open.retain(|half_open| !half_open.handle.tx.is_closed());
                 let mut dead = Vec::new();
                 for (peer, handle) in connections.iter() {
                     if handle.tx.is_closed() {
@@ -172,71 +223,74 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
 
         debug_inbound_datagram(&datagram, from_world, peer, datagram.len());
 
-        let is_login = is_login_request(&datagram);
-        if is_login {
-            info!("connect attempt from {peer}");
-            if let Some(stale) = connections.remove(&peer) {
-                info!("resetting stale connection for {peer}");
-                connections.retain(|_, handle| !handle.tx.same_channel(&stale.tx));
-            }
+        if datagram.len() > MAX_C2S_PACKET_SIZE {
+            debug!("dropping datagram from {peer}, as it's too long");
+            continue;
         }
 
         // The ConnectResponse is the first packet a client sends to the world
         // port. Like ACE, find its connection by cookie and IP address, as its
         // port can differ from the one that logged in.
         if let Some(cookie) = parse_connect_response(&datagram)
-            && let Some(handle) = connections
-                .values()
+            && let Some(handle) = half_open
+                .iter()
+                .map(|half_open| &half_open.handle)
+                .chain(connections.values())
                 .find(|handle| handle.cookie == cookie && handle.peer.ip() == peer.ip())
                 .cloned()
         {
+            if !connections.contains_key(&handle.peer) && connections.len() >= MAX_CONNECTIONS {
+                warn!("connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer}");
+                continue;
+            }
+            half_open.retain(|other| other.handle.peer != handle.peer);
             // Keep one address besides the login one, so that a client can't
             // fill the map. It's fine for these to go over the cap.
             connections
                 .retain(|addr, other| *addr == other.peer || !other.tx.same_channel(&handle.tx));
+            connections.insert(handle.peer, handle.clone());
             connections.insert(peer, handle);
         }
 
-        if !connections.contains_key(&peer) {
-            if connections.len() >= MAX_CONNECTIONS {
-                warn!("connection cap reached ({MAX_CONNECTIONS}); dropping datagram from {peer}");
-                continue;
-            }
-            let handle = ConnectionHandle::spawn(peer, ctx());
-            debug!("new connection for {peer}");
-            connections.insert(peer, handle);
-        }
+        let connected = connections.get(&peer).filter(|c| !c.tx.is_closed());
+        let handle = if let Some(handle) = connected {
+            // A login is up to this connection too. It must not end it, since
+            // anyone can send one.
+            handle
+        } else if let Some(login) = parse_login_request(&datagram) {
+            let known = half_open.iter().position(|half_open| {
+                half_open.handle.peer == peer
+                    && half_open.account == login.account
+                    && half_open.password == login.password
+                    && !half_open.handle.tx.is_closed()
+            });
+            let index = known.unwrap_or_else(|| {
+                info!("connect attempt from {peer}");
+                let login = HalfOpen {
+                    handle: ConnectionHandle::spawn(peer, ctx()),
+                    account: login.account,
+                    password: login.password,
+                };
+                add_half_open(&mut half_open, login);
+                half_open.len() - 1
+            });
+            &half_open[index].handle
+        } else {
+            // It would only be dropped, and doesn't have to make us hold a
+            // connection for whoever sends it.
+            debug!("dropping datagram from {peer}, who isn't connected");
+            continue;
+        };
 
         // Non-blocking forward: a full queue or dead task drops the datagram
         // for that peer only (UDP is lossy; other peers are unaffected).
         let msg = ConnectionMsg::Datagram {
-            datagram: datagram.clone(),
+            datagram,
             peer,
             from_world,
         };
-        let mut delivered = false;
-        if let Some(handle) = connections.get_mut(&peer) {
-            match handle.tx.try_send(msg) {
-                Ok(()) => delivered = true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    warn!("connection task for {peer} is overloaded; dropping datagram");
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    debug!("stale connection handle for {peer}; respawning");
-                    connections.remove(&peer);
-                }
-            }
-        }
-        if !delivered && !connections.contains_key(&peer) {
-            let handle = ConnectionHandle::spawn(peer, ctx());
-            debug!("respawned connection task for {peer}");
-            let tx = handle.tx.clone();
-            connections.insert(peer, handle);
-            let _ = tx.try_send(ConnectionMsg::Datagram {
-                datagram,
-                peer,
-                from_world,
-            });
+        if let Err(mpsc::error::TrySendError::Full(_)) = handle.tx.try_send(msg) {
+            warn!("connection task for {peer} is overloaded; dropping datagram");
         }
     }
 }
@@ -268,36 +322,36 @@ async fn connection_task(
         ctx.store.clone(),
     )
     .with_cookie(cookie)
-    .with_world(ctx.world.clone());
+    .with_world(ctx.world.clone())
+    .with_passwords(ctx.passwords.clone());
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
-    // Where the client's last datagram came from, and which port it was for.
+    // Where the last datagram that's surely from the client came from, and which
+    // port it was for.
     let mut client = (peer, false);
+    let mut leaving = tokio::time::interval(LEAVING_INTERVAL);
+    leaving.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    loop {
+    while !conn.is_over() {
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
                 let ConnectionMsg::Datagram { datagram, peer, from_world } = msg;
-                client = (peer, from_world);
-
                 let replies = conn.handle_datagram(&datagram).await;
-                ctx.send(replies, client).await;
-                if conn.is_over() {
-                    break;
+                if conn.trusts_sender() {
+                    client = (peer, from_world);
+                    // Handling the datagram can outlast the timeout, and that
+                    // time isn't the client's.
+                    idle = idle.rearm();
                 }
-
-                // Handling the datagram can outlast the timeout, and that time
-                // isn't the client's.
-                idle = idle.rearm();
+                ctx.send(replies, client).await;
             }
             // This says nothing about the client, so it doesn't count as
             // activity.
             pushes = conn.next_push() => {
                 ctx.send(pushes, client).await;
-                if conn.is_over() {
-                    break;
-                }
             }
+            // To see if it has left by now
+            _ = leaving.tick(), if conn.is_leaving() => {}
             _ = &mut idle.child => {
                 info!("connection {peer} idle > {:?}; shutting down", ctx.idle_timeout);
                 break;
@@ -363,9 +417,74 @@ mod tests {
             assert!(!is_about_a_client(&kind.into()));
         }
     }
+
+    /// They would have to come from many addresses.
+    #[test]
+    fn many_logins_from_one_address_only_replace_each_other() {
+        let (tx, _receiver) = mpsc::channel(1);
+        let mut half_open = VecDeque::new();
+        let mut log_in = |ip: [u8; 4], port| {
+            let handle = ConnectionHandle {
+                tx: tx.clone(),
+                peer: (ip, port).into(),
+                cookie: 0,
+            };
+            let (account, password) = Default::default();
+            add_half_open(
+                &mut half_open,
+                HalfOpen {
+                    handle,
+                    account,
+                    password,
+                },
+            );
+            half_open.iter().any(|h| h.handle.peer.port() == 1)
+        };
+        log_in([10, 0, 0, 1], 1);
+        for port in 2..5_000 {
+            assert!(log_in([10, 0, 0, 2], port), "{port}");
+        }
+        // The next one from the same address as the first replaces it once there
+        // are too many.
+        for port in 2..=MAX_HALF_OPEN_PER_IP as u16 {
+            assert!(log_in([10, 0, 0, 1], port), "{port}");
+        }
+        assert!(!log_in([10, 0, 0, 1], u16::MAX));
+
+        // In total, there's still a limit.
+        log_in([10, 0, 0, 1], 1);
+        let others = (0..=u8::MAX).flat_map(|a| (0..4).map(move |b| [10, 1, a, b]));
+        assert!(!others.map(|ip| log_in(ip, 2)).last().unwrap());
+        assert_eq!(half_open.len(), MAX_HALF_OPEN);
+    }
+
+    #[test]
+    fn logins_that_ended_make_room_before_the_others() {
+        let login = |tx: &mpsc::Sender<ConnectionMsg>, port| HalfOpen {
+            handle: ConnectionHandle {
+                tx: tx.clone(),
+                peer: ([10, 0, 0, 1], port).into(),
+                cookie: 0,
+            },
+            account: String::new(),
+            password: None,
+        };
+        let (open, _receiver) = mpsc::channel(1);
+        let closed = mpsc::channel(1).0;
+        let mut half_open = VecDeque::new();
+        for port in 1..MAX_HALF_OPEN_PER_IP as u16 {
+            add_half_open(&mut half_open, login(&open, port));
+        }
+        add_half_open(&mut half_open, login(&closed, 1_000));
+        add_half_open(&mut half_open, login(&open, 1_001));
+        assert_eq!(half_open[0].handle.peer.port(), 1);
+        assert_eq!(half_open.len(), MAX_HALF_OPEN_PER_IP);
+    }
+
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
     use gromnie_server_core::appearance::CharacterSetup;
+    use gromnie_server_core::client_packets::PacketSealer;
     use gromnie_server_core::protocol::{
         build_c2s_fragment_packet, build_c2s_packet, parse_fragment,
     };
@@ -383,7 +502,9 @@ mod tests {
         write_string(&mut cursor, "").unwrap();
         write_string32l(&mut cursor, "pw", false).unwrap();
         let size = payload.len() as u16;
-        build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
+        let flags = PacketHeaderFlags::LOGIN_REQUEST;
+        let packet = build_c2s_packet(0, flags, 0, 0, size, 0, &payload);
+        PacketSealer::default().seal(&packet)
     }
 
     async fn test_ctx(idle_timeout: Duration) -> ConnectionCtx {
@@ -396,6 +517,7 @@ mod tests {
             log_fn: Arc::new(|_| {}),
             idle_timeout,
             world: Arc::new(World::new()),
+            passwords: Arc::new(hash_in_background()),
         }
     }
 
@@ -406,6 +528,7 @@ mod tests {
         socket: UdpSocket,
         world_port: SocketAddr,
         id: u32,
+        sealer: std::sync::Mutex<PacketSealer>,
     }
 
     impl Client {
@@ -419,12 +542,17 @@ mod tests {
                 from_world: false,
             };
             assert!(handle.tx.send(login).await.is_ok());
+            let mut sealer = PacketSealer::default();
+            let mut connect_request = [0; 1024];
+            let len = login_socket.recv(&mut connect_request).await.unwrap();
+            sealer.receive(&connect_request[..len]);
             let cookie = handle.cookie.to_le_bytes();
             let mut client = Self {
                 handle,
                 socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
                 world_port: ctx.world_socket.local_addr().unwrap(),
                 id: 0,
+                sealer: sealer.into(),
             };
             let flags = PacketHeaderFlags::CONNECT_RESPONSE;
             client
@@ -447,6 +575,7 @@ mod tests {
         }
 
         async fn send(&self, datagram: Vec<u8>) {
+            let datagram = self.sealer.lock().unwrap().seal(&datagram);
             let sent = self.handle.tx.send(ConnectionMsg::Datagram {
                 datagram,
                 peer: self.socket.local_addr().unwrap(),
@@ -521,6 +650,32 @@ mod tests {
         assert_eq!(leader.receive(0xA3).await, friend.id.to_le_bytes());
     }
 
+    /// Anyone can send a datagram that seems to come from a player.
+    #[tokio::test]
+    async fn others_cannot_keep_a_client_connected_or_take_its_replies() {
+        let ctx = test_ctx(Duration::from_secs(1)).await;
+        let leader = Client::enter(&ctx, "leader").await;
+        let friend = Client::enter(&ctx, "friend").await;
+        leader.action(0xA2, CREATE_FELLOWSHIP).await;
+        leader.recruit(&friend).await;
+
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for i in 0..15u32 {
+            let forged = friend.handle.tx.try_send(ConnectionMsg::Datagram {
+                datagram: build_c2s_fragment_packet(3, 1, 0, 1, 0xF7C8, &[]),
+                peer: other.local_addr().unwrap(),
+                from_world: true,
+            });
+            // Its queue closes once it's gone.
+            assert!(forged.is_ok() || i > 5);
+            leader.action(0x291, &((i + 1) % 2).to_le_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        friend.receive(0x28B).await; // Fellows still hear about each other
+        assert!(friend.handle.tx.is_closed(), "forgeries kept it connected");
+        assert!(other.try_recv(&mut [0; 1024]).is_err());
+    }
+
     #[tokio::test]
     async fn a_connection_that_is_reset_leaves_the_world() {
         let ctx = test_ctx(Duration::from_secs(60)).await;
@@ -578,6 +733,41 @@ mod tests {
             .expect("the client should be dropped once it's idle");
         let played = ctx.store.add_time_played(client.id, 0).await.unwrap();
         assert!((1..10).contains(&played), "{played}");
+    }
+
+    /// Or it could take up room for as long as the client keeps trying.
+    #[tokio::test]
+    async fn repeating_a_wrong_password_does_not_keep_a_client_connected() {
+        let ctx = test_ctx(Duration::from_secs(1)).await;
+        let hash = ctx.passwords.hash("other").await.unwrap();
+        let created = ctx.store.create_account("bob", &hash, 0.0).await;
+        assert!(created.unwrap());
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = socket.local_addr().unwrap();
+        let handle = ConnectionHandle::spawn(peer, ctx);
+        for i in 0..15 {
+            let sent = handle.tx.try_send(ConnectionMsg::Datagram {
+                datagram: login_request("bob"),
+                peer,
+                from_world: false,
+            });
+            assert!(sent.is_ok() || i > 5);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(handle.tx.is_closed(), "logins kept it connected");
+    }
+
+    /// Otherwise nobody else could do anything while someone logs in.
+    #[tokio::test]
+    async fn hashing_a_password_does_not_keep_the_thread() {
+        let passwords = hash_in_background();
+        let hash = std::pin::pin!(passwords.hash("pw"));
+        tokio::select! {
+            biased;
+            _ = hash => panic!("this thread did it"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(passwords.hash("pw").await.is_ok());
     }
 
     /// Creating an account can take longer than the idle timeout on a slow disk.

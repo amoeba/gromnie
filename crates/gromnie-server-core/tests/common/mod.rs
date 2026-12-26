@@ -16,10 +16,12 @@ use asheron_rs::messages::s2c::LoginLoginCharacterSet;
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -219,10 +221,10 @@ impl Store for FlakyStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         now: f64,
     ) -> StoreFuture<'a, bool> {
-        self.unless_failing(self.inner.create_account(name, password, now))
+        self.unless_failing(self.inner.create_account(name, hash, now))
     }
 
     fn create_character<'a>(
@@ -392,6 +394,12 @@ impl Store for FlakyStore {
     }
 }
 
+/// Add an account with the password that `login_request` uses.
+pub async fn register(store: &dyn Store, account: &str) {
+    let hash = Passwords::inline().hash("pw").await.unwrap();
+    store.create_account(account, &hash, 0.0).await.unwrap();
+}
+
 pub struct Server {
     pub store: Arc<dyn Store>,
     now: Arc<AtomicU64>,
@@ -419,9 +427,14 @@ impl Server {
         self.now.fetch_add(seconds, Ordering::Relaxed);
     }
 
+    /// Set the clock back, as hosts can.
+    pub fn set_back(&self, seconds: u64) {
+        self.now.fetch_sub(seconds, Ordering::Relaxed);
+    }
+
     /// Give `account` a character, and return its ID.
     pub async fn add(&self, account: &str, name: &str) -> u32 {
-        self.store.create_account(account, "pw", 0.0).await.unwrap();
+        register(&*self.store, account).await;
         let setup = CharacterSetup::default();
         let added = self.store.add_character(account, name, setup, self.now());
         match added.await {
@@ -450,6 +463,7 @@ impl Server {
         );
         Player {
             conn: conn.with_world(self.world.clone()),
+            sealer: PacketSealer::default(),
             account: account.to_string(),
             partial: HashMap::new(),
             logs,
@@ -505,6 +519,7 @@ pub fn error(received: &[Received]) -> u32 {
 
 pub struct Player {
     pub conn: Connection,
+    pub sealer: PacketSealer,
     pub account: String,
     partial: HashMap<u32, Vec<u8>>,
     logs: Arc<Mutex<Vec<String>>>,
@@ -512,7 +527,9 @@ pub struct Player {
 
 impl Player {
     pub async fn send(&mut self, datagram: Vec<u8>) -> Vec<Received> {
+        let datagram = self.sealer.seal(&datagram);
         let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         self.read(replies)
     }
 
@@ -540,7 +557,9 @@ impl Player {
     /// What the server sends without being asked. Polls once and gives up.
     pub fn pushed(&mut self) -> Vec<Received> {
         let mut context = Context::from_waker(Waker::noop());
-        let next = pin!(self.conn.next_push()).poll(&mut context);
+        // Otherwise tokio makes tests that never wait do that at some point.
+        let next = tokio::task::unconstrained(self.conn.next_push());
+        let next = pin!(next).poll(&mut context);
         match next {
             Poll::Ready(datagrams) => self.read(datagrams),
             Poll::Pending => Vec::new(),

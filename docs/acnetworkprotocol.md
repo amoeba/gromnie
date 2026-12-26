@@ -104,9 +104,26 @@ are tested in `crates/gromnie-server-core/tests/crypto.rs`:
   Summing per fragment matters for multi-fragment packets.
 - Plain packet checksum = header checksum + payload checksum.
 - Encrypted packet checksum = header checksum + (payload checksum XOR ISAAC
-  key). The server obtains one ISAAC key per encrypted packet starting at
-  server sequence 2. The ConnectRequest supplies the seeds; gromnie creates
-  a fresh outgoing seed per connection.
+  key), with the flag `ENCRYPTED_CHECKSUM` (`0x2`).
+- Each side has its own ISAAC keys. The ConnectRequest supplies both seeds;
+  gromnie creates fresh ones for each connection. Each side's first encrypted
+  packet has sequence 2 and the first key.
+- The client's key belongs to the packet's sequence: sequence 3 has the second
+  key, and so on, also if packets get lost or arrive out of order.
+
+gromnie-server checks this for everything that clients send:
+
+- The handshake is plain: LoginRequest, and also ConnectResponse, though the
+  client has the seeds by then.
+- Messages, pings and everything else that a session consists of need the right
+  key, and each key works once. Retail clients encrypted all of these.
+- Retail clients also sent some packets with a plain checksum: ACKs, requests to
+  send packets again, `CICMDCOMMAND` and `DISCONNECT`. The server ignores them,
+  except that a plain `DISCONNECT` ends the session if nothing encrypted follows
+  within 30 seconds.
+- A repeated LoginRequest gets the same answer again. Once the client has used
+  its keys, it starts a new session instead, but only with the same account and
+  password, and after 5 seconds without anything encrypted.
 
 `tests/crypto.rs` asserts that:
 - gromnie's single- and multi-fragment encrypted packets verify the way the
@@ -212,7 +229,7 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 ## Known gaps / not yet confirmed
 
 - Full reliability/retransmission behavior (NAKs/retransmit cache) is not
-  implemented; gromnie logs and ignores plain ACK pings and DISCONNECT.
+  implemented; gromnie ignores ACKs and requests to send packets again.
 - ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
   cadence, 20-second TimeSync cadence) is simplified to request-driven
   immediate sends.
