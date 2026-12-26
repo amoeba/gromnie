@@ -767,7 +767,9 @@ impl Connection {
                     let answer = self.handle_character_query(opcode, &action.action_data);
                     outputs.extend(answer.await);
                 }
-                GAME_ACTION_INSCRIBE => self.handle_inscribe(&action.action_data).await,
+                GAME_ACTION_INSCRIBE => {
+                    outputs.extend(self.handle_inscribe(&action.action_data).await);
+                }
                 GAME_ACTION_APPRAISE => {
                     outputs.extend(self.handle_examine(&action.action_data).await);
                 }

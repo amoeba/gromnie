@@ -7,6 +7,7 @@ use asheron_rs::enums::{
     ChatFragmentType, ContainerProperties, EndTradeReason, GameAction, GameEvent,
     PropertyInstanceId, PropertyInt, S2CMessage, TradeSide, WeenieError, WeenieErrorWithString,
 };
+use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
     ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, TradeAcceptTrade,
@@ -19,8 +20,10 @@ use asheron_rs::messages::s2c::{
     MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
 };
 use asheron_rs::readers::ACDataType;
+use asheron_rs::types::ObjectId;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 use super::*;
@@ -336,4 +339,15 @@ pub fn stand_at(number: u32, mut origin: [f32; 3]) -> Vec<u8> {
     let kind = GameAction::MovementAutonomousPosition as u32;
     let payload = [&number.to_le_bytes()[..], &kind.to_le_bytes(), &data[..]].concat();
     message(0xF7B1, &payload)
+}
+
+pub fn inscribe(item: u32, text: &str) -> Vec<u8> {
+    let set = WritingSetInscription {
+        object_id: ObjectId(item),
+        inscription: text.into(),
+    };
+    game_action(
+        GameAction::WritingSetInscription as u32,
+        &encode_message(&set),
+    )
 }

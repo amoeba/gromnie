@@ -445,7 +445,7 @@ impl Connection {
     }
 
     /// Show the client some red text over the world, as retail did for trades.
-    fn build_status(&mut self, text: &str) -> Vec<Vec<u8>> {
+    pub(super) fn build_status(&mut self, text: &str) -> Vec<Vec<u8>> {
         let message = text.into();
         self.build_event(
             GameEvent::CommunicationTransientString,

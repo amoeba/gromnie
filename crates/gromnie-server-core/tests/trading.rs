@@ -555,6 +555,32 @@ async fn offered_items_stay_as_they_are() {
     assert_eq!(told[0], Told::ContainerIs(more, sack));
 }
 
+#[tokio::test]
+async fn offered_items_are_not_inscribed() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let sack = test.give(SACK, 1).await;
+    let other = test.give(SACK, 1).await;
+    let text = async |item| {
+        let inscription = test.store.inner.inscription(item).await.unwrap();
+        inscription.map(|inscription| inscription.text)
+    };
+    assert_eq!(tell(&mut alice, inscribe(sack, "before")).await, []);
+    start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(sack)).await;
+    bob.pushed();
+    let refused = [status("You can't inscribe what you offer in a trade.")];
+    for change in ["during", ""] {
+        assert_eq!(tell(&mut alice, inscribe(sack, change)).await, refused);
+        assert_eq!(text(sack).await.as_deref(), Some("before"));
+    }
+    // Others can be inscribed, and this one can too after the trade.
+    assert_eq!(tell(&mut alice, inscribe(other, "other")).await, []);
+    assert_eq!(text(other).await.as_deref(), Some("other"));
+    alice.send(close()).await;
+    assert_eq!(tell(&mut alice, inscribe(sack, "after")).await, []);
+    assert_eq!(text(sack).await.as_deref(), Some("after"));
+}
+
 /// What one apple is worth.
 fn told_value(told: &[Told]) -> u32 {
     match told[0] {
