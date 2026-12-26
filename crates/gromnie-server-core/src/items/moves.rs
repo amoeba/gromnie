@@ -9,8 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Stack};
-use crate::movement;
+use super::{Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack};
 
 /// How far apart items at the end of a pack are, in `ItemRecord::place`. The
 /// room between them is for others, so that a move rarely changes more than one
@@ -51,7 +50,7 @@ pub struct Move {
     /// ground that takes part.
     pub(crate) before: Vec<ItemRecord>,
     /// Where on the ground everything is that's `ON_GROUND`, now or then.
-    pub(crate) spot: Option<movement::Position>,
+    pub(crate) spot: Option<Spot>,
     pub(crate) changed: Vec<ChangedItem>,
 }
 
@@ -66,7 +65,7 @@ pub struct Inventory {
     /// The records that make sense, by place.
     items: Vec<Item>,
     /// Where on the ground something can come from or go to.
-    spot: Option<movement::Position>,
+    spot: Option<Spot>,
 }
 
 impl Inventory {
@@ -106,7 +105,7 @@ impl Inventory {
     }
 
     /// Also use this item, which lies on the ground at `spot`.
-    pub fn reach_for(&mut self, item: Item, spot: movement::Position) {
+    pub fn reach_for(&mut self, item: Item, spot: Spot) {
         self.records.push(ItemRecord {
             id: item.id,
             class: item.stack.class(),
@@ -273,7 +272,7 @@ impl Inventory {
     ///
     /// TODO: undecided: a pack has to be empty. In retail, it could have
     /// something in it, but then others have to be able to look into it.
-    pub fn drop(mut self, id: u32, spot: movement::Position) -> Result<(Move, Item), Refusal> {
+    pub fn drop(mut self, id: u32, spot: Spot) -> Result<(Move, Item), Refusal> {
         let mut item = self.carried(id)?.clone();
         // Also what nobody sees now
         if self.records.iter().any(|record| record.container == id) {
@@ -291,7 +290,7 @@ impl Inventory {
         mut self,
         id: u32,
         amount: u32,
-        spot: movement::Position,
+        spot: Spot,
     ) -> Result<(Move, Item, Item), Refusal> {
         self.carried(id)?;
         let (item, stack) = self.take(id, amount)?;
@@ -495,7 +494,10 @@ mod tests {
         let mut items = Items::default();
         items.give(OWNER, stack(APPLE, 9)).unwrap();
         items.give(OWNER, stack(BREAD, 3)).unwrap();
-        let spot = movement::Position::SPAWN;
+        let spot = Spot {
+            position: crate::movement::Position::SPAWN,
+            since: 1.0,
+        };
         for step in 0..3 {
             let mut inventory = has(&items);
             for row in items.on_ground() {

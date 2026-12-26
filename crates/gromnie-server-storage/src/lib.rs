@@ -661,6 +661,7 @@ impl Store for SqliteStore {
                     class: row.get(1)?,
                     amount: row.get(2)?,
                     location: row.get(3)?,
+                    dropped_at: row.get(4)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)

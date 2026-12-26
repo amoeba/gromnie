@@ -24,7 +24,7 @@ use gromnie_events::{
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
-use gromnie_server_core::items::{ItemRecord, Move, Position, store as item_store};
+use gromnie_server_core::items::{ItemRecord, Move, Position, Spot, store as item_store};
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::{
     OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
@@ -1274,7 +1274,10 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         let remove = item_store::remove_ground_items(None).replace("?1", &old);
         run_on_d1(&persist, &remove);
         become_stacks(&[(new, 5)]).await;
-        let spot = Position::from_text("3991797797 108 108 0.005 1 0").unwrap();
+        let spot = Spot {
+            position: Position::from_text("3991797797 108 108 0.005 1 0").unwrap(),
+            since: 1_766_757_000.125,
+        };
         let has = inventory(&file, owner).await;
         let planned = has.drop(new, spot).unwrap().0;
         let planned = statements(owner, &planned);
@@ -1282,7 +1285,11 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         assert!(run_on_d1(&persist, &planned).is_empty(), "only once");
         let list = item_store::ground_items(None);
         let lying = run_on_d1(&persist, &list);
-        assert_eq!(lying[0]["location"], serde_json::json!(spot.to_text()));
+        assert_eq!(
+            lying[0]["location"],
+            serde_json::json!(spot.position.to_text())
+        );
+        assert_eq!(lying[0]["dropped_at"], serde_json::json!(spot.since));
         run_on_d1(&persist, &remove);
         become_stacks(&[]).await;
     }

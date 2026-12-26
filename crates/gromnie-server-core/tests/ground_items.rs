@@ -558,26 +558,57 @@ async fn nobody_can_take_what_they_have_not_seen() {
     assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
 }
 
+/// A restart doesn't give them more time. Otherwise, a world that only runs for a
+/// few minutes at once would fill up.
 #[tokio::test]
 async fn items_are_still_there_after_a_restart() {
     let mut test = Test::new().await;
-    let apples = test.give(APPLE, 5).await;
+    let first = test.give(APPLE, 5).await;
+    let second = test.give(BREAD, 5).await;
+    let third = test.give(PYREAL, 5).await;
     let mut alice = test.play().await;
-    tell(&mut alice, drop_item(apples)).await;
+    tell(&mut alice, drop_item(first)).await;
+    test.server.wait(100);
+    tell(&mut alice, drop_item(second)).await;
+    tell(&mut alice, drop_item(third)).await;
     test.restart();
     drop(alice);
-    test.server.wait(LASTS * 2);
+    test.server.wait(LASTS - 100);
 
+    // The time of the first is up, so nobody sees it again.
     let mut alice = test.server.log_in("alice").await;
     let received = items_only(alice.enter(test.ari).await);
-    assert_eq!(told(&received), [Told::Appears(apples, 5, SPAWN)]);
+    let appears = [(second, 5, SPAWN), (third, 5, SPAWN)];
+    let appears = appears.map(|(id, amount, spot)| Told::Appears(id, amount, spot));
+    assert_eq!(told(&received), appears);
+    assert_eq!(test.on_ground().await, [(second, 5), (third, 5)]);
+    assert_eq!(tell(&mut alice, put(second, test.ari, 0)).await.len(), 4);
+
+    test.server.wait(99);
     test.clean_up().await;
-    assert_eq!(
-        test.on_ground().await,
-        [(apples, 5)],
-        "its time starts again"
-    );
-    assert_eq!(tell(&mut alice, put(apples, test.ari, 0)).await.len(), 4);
+    assert_eq!(test.on_ground().await, [(third, 5)]);
+    test.server.wait(1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, []);
+    assert_eq!(hears(&mut alice), [Told::Vanishes(third)]);
+}
+
+/// What's left of a stack doesn't stay longer because someone took a part.
+#[tokio::test]
+async fn taking_some_of_a_stack_gives_it_no_more_time() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 9).await;
+    let more = test.give(APPLE, 1).await;
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(apples)).await;
+    test.server.wait(LASTS - 1);
+    tell(&mut alice, split(apples, test.ari, 0, 2)).await;
+    tell(&mut alice, merge(apples, more, 3)).await;
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, [(apples, 4)]);
+    test.server.wait(1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, []);
 }
 
 #[tokio::test]

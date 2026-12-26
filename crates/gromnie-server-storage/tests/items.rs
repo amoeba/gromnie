@@ -9,7 +9,7 @@ use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{
     Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
-    NewItem, Position, Stack,
+    NewItem, Position, Spot, Stack,
 };
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store, StoreError};
 use gromnie_server_storage::SqliteStore;
@@ -553,8 +553,13 @@ async fn a_split_that_fails_takes_nothing() {
     assert_eq!(store.list_items(ari).await.unwrap(), before);
 }
 
-fn spot(meters: f32) -> Position {
-    Position::from_text(&format!("3991797797 {meters} 108 0.005 1 0")).unwrap()
+fn spot(meters: f32) -> Spot {
+    let position = Position::from_text(&format!("3991797797 {meters} 108 0.005 1 0"));
+    Spot {
+        position: position.unwrap(),
+        // Not a whole number, as clocks aren't either
+        since: 1_766_757_000.123 + f64::from(meters),
+    }
 }
 
 /// What someone has, and that they can reach this item on the ground.
@@ -658,7 +663,8 @@ async fn only_one_can_take_an_item() {
             id,
             class: APPLE,
             amount: 7,
-            location: spot(1.0).to_text(),
+            location: spot(1.0).position.to_text(),
+            dropped_at: spot(1.0).since,
         };
         assert_eq!(on_ground, std::slice::from_ref(&row));
 
@@ -707,6 +713,9 @@ async fn the_database_refuses_items_that_are_in_two_places() {
         format!("owner = {ari} WHERE owner = 1"),
         "location = NULL WHERE owner = 1".into(),
         "container = 0 WHERE owner = 1".into(),
+        "dropped_at = NULL WHERE owner = 1".into(),
+        "dropped_at = 'now' WHERE owner = 1".into(),
+        format!("dropped_at = 1.5 WHERE owner = {ari}"),
         format!("owner = 1 WHERE owner = {ari}"),
         format!("location = '1 2 3' WHERE owner = {ari}"),
         format!("container = 4294967295 WHERE owner = {ari}"),
@@ -721,6 +730,7 @@ fn a_database_from_before_packs_or_the_ground_is_refused() {
     for columns in [
         "",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0",
+        ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1)",
     ] {
         let dir = TempDir::new("old");
         drop(dir.open());

@@ -25,7 +25,7 @@ use super::Connection;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::store::Moved;
-use crate::items::{Item, Move, ON_GROUND, definitions};
+use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::world::ground::{OutOfReach, Turn};
@@ -484,7 +484,11 @@ impl Connection {
         match request {
             Request::Drop(drop) => {
                 let ObjectId(id) = drop.object_id;
-                let spot = self.footing()?;
+                let position = self.footing()?;
+                let spot = Spot {
+                    position,
+                    since: now,
+                };
                 let planned = inventory.clone().drop(id, spot);
                 let (planned, item) = planned.map_err(reason)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
@@ -495,11 +499,15 @@ impl Connection {
                 });
                 let event = GameEvent::ItemServerSaysMoveItem as u32;
                 outputs.extend(self.build_ordered_game_event(character_id, event, &dropped));
-                outputs.extend(self.build_item_spot(id, &spot));
+                outputs.extend(self.build_item_spot(id, &spot.position));
                 Ok(outputs)
             }
             Request::SplitToGround(split) => {
-                let spot = self.footing()?;
+                let position = self.footing()?;
+                let spot = Spot {
+                    position,
+                    since: now,
+                };
                 let planned =
                     inventory
                         .clone()
@@ -509,7 +517,7 @@ impl Connection {
                 let (mut outputs, moved) = changed.await?;
                 new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
                 outputs.extend(self.build_stack_size(&left));
-                outputs.extend(self.build_ground_item(&new, spot));
+                outputs.extend(self.build_ground_item(&new, spot.position));
                 Ok(outputs)
             }
             Request::Put(put) => {
@@ -633,7 +641,7 @@ impl Connection {
         let drops = max_burden.is_none();
         if let (Some(turn), Some(spot)) = (&turn, &planned.spot)
             && drops
-            && !turn.has_room(spot)
+            && !turn.has_room(&spot.position)
         {
             return Err(WeenieError::BadDrop);
         }
@@ -647,7 +655,7 @@ impl Connection {
                 .map(|item| item.id)
                 .collect();
             let new = lying(&inventory.after(planned, moved.new_id));
-            turn.finish((self.now_fn)(), &gone, new, spot, self.presence.as_mut());
+            turn.finish(&gone, new, spot, self.presence.as_mut());
         }
         let mut outputs = Vec::new();
         if burden != old_burden {

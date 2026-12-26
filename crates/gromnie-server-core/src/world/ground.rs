@@ -12,7 +12,7 @@ use std::collections::btree_map::Entry;
 use tokio::sync::MutexGuard;
 
 use super::{Presence, State, World};
-use crate::items::{GroundRow, Item, definitions};
+use crate::items::{GroundRow, Item, Spot, definitions};
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
 
@@ -43,18 +43,22 @@ const RETRY_DELAY: f64 = 10.0;
 
 struct Lying {
     item: Item,
-    spot: Position,
+    spot: Spot,
     /// Every time that an item is dropped or changes, it gets a new one. Clients
     /// that see it have to be told.
     token: u64,
-    since: f64,
 }
 
 impl Lying {
     fn is_old(&self, now: f64) -> bool {
-        // Also if the clock went back.
-        !(0.0..LASTS).contains(&(now - self.since))
+        is_old(&self.spot, now)
     }
+}
+
+fn is_old(spot: &Spot, now: f64) -> bool {
+    // It can be from a server whose clock is a bit ahead, so it only counts as old
+    // before its time if the clock went back a lot.
+    !(-LASTS..LASTS).contains(&(now - spot.since))
 }
 
 #[derive(Default)]
@@ -66,14 +70,13 @@ pub(super) struct Ground {
 
 impl Ground {
     /// Returns the item's token.
-    fn put(&mut self, item: Item, spot: Position, now: f64) -> u64 {
+    fn put(&mut self, item: Item, spot: Spot) -> u64 {
         self.last_token += 1;
         let id = item.id;
         let lying = Lying {
             item,
             spot,
             token: self.last_token,
-            since: now,
         };
         self.items.insert(id, lying);
         self.last_token
@@ -97,8 +100,9 @@ impl Ground {
         let mut gone = Vec::new();
         seen.retain(|id, token| {
             let lying = self.items.get(id);
-            let stays =
-                lying.is_some_and(|lying| lying.token == *token && here.can_see(&lying.spot, true));
+            let stays = lying.is_some_and(|lying| {
+                lying.token == *token && here.can_see(&lying.spot.position, true)
+            });
             if !stays {
                 gone.push(*id);
             }
@@ -107,18 +111,20 @@ impl Ground {
         let mut new: Vec<&Lying> = self
             .items
             .iter()
-            .filter(|(id, lying)| !seen.contains_key(id) && here.can_see(&lying.spot, false))
+            .filter(|(id, lying)| {
+                !seen.contains_key(id) && here.can_see(&lying.spot.position, false)
+            })
             .map(|(_, lying)| lying)
             .collect();
         // The nearest first
         new.sort_by(|a, b| {
-            let distance = |lying: &Lying| here.distance(&lying.spot);
+            let distance = |lying: &Lying| here.distance(&lying.spot.position);
             distance(a).total_cmp(&distance(b))
         });
         new.truncate(MAX_SEEN.saturating_sub(seen.len()));
         let new = new.into_iter().map(|lying| {
             seen.insert(lying.item.id, lying.token);
-            (lying.item.clone(), lying.spot)
+            (lying.item.clone(), lying.spot.position)
         });
         let new = new.collect();
         Changed { gone, new }
@@ -155,7 +161,7 @@ impl Turn<'_> {
         let items = &state.ground.items;
         let near = items
             .values()
-            .filter(|lying| spot.can_see(&lying.spot, false));
+            .filter(|lying| spot.can_see(&lying.spot.position, false));
         items.len() < MAX_ITEMS && near.count() < MAX_NEAR
     }
 
@@ -171,10 +177,9 @@ impl Turn<'_> {
     /// seen must be known before anyone else has their turn.
     pub(crate) fn finish(
         mut self,
-        now: f64,
         gone: &[u32],
         new: Vec<Item>,
-        spot: Position,
+        spot: Spot,
         by: Option<&mut Presence>,
     ) {
         let mut seen = BTreeMap::new();
@@ -182,13 +187,13 @@ impl Turn<'_> {
         state.remove(gone);
         for item in new {
             let id = item.id;
-            seen.insert(id, state.ground.put(item, spot, now));
+            seen.insert(id, state.ground.put(item, spot));
         }
         if let Some(presence) = by {
             presence.seen_items.retain(|id, _| !gone.contains(id));
             presence.seen_items.extend(seen);
         }
-        state.tell_near([spot; 2], None);
+        state.tell_near([spot.position; 2], None);
         drop(state);
         *self.known = true;
     }
@@ -198,7 +203,7 @@ impl State {
     fn remove(&mut self, items: &[u32]) {
         for id in items {
             if let Some(lying) = self.ground.items.remove(id) {
-                self.tell_near([lying.spot; 2], None);
+                self.tell_near([lying.spot.position; 2], None);
             }
         }
     }
@@ -232,20 +237,29 @@ impl World {
         classes.dedup();
         let definitions = store.item_definitions(&classes).await?;
         let definitions = definitions::by_class(definitions);
+        let mut lying = Vec::new();
+        let mut old = Vec::new();
+        for row in rows {
+            match row.item(&definitions) {
+                Some((item, spot)) if is_old(&spot, now) => old.push(item.id),
+                Some(found) => lying.push(found),
+                None => turn.unreadable.push(row),
+            }
+        }
+        // Their time was up while no server was there, so nobody sees them again.
+        if !old.is_empty() {
+            store.remove_ground_items(&old).await?;
+        }
         let mut state = self.lock();
         let mut before = std::mem::take(&mut state.ground.items);
-        for row in rows {
-            let Some((item, spot)) = row.item(&definitions) else {
-                turn.unreadable.push(row);
-                continue;
-            };
+        for (item, spot) in lying {
             match before.entry(item.id) {
-                // Its time goes on.
+                // Clients know it already.
                 Entry::Occupied(old) if old.get().item == item && old.get().spot == spot => {
                     state.ground.items.insert(item.id, old.remove());
                 }
                 _ => {
-                    state.ground.put(item, spot, now);
+                    state.ground.put(item, spot);
                 }
             }
         }
@@ -299,7 +313,7 @@ impl Presence {
 
     /// An item on the ground that the character can pick up, and where it lies.
     /// Do this during a `Turn`.
-    pub(crate) fn reach_for(&self, id: u32) -> Result<(Item, Position), OutOfReach> {
+    pub(crate) fn reach_for(&self, id: u32) -> Result<(Item, Spot), OutOfReach> {
         let state = self.world().ok_or(OutOfReach::Unknown)?;
         let session = state.sessions.get(&self.character);
         let here = session.ok_or(OutOfReach::Unknown)?.body.position();
@@ -307,7 +321,7 @@ impl Presence {
         let lying = lying
             .filter(|lying| self.seen_items.get(&id) == Some(&lying.token))
             .ok_or(OutOfReach::Unknown)?;
-        if !here.can_reach(&lying.spot) {
+        if !here.can_reach(&lying.spot.position) {
             return Err(OutOfReach::TooFar);
         }
         Ok((lying.item.clone(), lying.spot))
@@ -336,6 +350,10 @@ mod tests {
         }
     }
 
+    fn at(position: Position, since: f64) -> Spot {
+        Spot { position, since }
+    }
+
     fn east(meters: f32) -> Position {
         let mut position = Position::SPAWN;
         position.origin[0] += meters;
@@ -346,7 +364,7 @@ mod tests {
     fn someone_between_full_areas_is_shown_the_nearest_items() {
         let mut ground = Ground::default();
         for id in 0..300 {
-            ground.put(item(id), east(-0.25 * id as f32), 0.0);
+            ground.put(item(id), at(east(-0.25 * id as f32), 0.0));
         }
         let mut seen = BTreeMap::new();
         let changed = ground.look(&Position::SPAWN, &mut seen);
@@ -381,17 +399,17 @@ mod tests {
             };
             Vec::from_iter(sightings.into_iter().filter_map(about_item))
         };
-        let spot = Position::SPAWN;
+        let spot = at(Position::SPAWN, 0.0);
 
         let turn = world.ground(&store, 0.0).await.unwrap();
-        turn.finish(0.0, &[], vec![item(5), item(6)], spot, Some(&mut first));
+        turn.finish(&[], vec![item(5), item(6)], spot, Some(&mut first));
         assert_eq!(items(first.look(0.0)), [], "it was told already");
         assert_eq!(items(second.look(0.0)), [(5, true), (6, true)]);
 
         let turn = world.ground(&store, 0.0).await.unwrap();
-        turn.finish(0.0, &[5], vec![item(6)], spot, Some(&mut first));
+        turn.finish(&[5], vec![item(6)], spot, Some(&mut first));
         let turn = world.ground(&store, 0.0).await.unwrap();
-        turn.finish(0.0, &[], vec![item(6)], spot, Some(&mut second));
+        turn.finish(&[], vec![item(6)], spot, Some(&mut second));
         assert_eq!(items(first.look(0.0)), [(6, false), (6, true)]);
         assert_eq!(items(second.look(0.0)), [(5, false)]);
     }
@@ -406,20 +424,21 @@ mod tests {
             // None of them are near.
             let mut far = Position::SPAWN;
             far.cell = 0x1010_0001;
-            world.lock().ground.put(item(id), far, 0.0);
+            world.lock().ground.put(item(id), at(far, 0.0));
         }
         assert!(!turn.has_room(&Position::SPAWN));
     }
 
     #[test]
-    fn items_get_old_even_if_the_clock_goes_back() {
+    fn items_get_old_even_if_the_clock_goes_back_a_lot() {
         let mut ground = Ground::default();
-        ground.put(item(1), Position::SPAWN, 1000.0);
+        ground.put(item(1), at(Position::SPAWN, 1000.0));
         for (now, is_due) in [
             (1000.0, false),
             (1599.0, false),
             (1600.0, true),
-            (999.0, true),
+            (999.0, false),
+            (399.0, true),
         ] {
             assert_eq!(ground.is_due(now), is_due, "{now}");
         }
