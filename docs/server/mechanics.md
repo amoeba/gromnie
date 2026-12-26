@@ -60,6 +60,7 @@ everyone has the plain body of their heritage and gender. Clothes that don't
 exist are left out. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
+| Looking at what vendors sell | An NPC can be a vendor. Using one within 5 m also shows what it sells, at which prices, and what it would buy. All of that comes from the world database, with the NPCs. The one near the spawn point sells apples, bread and sacks, and is temporary | Buying and selling, which come next. Undecided: what vendors should sell and at which rates, vendors that run out of things, resell what players sold them or take something else than pyreals, services, promissory notes, and what vendors do when players come and go |
 
 ## Out
 
@@ -72,7 +73,7 @@ Cloudflare, see
 | Spellcasting | Casting, spellbooks, components, enchantments, dispels |
 | Items and inventory | Wielding, using and appraising items, and giving them to anyone but players; shortcuts. Carrying, dropping and giving items and examining players are in |
 | Player trade | Trade windows between players |
-| Vendors | Buying and selling |
+| Vendors | Buying and selling. Looking at what they sell is in |
 | Crafting | Tinkering and salvage |
 | Death and PvP | Corpses, looting permissions, player killer status |
 | Monsters and NPCs | AI, spawns, movement, dialogue beyond one line. NPCs that stand still and speak are in |

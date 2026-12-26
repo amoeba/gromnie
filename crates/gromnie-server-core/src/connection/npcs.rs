@@ -172,11 +172,7 @@ impl Connection {
     /// the next player to enter tries again.
     pub(super) async fn load_npcs(&self) {
         match self.world.load_npcs(&*self.store).await {
-            Ok(unusable) => {
-                for id in unusable {
-                    self.log(&format!("UNUSABLE_NPC 0x{id:08X}"));
-                }
-            }
+            Ok(problems) => problems.iter().for_each(|problem| self.log(problem)),
             Err(err) => self.log(&format!("STORE_ERROR npcs: {err}")),
         }
     }
@@ -227,12 +223,19 @@ impl Connection {
             Some(Used::TooFar) => {
                 outputs.extend(self.build_textbox_string("You're too far away."));
             }
-            Some(Used::Npc(npc)) if npc.greeting.trim().is_empty() => {}
-            Some(Used::Npc(npc)) => outputs.extend(self.build_told(&Tell {
-                sender_id: npc.id,
-                sender: npc.name.clone(),
-                text: npc.greeting.clone(),
-            })),
+            Some(Used::Npc(npc)) => {
+                // Retail vendors nearly always spoke right after this.
+                if let Some(shop) = &npc.shop {
+                    outputs.extend(self.build_shop(npc.id, shop));
+                }
+                if !npc.greeting.trim().is_empty() {
+                    outputs.extend(self.build_told(&Tell {
+                        sender_id: npc.id,
+                        sender: npc.name.clone(),
+                        text: npc.greeting.clone(),
+                    }));
+                }
+            }
         }
         outputs
     }

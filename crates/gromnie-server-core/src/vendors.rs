@@ -1,0 +1,178 @@
+//! What NPCs sell, and what they pay for.
+//!
+//! An NPC whose class has a row in `npc_vendors` is a vendor, and `vendor_goods`
+//! has what it sells. Both are in the world database, and the server reads them
+//! with the NPCs, once. Vendors never run out of anything.
+//!
+//! TODO: Players can only look so far. Buying and selling come next.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use asheron_rs::enums::ItemType;
+use serde::Deserialize;
+
+use crate::items::Definition;
+use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
+
+/// The IDs of what vendors sell. Items that someone has are never in this range,
+/// and neither are NPCs. Each good has its own while the server runs.
+const FIRST_GOODS_ID: u32 = 0x7F00_0000;
+const LAST_GOODS_ID: u32 = 0x7FFF_FFFF;
+
+/// Far more than any vendor's in the retail captures, which was 50.
+const MAX_RATE: f32 = 1000.0;
+
+/// What makes an NPC a vendor, as it's stored: a row of `npc_vendors` with its
+/// goods.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ShopRecord {
+    /// `ItemType`: what the vendor buys.
+    pub kinds: u32,
+    /// The lowest and highest value of what it buys.
+    pub min_value: u32,
+    pub max_value: u32,
+    /// How much of an item's value the vendor pays: at most 1. As `sell_rate`
+    /// is at least 1, nobody can make money by selling what they bought, also
+    /// not from another vendor, and not with how prices are rounded.
+    pub buy_rate: f32,
+    /// How much of an item's value players pay: at least 1.
+    pub sell_rate: f32,
+    /// The classes of what it sells, in order.
+    pub goods: Vec<u32>,
+}
+
+/// A shop that clients can be told about.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shop {
+    pub(crate) kinds: ItemType,
+    pub(crate) min_value: u32,
+    pub(crate) max_value: u32,
+    pub(crate) buy_rate: f32,
+    pub(crate) sell_rate: f32,
+    pub(crate) goods: Vec<Good>,
+}
+
+/// Something that a vendor sells.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Good {
+    pub(crate) id: u32,
+    pub(crate) definition: Arc<Definition>,
+}
+
+/// Gives each good its ID.
+pub(crate) struct GoodsIds(std::ops::RangeInclusive<u32>);
+
+impl Default for GoodsIds {
+    fn default() -> Self {
+        Self(FIRST_GOODS_ID..=LAST_GOODS_ID)
+    }
+}
+
+impl ShopRecord {
+    /// `None` if the rates are impossible. Also returns the classes of goods that
+    /// are left out, as they have no definition.
+    pub(crate) fn shop(
+        self,
+        definitions: &HashMap<u32, Arc<Definition>>,
+        ids: &mut GoodsIds,
+    ) -> Option<(Shop, Vec<u32>)> {
+        let is_possible =
+            (0.0..=1.0).contains(&self.buy_rate) && (1.0..=MAX_RATE).contains(&self.sell_rate);
+        if !is_possible {
+            return None;
+        }
+        let mut goods = Vec::new();
+        let mut unknown = Vec::new();
+        for class in self.goods {
+            // There can't be so many that the IDs run out, but if they do, the
+            // rest isn't for sale.
+            match definitions.get(&class).cloned().zip(ids.0.next()) {
+                Some((definition, id)) => goods.push(Good { id, definition }),
+                None => unknown.push(class),
+            }
+        }
+        let shop = Shop {
+            kinds: ItemType::from_bits_retain(self.kinds),
+            min_value: self.min_value,
+            max_value: self.max_value,
+            buy_rate: self.buy_rate,
+            sell_rate: self.sell_rate,
+            goods,
+        };
+        Some((shop, unknown))
+    }
+}
+
+/// TODO: This is temporary, like the NPC that has it. Retail vendors had these
+/// rates too.
+pub(crate) fn temporary() -> ShopRecord {
+    ShopRecord {
+        kinds: (ItemType::FOOD | ItemType::CONTAINER).bits(),
+        min_value: 0,
+        max_value: 100_000,
+        buy_rate: 0.9,
+        sell_rate: 1.0,
+        goods: vec![
+            258, // Apple
+            259, // Bread
+            166, // Sack
+        ],
+    }
+}
+
+/// The columns of both tables, apart from `temporary`.
+const VENDORS: [(&str, Column); 6] = [
+    ("class", CLASS),
+    ("kinds", Column::Number(0, u32::MAX)),
+    ("min_value", Column::Number(0, u32::MAX)),
+    ("max_value", Column::Number(0, u32::MAX)),
+    ("buy_rate", Column::Real(0, 1)),
+    ("sell_rate", Column::Real(1, MAX_RATE as i32)),
+];
+const GOODS: [(&str, Column); 3] = [
+    ("vendor", CLASS),
+    ("item", Column::Number(0, u32::MAX)),
+    ("place", Column::Number(0, u32::MAX)),
+];
+
+/// The tables, with the shops of these NPCs as temporary rows.
+pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
+    let shops = npcs
+        .iter()
+        .filter_map(|npc| npc.shop.as_ref().map(|shop| (npc.class, shop)));
+    let vendors = shops.clone().map(|(class, shop)| {
+        let ShopRecord {
+            kinds,
+            min_value,
+            max_value,
+            buy_rate,
+            sell_rate,
+            ..
+        } = shop;
+        format!("{class}, {kinds}, {min_value}, {max_value}, {buy_rate:?}, {sell_rate:?}")
+    });
+    let goods = shops.flat_map(|(class, shop)| {
+        let goods = shop.goods.iter().enumerate();
+        goods.map(move |(place, item)| format!("{class}, {item}, {place}"))
+    });
+    let [vendors, goods] = [vendors.collect::<Vec<_>>(), goods.collect()];
+    let [vendors, goods] = [
+        table(&table_name(prefix, "npc_vendors"), &VENDORS, 1, &vendors),
+        table(&table_name(prefix, "vendor_goods"), &GOODS, 2, &goods),
+    ];
+    format!("{vendors} {goods}")
+}
+
+/// An expression: the `ShopRecord` of the class that `class` is, as JSON, or
+/// null.
+pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
+    let [vendors, goods] = ["npc_vendors", "vendor_goods"].map(|name| table_name(prefix, name));
+    let fields = VENDORS[1..]
+        .iter()
+        .map(|(name, _)| format!("'{name}', v.{name}"));
+    let fields = fields.collect::<Vec<_>>().join(", ");
+    format!(
+        "json((SELECT json_object({fields}, 'goods', json((SELECT json_group_array(item) FROM (SELECT item FROM {goods} WHERE vendor = {class} ORDER BY place, item)))) FROM {vendors} v WHERE v.class = {class}))"
+    )
+}
