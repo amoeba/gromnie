@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -1313,6 +1314,10 @@ impl Store for FlakyStore {
 
     fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
         self.inner.add_time_played(id, seconds)
+    }
+
+    fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
+        self.inner.list_items(id)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

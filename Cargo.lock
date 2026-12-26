@@ -139,7 +139,7 @@ dependencies = [
 [[package]]
 name = "asheron-rs"
 version = "0.4.0"
-source = "git+https://github.com/amoeba/asheron-rs?branch=main#529d1bda4a0bebdb6ee6e4205d525e6e0baf8e52"
+source = "git+https://github.com/amoeba/asheron-rs?branch=main#39f31237a6b4b30016a270dd3d6ed5239ea804a8"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",

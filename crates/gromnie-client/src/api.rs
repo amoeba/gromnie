@@ -1339,7 +1339,7 @@ mod tests {
                     "ObjectInstanceSequence": 1
                 },
                 "WeenieDescription": {
-                    "Header": 0, "Name": name, "WeenieClassId": {}, "Icon": {},
+                    "Header": 0, "Name": name, "WeenieClassId": 1, "Icon": 0,
                     "Type": "CREATURE", "Behavior": behavior
                 }
             }))

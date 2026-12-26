@@ -9,6 +9,7 @@ use tokio::sync::Barrier;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -300,6 +301,10 @@ impl Store for TestStore {
 
     fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
         self.inner.break_oath(vassal, patron)
+    }
+
+    fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
+        self.inner.list_items(id)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
