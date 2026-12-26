@@ -61,13 +61,13 @@ impl Connection {
             return Vec::new();
         }
         let ids = worn.iter().map(|worn| worn.clothing_id).collect();
-        let mut clothing = self.store.clothing(ids).await.unwrap_or_else(|err| {
+        let clothing = self.store.clothing(ids).await.unwrap_or_else(|err| {
             self.log(&format!("STORE_ERROR clothing: {err}"));
             Default::default()
         });
         let clothes = worn.into_iter();
         clothes
-            .filter_map(|worn| Some((worn, clothing.remove(&worn.clothing_id)?)))
+            .filter_map(|worn| Some((worn, clothing.get(&worn.clothing_id)?.clone())))
             .collect()
     }
 }
