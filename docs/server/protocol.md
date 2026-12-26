@@ -59,6 +59,9 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle` |
 | Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
 | Character info | Event | `CharacterQueryAgeResponse` |
+| Examining players | Action | `ItemAppraise` |
+| Examining players | S2C | `CommunicationTextboxString` |
+| Examining players | Event | `ItemSetAppraiseInfo` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
@@ -113,9 +116,9 @@ their poses and gestures are part of `MovementMoveToState` and
 | Books and inscriptions | Event | `WritingBookOpen`, `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `WritingBookPageDataResponse`, `ItemGetInscriptionResponse` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryPutItemInContainer`, `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryUseEvent`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryStackableSplitTo3D`, `ItemAppraise`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
+| Items and inventory | Action | `InventoryPutItemInContainer`, `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryUseEvent`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
 | Items and inventory | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed`, `ItemUpdateStackSize`, `ItemParentEvent`, `InventoryPickupEvent` |
-| Items and inventory | Event | `ItemServerSaysContainId`, `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemSetAppraiseInfo`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `ItemUseDone`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Event | `ItemServerSaysContainId`, `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `ItemUseDone`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::charter::{Approved, CASTELLAN, Charter, MONARCH, NO_AUTHORITY, Order, SPEAKER};
+use crate::examine::{self, Bond, Place};
 use crate::store::{CharacterRecord, MemberRecord, Oath};
 
 /// How many vassals a patron can have, as in retail.
@@ -388,6 +389,37 @@ impl Allegiances {
             name: charter.map_or_else(String::new, |charter| charter.name.clone()),
             named_at: charter.map_or(0.0, |charter| charter.named_at),
             listed,
+        })
+    }
+
+    /// What others see of this member's place. `None` for someone without an
+    /// allegiance.
+    pub(crate) fn bond(&self, id: u32) -> Option<Bond> {
+        let member = self.members.get(&id)?;
+        let titled = |id: u32| {
+            let member = self.members.get(&id)?;
+            let record = &member.record;
+            Some(examine::titled(
+                &record.name,
+                record.heritage_group,
+                record.gender,
+                member.rank,
+            ))
+        };
+        let place = match member.patron() {
+            Some(patron) => Place::Vassal {
+                monarch: titled(member.monarch)?,
+                patron: titled(patron)?,
+            },
+            None => Place::Monarch {
+                followers: member.followers,
+            },
+        };
+        let charter = self.charters.get(&member.monarch);
+        Some(Bond {
+            name: charter.map_or_else(String::new, |charter| charter.name.clone()),
+            rank: member.rank,
+            place,
         })
     }
 

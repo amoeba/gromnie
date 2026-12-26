@@ -1,0 +1,345 @@
+//! Examining: what the client is told about whom it asked about, and the
+//! options for it.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use asheron_rs::enums::{
+    CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
+    PropertyInt, PropertyString,
+};
+use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
+
+use super::Connection;
+use crate::examine::{Disclosure, Place, Sheet};
+use crate::protocol::{self, parse_character_option};
+use crate::world::Examined;
+
+// Which parts a response has. asheron-rs has no names for these; they're the
+// masks for Item_SetAppraiseInfo in its protocol.xml, and ACE's
+// IdentifyResponseFlags.
+const INT_PROPERTIES: u32 = 0x0001;
+const STRING_PROPERTIES: u32 = 0x0008;
+const CREATURE_PROFILE: u32 = 0x0100;
+/// The creature's profile has more than its health: the mask for that in
+/// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
+const SHOW_ATTRIBUTES: u32 = 0x8;
+
+/// Someone who isn't a player killer, and can't be attacked by other players:
+/// ACE's PlayerKillerStatus.NPK, which is also what retail sent about most
+/// players.
+const NOT_A_PLAYER_KILLER: i32 = 0x2;
+
+// How many buckets the client's hash tables have, as in retail captures.
+const INT_BUCKETS: u16 = 16;
+const STRING_BUCKETS: u16 = 8;
+
+// The numbers of the options, from ACE's CharacterOption.
+const DECEIVE: u32 = 0x09;
+const SHOW_BIRTH: u32 = 0x1C;
+const SHOW_AGE: u32 = 0x1D;
+const SHOW_TITLES: u32 = 0x28;
+
+/// Change one option by its number. Returns whether it's about being examined.
+fn set_option(disclosure: &mut Disclosure, option: u32, on: bool) -> bool {
+    let choice = match option {
+        DECEIVE => &mut disclosure.deceives,
+        SHOW_BIRTH => &mut disclosure.shows_birth,
+        SHOW_AGE => &mut disclosure.shows_age,
+        SHOW_TITLES => &mut disclosure.shows_titles,
+        _ => return false,
+    };
+    *choice = on;
+    true
+}
+
+/// Both sets of the player's options, with only those about being examined.
+pub(super) fn to_client_options(disclosure: Disclosure) -> (CharacterOptions1, CharacterOptions2) {
+    let mut first = CharacterOptions1::empty();
+    first.set(CharacterOptions1::USE_DECEPTION, disclosure.deceives);
+    let mut second = CharacterOptions2::empty();
+    for (option, on) in [
+        (
+            CharacterOptions2::DISPLAY_DATE_OF_BIRTH,
+            disclosure.shows_birth,
+        ),
+        (CharacterOptions2::DISPLAY_AGE, disclosure.shows_age),
+        (
+            CharacterOptions2::DISPLAY_NUMBER_CHARACTER_TITLES,
+            disclosure.shows_titles,
+        ),
+    ] {
+        second.set(option, on);
+    }
+    (first, second)
+}
+
+fn from_client_options(first: CharacterOptions1, second: CharacterOptions2) -> Disclosure {
+    Disclosure {
+        deceives: first.contains(CharacterOptions1::USE_DECEPTION),
+        shows_birth: second.contains(CharacterOptions2::DISPLAY_DATE_OF_BIRTH),
+        shows_age: second.contains(CharacterOptions2::DISPLAY_AGE),
+        shows_titles: second.contains(CharacterOptions2::DISPLAY_NUMBER_CHARACTER_TITLES),
+    }
+}
+
+fn table<K: Eq + Hash, V>(
+    buckets: u16,
+    entries: impl IntoIterator<Item = (K, V)>,
+) -> PackableHashTable<K, V> {
+    let table: HashMap<K, V> = entries.into_iter().collect();
+    PackableHashTable {
+        count: table.len() as u16, // There are only a few
+        max_size: buckets,
+        table,
+    }
+}
+
+/// A number for the client, which can't have those above `i32::MAX`.
+fn int(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The answer when there's nothing to see. This is ACE's. Retail didn't answer,
+/// but then the client shows an hourglass until the player examines something
+/// else.
+fn nothing(target: u32) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        object_id: ObjectId(target),
+        flags: 0,
+        success: false,
+        int_properties: None,
+        int64_properties: None,
+        bool_properties: None,
+        float_properties: None,
+        string_properties: None,
+        data_id_properties: None,
+        spell_book: None,
+        armor_profile: None,
+        creature_profile: None,
+        weapon_profile: None,
+        hook_profile: None,
+        armor_highlight: None,
+        armor_color: None,
+        weapon_highlight: None,
+        weapon_color: None,
+        resist_highlight: None,
+        resist_color: None,
+        base_armor_head: None,
+        base_armor_chest: None,
+        base_armor_groin: None,
+        base_armor_bicep: None,
+        base_armor_wrist: None,
+        base_armor_hand: None,
+        base_armor_thigh: None,
+        base_armor_shin: None,
+        base_armor_foot: None,
+    }
+}
+
+fn creature_type(heritage: u32) -> CreatureType {
+    const OLTHOI: [u32; 2] = [
+        HeritageGroup::Olthoi as u32,
+        HeritageGroup::OlthoiAcid as u32,
+    ];
+    if OLTHOI.contains(&heritage) {
+        CreatureType::Olthoi
+    } else {
+        CreatureType::Human // Also for the other heritages that aren't
+    }
+}
+
+/// What retail sent about a player without gear, enchantments or a society: it
+/// left those parts out. This also leaves out the textures and palettes of the
+/// face, which the server doesn't know and the client's panel doesn't use.
+fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
+    let traits = &sheet.traits;
+    let mut ints = vec![
+        (
+            PropertyInt::CreatureType,
+            creature_type(sheet.heritage) as i32,
+        ),
+        // Retail only left this out if the player didn't see through a player
+        // killer, and there are none here.
+        (PropertyInt::Level, int(sheet.level)),
+        (PropertyInt::Gender, int(sheet.gender)),
+        (PropertyInt::PlayerKillerStatus, NOT_A_PLAYER_KILLER),
+        (PropertyInt::HeritageGroup, int(sheet.heritage)),
+        (PropertyInt::CharacterTitleId, int(traits.title)),
+        // Retail sent it even if it's 0.
+        (PropertyInt::Enlightenment, 0),
+    ];
+    ints.extend(sheet.age.map(|age| (PropertyInt::Age, int(age))));
+    let titles = sheet.titles.map(int);
+    ints.extend(titles.map(|titles| (PropertyInt::NumCharacterTitles, titles)));
+    let mut strings = Vec::new();
+    strings.extend(
+        sheet
+            .fellowship
+            .map(|name| (PropertyString::Fellowship, name)),
+    );
+    strings.extend(
+        sheet
+            .birth
+            .map(|birth| (PropertyString::DateOfBirth, birth)),
+    );
+    if let Some(bond) = sheet.allegiance {
+        ints.push((PropertyInt::AllegianceRank, int(bond.rank)));
+        strings.push((PropertyString::AllegianceName, bond.name));
+        match bond.place {
+            Place::Monarch { followers } => {
+                ints.push((PropertyInt::AllegianceFollowers, int(followers)));
+            }
+            Place::Vassal { monarch, patron } => {
+                strings.push((PropertyString::MonarchsTitle, monarch));
+                strings.push((PropertyString::PatronsTitle, patron));
+            }
+        }
+    }
+
+    let [strength, endurance, quickness, coordination, focus, self_] = traits
+        .attributes
+        .map(|value| sheet.success.then_some(value));
+    let [health, stamina, mana] = traits.vitals;
+    let [health_max, stamina_max, mana_max] = traits.max_vitals;
+    let creature = CreatureAppraisalProfile {
+        flags: if sheet.success { SHOW_ATTRIBUTES } else { 0 },
+        health,
+        health_max,
+        strength,
+        endurance,
+        quickness,
+        coordination,
+        focus,
+        self_,
+        stamina: sheet.success.then_some(stamina),
+        mana: sheet.success.then_some(mana),
+        stamina_max: sheet.success.then_some(stamina_max),
+        mana_max: sheet.success.then_some(mana_max),
+        attr_highlight: None,
+        attr_color: None,
+    };
+    let string_flag = if strings.is_empty() {
+        0
+    } else {
+        STRING_PROPERTIES
+    };
+    ItemSetAppraiseInfo {
+        flags: INT_PROPERTIES | string_flag | CREATURE_PROFILE,
+        success: sheet.success,
+        int_properties: Some(table(INT_BUCKETS, ints)),
+        string_properties: (!strings.is_empty()).then(|| table(STRING_BUCKETS, strings)),
+        creature_profile: Some(creature),
+        ..nothing(target)
+    }
+}
+
+impl Connection {
+    /// Examine something. So far, that's only players. Returns what the client is
+    /// told.
+    pub(super) fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(target) = protocol::parse_appraise(action_data) else {
+            self.log(&format!("UNPARSEABLE_APPRAISE size={}", action_data.len()));
+            return Vec::new();
+        };
+        // The client asks this when nothing is selected.
+        if target == 0 {
+            return Vec::new();
+        }
+        let now = (self.now_fn)();
+        let examined = self
+            .presence
+            .as_mut()
+            .and_then(|presence| presence.examine(now, target));
+        let info = match examined {
+            None | Some(Examined::TooOften) => return Vec::new(),
+            Some(Examined::Nothing) => nothing(target),
+            Some(Examined::Player(sheet)) => describe(target, *sheet),
+        };
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&info);
+        self.build_ordered_game_event(id, GameEvent::ItemSetAppraiseInfo as u32, &payload)
+    }
+
+    /// Tell the player that someone called `name` didn't see through them.
+    pub(super) fn build_assessed(&mut self, name: &str) -> Vec<Vec<u8>> {
+        self.build_typed_textbox_string(
+            &format!("{name} tried and failed to assess you!"),
+            ChatFragmentType::Appraisal,
+        )
+    }
+
+    /// Change an option about being examined. Returns whether this is about one.
+    pub(super) async fn handle_disclosure_option(&self, data: &[u8]) -> bool {
+        let Some((option, on)) = parse_character_option(data) else {
+            return false;
+        };
+        if !set_option(&mut Disclosure::default(), option, on) {
+            return false;
+        }
+        self.disclose(|disclosure| {
+            set_option(disclosure, option, on);
+        })
+        .await;
+        true
+    }
+
+    /// Set all options about being examined at once.
+    pub(super) async fn set_disclosure_options(
+        &self,
+        first: CharacterOptions1,
+        second: CharacterOptions2,
+    ) {
+        self.disclose(|disclosure| *disclosure = from_client_options(first, second))
+            .await;
+    }
+
+    /// Change and store what the player chose.
+    async fn disclose(&self, change: impl FnOnce(&mut Disclosure)) {
+        let presence = self.presence.as_ref();
+        if let Some(disclosure) = presence.and_then(|p| p.disclose(change)) {
+            self.save(|stats| stats.disclosure = disclosure).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_survive_a_client() {
+        for bits in 0..16 {
+            let on = |bit: u32| bits & 1 << bit != 0;
+            let disclosure = Disclosure {
+                deceives: on(0),
+                shows_birth: on(1),
+                shows_age: on(2),
+                shows_titles: on(3),
+            };
+            let (first, second) = to_client_options(disclosure);
+            assert_eq!(from_client_options(first, second), disclosure);
+            let mut one_by_one = Disclosure::default();
+            for (bit, option) in [DECEIVE, SHOW_BIRTH, SHOW_AGE, SHOW_TITLES]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(set_option(&mut one_by_one, option, on(bit as u32)));
+            }
+            assert_eq!(one_by_one, disclosure);
+        }
+        assert!(!set_option(&mut Disclosure::default(), 0x27, true));
+    }
+
+    #[test]
+    fn values_have_the_numbers_of_retail_captures() {
+        assert_eq!(creature_type(1) as u32, 31);
+        assert_eq!(creature_type(8) as u32, 31, "Lugians, too");
+        assert_eq!(creature_type(12) as u32, 1);
+        assert_eq!(creature_type(13) as u32, 1);
+        assert_eq!(GameEvent::ItemSetAppraiseInfo as u32, 0xC9);
+        assert_eq!(protocol::GAME_ACTION_APPRAISE, 0xC8);
+        assert_eq!(ChatFragmentType::Appraisal as u32, 16);
+    }
+}

@@ -15,6 +15,7 @@ mod builders;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod examine;
 mod fellowship;
 mod friends;
 mod game_actions;
@@ -588,6 +589,7 @@ impl Connection {
                         let presence = self.world.enter(fellow, setup, account, stats.clone());
                         let friends = presence.meet_friends((self.now_fn)(), friends);
                         presence.serve_as(self.flow.role);
+                        presence.set_created_at(self.flow.created_at);
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));
