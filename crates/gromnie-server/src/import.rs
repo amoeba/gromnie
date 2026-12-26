@@ -1,5 +1,6 @@
 //! Reading what the server needs from the operator's own `client_portal.dat`.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
@@ -7,9 +8,10 @@ use std::path::Path;
 
 use asheron_rs::dat::reader::{SyncDatFileReader, SyncFileRangeReader};
 use asheron_rs::dat::{
-    CharGenLooks, DatDatabase, DatDatabaseHeader, DatDirectoryEntry, DatFile, PaletteSet,
+    CharGenLooks, ClothingTable, DatDatabase, DatDatabaseHeader, DatDirectoryEntry, DatFile,
+    DatFileRead, PaletteSet,
 };
-use gromnie_server_core::looks::tables::{self, LookTables};
+use gromnie_server_core::looks::tables::{self, Tables};
 
 /// What data files start their header with: "BT".
 const DATABASE: u32 = 0x5442;
@@ -88,22 +90,27 @@ impl Portal {
             .map_err(|err| format!("the file 0x{id:08X} in it: {err}"))
     }
 
-    fn palette_set(&mut self, id: u32) -> Result<PaletteSet, String> {
+    fn parse<T: DatFileRead>(&mut self, id: u32) -> Result<T, String> {
         let bytes = self.read(id)?;
-        let file = DatFile::<PaletteSet>::read(&mut Cursor::new(bytes));
+        let file = DatFile::<T>::read(&mut Cursor::new(bytes));
         file.map(|file| file.inner)
-            .map_err(|err| format!("the palettes 0x{id:08X}: {err}"))
+            .map_err(|err| format!("the file 0x{id:08X} in it: {err}"))
     }
 }
 
 /// What players can look like.
-pub fn looks(client_portal: &Path) -> Result<LookTables, String> {
+pub fn looks(client_portal: &Path) -> Result<Tables, String> {
     let mut portal = Portal::open(client_portal)?;
     let bytes = portal.read(CHARACTER_GENERATOR)?;
     let mut reader = Cursor::new(bytes);
     reader.set_position(4);
     let looks = CharGenLooks::read(&mut reader).map_err(|err| err.to_string())?;
-    tables::from_data_file(&looks, |id| portal.palette_set(id))
+    let portal = RefCell::new(portal);
+    tables::from_data_file(
+        &looks,
+        |id| portal.borrow_mut().parse::<PaletteSet>(id),
+        |id| portal.borrow_mut().parse::<ClothingTable>(id),
+    )
 }
 
 #[cfg(test)]
@@ -114,6 +121,7 @@ mod tests {
     const ROOT_BRANCHES: usize = 62;
     const SKINS: u32 = 0x0F00_0001;
     const HAIR_COLORS: u32 = 0x0F00_0002;
+    const HAT: u32 = 0x1000_0001;
 
     fn add(bytes: &mut Vec<u8>, values: &[u32]) {
         bytes.extend(values.iter().flat_map(|value| value.to_le_bytes()));
@@ -161,7 +169,21 @@ mod tests {
         (id, contents)
     }
 
-    /// Every heritage and gender, with one color of hair and of eyes. The base
+    /// A hat that covers the head of this setup in one color.
+    fn hat(setup: u32) -> (u32, Vec<u8>) {
+        let mut contents = Vec::new();
+        // One setup, with one part that has one texture
+        add(&mut contents, &[HAT, 1, setup, 1]);
+        add(
+            &mut contents,
+            &[16, 0x0100_0007, 1, 0x0500_0001, 0x0500_0002],
+        );
+        // One color, from one palette set, for one range of colors
+        add(&mut contents, &[1, 2, 0, 1, 1, 80, 96, HAIR_COLORS]);
+        (HAT, contents)
+    }
+
+    /// Every heritage and gender, with a hat, and one color of hair and of eyes. The base
     /// palette says whose it is.
     fn character_generator() -> (u32, Vec<u8>) {
         let mut contents = Vec::new();
@@ -185,13 +207,16 @@ mod tests {
                 contents.push(0); // Hair styles
                 contents.push(1);
                 add(&mut contents, &[0x0400_0009]); // Color of the eyes
-                contents.extend([0; 8]); // Faces and clothes
+                contents.extend([0; 3]); // Faces
+                contents.extend([1, 1, b'C']); // One hat, and its name
+                add(&mut contents, &[HAT, 0]);
+                contents.extend([0; 4]); // Other clothes, and their colors
             }
         }
         (CHARACTER_GENERATOR, contents)
     }
 
-    fn import(name: &str, data: &[u8]) -> Result<LookTables, String> {
+    fn import(name: &str, data: &[u8]) -> Result<Tables, String> {
         let name = format!("gromnie-import-{name}-{}.dat", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, data).unwrap();
@@ -208,10 +233,16 @@ mod tests {
             character_generator(),
             palette_set(SKINS, &skins),
             palette_set(HAIR_COLORS, &[0x0400_0200]),
+            hat(0x0200_0001),
         ];
         let tables = import("whole", &data_file(&files)).unwrap();
-        assert_eq!(tables.len(), 26);
-        for ((heritage, gender), table) in tables {
+        let hat = &tables.clothing[&HAT];
+        assert_eq!(hat.fits[&0x0200_0001].parts, [(16, 0x0100_0007)]);
+        let textures = &hat.fits[&0x0200_0001].textures;
+        assert_eq!(textures, &[(16, 0x0500_0001, 0x0500_0002)]);
+        assert_eq!(hat.colors[&2][0].palettes, [0x0400_0200]);
+        assert_eq!(tables.looks.len(), 26);
+        for ((heritage, gender), table) in tables.looks {
             assert_eq!(table.base_palette, heritage * 10 + gender);
             assert_eq!(table.skins, skins);
             assert_eq!(table.hair_colors, [[0x0400_0200]]);

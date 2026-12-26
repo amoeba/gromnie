@@ -16,9 +16,9 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
-| Character select | List, create and enter with characters; logging off to character select. The clothes chosen at creation are stored, but nobody sees them yet | |
+| Character select | List, create and enter with characters; logging off to character select | |
 | World entry | Everyone enters at one fixed spawn point | |
-| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes and skin that they chose, if the operator [imported those](#looks) | Clothes, appearance changes |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). The clothes aren't items, so nobody can take them off | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -53,7 +53,8 @@ gromnie-server import-looks "path/to/client_portal.dat"
 
 The server can be running: players look the way they chose the next time they
 enter the world. Until then, and for characters whose choices don't exist,
-everyone has the plain body of their heritage and gender. For a server on
+everyone has the plain body of their heritage and gender. Clothes that don't
+exist are left out. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 

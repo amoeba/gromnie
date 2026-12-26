@@ -11,7 +11,8 @@ use asheron_rs::messages::s2c::ItemCreateObject;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use common::*;
-use gromnie_server_core::looks::tables::{Changes, Eyes, HairStyle, LookTable};
+use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::tables::{Changes, Eyes, HairStyle, LookTable, Tables};
 
 const CHAR_GEN: u32 = 0xF656;
 const CHAR_GEN_RESPONSE: u32 = 0xF643;
@@ -37,6 +38,9 @@ struct Choice {
     hair_style: u32,
     skin_hue: f64,
     hair_hue: f64,
+    /// Styles and colors of the hat, shirt, trousers and shoes.
+    clothes: [[u32; 2]; 4],
+    clothing_hues: [f64; 4],
 }
 
 const CHOICE: Choice = Choice {
@@ -50,6 +54,16 @@ const CHOICE: Choice = Choice {
     hair_style: 1,
     skin_hue: 0.5,
     hair_hue: 1.0,
+    clothes: NAKED,
+    clothing_hues: [0.0; 4],
+};
+
+const NAKED: [[u32; 2]; 4] = [[u32::MAX, 0]; 4];
+/// A hat, the second shirt, trousers and shoes.
+const DRESSED: Choice = Choice {
+    clothes: [[0, 2], [1, 93], [0, 2], [0, 93]],
+    clothing_hues: [0.0, 1.0, 0.0, 0.0],
+    ..CHOICE
 };
 
 impl Choice {
@@ -59,8 +73,11 @@ impl Choice {
         add(&[1, self.heritage, self.gender]);
         add(&[self.eyes, self.nose, self.mouth]);
         add(&[self.hair_color, self.eye_color, self.hair_style]);
-        add(&[u32::MAX, 0, 0, 0, 0, 0, 0, 0]); // Clothes, without a hat
-        for hue in [self.skin_hue, self.hair_hue, 0.0, 0.0, 0.0, 0.0] {
+        add(self.clothes.as_flattened());
+        for hue in [self.skin_hue, self.hair_hue] {
+            data.extend(hue.to_le_bytes());
+        }
+        for hue in self.clothing_hues {
             data.extend(hue.to_le_bytes());
         }
         data.extend([0; 9 * 4]); // Template, attributes and so on
@@ -117,14 +134,61 @@ fn table() -> LookTable {
             texture(0x0500_0040, 0x0500_0700),
             texture(0x0500_0040, 0x0500_0701),
         ],
+        hats: vec![HAT],
+        shirts: vec![0x1000_0001, SHIRT],
+        trousers: vec![TROUSERS],
+        shoes: vec![SHOES],
+        clothing_colors: vec![2, 93],
+    }
+}
+
+const CHEST: u8 = 9;
+const LEG: u8 = 1;
+const HAT: u32 = 0x1000_0002;
+const SHIRT: u32 = 0x1000_0003;
+const TROUSERS: u32 = 0x1000_0004;
+const SHOES: u32 = 0x1000_0005;
+
+/// Replaces a part, and a texture on it. It has two shades of each color.
+fn garment(setup_id: u32, part: u8, model: u32, range: (u8, u8)) -> Clothing {
+    let dye = |first| {
+        vec![Dye {
+            palettes: vec![first, first + 1],
+            ranges: vec![range],
+        }]
+    };
+    let changes = Changes {
+        textures: vec![(part, 0x0500_0010, model + 0x0400_0000)],
+        parts: vec![(part, model)],
+    };
+    Clothing {
+        fits: [(setup_id, changes)].into(),
+        colors: [
+            (2, dye(0x0400_0000 | (model & 0xFFFF) << 4)),
+            (93, dye(0x0400_0008 | (model & 0xFFFF) << 4)),
+        ]
+        .into(),
+    }
+}
+
+fn tables() -> Tables {
+    Tables {
+        looks: [((UNDEAD, MALE), table())].into(),
+        clothing: [
+            (HAT, garment(SKELETON_SETUP, HEAD, 0x0100_0801, (72, 8))),
+            // These fit the skeleton too, but don't say so.
+            (SHIRT, garment(UNDEAD_SETUP, CHEST, 0x0100_0802, (40, 24))),
+            (TROUSERS, garment(UNDEAD_SETUP, LEG, 0x0100_0803, (64, 8))),
+            (SHOES, garment(UNDEAD_SETUP, LEG, 0x0100_0804, (80, 12))),
+        ]
+        .into(),
     }
 }
 
 /// A server that has the table for one heritage and gender.
 fn server() -> (Server, Arc<FlakyStore>) {
     let store = Arc::new(FlakyStore::default());
-    let tables = [((UNDEAD, MALE), table())].into();
-    store.inner.set_look_tables(tables).unwrap();
+    store.inner.set_look_tables(tables()).unwrap();
     (Server::with_store(store.clone()), store)
 }
 
@@ -217,6 +281,129 @@ async fn players_look_the_way_they_chose_to_themselves_and_others() {
     assert_eq!(look(&watcher.pushed(), id), (expected, SKELETON_SETUP));
 }
 
+/// The parts of a look with their models, its palettes with where they go, and
+/// its textures, all as sent.
+type Shown = (Vec<(u8, u32)>, Vec<(u32, u8, u8)>, Vec<(u8, u32, u32)>);
+
+fn shown(look: &ObjDesc) -> Shown {
+    let parts = look.ap_changes.iter();
+    let palettes = look.subpalettes.iter();
+    let textures = look.tm_changes.iter();
+    (
+        parts.map(|p| (p.part_index, p.part_id.0)).collect(),
+        palettes
+            .map(|p| (p.palette.0, p.offset, p.num_colors))
+            .collect(),
+        textures
+            .map(|t| (t.part_index, t.old_tex_id.0, t.new_tex_id.0))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn players_wear_the_clothes_that_they_chose() {
+    let (server, _) = server();
+    let watcher_id = server.add("watcher", "Watcher").await;
+    let mut watcher = server.enter("watcher", watcher_id).await;
+    let id = create(&server, "Bones", DRESSED).await;
+    let mut player = server.log_in("Bones").await;
+    let (own, setup) = look(&player.enter(id).await, id);
+    assert_eq!(setup, SKELETON_SETUP);
+
+    // As on the creation screen: hair, hat, trousers, shirt, shoes and face.
+    // What's put on later replaces the same part and the same texture: the hat
+    // covers the hair, and the shoes the legs.
+    let expected = (
+        vec![(HEAD, 0x801), (CHEST, 0x802), (LEG, 0x804)],
+        vec![
+            (0x8010, 72, 8),
+            (0x8030, 64, 8),
+            (0x8029, 40, 24),
+            (0x8048, 80, 12),
+            (0x101, 0, 24),
+            (0x211, 24, 8),
+            (0x301, 32, 8),
+        ],
+        vec![
+            (HEAD, 0x10, 0x801),
+            (CHEST, 0x10, 0x802),
+            (LEG, 0x10, 0x804),
+            (HEAD, 0x20, 0x501),
+            (HEAD, 0x30, 0x600),
+            (HEAD, 0x40, 0x701),
+        ],
+    );
+    assert_eq!(shown(&own), expected);
+    assert_eq!(look(&watcher.pushed(), id).0, own);
+}
+
+#[tokio::test]
+async fn clothes_that_nobody_can_choose_arent_shown() {
+    let (server, _) = server();
+    let shirt = |style, color, hue| Choice {
+        clothes: [NAKED[0], [style, color], [0, 2], NAKED[3]],
+        clothing_hues: [0.0, hue, 0.0, 0.0],
+        ..CHOICE
+    };
+    // There's no such shirt or color, no hue, and a shirt that isn't imported.
+    let wrong = [
+        shirt(2, 2, 0.5),
+        shirt(1, 3, 0.5),
+        shirt(1, 2, f64::NAN),
+        shirt(1, 2, -1.0),
+        shirt(0, 2, 0.5),
+    ];
+    for (index, choice) in wrong.into_iter().enumerate() {
+        let name = format!("Wrong{}", char::from(b'a' + index as u8));
+        let (look, _) = own_look(&server, &name, choice).await;
+        let (parts, ..) = shown(&look);
+        assert_eq!(parts, [(HEAD, 0x401), (LEG, 0x803)], "{index}");
+    }
+}
+
+#[tokio::test]
+async fn characters_enter_without_clothes_that_cant_be_loaded() {
+    let (server, store) = server();
+    let id = create(&server, "Bones", DRESSED).await;
+    store.failing_clothing.store(true, Ordering::Relaxed);
+    let mut player = server.log_in("Bones").await;
+    let (look, _) = look(&player.enter(id).await, id);
+    assert_eq!(shown(&look).0, [(HEAD, 0x401)]);
+    assert!(player.log().contains("STORE_ERROR clothing"));
+}
+
+#[tokio::test]
+async fn the_same_clothes_can_be_worn_in_two_places() {
+    let (server, store) = server();
+    let mut tables = tables();
+    for table in tables.looks.values_mut() {
+        table.shirts = vec![HAT];
+    }
+    store.inner.set_look_tables(tables).unwrap();
+    let choice = Choice {
+        clothes: [[0, 2], [0, 93], NAKED[2], NAKED[3]],
+        ..CHOICE
+    };
+    let (look, _) = own_look(&server, "Bones", choice).await;
+    let (_, palettes, _) = shown(&look);
+    assert_eq!(palettes[0], (0x8018, 72, 8), "the color of the later one");
+}
+
+#[tokio::test]
+async fn clothes_that_dont_fit_arent_shown() {
+    let (server, store) = server();
+    let mut tables = tables();
+    let hat = garment(0x0200_0001, HEAD, 0x0100_0801, (72, 8));
+    tables.clothing.insert(HAT, hat);
+    store.inner.set_look_tables(tables).unwrap();
+    let (look, _) = own_look(&server, "Bones", DRESSED).await;
+    let (parts, palettes, textures) = shown(&look);
+    // The hair instead of the hat, and the other clothes
+    assert_eq!(parts, [(HEAD, 0x401), (CHEST, 0x802), (LEG, 0x804)]);
+    assert!(palettes.iter().all(|(_, offset, _)| *offset != 72));
+    assert!(textures.iter().all(|(.., new)| *new != 0x801));
+}
+
 #[tokio::test]
 async fn a_body_can_have_other_parts_than_its_setup() {
     let (server, store) = server();
@@ -225,7 +412,9 @@ async fn a_body_can_have_other_parts_than_its_setup() {
         parts: vec![(HEAD, 0x0100_0900), (9, 0x0100_0901)],
     };
     let table = LookTable { body, ..table() };
-    let tables = [((UNDEAD, MALE), table)].into();
+    let looks = [((UNDEAD, MALE), table)].into();
+    let clothing = Default::default();
+    let tables = Tables { looks, clothing };
     store.inner.set_look_tables(tables).unwrap();
     let (look, _) = own_look(&server, "Bones", CHOICE).await;
     // The hair comes with another head.
@@ -283,7 +472,7 @@ async fn characters_without_looks_or_a_table_enter_as_before() {
     assert!(player.log().contains("STORE_ERROR look_table"));
 
     store.failing_looks.store(false, Ordering::Relaxed);
-    store.inner.set_look_tables([].into()).unwrap();
+    store.inner.set_look_tables(Tables::default()).unwrap();
     let received = server.log_in("Bones").await.enter(id).await;
     assert!(is_plain(&look(&received, id)));
 }

@@ -5,11 +5,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use asheron_rs::dat::{self, CharGenLooks, PaletteSet, SexCG};
+use asheron_rs::dat::{self, CharGenLooks, ClothingTable, GearCG, PaletteSet, SexCG};
+use asheron_rs::enums::HeritageGroup;
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use serde::{Deserialize, Serialize};
 
-use super::Looks;
+use super::clothing::{Clothing, ClothingTables, Worn};
+use super::{Garment, Looks};
+
+/// All that's imported.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tables {
+    pub looks: LookTables,
+    /// Everything that `looks` refers to.
+    pub clothing: ClothingTables,
+}
 
 /// The tables, by heritage and gender.
 pub type LookTables = BTreeMap<(u32, u32), LookTable>;
@@ -41,6 +51,14 @@ pub struct LookTable {
     pub eyes: Vec<Eyes>,
     pub noses: Vec<Changes>,
     pub mouths: Vec<Changes>,
+    /// Clothing, by ID. Those who don't get any clothes have none.
+    pub hats: Vec<u32>,
+    pub shirts: Vec<u32>,
+    pub trousers: Vec<u32>,
+    pub shoes: Vec<u32>,
+    /// Palette templates, which players choose themselves instead of a place in
+    /// this list.
+    pub clothing_colors: Vec<u32>,
 }
 
 /// Hair along with the head. Some heritages choose their whole body with it.
@@ -119,14 +137,52 @@ impl LookTable {
                 .iter()
                 .map(|m| (&m.obj_desc).into())
                 .collect(),
+            hats: clothing(&sex.headgear),
+            shirts: clothing(&sex.shirts),
+            trousers: clothing(&sex.pants),
+            shoes: clothing(&sex.footwear),
+            clothing_colors: sex.clothing_colors.clone(),
         })
     }
 
-    /// What `looks` looks like, or `None` if nobody can choose that.
+    /// The clothes in `looks`, in the order that they're put on. It leaves out
+    /// those that nobody can choose.
+    ///
+    /// TODO: this is the order of the creation screen. In retail's world, a
+    /// doublet was below the trousers, because of the priority that its item
+    /// has. That will come with the items.
+    pub(crate) fn outfit(&self, looks: &Looks) -> Vec<Worn> {
+        let worn = |choices: &[u32], garment: &Garment| {
+            let color = garment.palette_template;
+            Some(Worn {
+                clothing_id: *pick(choices, garment.style)?,
+                palette_template: self.clothing_colors.contains(&color).then_some(color)?,
+                hue: garment.hue?,
+            })
+        };
+        [
+            worn(&self.hats, &looks.hat),
+            worn(&self.trousers, &looks.trousers),
+            worn(&self.shirts, &looks.shirt),
+            worn(&self.shoes, &looks.shoes),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// What `looks` looks like in the clothes `worn`, or `None` if nobody can
+    /// choose that. `setup_id` is the body of the heritage and gender.
     ///
     /// This does what the client does on its creation screen
-    /// (`ACCharGenData::GenerateBaseAppearanceData`).
-    pub(crate) fn look(&self, looks: &Looks) -> Option<Look> {
+    /// (`ACCharGenData::GenerateBaseAppearanceData`, and
+    /// `ClothingTable::BuildObjDesc` between the hair and the face).
+    pub(crate) fn look(
+        &self,
+        looks: &Looks,
+        setup_id: u32,
+        worn: &[(Worn, Clothing)],
+    ) -> Option<Look> {
         let hair = pick(&self.hair_styles, looks.hair_style)?;
         let eyes = pick(&self.eyes, looks.eyes)?;
         let eyes = match hair.bald {
@@ -135,82 +191,94 @@ impl LookTable {
         };
         let nose = pick(&self.noses, looks.nose)?;
         let mouth = pick(&self.mouths, looks.mouth)?;
-        let hue = |palettes: &Vec<u32>, hue: Option<super::Hue>| {
-            let palettes = palettes.clone();
-            PaletteSet { palettes }.palette_for_hue(hue?.get())
-        };
-        let palettes = [
-            (hue(&self.skins, looks.skin_hue)?, SKIN_COLORS),
-            (
-                hue(pick(&self.hair_colors, looks.hair_color)?, looks.hair_hue)?,
-                HAIR_COLORS,
-            ),
-            (*pick(&self.eye_colors, looks.eye_color)?, EYE_COLORS),
-        ];
+        let hair_colors = pick(&self.hair_colors, looks.hair_color)?;
+
+        let mut description = Description::default();
+        description.change(&self.body);
+        description.change(&hair.changes);
+        // Clothes don't know all the bodies that come with hair.
+        let setups = [hair.setup_id.unwrap_or(setup_id), setup_id];
+        for (worn, clothing) in worn {
+            clothing.put_on(worn, setups, &mut description);
+        }
+        for changes in [eyes, nose, mouth] {
+            description.change(changes);
+        }
+        description.dye(looks.skin_hue?.palette(&self.skins)?, SKIN_COLORS);
+        description.dye(looks.hair_hue?.palette(hair_colors)?, HAIR_COLORS);
+        description.dye(*pick(&self.eye_colors, looks.eye_color)?, EYE_COLORS);
         Some(Look {
             setup_id: hair.setup_id,
-            description: describe(
-                self.base_palette,
-                &palettes,
-                merge(&[&self.body, &hair.changes, eyes, nose, mouth]),
-            )?,
+            description: description.with_palette(self.base_palette)?,
+        })
+    }
+}
+
+fn clothing(garments: &[GearCG]) -> Vec<u32> {
+    garments.iter().map(|g| g.clothing_table).collect()
+}
+
+/// What's different from the setup, in the order that it's drawn. Changes
+/// replace earlier ones of the same thing, as in the client's `ObjDesc`.
+#[derive(Default)]
+pub(super) struct Description {
+    /// The palette, and its offset and length.
+    palettes: Vec<(u32, (u8, u8))>,
+    changes: Changes,
+}
+
+impl Description {
+    pub(super) fn change(&mut self, new: &Changes) {
+        let Changes { textures, parts } = &mut self.changes;
+        for change in &new.parts {
+            parts.retain(|(part, _)| *part != change.0);
+            parts.push(*change);
+        }
+        for change in &new.textures {
+            textures.retain(|(part, old, _)| (*part, *old) != (change.0, change.1));
+            textures.push(*change);
+        }
+    }
+
+    pub(super) fn dye(&mut self, palette: u32, range: (u8, u8)) {
+        self.palettes.retain(|(_, earlier)| *earlier != range);
+        self.palettes.push((palette, range));
+    }
+
+    /// `None` if there are more changes than fit in a message.
+    fn with_palette(self, base_palette: u32) -> Option<ObjDesc> {
+        let palettes = self.palettes.into_iter();
+        let subpalettes = palettes.map(|(id, (offset, num_colors))| Subpalette {
+            palette: without_type(id),
+            offset,
+            num_colors,
+        });
+        let textures = self.changes.textures.into_iter();
+        let textures = textures.map(|(part_index, old, new)| TextureMapChange {
+            part_index,
+            old_tex_id: without_type(old),
+            new_tex_id: without_type(new),
+        });
+        let parts = self.changes.parts.into_iter();
+        let parts = parts.map(|(part_index, model)| AnimPartChange {
+            part_index,
+            part_id: without_type(model),
+        });
+        Some(ObjDesc {
+            version: OBJECT_DESCRIPTION,
+            palette_count: subpalettes.len().try_into().ok()?,
+            texture_count: textures.len().try_into().ok()?,
+            model_count: parts.len().try_into().ok()?,
+            palette: Some(without_type(base_palette)),
+            subpalettes: subpalettes.collect(),
+            tm_changes: textures.collect(),
+            ap_changes: parts.collect(),
         })
     }
 }
 
 fn pick<T>(choices: &[T], place: u32) -> Option<&T> {
     choices.get(usize::try_from(place).ok()?)
-}
-
-/// Later changes replace earlier ones of the same thing, as in the client's
-/// `ObjDesc`.
-fn merge(changes: &[&Changes]) -> Changes {
-    let mut merged = Changes::default();
-    for changes in changes {
-        for change in &changes.parts {
-            merged.parts.retain(|(part, _)| *part != change.0);
-            merged.parts.push(*change);
-        }
-        for change in &changes.textures {
-            let is_same = |(part, old, _): &_| (*part, *old) == (change.0, change.1);
-            merged.textures.retain(|other| !is_same(other));
-            merged.textures.push(*change);
-        }
-    }
-    merged
-}
-
-/// `None` if there are more changes than fit in a message.
-fn describe(base_palette: u32, palettes: &[(u32, (u8, u8))], changes: Changes) -> Option<ObjDesc> {
-    let subpalettes = palettes.iter().map(|(id, (offset, length))| Subpalette {
-        palette: without_type(*id),
-        offset: *offset,
-        num_colors: *length,
-    });
-    let subpalettes: Vec<_> = subpalettes.collect();
-    let textures = changes.textures.iter();
-    let textures = textures.map(|(part, old, new)| TextureMapChange {
-        part_index: *part,
-        old_tex_id: without_type(*old),
-        new_tex_id: without_type(*new),
-    });
-    let textures: Vec<_> = textures.collect();
-    let parts = changes.parts.iter();
-    let parts = parts.map(|(part, model)| AnimPartChange {
-        part_index: *part,
-        part_id: without_type(*model),
-    });
-    let parts: Vec<_> = parts.collect();
-    Some(ObjDesc {
-        version: OBJECT_DESCRIPTION,
-        palette_count: subpalettes.len().try_into().ok()?,
-        texture_count: textures.len().try_into().ok()?,
-        model_count: parts.len().try_into().ok()?,
-        palette: Some(without_type(base_palette)),
-        subpalettes,
-        tm_changes: textures,
-        ap_changes: parts,
-    })
 }
 
 /// Descriptions leave out the first byte of IDs, which says what they're for.
@@ -234,27 +302,59 @@ impl From<&dat::ObjDesc> for Changes {
 }
 
 /// The tables for every heritage and gender, from the file for character
-/// creation. `palette_set` reads one by its ID.
+/// creation. `palette_set` and `clothing` read one by its ID.
 pub fn from_data_file(
     looks: &CharGenLooks,
     mut palette_set: impl FnMut(u32) -> Result<PaletteSet, String>,
-) -> Result<LookTables, String> {
-    let mut tables = LookTables::new();
+    mut clothing: impl FnMut(u32) -> Result<ClothingTable, String>,
+) -> Result<Tables, String> {
+    let mut tables = Tables::default();
     for (heritage, group) in &looks.heritage_groups {
         for (gender, sex) in &group.genders {
             let gender = u32::try_from(*gender)
                 .map_err(|_| format!("{} has a gender {gender}", group.name))?;
-            let table = LookTable::from_data_file(sex, &mut palette_set)
+            let mut table = LookTable::from_data_file(sex, &mut palette_set)
                 .map_err(|err| format!("{} {}: {err}", group.name, sex.name))?;
-            tables.insert((*heritage, gender), table);
+            if !has_clothes(*heritage) {
+                for clothes in [
+                    &mut table.hats,
+                    &mut table.shirts,
+                    &mut table.trousers,
+                    &mut table.shoes,
+                ] {
+                    clothes.clear();
+                }
+            }
+            tables.looks.insert((*heritage, gender), table);
         }
     }
     // Something else than retail's file, if any of these is missing
     let expected: BTreeSet<_> = (1..=13).flat_map(|h| [(h, 1), (h, 2)]).collect();
-    if tables.keys().copied().collect::<BTreeSet<_>>() != expected {
+    if tables.looks.keys().copied().collect::<BTreeSet<_>>() != expected {
         return Err("it doesn't have the heritages that it should".into());
     }
+    let clothes: BTreeSet<_> = (tables.looks.values())
+        .flat_map(|table| [&table.hats, &table.shirts, &table.trousers, &table.shoes])
+        .flatten()
+        .copied()
+        .collect();
+    for id in clothes {
+        let clothes = Clothing::from_data_file(&clothing(id)?, &mut palette_set)
+            .map_err(|err| format!("the clothing 0x{id:08X}: {err}"))?;
+        tables.clothing.insert(id, clothes);
+    }
     Ok(tables)
+}
+
+/// These get no clothes, though the file has some for them. For Gear Knights,
+/// ACE's `PlayerFactory.Create` refers to packet captures.
+fn has_clothes(heritage: u32) -> bool {
+    let naked = [
+        HeritageGroup::Gearknight,
+        HeritageGroup::Olthoi,
+        HeritageGroup::OlthoiAcid,
+    ];
+    !naked.map(|group| group as u32).contains(&heritage)
 }
 
 #[cfg(test)]
@@ -306,24 +406,16 @@ mod tests {
             obj_desc: description(0x0500_0007, None),
             ..Default::default()
         }];
-        sex
-    }
-
-    #[test]
-    fn later_changes_replace_earlier_ones_of_the_same_thing() {
-        let changes = |parts: &[_], textures: &[_]| Changes {
-            parts: parts.to_vec(),
-            textures: textures.to_vec(),
+        let gear = |clothing_table| GearCG {
+            clothing_table,
+            ..Default::default()
         };
-        let first = changes(
-            &[(16, 1), (9, 2)],
-            &[(16, 10, 11), (16, 20, 21), (9, 10, 12)],
-        );
-        let second = changes(&[(16, 3)], &[(16, 10, 13)]);
-        let merged = merge(&[&first, &second]);
-        assert_eq!(merged.parts, [(9, 2), (16, 3)]);
-        let textures = [(16, 20, 21), (9, 10, 12), (16, 10, 13)];
-        assert_eq!(merged.textures, textures);
+        sex.headgear = vec![gear(0x1000_0001)];
+        sex.shirts = vec![gear(0x1000_0002), gear(0x1000_0003)];
+        sex.pants = vec![gear(0x1000_0004)];
+        sex.footwear = vec![gear(0x1000_0005)];
+        sex.clothing_colors = vec![2, 93];
+        sex
     }
 
     fn everyone() -> CharGenLooks {
@@ -344,10 +436,16 @@ mod tests {
         })
     }
 
+    fn clothing(_: u32) -> Result<ClothingTable, String> {
+        Ok(ClothingTable::default())
+    }
+
     #[test]
     fn tables_have_what_the_data_file_does() {
-        let tables = from_data_file(&everyone(), palette_set).unwrap();
-        assert_eq!(tables.len(), 26);
+        let Tables { looks, clothing } =
+            from_data_file(&everyone(), palette_set, clothing).unwrap();
+        assert_eq!(looks.len(), 26);
+        assert!(clothing.into_keys().eq(0x1000_0001..=0x1000_0005));
         let texture = |new| Changes {
             textures: vec![(16, 0x0500_0001, new)],
             parts: Vec::new(),
@@ -378,29 +476,71 @@ mod tests {
             }],
             noses: vec![texture(0x0500_0006)],
             mouths: vec![texture(0x0500_0007)],
+            hats: vec![0x1000_0001],
+            shirts: vec![0x1000_0002, 0x1000_0003],
+            trousers: vec![0x1000_0004],
+            shoes: vec![0x1000_0005],
+            clothing_colors: vec![2, 93],
         };
-        assert_eq!(tables[&(13, 2)], expected);
+        assert_eq!(looks[&(11, 2)], expected);
+        for heritage in [6, 12, 13] {
+            let table = &looks[&(heritage, 1)];
+            let clothes = [&table.hats, &table.shirts, &table.trousers, &table.shoes];
+            assert!(
+                clothes.iter().all(|clothes| clothes.is_empty()),
+                "{heritage}"
+            );
+        }
     }
 
     #[test]
-    fn a_file_without_all_heritages_or_palettes_is_refused() {
+    fn a_file_that_lacks_something_is_refused() {
         let mut looks = everyone();
         looks.heritage_groups.remove(&4);
-        assert!(from_data_file(&looks, palette_set).is_err());
+        assert!(from_data_file(&looks, palette_set, clothing).is_err());
         let missing = |id| match id {
             0x0F00_0003 => Err("there's no palette set".to_string()),
             _ => palette_set(id),
         };
-        assert!(from_data_file(&everyone(), missing).is_err());
+        assert!(from_data_file(&everyone(), missing, clothing).is_err());
+        let missing = |_| Err("there's no clothing".to_string());
+        assert!(from_data_file(&everyone(), palette_set, missing).is_err());
+    }
+
+    #[test]
+    fn later_changes_replace_earlier_ones_of_the_same_thing() {
+        let mut description = Description::default();
+        description.change(&Changes {
+            textures: vec![(1, 10, 11), (1, 20, 21), (2, 10, 12)],
+            parts: vec![(1, 100), (2, 200)],
+        });
+        description.change(&Changes {
+            textures: vec![(1, 10, 13)],
+            parts: vec![(1, 101)],
+        });
+        let expected = Changes {
+            textures: vec![(1, 20, 21), (2, 10, 12), (1, 10, 13)],
+            parts: vec![(2, 200), (1, 101)],
+        };
+        assert_eq!(description.changes, expected);
+
+        description.dye(1, (0, 8));
+        description.dye(2, (0, 9));
+        description.dye(3, (0, 8));
+        assert_eq!(description.palettes, [(2, (0, 9)), (3, (0, 8))]);
     }
 
     #[test]
     fn a_look_with_too_many_changes_isnt_shown() {
-        let changes = |count| Changes {
-            textures: (0..count).map(|old| (0, old, 0)).collect(),
-            parts: Vec::new(),
+        let describe = |textures: std::ops::Range<u32>| {
+            let mut description = Description::default();
+            description.change(&Changes {
+                textures: textures.map(|old| (0, old, 0)).collect(),
+                parts: Vec::new(),
+            });
+            description.with_palette(0)
         };
-        assert!(describe(0, &[], changes(255)).is_some());
-        assert_eq!(describe(0, &[], changes(256)), None);
+        assert!(describe(0..255).is_some());
+        assert_eq!(describe(0..256), None);
     }
 }
