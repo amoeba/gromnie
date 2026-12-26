@@ -13,6 +13,7 @@
 mod admission;
 mod allegiance;
 mod barber;
+mod books;
 mod builders;
 mod character_deletion;
 mod character_info;

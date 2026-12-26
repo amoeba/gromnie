@@ -23,6 +23,8 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 listed under World entry and Seeing players. NPCs
 also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
 from Tells, and the messages of Examining players.
+Books are opened with `InventoryUseEvent` and `ItemUseDone` too, which are listed
+under NPCs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -41,6 +43,8 @@ from Tells, and the messages of Examining players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
+| Books and inscriptions | Action | `WritingBookPageData` |
+| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
 | Tells | Action | `CommunicationTalkDirectByName`, `CommunicationTalkDirect` |
@@ -110,6 +114,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
+| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage`, `WritingSetInscription` |
+| Books and inscriptions | Event | `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `ItemGetInscriptionResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
@@ -128,8 +134,6 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Crafting | Action | `InventoryCreateTinkeringTool` |
 | Crafting | Event | `InventorySalvageOperationsResultData` |
-| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage`, `WritingBookPageData`, `WritingSetInscription` |
-| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `WritingBookPageDataResponse`, `ItemGetInscriptionResponse` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
 | Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |

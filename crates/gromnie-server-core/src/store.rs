@@ -41,6 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::items::books::{self, Page};
 use crate::items::store::{Items, Moved};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -309,6 +310,12 @@ pub trait Store: Send + Sync + 'static {
         classes: &'a [u32],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>>;
 
+    /// What's in books of this class, page by page.
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>>;
+
     /// List what lies on the ground, in the order of the IDs.
     fn ground_items(
         &self,
@@ -554,10 +561,11 @@ pub fn world_schema(prefix: Option<&str>) -> String {
         None => "world_info".to_string(),
     };
     let items = definitions::schema(prefix);
+    let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
     let npcs = npcs::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {looks} {npcs}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {npcs}"
     )
 }
 
@@ -847,6 +855,13 @@ impl Store for MemoryStore {
         let all = definitions::temporary().into_iter();
         let wanted = all.filter(|definition| classes.contains(&definition.class));
         Box::pin(std::future::ready(Ok(wanted.collect())))
+    }
+
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(std::future::ready(Ok(books::temporary(class))))
     }
 
     fn ground_items(

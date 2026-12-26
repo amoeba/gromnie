@@ -167,6 +167,7 @@ pub const GAME_ACTION_SPLIT_TO_GROUND: u32 = action_opcode!(InventoryStackableSp
 pub const GAME_ACTION_PUT_ITEM_IN_CONTAINER: u32 = action_opcode!(InventoryPutItemInContainer);
 pub const GAME_ACTION_MERGE_STACKS: u32 = action_opcode!(InventoryStackableMerge);
 pub const GAME_ACTION_SPLIT_STACK: u32 = action_opcode!(InventoryStackableSplitToContainer);
+pub const GAME_ACTION_BOOK_PAGE: u32 = action_opcode!(WritingBookPageData);
 
 pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
 pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);

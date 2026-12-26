@@ -326,7 +326,7 @@ fn lying(items: &[Item]) -> Vec<Item> {
 }
 
 /// Read what a client sent, if it's complete.
-fn parse<T: ACDataType>(action_data: &[u8]) -> Option<T> {
+pub(super) fn parse<T: ACDataType>(action_data: &[u8]) -> Option<T> {
     T::read(&mut Cursor::new(action_data)).ok()
 }
 

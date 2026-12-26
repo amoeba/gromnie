@@ -12,6 +12,7 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::{self, Page};
 use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -164,6 +165,11 @@ struct NpcRow {
 #[derive(serde::Deserialize)]
 struct DefinitionRow {
     definition: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PageRow {
+    page: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -635,6 +641,24 @@ impl Store for D1Store {
             Ok(found
                 .filter_map(|row| serde_json::from_str(&row.definition).ok())
                 .collect())
+        })
+    }
+
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .world
+                .prepare(books::list(None))
+                .bind(&[JsValue::from_f64(class.into())])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<PageRow> = result.results().map_err(err)?;
+            rows.iter()
+                .map(|row| serde_json::from_str(&row.page).map_err(err))
+                .collect()
         })
     }
 

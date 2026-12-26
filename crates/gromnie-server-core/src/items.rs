@@ -7,6 +7,7 @@
 //! can create an item out of nothing: a `Move` only puts what's already there
 //! somewhere else, such as on the ground. Only the operator can, outside of the game.
 
+pub mod books;
 pub mod definitions;
 pub mod moves;
 pub mod store;
@@ -201,7 +202,7 @@ mod tests {
 
     #[test]
     fn stacks_have_at_least_one_and_at_most_as_many_as_fit() {
-        let [apple, _, pyreal, _] = temporary();
+        let [apple, _, pyreal, ..] = temporary();
         for (definition, amount, valid) in [
             (&apple, 0, false),
             (&apple, 1, true),
