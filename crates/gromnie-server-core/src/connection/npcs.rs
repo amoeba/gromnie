@@ -186,29 +186,42 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
-    /// Use something. So far, only NPCs do anything. The client waits until it's
-    /// told that this is done, so there's always an answer.
-    pub(super) fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
-        let target = protocol::parse_use(action_data);
-        if target.is_none() {
+    /// Use something: a book that the character carries, or an NPC. The client
+    /// waits until it's told that this is done, so there's always an answer.
+    pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(target) = protocol::parse_use(action_data) else {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
-        }
-        let now = (self.now_fn)();
-        let presence = self.presence.as_ref();
-        let used = target
-            .zip(presence)
-            .and_then(|(target, presence)| presence.use_object(now, target));
-        let failure_type = match used {
-            Some(Used::TooOften) => WeenieError::YoureTooBusy,
-            _ => WeenieError::None,
+            return self.build_use_done(WeenieError::None);
         };
-        // In the captures, this nearly always came before what the NPC said.
+        let now = (self.now_fn)();
+        match self.presence.as_ref().and_then(|p| p.allow_use(now)) {
+            None => return self.build_use_done(WeenieError::None),
+            Some(false) => return self.build_use_done(WeenieError::YoureTooBusy),
+            Some(true) => {}
+        }
+        match self.open_book(target).await {
+            Ok(Some(mut outputs)) => {
+                outputs.extend(self.build_use_done(WeenieError::None));
+                outputs
+            }
+            Ok(None) => self.use_npc(target),
+            Err(reason) => self.build_use_done(reason),
+        }
+    }
+
+    /// Tell the client that it can use something else now.
+    pub(super) fn build_use_done(&mut self, failure_type: WeenieError) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&ItemUseDone { failure_type });
-        let mut outputs =
-            self.build_ordered_game_event(id, GameEvent::ItemUseDone as u32, &payload);
+        self.build_ordered_game_event(id, GameEvent::ItemUseDone as u32, &payload)
+    }
+
+    fn use_npc(&mut self, target: u32) -> Vec<Vec<u8>> {
+        let used = self.presence.as_ref().and_then(|p| p.use_object(target));
+        // In the captures, this nearly always came before what the NPC said.
+        let mut outputs = self.build_use_done(WeenieError::None);
         match used {
-            None | Some(Used::TooOften | Used::Nothing) => {}
+            None | Some(Used::Nothing) => {}
             // TODO: Retail walked the player there, turned the NPC to them, and
             // had many NPCs wave or nod.
             Some(Used::TooFar) => {

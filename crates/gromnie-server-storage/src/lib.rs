@@ -27,6 +27,7 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::{self, Page};
 use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -645,6 +646,21 @@ impl Store for SqliteStore {
             Ok(found
                 .filter_map(|definition| serde_json::from_str(&definition).ok())
                 .collect())
+        })
+    }
+
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&books::list(WORLD)).map_err(err)?;
+            let pages = stmt.query_map([class], |row| row.get::<_, String>(0));
+            let pages = pages.map_err(err)?;
+            pages
+                .map(|page| serde_json::from_str(&page.map_err(err)?).map_err(err))
+                .collect()
         })
     }
 

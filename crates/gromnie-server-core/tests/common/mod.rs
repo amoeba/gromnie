@@ -20,6 +20,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::Page;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -142,6 +143,8 @@ pub struct FlakyStore {
     pub failing_npcs: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
+    /// Only for what's in books.
+    pub failing_books: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
     /// What a character does right before the next move.
@@ -371,6 +374,13 @@ impl Store for FlakyStore {
             found.retain(|definition| !missing.contains(&definition.class));
             Ok(found)
         })
+    }
+
+    fn book_pages(&self, class: u32) -> StoreFuture<'_, Vec<Page>> {
+        if self.failing_books.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.book_pages(class))
     }
 
     fn ground_items(&self) -> StoreFuture<'_, Vec<GroundRow>> {
