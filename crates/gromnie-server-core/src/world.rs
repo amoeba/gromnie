@@ -244,6 +244,9 @@ struct Session {
     has_players_news: bool,
     /// When to look for players again, even if there's no news.
     look_again_at: Option<f64>,
+    /// Who was hidden by teleporting out of this player's sight since the last
+    /// look. They can show again by the time of the next one.
+    left_behind_by: BTreeSet<u32>,
     friends: friends::Friends,
     /// Whether friends are told that the player isn't here.
     appears_offline: bool,
@@ -435,6 +438,7 @@ impl World {
                 mailbox: sender,
                 has_players_news: false,
                 look_again_at: None,
+                left_behind_by: BTreeSet::new(),
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
@@ -561,8 +565,6 @@ struct Seen {
     told: Sequences,
     /// Whether it was told that the character is hidden.
     hidden: bool,
-    /// How many times the character had been hidden by then.
-    hides: u16,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
 }
@@ -808,6 +810,7 @@ impl Presence {
         };
         session.has_players_news = false;
         let here = *session.body.position();
+        let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         self.seen.retain(|id, seen| {
@@ -823,13 +826,10 @@ impl Presence {
                         seen.told = body.sequences;
                         seen.hidden = body.hidden;
                     }
-                    // Someone who shows again by now doesn't need to hide.
-                    seen.hides = body.hides;
                     true
                 }
-                (Some(body), None) if body.hides != seen.hides => {
+                (Some(body), None) if left_behind_by.contains(id) => {
                     sightings.push(Sighting::Vanished(*id, *body));
-                    seen.hides = body.hides;
                     seen.gone_at = Some(now + VANISHING_TIME);
                     true
                 }
@@ -864,7 +864,6 @@ impl Presence {
                 token: session.token,
                 told: body.sequences,
                 hidden: body.hidden,
-                hides: body.hides,
                 gone_at: None,
             };
             self.seen.insert(session.avatar.id, seen);

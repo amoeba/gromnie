@@ -1,6 +1,6 @@
 //! What moving does to the world: who sees it, and who's near.
 
-use super::{Presence, Session, State};
+use super::{Presence, Session, State, VANISHING_TIME};
 use crate::movement::{Correction, Position, Report, Sequences, Snapshot};
 
 /// What to tell a client about a character that it sees already.
@@ -50,7 +50,9 @@ impl State {
     pub(super) fn announce_all(&mut self, now: f64) {
         for session in self.sessions.values_mut() {
             session.body.show_if_overdue(now);
-            let is_due = session.look_again_at.is_some_and(|at| at <= now);
+            // It's never further ahead, unless the clock was set back.
+            let is_early = |at: f64| at > now && at <= now + VANISHING_TIME;
+            let is_due = session.look_again_at.is_some_and(|at| !is_early(at));
             if is_due {
                 session.look_again_at = None;
             }
@@ -131,10 +133,20 @@ impl Presence {
     pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
+        let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
         let correction = session.body.teleport(now, Position::SPAWN);
+        let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told
         // later. It's no more than the client asked for.
         session.tell_about_players();
+        if is_hidden && !was_hidden {
+            for other in state.sessions.values_mut() {
+                let here = *other.body.position();
+                if here.can_see(&from, true) && !here.can_see(&to, true) {
+                    other.left_behind_by.insert(self.character);
+                }
+            }
+        }
         state.announce(self.character, now);
         Some(correction)
     }

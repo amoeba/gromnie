@@ -252,16 +252,38 @@ async fn those_left_behind_see_players_vanish_who_load_at_once() {
     assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
 }
 
-/// Hiding near someone who doesn't hear of it in time isn't made up for when
-/// the player walks away.
+/// Not even if others only hear of all that afterwards.
 #[tokio::test]
 async fn players_who_walk_away_do_not_vanish() {
+    for hears_of_recall in [true, false] {
+        let server = Server::new();
+        let (mut player, id, mut watcher) = two(&server).await;
+        act(&mut player, RECALL, &[]).await;
+        act(&mut player, LOGIN_COMPLETE, &[]).await;
+        if hears_of_recall {
+            watcher.pushed();
+        }
+        go_east(&server, &mut player, 50, 250, 1).await;
+        assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
+    }
+}
+
+#[tokio::test]
+async fn a_clock_that_is_set_back_keeps_nobody_who_vanished() {
     let server = Server::new();
     let (mut player, id, mut watcher) = two(&server).await;
-    act(&mut player, RECALL, &[]).await;
-    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    go_east(&server, &mut watcher, 50, 250, 0).await;
+    go_east(&server, &mut player, 50, 250, 0).await;
     watcher.pushed();
-    go_east(&server, &mut player, 50, 250, 1).await;
+    act(&mut player, RECALL, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+    // There's no other news that makes the watcher look again.
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), []);
+    server.set_back(60);
+    server.world.expire(server.now());
+    assert_eq!(watcher.pushed(), []);
+    wait(&server, 5);
     assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
 }
 
