@@ -2,6 +2,7 @@
 
 use super::Connection;
 use super::character_deletion::seconds_left;
+use crate::packet_keys::PacketKeys;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
@@ -105,34 +106,38 @@ impl Connection {
         }])
     }
 
-    pub(crate) fn build_connect_request(&mut self, server_time: f64) -> Vec<u8> {
-        // A fresh outgoing seed per connection, as ACE generates one per
-        // session. The pack is the server's answer to the client's login
-        // request; the retail client verifies every later packet's checksum
-        // against it.
-        self.flow.seed_counter += 1;
-        let mix = (server_time.to_bits())
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(self.flow.seed_counter as u64 ^ 0x1B4D_31A5_542A_EFD3u64);
-        let outgoing_seed = mix as u32 ^ (mix >> 32) as u32;
+    /// Returns nothing if there's no randomness to be had, as others could
+    /// guess the seeds then.
+    pub(crate) fn build_connect_request(&mut self, server_time: f64) -> Option<Vec<u8>> {
+        // Fresh seeds per connection, as ACE generates them. Each side verifies
+        // the other's later packets with one of them.
+        let seeds = getrandom::u64();
+        let Ok(seeds) = seeds.inspect_err(|err| self.log(&format!("no random seeds: {err}")))
+        else {
+            return None;
+        };
+        let (outgoing_seed, incoming_seed) = (seeds as u32, (seeds >> 32) as u32);
         self.flow.outgoing_seed = outgoing_seed;
         self.flow.isaac = Some(Isaac::new(outgoing_seed));
+        self.flow.client_keys = Some(PacketKeys::new(incoming_seed));
 
         // The retail client requires the connect request to carry sequence 0
         // (retail: ClientNet::HandleConnectionRequest); the low 16 bits of the
         // server's seconds are the header time, as ACE does.
-        protocol::build_connect_request_packet(protocol::ConnectRequestParams {
-            sequence: 0,
-            server_time: portal_time(server_time),
-            cookie: self.flow.cookie,
-            net_id: self.flow.net_id,
-            outgoing_seed,
-            incoming_seed: 0x1e4d_9a2c, // arbitrary; the client does not use it to verify us
-            unknown: 0,
-            server_id: 0xB,
-            time: portal_time(server_time) as u64 as u16,
-            iteration: 0x01,
-        })
+        Some(protocol::build_connect_request_packet(
+            protocol::ConnectRequestParams {
+                sequence: 0,
+                server_time: portal_time(server_time),
+                cookie: self.flow.cookie,
+                net_id: self.flow.net_id,
+                outgoing_seed,
+                incoming_seed,
+                unknown: 0,
+                server_id: 0xB,
+                time: portal_time(server_time) as u64 as u16,
+                iteration: 0x01,
+            },
+        ))
     }
 
     pub(crate) fn build_character_error(&mut self, reason: CharacterErrorType) -> Vec<Vec<u8>> {

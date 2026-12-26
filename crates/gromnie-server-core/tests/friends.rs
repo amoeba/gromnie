@@ -14,6 +14,7 @@ use asheron_rs::gameevents::{LoginPlayerDescription, SocialFriendsUpdate};
 use asheron_rs::readers::{ACDataType, read_string, read_u32};
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
@@ -498,6 +499,7 @@ impl Server {
         );
         let mut player = Player {
             conn: conn.with_world(self.world.clone()),
+            sealer: PacketSealer::default(),
             account: account.into(),
             id,
             name: name.into(),
@@ -537,6 +539,7 @@ impl Server {
 
 struct Player {
     conn: Connection,
+    sealer: PacketSealer,
     account: String,
     id: u32,
     name: String,
@@ -545,7 +548,9 @@ struct Player {
 
 impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
+        let datagram = self.sealer.seal(&datagram);
         let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         self.inbox.read(replies)
     }
 

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::store::{AddCharacter, Store};
 use gromnie_server_core::{Connection, protocol};
 use gromnie_server_storage::SqliteStore;
@@ -128,6 +129,7 @@ mod messages;
 type TestStore = Arc<SqliteStore>;
 
 struct TestConn {
+    sealer: PacketSealer,
     conn: Connection,
     logs: Arc<Mutex<Vec<String>>>,
 }
@@ -142,6 +144,7 @@ impl TestConn {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let logs2 = logs.clone();
         Self {
+            sealer: PacketSealer::default(),
             conn: Connection::new(
                 || {
                     SystemTime::now()
@@ -157,7 +160,10 @@ impl TestConn {
     }
 
     async fn handle(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
-        self.conn.handle_datagram(datagram).await
+        let datagram = self.sealer.seal(datagram);
+        let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
+        replies
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {

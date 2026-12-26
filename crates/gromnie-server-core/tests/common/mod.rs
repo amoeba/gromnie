@@ -16,6 +16,7 @@ use asheron_rs::messages::s2c::LoginLoginCharacterSet;
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
@@ -433,6 +434,7 @@ impl Server {
         );
         Player {
             conn: conn.with_world(self.world.clone()),
+            sealer: PacketSealer::default(),
             account: account.to_string(),
             partial: HashMap::new(),
             logs,
@@ -488,6 +490,7 @@ pub fn error(received: &[Received]) -> u32 {
 
 pub struct Player {
     pub conn: Connection,
+    pub sealer: PacketSealer,
     pub account: String,
     partial: HashMap<u32, Vec<u8>>,
     logs: Arc<Mutex<Vec<String>>>,
@@ -495,7 +498,9 @@ pub struct Player {
 
 impl Player {
     pub async fn send(&mut self, datagram: Vec<u8>) -> Vec<Received> {
+        let datagram = self.sealer.seal(&datagram);
         let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         self.read(replies)
     }
 
