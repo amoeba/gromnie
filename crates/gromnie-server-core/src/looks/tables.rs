@@ -148,8 +148,8 @@ impl LookTable {
         })
     }
 
-    /// The clothes in `looks`, in the order that they're put on. It leaves out
-    /// those that nobody can choose.
+    /// The clothes in `looks`, without those that nobody can choose. The order says
+    /// nothing: `clothing::dress` puts them in layers, along with what's worn.
     ///
     /// They cover what retail's Cloth Cap, Pants, Shirt and Shoes did.
     /// TODO: other items for the same slots covered something else: in retail's
