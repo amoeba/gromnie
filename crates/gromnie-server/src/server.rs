@@ -71,6 +71,7 @@ struct HalfOpen {
 /// out. Those with a wrong password count too, as made-up accounts would do the
 /// same.
 fn add_half_open(half_open: &mut VecDeque<HalfOpen>, login: HalfOpen) {
+    half_open.retain(|half_open| !half_open.handle.tx.is_closed());
     let ip = login.handle.peer.ip();
     let mut same_ip = (0..half_open.len()).filter(|&i| half_open[i].handle.peer.ip() == ip);
     let oldest = same_ip.next();
@@ -404,10 +405,11 @@ mod tests {
     /// They would have to come from many addresses.
     #[test]
     fn many_logins_from_one_address_only_replace_each_other() {
+        let (tx, _receiver) = mpsc::channel(1);
         let mut half_open = VecDeque::new();
         let mut log_in = |ip: [u8; 4], port| {
             let handle = ConnectionHandle {
-                tx: mpsc::channel(1).0,
+                tx: tx.clone(),
                 peer: (ip, port).into(),
                 cookie: 0,
             };
@@ -438,6 +440,29 @@ mod tests {
         let others = (0..=u8::MAX).flat_map(|a| (0..4).map(move |b| [10, 1, a, b]));
         assert!(!others.map(|ip| log_in(ip, 2)).last().unwrap());
         assert_eq!(half_open.len(), MAX_HALF_OPEN);
+    }
+
+    #[test]
+    fn logins_that_ended_make_room_before_the_others() {
+        let login = |tx: &mpsc::Sender<ConnectionMsg>, port| HalfOpen {
+            handle: ConnectionHandle {
+                tx: tx.clone(),
+                peer: ([10, 0, 0, 1], port).into(),
+                cookie: 0,
+            },
+            account: String::new(),
+            password: None,
+        };
+        let (open, _receiver) = mpsc::channel(1);
+        let closed = mpsc::channel(1).0;
+        let mut half_open = VecDeque::new();
+        for port in 1..MAX_HALF_OPEN_PER_IP as u16 {
+            add_half_open(&mut half_open, login(&open, port));
+        }
+        add_half_open(&mut half_open, login(&closed, 1_000));
+        add_half_open(&mut half_open, login(&open, 1_001));
+        assert_eq!(half_open[0].handle.peer.port(), 1);
+        assert_eq!(half_open.len(), MAX_HALF_OPEN_PER_IP);
     }
 
     use asheron_rs::enums::PacketHeaderFlags;
