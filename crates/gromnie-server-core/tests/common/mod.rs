@@ -6,6 +6,7 @@ pub mod examining;
 pub mod items;
 pub mod looks;
 mod messages;
+pub mod running;
 pub mod trading;
 pub mod vendors;
 
@@ -31,6 +32,7 @@ use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewIte
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::quests::{Completion, Progress};
@@ -147,6 +149,8 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// Only for reading the NPCs.
     pub failing_npcs: AtomicBool,
+    /// Only for reading the monsters.
+    pub failing_monsters: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
@@ -529,6 +533,13 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.npcs())
+    }
+
+    fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
+        if self.failing_monsters.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.monsters())
     }
 
     fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {

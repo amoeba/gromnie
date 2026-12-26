@@ -883,8 +883,11 @@ impl Client {
         if let Some(connecting) = self.scene.as_connecting()
             && connecting.has_timed_out(timeout_duration)
         {
-            // Determine if we're in Connecting or Patching phase
-            let phase = if matches!(connecting.patch_progress, PatchingProgress::NotStarted) {
+            // Determine if we're in Connecting or Patching phase. Patching only
+            // starts once the server answers the ConnectResponse.
+            let logging_in = self.awaits_connection()
+                || matches!(connecting.patch_progress, PatchingProgress::NotStarted);
+            let phase = if logging_in {
                 "LoginRequest"
             } else {
                 "Patching"
@@ -902,7 +905,7 @@ impl Client {
                 self.enter_disconnected();
             } else {
                 // Initial connection attempt timeout or reconnection disabled - fail permanently
-                let error = if matches!(connecting.patch_progress, PatchingProgress::NotStarted) {
+                let error = if logging_in {
                     ClientError::LoginTimeout
                 } else {
                     ClientError::PatchingTimeout
@@ -1606,6 +1609,16 @@ impl Client {
 
         let flags = packet.flags;
 
+        // For retail clients, any packet but a ConnectRequest means that the server
+        // got the ConnectResponse. ACE also sends a lone ACK two seconds after the
+        // login, even if it's still checking the password (NetworkSession.sendAck).
+        if !flags.contains(PacketHeaderFlags::CONNECT_REQUEST)
+            && flags != PacketHeaderFlags::ACK_SEQUENCE
+            && let Some(connection) = &mut self.session.connection
+        {
+            connection.unanswered_since = None;
+        }
+
         if flags.contains(PacketHeaderFlags::CONNECT_REQUEST) {
             debug!(target: "net", "Raw ConnectRequest bytes: {:02X?}", &buffer[..size]);
             let mut cursor = Cursor::new(&buffer[..size]);
@@ -1624,24 +1637,27 @@ impl Client {
             // Our session index is in the payload's net_id field
             debug!(target: "net", "🔑 Session established: client_id={}, table={}, server_id={}, cookie=0x{:016X}",
                 connect_req_packet.net_id, packet.iteration, packet.id, connect_req_packet.cookie);
-            // The server repeats this if it got more than one login request. The
-            // keys go on where they are then, unless there's a new seed.
+            // The server repeats this if it got more than one login request. Like
+            // retail clients, do nothing then: the session goes on where it is,
+            // and `repeat_connect_response` answers. A new seed starts over.
             let seed = connect_req_packet.incoming_seed;
-            let known = self.session.connection.take();
-            let known = known
-                .filter(|known| known.cookie == connect_req_packet.cookie && known.seed == seed);
-            let keys = known.map(|known| known.keys).unwrap_or_else(|| {
-                self.forget_session();
-                // The first encrypted packet has sequence 2
-                self.send_count = 1;
-                Isaac::new(seed)
-            });
+            let known = self.session.connection.as_ref();
+            if known.is_some_and(|known| {
+                known.cookie == connect_req_packet.cookie && known.seed == seed
+            }) {
+                debug!(target: "net", "ConnectRequest received again");
+                return;
+            }
+            self.forget_session();
+            // The first encrypted packet has sequence 2
+            self.send_count = 1;
             self.session.set_connection(ConnectionState {
                 cookie: connect_req_packet.cookie,
                 client_id: connect_req_packet.net_id as u16, // Use net_id from payload - this is our session index!
                 table: packet.iteration, // Use iteration from packet header as table value
                 seed,
-                keys,
+                keys: Isaac::new(seed),
+                unanswered_since: None,
             });
             self.session
                 .transition_to(SessionState::AuthConnectResponse);
@@ -1837,8 +1853,9 @@ impl Client {
         let connection = self
             .session
             .connection
-            .as_ref()
+            .as_mut()
             .expect("Session not established - ConnectRequest not received yet");
+        connection.unanswered_since = Some(crate::instant::Instant::now());
 
         let cookie = connection.cookie;
         let client_id = connection.client_id;
@@ -1874,6 +1891,27 @@ impl Client {
         debug!(target: "net", "  Cookie: 0x{:016X}", cookie);
 
         self.send_packet(packet).await
+    }
+
+    /// Whether the server hasn't answered the ConnectResponse yet. Until it has,
+    /// it may drop anything else.
+    pub(crate) fn awaits_connection(&self) -> bool {
+        let connection = self.session.connection.as_ref();
+        connection.is_some_and(|connection| connection.unanswered_since.is_some())
+    }
+
+    /// Send the ConnectResponse again if it's due. ACE ignores it until it has
+    /// checked the password, which it does after it sent the ConnectRequest.
+    ///
+    /// This goes on until the server answers, or `check_state_timeout` gives up.
+    pub(crate) async fn repeat_connect_response(&mut self) -> Result<(), std::io::Error> {
+        let connection = self.session.connection.as_ref();
+        match connection.and_then(|connection| connection.unanswered_since) {
+            Some(sent) if sent.elapsed() >= CONNECT_RESPONSE_INTERVAL => {
+                self.do_connect_response().await
+            }
+            _ => Ok(()),
+        }
     }
 
     // ========== Scene Transition Methods ==========
@@ -2734,7 +2772,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stalling_after_the_handshake_is_a_patching_timeout() {
+    async fn a_timeout_says_how_far_the_login_got() {
+        for answered in [false, true] {
+            stall(answered).await;
+        }
+    }
+
+    /// Times out after the ConnectResponse, which the server may have answered.
+    async fn stall(answered: bool) {
         let (mut client, _event_rx, _action_tx) = test_client().await;
         client.set_ui_delay(std::time::Duration::ZERO);
         let mut packet = vec![0; PACKET_HEADER_SIZE + 32];
@@ -2751,12 +2796,25 @@ mod tests {
         );
         assert_eq!(connecting.patch_progress, PatchingProgress::WaitingForDDD);
 
+        if answered {
+            let mut packet = vec![0; PACKET_HEADER_SIZE + 8];
+            packet[4..8].copy_from_slice(&PacketHeaderFlags::TIME_SYNC.bits().to_le_bytes());
+            packet[16..18].copy_from_slice(&8u16.to_le_bytes());
+            client
+                .process_packet(&packet, packet.len(), &"127.0.0.1:9000".parse().unwrap())
+                .await;
+        }
         client.login_timeout = std::time::Duration::ZERO;
         client.check_state_timeout();
-        assert!(matches!(
-            &client.scene,
-            Scene::Error(error) if matches!(error.error, ClientError::PatchingTimeout)
-        ));
+        let Scene::Error(error) = &client.scene else {
+            panic!("expected an error, got {:?}", client.scene);
+        };
+        let expected = if answered {
+            "patching timed out"
+        } else {
+            "login timed out"
+        };
+        assert_eq!(error.error.to_string(), expected);
     }
 
     #[tokio::test]
@@ -3309,7 +3367,6 @@ mod tests {
                 (0, false, PacketHeaderFlags::CONNECT_RESPONSE),
                 (2, true, PacketHeaderFlags::BLOB_FRAGMENTS),
                 (3, true, PacketHeaderFlags::BLOB_FRAGMENTS),
-                (0, false, PacketHeaderFlags::CONNECT_RESPONSE),
                 (4, true, PacketHeaderFlags::TIME_SYNC),
                 (5, true, PacketHeaderFlags::DISCONNECT),
             ]
@@ -3380,6 +3437,7 @@ mod tests {
             table: 1,
             seed: 0,
             keys: Isaac::new(0),
+            unanswered_since: None,
         });
         client.recv_count = 5; // Something to acknowledge
         let message: Vec<u8> = (0..1001u32).map(|i| i as u8).collect();
@@ -3459,6 +3517,7 @@ mod tests {
             table: 1,
             seed: 0,
             keys: Isaac::new(0),
+            unanswered_since: None,
         });
 
         for (group, len) in [
@@ -3517,6 +3576,7 @@ mod tests {
             table: 1,
             seed: 0,
             keys: Isaac::new(0),
+            unanswered_since: None,
         });
 
         MessageHandler::handle(

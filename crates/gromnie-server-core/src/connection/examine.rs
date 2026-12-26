@@ -14,6 +14,7 @@ use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
 use super::Connection;
 use super::inscriptions;
 use crate::examine::{Disclosure, Place, Sheet};
+use crate::monsters::Monster;
 use crate::npcs::Npc;
 use crate::protocol::{self, parse_character_option};
 use crate::world::Examined;
@@ -270,10 +271,21 @@ fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
         (PropertyInt::HeritageGroup, int(heritage)),
     ];
     let strings = [(PropertyString::Template, npc.template.clone())];
-    let creature = CreatureAppraisalProfile {
+    ItemSetAppraiseInfo {
+        flags: INT_PROPERTIES | STRING_PROPERTIES | CREATURE_PROFILE,
+        int_properties: Some(table(INT_BUCKETS, ints)),
+        string_properties: Some(table(STRING_BUCKETS, strings)),
+        creature_profile: Some(only_health(npc.health, npc.health)),
+        ..nothing(npc.id)
+    }
+}
+
+/// What players see of a creature that they don't know more about.
+fn only_health(health: u32, health_max: u32) -> CreatureAppraisalProfile {
+    CreatureAppraisalProfile {
         flags: 0,
-        health: npc.health,
-        health_max: npc.health,
+        health,
+        health_max,
         strength: None,
         endurance: None,
         quickness: None,
@@ -286,18 +298,29 @@ fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
         mana_max: None,
         attr_highlight: None,
         attr_color: None,
-    };
+    }
+}
+
+/// What retail sent about a monster to players who didn't know more from the
+/// skill Assess Creature: 10,387 of about 13,300 times in the captures from
+/// WintersEbb.
+///
+/// TODO: With the skill, players also see the attributes.
+fn describe_monster(monster: &Monster, health: u32) -> ItemSetAppraiseInfo {
+    let ints = [
+        (PropertyInt::CreatureType, int(monster.kind)),
+        (PropertyInt::Level, int(monster.level)),
+    ];
     ItemSetAppraiseInfo {
-        flags: INT_PROPERTIES | STRING_PROPERTIES | CREATURE_PROFILE,
+        flags: INT_PROPERTIES | CREATURE_PROFILE,
         int_properties: Some(table(INT_BUCKETS, ints)),
-        string_properties: Some(table(STRING_BUCKETS, strings)),
-        creature_profile: Some(creature),
-        ..nothing(npc.id)
+        creature_profile: Some(only_health(health, monster.max_health)),
+        ..nothing(monster.id)
     }
 }
 
 impl Connection {
-    /// Examine a player, an NPC or an item. Returns what the client is told.
+    /// Examine a player, an NPC, a monster or an item. Returns what the client is told.
     pub(super) async fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
             self.log(&format!("UNPARSEABLE_APPRAISE size={}", action_data.len()));
@@ -321,6 +344,7 @@ impl Connection {
             },
             Some(Examined::Player(sheet)) => describe(target, *sheet),
             Some(Examined::Npc(npc)) => describe_npc(&npc),
+            Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);

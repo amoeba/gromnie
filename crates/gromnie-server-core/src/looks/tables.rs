@@ -300,7 +300,7 @@ pub(super) fn pick<T>(choices: &[T], place: u32) -> Option<&T> {
 
 /// Descriptions leave out the first byte of IDs, which says what they're for.
 /// ACE does this in `WritePackedDwordOfKnownType`.
-fn without_type(id: u32) -> DataId {
+pub(crate) fn without_type(id: u32) -> DataId {
     DataId(id & 0x00FF_FFFF)
 }
 

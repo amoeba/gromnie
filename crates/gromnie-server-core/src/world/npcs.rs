@@ -29,7 +29,11 @@ impl Npcs {
         self.0.get().into_iter().flat_map(BTreeMap::values)
     }
 
-    fn get(&self, id: u32) -> Option<&Arc<Npc>> {
+    pub(super) fn are_loaded(&self) -> bool {
+        self.0.initialized()
+    }
+
+    pub(super) fn get(&self, id: u32) -> Option<&Arc<Npc>> {
         self.0.get()?.get(&id)
     }
 

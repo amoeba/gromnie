@@ -1,4 +1,4 @@
-//! Examining players and NPCs: whom a player can see, and whether it sees through them.
+//! Examining players, NPCs and monsters: whom a player can see, and whether it sees through them.
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
@@ -7,6 +7,8 @@ use std::sync::Arc;
 use super::{News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
 use crate::items::Stack;
+use crate::monsters::Monster;
+use crate::movement::Position;
 use crate::npcs::Npc;
 use crate::squelch;
 use crate::time_played::{MAX_STEP, format_birthday};
@@ -125,9 +127,33 @@ pub(crate) enum Examined {
     Nothing,
     Player(Box<Sheet>),
     Npc(Arc<Npc>),
+    /// The number is its health.
+    Monster(Arc<Monster>, u32),
+}
+
+impl Session {
+    /// The character's health, and the most that it can have.
+    pub(super) fn health(&self) -> (u32, u32) {
+        let traits = &self.details.traits;
+        (traits.vitals[0], traits.max_vitals[0])
+    }
 }
 
 impl Presence {
+    /// Another player whom the client was told about, if someone at `here` sees
+    /// them.
+    pub(super) fn player_in_sight<'a>(
+        &self,
+        state: &'a State,
+        here: &Position,
+        id: u32,
+    ) -> Option<&'a Session> {
+        let known = self.seen.get(&id).filter(|seen| seen.gone_at.is_none())?;
+        let target = state.sessions.get(&id)?;
+        let sees = known.token == target.token && here.can_see(target.body.position(), true);
+        sees.then_some(target)
+    }
+
     /// Look closely at another player whom the client was told about, or at this
     /// character. Returns `None` if another connection plays it now.
     pub(crate) fn examine(&mut self, now: f64, target: u32) -> Option<Examined> {
@@ -147,12 +173,11 @@ impl Presence {
         if let Some(npc) = self.npc_in_sight(here, target) {
             return Some(Examined::Npc(npc));
         }
-        let known = self.seen.get(&target);
-        let target = state.sessions.get(&target).filter(|session| {
-            known.is_some_and(|seen| seen.token == session.token && seen.gone_at.is_none())
-                && here.can_see(session.body.position(), true)
-        });
-        let Some(target) = target else {
+        let seen = &self.seen_monsters;
+        if let Some((monster, health)) = state.monsters.in_sight(here, seen, target) {
+            return Some(Examined::Monster(monster, health));
+        }
+        let Some(target) = self.player_in_sight(&state, here, target) else {
             return Some(Examined::Nothing);
         };
         let mut success = true;
@@ -224,7 +249,6 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
-    use crate::movement::Position;
     use crate::world::World;
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {

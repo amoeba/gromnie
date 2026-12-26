@@ -202,7 +202,9 @@ client:
 1. C2S `LoginRequest` (flag `0x00010000`).
 2. S2C `ConnectRequest` at packet sequence 0 with cookie, server/client seeds,
    and portal time.
-3. C2S `ConnectResponse` carrying the cookie.
+3. C2S `ConnectResponse` carrying the cookie. Clients repeat it every third of a
+   second until the server answers. ACE relies on that: it ignores this packet
+   until it has checked the password.
 4. S2C initial `TimeSync` at server sequence 2.
 5. S2C `DDDInterrogation` (0xF7E5), DatabaseQueue 0x5, server sequence 3:
    `servers_region=1`, `name_rule_language=1`, `product_id=1`,

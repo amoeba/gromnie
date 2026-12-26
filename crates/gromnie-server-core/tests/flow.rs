@@ -19,6 +19,7 @@ use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewIte
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::quests::{Completion, Progress};
@@ -946,6 +947,23 @@ async fn logins_without_a_password_are_refused() {
     }
 }
 
+/// Clients repeat it every third of a second until the server's answer arrives.
+#[tokio::test]
+async fn repeated_connect_responses_are_ignored() {
+    let mut t = TestConn::new();
+    log_in(&mut t, "flow-repeats").await;
+    let replies = t.handle(&connect_response_datagram(1)).await;
+    assert_eq!(t.codes(&replies), vec![0, 0xF7E5]);
+    for _ in 0..60 {
+        let replies = t.handle(&connect_response_datagram(1)).await;
+        assert!(replies.is_empty(), "already connected");
+    }
+    assert!(!t.log_contains("DROPPED"), "it's nothing suspicious");
+
+    let replies = t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    assert!(!replies.is_empty(), "the login goes on");
+}
+
 #[tokio::test]
 async fn time_sync_ping_is_ignored_silently() {
     let mut t = TestConn::new();
@@ -1479,6 +1497,10 @@ impl Store for FlakyStore {
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         self.inner.npcs()
+    }
+
+    fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
+        self.inner.monsters()
     }
 
     fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {

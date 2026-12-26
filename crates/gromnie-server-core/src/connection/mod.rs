@@ -29,6 +29,7 @@ mod items;
 mod log_off;
 mod looks;
 mod moderation;
+mod monsters;
 mod movement;
 mod npcs;
 mod quests;
@@ -665,6 +666,7 @@ impl Connection {
                         let knows_oaths = self.load_oaths().await;
                         self.load_ground().await;
                         self.load_npcs().await;
+                        self.load_monsters().await;
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

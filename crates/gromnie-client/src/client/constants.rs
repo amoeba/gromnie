@@ -8,5 +8,10 @@ pub const FRAGMENT_HEADER_SIZE: usize = 16; // sequence(4) + id(4) + count(2) + 
 pub const FRAGMENT_CHUNK_SIZE: usize = 448;
 pub const MAX_PACKET_BODY_SIZE: usize = FRAGMENT_HEADER_SIZE + FRAGMENT_CHUNK_SIZE;
 
+// How often retail clients repeat the ConnectResponse until the server answers it.
+// ClientNet::ProcessConnection in amoeba/acclient-source-split compares with 0.333333333
+// seconds. In captures from January 2017, the median time between two of them is 0.337.
+pub const CONNECT_RESPONSE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(333);
+
 // UI delay for connection flow to make progress visible (1 second)
 pub const UI_DELAY_MS: u64 = 1000;

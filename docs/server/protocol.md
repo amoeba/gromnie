@@ -26,7 +26,8 @@ gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
 `CharacterCharacterOptionsEvent`, which are listed under Chat channels. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
-Tells, and the messages of Examining players. Books are opened with
+Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
+`ItemDeleteObject` and the messages of Examining players too. Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests have no messages of their own: they use
@@ -93,6 +94,8 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Examining players | Event | `ItemSetAppraiseInfo` |
 | NPCs that stand still and speak | Action | `InventoryUseEvent` |
 | NPCs that stand still and speak | Event | `ItemUseDone` |
+| Monsters that stand still | Action | `CombatQueryHealth` |
+| Monsters that stand still | Event | `CombatQueryHealthResponse` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
@@ -143,8 +146,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Animations | Action | `MovementDoMovementCommand`, `MovementStopMovementCommand` |
-| Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack`, `CombatQueryHealth` |
-| Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatQueryHealthResponse` |
+| Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
+| Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent` |
 | Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
 | Data file patching | S2C | `DDDDataMessage`, `DDDErrorMessage`, `DDDBeginDDDMessage` |
 | Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSetDesiredComponentLevel`, `CharacterSpellbookFilterEvent` |
