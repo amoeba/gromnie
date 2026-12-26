@@ -51,7 +51,9 @@ use gromnie_server_core::store::{
     add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
 };
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params_from_iter,
+};
 
 /// The alias of the shard database.
 const SHARD: Option<&str> = Some("shard");
@@ -152,12 +154,20 @@ impl SqliteStore {
         self.data_dir.as_deref()
     }
 
-    /// Apply the canonical schema to all three databases. Idempotent. Fails
-    /// before it changes anything if the accounts are from a version that didn't
-    /// hash passwords. Also fails if the characters or items are from an older
-    /// version.
+    /// Apply the canonical schema to all three databases. Idempotent. If
+    /// it fails, such as for databases from an older version, nothing changes.
     pub fn migrate(&self) -> Result<(), StoreError> {
-        let conn = self.lock()?;
+        let mut conn = self.lock()?;
+        // One transaction, as each commit waits for the disk several times.
+        // Immediate, so that it waits if a running server is writing.
+        let transaction = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        self.migrate_in(&transaction)?;
+        transaction.commit().map_err(err)
+    }
+
+    fn migrate_in(&self, conn: &Transaction<'_>) -> Result<(), StoreError> {
         let mut old_accounts = conn.prepare(&old_accounts_sql(DATABASE)).map_err(err)?;
         if old_accounts.exists([]).map_err(err)? {
             let path = self.data_dir.as_ref().map(|dir| dir.join("auth.db"));
