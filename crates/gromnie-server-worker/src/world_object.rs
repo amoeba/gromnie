@@ -17,6 +17,7 @@ use futures_util::StreamExt;
 use gromnie_server_core::Connection;
 use gromnie_server_core::handshake::Handshake;
 use gromnie_server_core::looks;
+use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
@@ -101,7 +102,7 @@ impl DurableObject for WorldObject {
 async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError> {
     let Some(store) = D1Store::from_env(env) else {
         console_log!("gromnie-server: D1 bindings absent; using in-memory store");
-        return Ok(Arc::new(MemoryStore::new()));
+        return Ok(Arc::new(MemoryStore::new().with_npcs(temporary().to_vec())));
     };
     store.migrate().await?;
     console_log!("gromnie-server: using D1 store");

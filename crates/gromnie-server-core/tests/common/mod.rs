@@ -24,6 +24,7 @@ use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -136,6 +137,8 @@ pub struct FlakyStore {
     pub failing_clothing: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
+    /// Only for reading the NPCs.
+    pub failing_npcs: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
     /// What another connection does right before the next move.
@@ -400,6 +403,13 @@ impl Store for FlakyStore {
 
     fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
         self.unless_failing(self.inner.clear_friends(id))
+    }
+
+    fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
+        if self.failing_npcs.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.npcs())
     }
 
     fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {

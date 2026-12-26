@@ -132,7 +132,7 @@ impl Position {
     };
 
     /// `rotation` is a quaternion: W, X, Y, Z.
-    fn new(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Option<Self> {
+    pub(crate) fn new(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Option<Self> {
         let [x, y, z] = origin;
         let [w, _, _, qz] = rotation;
         // These are also false for numbers that aren't finite.

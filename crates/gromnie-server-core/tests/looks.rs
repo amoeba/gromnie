@@ -3,12 +3,15 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use common::looks::*;
 use common::*;
 use gromnie_server_core::looks::tables::{Changes, LookTable, Tables};
+use gromnie_server_core::npcs::{NpcRecord, temporary};
+use gromnie_server_core::store::MemoryStore;
 
 #[tokio::test]
 async fn players_look_the_way_they_chose_to_themselves_and_others() {
@@ -56,6 +59,32 @@ async fn players_look_the_way_they_chose_to_themselves_and_others() {
     };
     assert_eq!(look(&received, id), (expected.clone(), SKELETON_SETUP));
     assert_eq!(look(&watcher.pushed(), id), (expected, SKELETON_SETUP));
+}
+
+/// NPCs have no looks of their own yet, so the tables mustn't change them.
+#[tokio::test]
+async fn npcs_look_the_same_with_and_without_a_table() {
+    let [npc, _] = temporary();
+    let npc = NpcRecord {
+        heritage: UNDEAD,
+        gender: MALE,
+        ..npc
+    };
+    let mut seen = Vec::new();
+    for tables in [Tables::default(), tables()] {
+        let store = MemoryStore::new().with_npcs(vec![npc.clone()]);
+        store.set_look_tables(tables).unwrap();
+        let server = Server::with_store(Arc::new(store));
+        let id = create(&server, "ari", DRESSED).await;
+        let received = server.log_in("ari").await.enter(id).await;
+        assert!(is_plain(&look(&received, npc.id)));
+        seen.push((
+            is_plain(&look(&received, id)),
+            object(&received, npc.id).map(|npc| format!("{npc:?}")),
+        ));
+    }
+    assert!(seen[0].0 && !seen[1].0, "only the player has a look");
+    assert_eq!(seen[0].1, seen[1].1);
 }
 
 #[tokio::test]
