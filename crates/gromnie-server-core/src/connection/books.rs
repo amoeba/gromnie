@@ -108,7 +108,7 @@ impl Connection {
     ///
     /// A book that comes with text is full, as retail's guide was. Otherwise the
     /// client would turn to a blank page after the last one, and try to add it.
-    pub(super) async fn find_book(
+    async fn find_book(
         &self,
         character_id: u32,
         id: u32,
@@ -127,6 +127,15 @@ impl Connection {
         let Some((class, max_pages)) = item.and_then(of_book) else {
             return Ok(None);
         };
+        self.load_pages(class, max_pages).await.map(Some)
+    }
+
+    /// The same for a kind of book that can have `max_pages`.
+    pub(super) async fn load_pages(
+        &self,
+        class: u32,
+        max_pages: u8,
+    ) -> Result<(u32, Vec<Page>), WeenieError> {
         match self.store.book_pages(class).await {
             Ok(mut pages) => {
                 pages.truncate(max_pages.into());
@@ -134,7 +143,7 @@ impl Connection {
                     0 => max_pages.into(),
                     count => count,
                 };
-                Ok(Some((count, pages)))
+                Ok((count, pages))
             }
             Err(err) => {
                 self.log(&format!("STORE_ERROR book_pages({class}): {err}"));

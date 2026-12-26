@@ -69,10 +69,10 @@ impl Connection {
         let item = inventory.items().iter().find(|item| item.id == id)?;
         let contents = inventory.contents(id).map(|item| item.stack.burden());
         let burden = contents.fold(item.stack.burden(), u32::saturating_add);
-        let book = if item.stack.definition.max_pages.is_some() {
-            self.find_book(character_id, id).await.ok().flatten()
-        } else {
-            None
+        let definition = &item.stack.definition;
+        let book = match definition.max_pages {
+            Some(max_pages) => self.load_pages(definition.class, max_pages).await.ok(),
+            None => None,
         };
         Some(ItemSheet {
             value: item.stack.value(),
