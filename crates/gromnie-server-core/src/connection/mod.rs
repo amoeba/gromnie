@@ -209,7 +209,7 @@ impl Connection {
         self.trusts_sender = false;
         // This comes first, so that nobody can do anything once they're booted.
         let mut outputs = self.follow_order();
-        if self.flow.phase == Phase::Over {
+        if self.is_over() {
             return outputs;
         }
 

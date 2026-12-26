@@ -257,6 +257,9 @@ async fn a_plain_goodbye_counts_unless_the_player_is_still_there() {
     player.deliver(&goodbye).await; // This doesn't start over
     server.wait(1);
     assert!(player.conn.is_over());
+    // Even if the host only looks after the next packet
+    assert!(!player.talks().await);
+    assert!(player.conn.is_over());
 }
 
 /// A client that crashed or lost its network can come back from the same port,

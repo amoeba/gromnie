@@ -112,6 +112,9 @@ async fn messages_after_logging_off_do_nothing() {
         assert_eq!(watcher.pushed(), []);
         assert_eq!(server.store.get_stats(ari).await.unwrap(), stats);
 
+        if player.conn.is_over() {
+            continue; // It said goodbye, so it can't enter again.
+        }
         // Not even if another character is in the world by now.
         assert!(entered(&player.enter(ari).await));
         watcher.pushed();

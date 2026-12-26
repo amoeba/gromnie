@@ -229,6 +229,12 @@ impl TestConn {
         replies
     }
 
+    /// Like `handle`, but with a plain checksum, as retail clients sent some.
+    async fn handle_plain(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        let datagram = PacketSealer::default().seal(datagram);
+        self.conn.handle_datagram(&datagram).await
+    }
+
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
         messages(datagrams)
             .into_iter()
@@ -695,28 +701,34 @@ async fn early_enter_world_request_still_sends_world_info() {
 }
 
 #[tokio::test]
-async fn plain_ack_ping_is_logged_and_ignored() {
+async fn ack_pings_get_no_reply() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-ack-ping", FIRST_ID).await;
 
     // ACK_SEQUENCE (0x4000), no fragments, with acked sequence in the body.
     let mut ping = plain_header(4, 0x0000_4000, 4);
     ping.extend_from_slice(&3u32.to_le_bytes());
-    let replies = t.handle(&ping).await;
-    assert!(replies.is_empty());
+    assert!(t.handle_plain(&ping).await.is_empty());
+    assert!(!t.log_contains("ACK received"), "anyone can send those");
+    assert!(t.handle(&ping).await.is_empty());
     assert!(t.log_contains("ACK received"));
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
+    assert!(!t.log_contains("DROPPED"));
 }
 
 #[tokio::test]
-async fn disconnect_is_logged_and_ignored() {
+async fn disconnects_are_logged_and_get_no_reply() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-disconnect", FIRST_ID).await;
 
     let datagram = plain_header(4, 0x0000_8000, 0); // DISCONNECT
-    let replies = t.handle(&datagram).await;
-    assert!(replies.is_empty());
-    assert!(t.log_contains("DISCONNECT received"));
+    assert!(t.handle_plain(&datagram).await.is_empty());
+    assert!(t.log_contains("DISCONNECT received, but it isn't encrypted"));
+    assert!(!t.conn.is_over());
+    assert!(t.handle(&datagram).await.is_empty());
+    let logs = t.logs.lock().unwrap().clone();
+    assert!(logs.iter().any(|line| line == "DISCONNECT received"));
+    assert!(t.conn.is_over());
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
@@ -925,21 +937,16 @@ async fn logins_without_a_password_are_refused() {
 #[tokio::test]
 async fn time_sync_ping_is_ignored_silently() {
     let mut t = TestConn::new();
-    let mut ping = Vec::new();
-    ping.extend_from_slice(&0u32.to_le_bytes()); // sequence
-    ping.extend_from_slice(&0x01000000u32.to_le_bytes()); // TIME_SYNC
-    ping.extend_from_slice(&0u32.to_le_bytes()); // checksum
-    ping.extend_from_slice(&0u16.to_le_bytes()); // id
-    ping.extend_from_slice(&0u16.to_le_bytes()); // time
-    ping.extend_from_slice(&0u16.to_le_bytes()); // size
-    ping.extend_from_slice(&0u16.to_le_bytes()); // iteration
+    enter_world_ready(&mut t, "flow-time-sync", FIRST_ID).await;
+    let before = t.logs.lock().unwrap().len();
 
-    let replies = t.handle(&ping).await;
+    let replies = t.handle(&packet(TIME_SYNC, &1234.5f64.to_le_bytes())).await;
 
     assert!(replies.is_empty(), "TimeSync pings get no reply");
+    let logs = t.logs.lock().unwrap()[before..].to_vec();
     assert!(
-        !t.log_contains("UNHANDLED_MESSAGE") && !t.log_contains("LOGIN_REQUEST"),
-        "TimeSync pings are ignored silently"
+        matches!(&logs[..], [line] if line.starts_with("INBOUND")),
+        "{logs:?}"
     );
 }
 
