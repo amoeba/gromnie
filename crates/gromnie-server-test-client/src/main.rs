@@ -27,6 +27,7 @@ use asheron_rs::types::{
     BlobFragments, CharacterIdentity, ConnectRequestHeader, ObjectId, PackableList,
 };
 use asheron_rs::writers::{write_i32, write_packable_list, write_string, write_u32, write_u64};
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, encode_message};
 use tokio::net::UdpSocket;
 
@@ -37,7 +38,7 @@ struct UdpClient {
     socket: UdpSocket,
     client_id: u16,
     table: u16,
-    packet_sequence: u32,
+    sealer: PacketSealer,
     fragment_sequence: u32,
     action_sequence: u32,
     pending_messages: VecDeque<S2CMessage>,
@@ -63,14 +64,14 @@ impl UdpClient {
             socket,
             client_id: 0,
             table: 0,
-            packet_sequence: 1,
+            sealer: PacketSealer::default(),
             fragment_sequence: 1,
             action_sequence: 0,
             pending_messages: VecDeque::new(),
         })
     }
 
-    async fn send_login(&self, account: &str, password: &str) -> Result<(), String> {
+    async fn send_login(&mut self, account: &str, password: &str) -> Result<(), String> {
         // The prototype server accepts the ACE login header: regular AC strings
         // plus a String32L password and the timestamp field used by ACE. Every
         // field is written through asheron-rs; core supplies packet framing.
@@ -102,13 +103,13 @@ impl UdpClient {
             &payload,
         );
         self.socket
-            .send(&packet)
+            .send(&self.sealer.seal(&packet))
             .await
             .map_err(|err| format!("send LoginRequest: {err}"))?;
         Ok(())
     }
 
-    async fn send_connect_response(&self, cookie: u64) -> Result<(), String> {
+    async fn send_connect_response(&mut self, cookie: u64) -> Result<(), String> {
         let payload = cookie.to_le_bytes();
         let packet = build_c2s_packet(
             0,
@@ -120,7 +121,7 @@ impl UdpClient {
             &payload,
         );
         self.socket
-            .send(&packet)
+            .send(&self.sealer.seal(&packet))
             .await
             .map_err(|err| format!("send ConnectResponse: {err}"))?;
         Ok(())
@@ -141,17 +142,16 @@ impl UdpClient {
 
     async fn send_fragmented(&mut self, message: Vec<u8>) -> Result<(), String> {
         let packet = build_c2s_fragment_packet(
-            self.packet_sequence,
+            0, // The sealer sets the sequence.
             self.table,
             self.client_id,
             self.fragment_sequence,
             u32::from_le_bytes(message[0..4].try_into().expect("datagram has an opcode")),
             &message[4..],
         );
-        self.packet_sequence = self.packet_sequence.wrapping_add(1);
         self.fragment_sequence = self.fragment_sequence.wrapping_add(1);
         self.socket
-            .send(&packet)
+            .send(&self.sealer.seal(&packet))
             .await
             .map_err(|err| format!("send fragmented message: {err}"))?;
         Ok(())
@@ -183,6 +183,7 @@ impl UdpClient {
             .await
             .map_err(|_| "timed out waiting for server reply".to_string())?
             .map_err(|err| format!("receive UDP datagram: {err}"))?;
+        self.sealer.receive(&buffer[..size]);
         let mut cursor = Cursor::new(&buffer[..size]);
         let packet =
             S2CPacket::read(&mut cursor).map_err(|err| format!("read AC packet: {err}"))?;

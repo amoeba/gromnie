@@ -284,6 +284,7 @@ async fn a_slow_store_does_not_keep_a_character_in_the_world() {
     let mut player = server.enter("one", ari).await;
     // Leaving when it's time to store it anyway makes no difference.
     server.wait(300);
+    server.world.expire(server.now());
     watcher.pushed();
     store.hanging.store(true, Ordering::Relaxed);
     let disconnect = packet(DISCONNECT, &[]);

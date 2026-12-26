@@ -27,13 +27,15 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::store as item_store;
+use gromnie_server_core::items::{GiveItem, ItemRecord, Stack};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, Oath, Store, StoreError, WorldInfo, add_time_played_sql,
-    auth_schema, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
+    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_iter};
 
@@ -114,10 +116,21 @@ impl SqliteStore {
         self.data_dir.as_deref()
     }
 
-    /// Apply the canonical schema to all three databases. Idempotent. Fails if
-    /// the characters have IDs from an older version.
+    /// Apply the canonical schema to all three databases. Idempotent. Fails
+    /// before it changes anything if the accounts are from a version that didn't
+    /// hash passwords. Also fails if the characters have IDs from an older
+    /// version.
     pub fn migrate(&self) -> Result<(), StoreError> {
         let conn = self.lock()?;
+        let mut old_accounts = conn.prepare(&old_accounts_sql(DATABASE)).map_err(err)?;
+        if old_accounts.exists([]).map_err(err)? {
+            let path = self.data_dir.as_ref().map(|dir| dir.join("auth.db"));
+            let path = path.unwrap_or_default();
+            return Err(StoreError::new(format!(
+                "{}: {OLD_ACCOUNTS}",
+                path.display()
+            )));
+        }
         conn.execute_batch(&auth_schema(Some("auth")))
             .map_err(err)?;
         conn.execute_batch(&shard_schema(Some("shard")))
@@ -179,6 +192,31 @@ impl SqliteStore {
             .map_err(err)?;
         transaction.commit().map_err(err)?;
         Ok(exists)
+    }
+
+    /// Give the character called `name`, in any case, a new item, for the
+    /// operator. They see it the next time they enter the world.
+    pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        let params = (name, stack.class(), stack.amount());
+        let given = transaction
+            .query_row(&item_store::give_item(SHARD), params, |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM shard.characters WHERE name = ?1 COLLATE NOCASE)",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        transaction.commit().map_err(err)?;
+        Ok(match given {
+            Some(id) => GiveItem::Given(id),
+            None if exists => GiveItem::PackFull,
+            None => GiveItem::NoCharacter,
+        })
     }
 
     /// Run all of `statements`, or none.
@@ -271,30 +309,29 @@ impl Store for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            let mut stmt = conn
-                .prepare("SELECT name, password, created_at FROM auth.accounts WHERE name = ?1")
-                .map_err(err)?;
-            let mut rows = stmt.query([name]).map_err(err)?;
-            let row = rows.next().map_err(err)?;
-            Ok(row.map(|r| AccountRecord {
-                name: r.get(0).unwrap_or_default(),
-                password: r.get(1).unwrap_or_default(),
-                created_at: r.get(2).unwrap_or(0.0),
-            }))
+            let sql = "SELECT name, password_hash, created_at FROM auth.accounts WHERE name = ?1";
+            let account = conn.query_row(sql, [name], |row| {
+                Ok(AccountRecord {
+                    name: row.get(0)?,
+                    password_hash: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            });
+            account.optional().map_err(err)
         })
     }
 
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
             let added = conn.execute(
-                "INSERT OR IGNORE INTO auth.accounts (name, password, created_at) VALUES (?1, ?2, ?3)",
-                (name, password, created_at),
+                "INSERT OR IGNORE INTO auth.accounts (name, password_hash, created_at) VALUES (?1, ?2, ?3)",
+                (name, password_hash, created_at),
             );
             Ok(added.map_err(err)? > 0)
         })
@@ -496,6 +533,24 @@ impl Store for SqliteStore {
             self.lock()?
                 .query_row(&sql, [character_id, seconds], |row| row.get(0))
                 .map_err(err)
+        })
+    }
+
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&item_store::list_items(SHARD)).map_err(err)?;
+            let items = stmt.query_map([character_id], |row| {
+                Ok(ItemRecord {
+                    id: row.get(0)?,
+                    class: row.get(1)?,
+                    amount: row.get(2)?,
+                })
+            });
+            items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
         })
     }
 

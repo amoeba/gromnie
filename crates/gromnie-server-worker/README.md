@@ -36,6 +36,32 @@ its D1 and on-disk storage experimental, so back that directory up.
 
 If you don't need Cloudflare's runtime, the native `gromnie-server` is simpler.
 
+## Passwords
+
+Passwords are stored as Argon2id hashes. Each login makes one, which takes about
+40 ms of CPU time and holds up everyone else in the world for as long.
+
+Older versions stored passwords as plain text, and this one refuses to use their
+databases. To start over, delete the databases for accounts (`gromnie-auth`) and
+characters (`gromnie-shard`) and create them again, as in `wrangler.toml`. On
+your own machine, delete `data` instead.
+
+## Items
+
+Players can't create items. Only you can, one stack at a time. This gives a
+character 5 apples, which they see the next time they enter the world:
+
+```bash
+wrangler d1 execute gromnie-shard --remote --command \
+  "INSERT INTO items (class, amount, owner) SELECT 258, 5, id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1"
+```
+
+The items so far are Apple (258), Bread (259) and Pyreal (273). A stack has at
+most 100 apples or loaves, or 25,000 pyreals. A pack has room for 102 items.
+This command doesn't check any of that, and players don't see stacks that are
+too large. For the native server, it's
+`gromnie-server give-item "Their Character" apple 5`, which does check.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this

@@ -298,7 +298,8 @@ impl Connection {
         }
     }
 
-    /// Tell the player that something is higher now.
+    /// Tell the player that something is higher now. If it can't get any
+    /// higher, those who are near see that, too.
     pub(super) fn build_raised(
         &mut self,
         what: &str,
@@ -310,9 +311,15 @@ impl Connection {
         } else {
             ""
         };
-        self.build_typed_textbox_string(
+        // In the order of the retail captures.
+        let mut outputs = self.build_raise_sound();
+        outputs.extend(self.build_typed_textbox_string(
             &format!("Your base {what} is now {value}{end}!"),
             ChatFragmentType::Advancement,
-        )
+        ));
+        if is_at_maximum {
+            outputs.extend(self.celebrate());
+        }
+        outputs
     }
 }

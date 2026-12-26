@@ -14,8 +14,11 @@ use asheron_rs::gameevents::{LoginPlayerDescription, SocialFriendsUpdate};
 use asheron_rs::readers::{ACDataType, read_string, read_u32};
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -47,6 +50,12 @@ const NOTICE_INTERVAL: u64 = 10;
 const BURST: usize = 20;
 
 // ---------- a store that counts and fails ----------
+
+/// Add an account with the password that logins here use.
+async fn register(store: &dyn Store, account: &str) {
+    let hash = Passwords::inline().hash("pw").await.unwrap();
+    store.create_account(account, &hash, 0.0).await.unwrap();
+}
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
@@ -96,10 +105,10 @@ impl Store for TestStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         created_at: f64,
     ) -> StoreFuture<'a, bool> {
-        self.inner.create_account(name, password, created_at)
+        self.inner.create_account(name, hash, created_at)
     }
 
     fn create_character<'a>(
@@ -125,6 +134,15 @@ impl Store for TestStore {
         Box::pin(async move {
             self.check().await?;
             self.inner.find_character(key).await
+        })
+    }
+
+    fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
+        Box::pin(async move {
+            if self.failing.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
+            self.inner.list_items(id).await
         })
     }
 
@@ -458,7 +476,7 @@ impl Server {
 
     /// Add a character that isn't in the world.
     async fn create(&self, account: &str, name: &str) -> u32 {
-        self.store.create_account(account, "pw", 0.0).await.unwrap();
+        register(&*self.store, account).await;
         let setup = CharacterSetup::default();
         let added = self.store.add_character(account, name, setup, 0.0).await;
         let Ok(AddCharacter::Added(id)) = added else {
@@ -483,6 +501,7 @@ impl Server {
         );
         let mut player = Player {
             conn: conn.with_world(self.world.clone()),
+            sealer: PacketSealer::default(),
             account: account.into(),
             id,
             name: name.into(),
@@ -522,6 +541,7 @@ impl Server {
 
 struct Player {
     conn: Connection,
+    sealer: PacketSealer,
     account: String,
     id: u32,
     name: String,
@@ -530,7 +550,9 @@ struct Player {
 
 impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
+        let datagram = self.sealer.seal(&datagram);
         let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         self.inbox.read(replies)
     }
 

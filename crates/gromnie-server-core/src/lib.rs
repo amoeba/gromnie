@@ -42,6 +42,7 @@
 //! deleting and restoring characters, and how long a character has been played
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
+//! Characters carry the items that the operator gave them (`items`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -53,6 +54,7 @@
 //! the configured `Store` (SQLite locally, D1 on the Worker).
 //!
 //! `connection` holds the per-connection state machine and its helpers;
+//! `handshake` finds out which login is from the client,
 //! `protocol` owns the wire types, `experience` the leveling/training math,
 //! `skills` the skills and their costs, `movement` where characters are and how
 //! they move, `fellowship` the fellowship rules, `allegiance` those of
@@ -60,7 +62,7 @@
 //! characters can call themselves, `examine` what they see of each other,
 //! `time_played` how long they have been
 //! played, `world` what connections share, `throttle` how often things may
-//! happen, and `store` the persistence
+//! happen, `passwords` how those are stored, and `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -68,16 +70,21 @@
 mod allegiance;
 pub mod appearance;
 mod charter;
+pub mod client_packets;
 mod connection;
 mod emotes;
 mod examine;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod handshake;
+pub mod items;
 pub mod looks;
 pub mod moderation;
 mod movement;
 mod name;
+mod packet_keys;
+pub mod passwords;
 pub mod protocol;
 pub mod shard_sql;
 pub mod skills;

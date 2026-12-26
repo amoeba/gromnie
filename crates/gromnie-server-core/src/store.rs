@@ -2,7 +2,7 @@
 //!
 //! Three databases (mirroring ACE deployments), backed by whichever adapter
 //! the driver chooses:
-//!   - **auth**  — accounts (name, password, created_at)
+//!   - **auth**  — accounts (name, hashed password, created_at)
 //!   - **shard** — characters (id, account, name, created_at)
 //!   - **world** — world info (key/value rows: name, max_connections)
 //!
@@ -41,6 +41,8 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::items::store::Items;
+use crate::items::{GiveItem, ItemRecord, Stack};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 
@@ -81,11 +83,22 @@ impl std::fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 /// An account row (auth database).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct AccountRecord {
     pub name: String,
-    pub password: String,
+    /// By `Passwords::hash`
+    pub password_hash: String,
     pub created_at: f64,
+}
+
+/// The hash mustn't end up in a log.
+impl std::fmt::Debug for AccountRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountRecord")
+            .field("name", &self.name)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A character row (shard database).
@@ -221,11 +234,11 @@ pub trait Store: Send + Sync + 'static {
 
     /// Add an account, unless there's one with this name. Returns whether it was
     /// added. The check and the insertion have to be atomic, or two connections
-    /// could register the same name.
+    /// could register the same name. `password_hash` is by `Passwords::hash`.
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
@@ -274,6 +287,13 @@ pub trait Store: Send + Sync + 'static {
         character_id: u32,
         seconds: u32,
     ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
+
+    /// List the items that a character has, in the order of their IDs. There's no
+    /// way to create one here, as only the operator can, outside of the game.
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>>;
 
     /// List a character's friends in the order of their IDs.
     fn list_friends<'a>(
@@ -419,11 +439,21 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
     };
     let moderation = moderation_store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
     )
 }
 
-/// Canonical schema for the shard database (characters and their friends).
+/// Returns a row if the auth database is from an older version. Those stored
+/// passwords as plain text, in a column with another name. Check this before
+/// changing anything in the databases, and fail with `OLD_ACCOUNTS`.
+pub fn old_accounts_sql(prefix: Option<&str>) -> String {
+    let schema = prefix.map_or(String::new(), |prefix| format!(", '{prefix}'"));
+    format!("SELECT name FROM pragma_table_info('accounts'{schema}) WHERE name = 'password'")
+}
+
+pub const OLD_ACCOUNTS: &str = "this auth database is from an older version, which stored passwords as plain text. Delete it to start over. Delete the shard database too, or whoever registers the name of an old account first gets its characters";
+
+/// Canonical schema for the shard database (characters, their friends and items).
 /// Indexes are intentionally omitted: SQLite rejects schema-qualified table
 /// names in CREATE INDEX, and the prototype queries are small enough.
 pub fn shard_schema(prefix: Option<&str>) -> String {
@@ -442,8 +472,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let time_table = time_played_table(prefix);
     let deletion = crate::shard_sql::deletion_schema(prefix);
     let oaths = crate::shard_sql::oath_schema(prefix);
+    let items = crate::items::store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items}"
     )
 }
 
@@ -488,6 +519,8 @@ pub struct MemoryStore {
     oaths: Arc<Mutex<HashMap<u32, Oath>>>,
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
+    /// Lock the others first.
+    items: Arc<Mutex<Items>>,
 }
 
 #[derive(Clone, Debug)]
@@ -509,6 +542,18 @@ impl MemoryStore {
         }
         lock(&self.moderation)?.roles.insert(account.into(), role);
         Ok(true)
+    }
+
+    /// Give the character called `name`, in any case, a new item, for the
+    /// operator. They see it the next time they enter the world.
+    pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
+        let guard = lock(&self.inner)?;
+        let characters = guard.values().flat_map(|s| &s.characters);
+        let named = characters.filter(|c| c.name.eq_ignore_ascii_case(name));
+        let Some(owner) = named.map(|c| c.id).min() else {
+            return Ok(GiveItem::NoCharacter);
+        };
+        lock(&self.items)?.give(owner, stack)
     }
 
     /// What moderators did, oldest first.
@@ -563,7 +608,7 @@ impl Store for MemoryStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
@@ -576,7 +621,7 @@ impl Store for MemoryStore {
                 StoredAccount {
                     account: AccountRecord {
                         name: name.to_string(),
-                        password: password.to_string(),
+                        password_hash: password_hash.to_string(),
                         created_at,
                     },
                     characters: Vec::new(),
@@ -713,6 +758,13 @@ impl Store for MemoryStore {
         })
     }
 
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.items)?.list(character_id)) })
+    }
+
     fn list_friends<'a>(
         &'a self,
         character_id: u32,
@@ -796,6 +848,7 @@ impl Store for MemoryStore {
             charters.retain(|monarch, _| !removed.contains(monarch));
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
             lock(&self.time_played)?.retain(|character, _| !removed.contains(character));
+            lock(&self.items)?.remove_owners(&removed);
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));
             }

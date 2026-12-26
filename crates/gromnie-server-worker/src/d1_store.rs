@@ -12,13 +12,15 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::store as item_store;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, Oath, Store, StoreError, WorldInfo, add_time_played_sql,
-    auth_schema, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
+    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
 };
 use worker::{
     Env,
@@ -35,7 +37,7 @@ pub const BINDING_WORLD: &str = "WORLD";
 #[derive(serde::Deserialize)]
 struct Row {
     name: String,
-    password: String,
+    password_hash: String,
     created_at: f64,
 }
 
@@ -124,6 +126,23 @@ struct FriendRow {
 }
 
 #[derive(serde::Deserialize)]
+struct ItemRow {
+    id: u32,
+    class: u32,
+    amount: u32,
+}
+
+impl From<ItemRow> for ItemRecord {
+    fn from(row: ItemRow) -> Self {
+        Self {
+            id: row.id,
+            class: row.class,
+            amount: row.amount,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
 struct RoleRow {
     role: String,
 }
@@ -166,9 +185,18 @@ impl D1Store {
         Some(Self { auth, shard, world })
     }
 
-    /// Apply the canonical schemas to all three databases (idempotent).
-    /// Fails if the characters have IDs from an older version.
+    /// Apply the canonical schemas to all three databases (idempotent). Fails
+    /// before it changes anything if the accounts are from a version that didn't
+    /// hash passwords. Also fails if the characters have IDs from an older
+    /// version.
     pub async fn migrate(&self) -> Result<(), StoreError> {
+        let old_accounts = self.auth.prepare(old_accounts_sql(None));
+        let old_accounts: Option<String> = SendFuture::new(old_accounts.first(Some("name")))
+            .await
+            .map_err(err)?;
+        if old_accounts.is_some() {
+            return Err(StoreError::new(OLD_ACCOUNTS));
+        }
         SendFuture::new(self.auth.exec(&auth_schema(None)))
             .await
             .map_err(err)?;
@@ -265,13 +293,13 @@ impl Store for D1Store {
         Box::pin(async move {
             let stmt = self
                 .auth
-                .prepare("SELECT name, password, created_at FROM accounts WHERE name = ?")
+                .prepare("SELECT name, password_hash, created_at FROM accounts WHERE name = ?")
                 .bind(&[JsValue::from_str(name)])
                 .map_err(err)?;
             let row: Option<Row> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             Ok(row.map(|r| AccountRecord {
                 name: r.name,
-                password: r.password,
+                password_hash: r.password_hash,
                 created_at: r.created_at,
             }))
         })
@@ -280,18 +308,18 @@ impl Store for D1Store {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .auth
                 .prepare(
-                    "INSERT OR IGNORE INTO accounts (name, password, created_at) VALUES (?, ?, ?) RETURNING name",
+                    "INSERT OR IGNORE INTO accounts (name, password_hash, created_at) VALUES (?, ?, ?) RETURNING name",
                 )
                 .bind(&[
                     JsValue::from_str(name),
-                    JsValue::from_str(password),
+                    JsValue::from_str(password_hash),
                     JsValue::from_f64(created_at),
                 ])
                 .map_err(err)?;
@@ -524,6 +552,22 @@ impl Store for D1Store {
                 .await
                 .map_err(err)?;
             total.ok_or_else(|| StoreError::new("add_time_played returned nothing"))
+        })
+    }
+
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .shard
+                .prepare(item_store::list_items(None))
+                .bind(&[JsValue::from_f64(character_id.into())])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<ItemRow> = result.results().map_err(err)?;
+            Ok(rows.into_iter().map(Into::into).collect())
         })
     }
 

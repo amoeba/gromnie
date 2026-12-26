@@ -11,16 +11,21 @@ use std::io::{Cursor, Read, Write};
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
-use gromnie_client::api::GromnieClient;
+use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
-use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
+use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::protocol::{
+    OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
+    build_c2s_packet, parse_fragment,
+};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -420,7 +425,9 @@ fn login_request_with(account: &str, password: &str) -> Vec<u8> {
     write_string(&mut cursor, "").unwrap();
     write_string32l(&mut cursor, password, false).unwrap();
     let size = payload.len() as u16;
-    build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
+    let flags = PacketHeaderFlags::LOGIN_REQUEST;
+    let packet = build_c2s_packet(0, flags, 0, 0, size, 0, &payload);
+    PacketSealer::default().seal(&packet)
 }
 
 #[tokio::test]
@@ -471,8 +478,9 @@ async fn worker_d1_registers_a_name_with_one_password() {
     let ready = worker.wait_ready(Duration::from_secs(120));
 
     // Both look the account up before either creates it, or this proves
-    // nothing. Several attempts make that likely.
-    let logins: Vec<_> = (0..10)
+    // nothing. Several attempts make that likely. With more, the server would
+    // ignore some.
+    let logins: Vec<_> = (0..5)
         .map(|attempt| {
             let sockets = [(); 2].map(|()| UdpSocket::bind(("127.0.0.1", 0)).unwrap());
             for (socket, password) in sockets.iter().zip(["one", "two"]) {
@@ -482,23 +490,146 @@ async fn worker_d1_registers_a_name_with_one_password() {
             sockets
         })
         .collect();
-    // Only logins that succeed get a reply.
-    std::thread::sleep(Duration::from_secs(10));
     let let_in: Vec<usize> = logins
         .iter()
         .map(|sockets| {
-            let replied = sockets.iter().filter(|socket| {
-                socket.set_nonblocking(true).unwrap();
-                socket.recv(&mut [0; 2048]).is_ok()
-            });
-            replied.count()
+            let answers = sockets
+                .iter()
+                .map(|socket| is_let_in(socket).expect("no answer"));
+            answers.filter(|let_in| *let_in).count()
         })
         .collect();
 
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
     assert!(ready, "worker did not become ready");
-    assert_eq!(let_in, [1; 10], "how many got in with each name");
+    assert_eq!(let_in, [1; 5], "how many got in with each name");
+}
+
+/// Whether the server lets someone in, or `None` if it doesn't answer.
+fn logs_in(port: u16, account: &str, password: &str) -> Option<bool> {
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let request = login_request_with(account, password);
+    socket.send_to(&request, ("127.0.0.1", port)).unwrap();
+    is_let_in(&socket)
+}
+
+/// Whether the answer to a login lets the client in, or says why it can't.
+fn is_let_in(socket: &UdpSocket) -> Option<bool> {
+    let timeout = Some(Duration::from_secs(10));
+    socket.set_read_timeout(timeout).unwrap();
+    let mut datagram = [0; 2048];
+    loop {
+        let length = socket.recv(&mut datagram).ok()?;
+        match parse_fragment(&datagram[..length]) {
+            Some((_, OPCODE_DDD_INTERROGATION, _)) => return Some(true),
+            Some((_, OPCODE_LOGIN_ACCOUNT_BOOTED, _)) => return Some(false),
+            _ => {}
+        }
+    }
+}
+
+/// The real client's login has to fail at once, and say why.
+#[tokio::test]
+async fn worker_d1_explains_a_wrong_password() {
+    if !gate() {
+        return;
+    }
+
+    let port = free_udp_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-wrong",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("wrong", port, free_http_port(), &persist, "wrong");
+    let ready = worker.wait_ready(Duration::from_secs(120));
+    assert!(ready && logs_in(port, "ann", "pw") == Some(true));
+    let login = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{port}"))
+        .with_account("ann", "guess")
+        .with_connect_timeout(Duration::from_secs(20))
+        .connect();
+    let refused = login.await.err();
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert!(
+        matches!(&refused, Some(ApiError::Authentication(why)) if why.contains("password")),
+        "{refused:?}"
+    );
+}
+
+/// Open the file in which the local D1 keeps accounts.
+fn auth_database(dir: &std::path::Path) -> Option<rusqlite::Connection> {
+    std::fs::read_dir(dir).unwrap().find_map(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return auth_database(&path);
+        }
+        if path.extension()? != "sqlite" {
+            return None;
+        }
+        let sql = rusqlite::Connection::open(path).unwrap();
+        sql.table_exists(None, "accounts").unwrap().then_some(sql)
+    })
+}
+
+/// Older versions stored passwords as plain text.
+#[tokio::test]
+async fn worker_d1_refuses_accounts_from_an_older_version() {
+    if !gate() {
+        return;
+    }
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-plain",
+        std::process::id()
+    ));
+    let port = free_udp_port();
+    let mut worker = WorkerGuard::new("plain", port, free_http_port(), &persist, "first");
+    assert!(worker.wait_ready(Duration::from_secs(120)));
+    assert_eq!(logs_in(port, "ann", "right"), Some(true));
+    assert_eq!(logs_in(port, "ann", "wrong"), Some(false));
+    drop(worker);
+
+    let sql = auth_database(&persist).unwrap();
+    let hash: String = sql
+        .query_one("SELECT password_hash FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert!(hash.starts_with("$argon2id$"), "{hash}");
+    sql.execute_batch(
+        "DROP TABLE accounts;
+        CREATE TABLE accounts (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL);
+        INSERT INTO accounts VALUES ('ann', 'plain', 0);",
+    )
+    .unwrap();
+    drop(sql);
+
+    let port = free_udp_port();
+    let worker = WorkerGuard::new("plain", port, free_http_port(), &persist, "second");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let health = loop {
+        match worker.health_check() {
+            Some(body) if body.contains("migrated") => break body,
+            _ => assert!(Instant::now() < deadline, "no health endpoint"),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(health.contains("plain text. Delete it"), "{health}");
+    for account in ["ann", "bob"] {
+        assert_eq!(logs_in(port, account, "plain"), None, "{account}");
+    }
+    let log = std::fs::read_to_string(worker.temp_dir.join("wrangler.log")).unwrap();
+    assert!(log.contains("plain text. Delete it"), "{log}");
+    drop(worker);
+
+    let sql = auth_database(&persist).unwrap();
+    let kept: (String, String) = sql
+        .query_one("SELECT name, password FROM accounts", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(kept, ("ann".to_string(), "plain".to_string()));
+    let _ = std::fs::remove_dir_all(&persist);
 }
 
 fn string_bytes(text: &str) -> Vec<u8> {
@@ -512,7 +643,7 @@ fn words(values: &[u32]) -> Vec<u8> {
 }
 
 /// A client that knows about skills, which `GromnieClient` doesn't.
-struct SkillClient(UdpSocket);
+struct SkillClient(UdpSocket, Mutex<PacketSealer>);
 
 impl SkillClient {
     /// Log in, and get to character select.
@@ -523,12 +654,14 @@ impl SkillClient {
         socket.connect(("127.0.0.1", port)).unwrap();
         socket.send(&login_request("worker-skills")).unwrap();
         let mut reply = [0; 2048];
-        socket.recv(&mut reply).unwrap();
+        let size = socket.recv(&mut reply).unwrap();
+        let mut sealer = PacketSealer::default();
+        sealer.receive(&reply[..size]);
         // The cookie is after the header and the time.
         let flags = PacketHeaderFlags::CONNECT_RESPONSE;
         let answer = build_c2s_packet(0, flags, 0, 0, 8, 0, &reply[28..36]);
-        socket.send(&answer).unwrap();
-        let client = Self(socket);
+        socket.send(&sealer.seal(&answer)).unwrap();
+        let client = Self(socket, sealer.into());
         client.send(0xF7E6, &words(&[0, 0])); // No data files
         client.wait_for(&0xF658u32.to_le_bytes()); // The list of characters
         client
@@ -536,6 +669,7 @@ impl SkillClient {
 
     fn send(&self, opcode: u32, payload: &[u8]) {
         let packet = build_c2s_fragment_packet(2, 0, 0, 1, opcode, payload);
+        let packet = self.1.lock().unwrap().seal(&packet);
         self.0.send(&packet).unwrap();
     }
 
@@ -614,6 +748,45 @@ async fn worker_d1_stores_skills() {
     client.enter(FIRST_ID);
     client.send(0xF7B1, &train);
     client.wait_for(b"Failed to train Cooking! You now have 43 credits available.");
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// Anyone can send a login that seems to come from a player's address.
+#[tokio::test]
+async fn other_logins_do_not_keep_a_player_out() {
+    if !gate() {
+        return;
+    }
+
+    let (port_udp, port_http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-forged",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("forged", port_udp, port_http, &persist, "forged");
+    assert!(
+        worker.wait_ready(Duration::from_secs(120)),
+        "worker did not become ready"
+    );
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let timeout = Some(Duration::from_secs(10));
+    socket.set_read_timeout(timeout).unwrap();
+    socket.connect(("127.0.0.1", port_udp)).unwrap();
+    let mut reply = [0; 2048];
+    let mut sealer = PacketSealer::default();
+    for account in ["forged", "player"] {
+        socket.send(&login_request(account)).unwrap();
+        // ConnectRequest, TimeSync and the question about data files
+        for _ in 0..3 {
+            let size = socket.recv(&mut reply).unwrap();
+            sealer.receive(&reply[..size]);
+        }
+    }
+    let client = SkillClient(socket, sealer.into());
+    client.send(0xF7E6, &words(&[0, 0])); // No data files
+    client.wait_for(b"player"); // The list of characters has the account
+
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
@@ -746,6 +919,7 @@ async fn players_meet_across_worker_invocations() {
 /// A client that only sends what it's told to, unlike `GromnieClient`.
 struct QuietClient {
     socket: UdpSocket,
+    sealer: Mutex<PacketSealer>,
     id: u32,
 }
 
@@ -757,13 +931,19 @@ impl QuietClient {
         socket.set_read_timeout(timeout).unwrap();
         socket.send(&login_request(account)).unwrap();
         let mut reply = [0; 2048];
-        socket.recv(&mut reply).unwrap();
+        let size = socket.recv(&mut reply).unwrap();
+        let mut sealer = PacketSealer::default();
+        sealer.receive(&reply[..size]);
         let cookie = &reply[28..36];
         let flags = PacketHeaderFlags::CONNECT_RESPONSE;
         let response = build_c2s_packet(0, flags, 0, 0, 8, 0, cookie);
-        socket.send(&response).unwrap();
+        socket.send(&sealer.seal(&response)).unwrap();
 
-        let client = Self { socket, id };
+        let client = Self {
+            socket,
+            sealer: sealer.into(),
+            id,
+        };
         client.message(0xF7E6, &[]); // DDD_InterrogationResponse
         client.message(0xF7C8, &[]); // Login_SendEnterWorldRequest
         client.receive(0xF7DF).expect("EnterGameServerReady");
@@ -775,6 +955,7 @@ impl QuietClient {
 
     fn message(&self, opcode: u32, payload: &[u8]) {
         let packet = build_c2s_fragment_packet(2, 1, 0, 1, opcode, payload);
+        let packet = self.sealer.lock().unwrap().seal(&packet);
         self.socket.send(&packet).unwrap();
         // Too many at once could get lost.
         std::thread::sleep(Duration::from_millis(3));
@@ -894,5 +1075,66 @@ async fn worker_d1_refuses_old_character_ids() {
     let kept: u32 = database().query_row(sql, [], |row| row.get(0)).unwrap();
     assert_eq!(kept, 1);
 
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// The operator gives someone an item with the SQL in the README. This also shows
+/// that D1 allows what the schema does to number items.
+#[tokio::test]
+async fn worker_d1_shows_items_that_the_operator_gave() {
+    if !gate() {
+        return;
+    }
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-items",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("items", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let file = shard_file(&persist).expect("a shard database");
+    let readme = include_str!("../README.md");
+    let command = readme
+        .lines()
+        .find(|line| line.contains("INSERT INTO items"));
+    let sql = command.unwrap().trim().trim_matches('"');
+    let sql = sql.replace("Their Character", "ari");
+    let given = rusqlite::Connection::open(&file).unwrap().execute(&sql, []);
+    assert_eq!(given.unwrap(), 1);
+
+    let (worker, port) = start("again");
+    let client = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{port}"))
+        .with_account("ari", "pw")
+        .with_connect_timeout(Duration::from_secs(20));
+    let client = client.connect().await.expect("login should succeed");
+    let mut events = client.subscribe();
+    client.enter_world("Ari").await.expect("enter the world");
+    let item = async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                stack_size,
+                container_id: Some(_),
+                ..
+            })) = event
+            {
+                return (object_id, name, stack_size);
+            }
+        }
+    };
+    let item = tokio::time::timeout(Duration::from_secs(20), item).await;
+    let expected = (0x8000_0000, "Apple".to_string(), Some(5));
+    assert_eq!(item.expect("no item"), expected);
+    drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }

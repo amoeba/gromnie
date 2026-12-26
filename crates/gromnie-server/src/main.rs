@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, Stack, TEMPLATES};
 use gromnie_server_core::moderation::Role;
 use gromnie_server_storage::SqliteStore;
 use tracing_subscriber::EnvFilter;
@@ -55,6 +56,20 @@ enum Command {
         account: String,
         role: RoleArg,
     },
+    /// Give a character a new item, and exit. The server can be running.
+    ///
+    /// This is the only way to create items. The player sees it the next time
+    /// they enter the world.
+    GiveItem {
+        /// The character's name, in any case
+        character: String,
+        /// The item's name, in any case. Without one that exists, this lists
+        /// them
+        item: String,
+        /// How many, as one stack
+        #[arg(default_value_t = 1)]
+        amount: u32,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -82,6 +97,30 @@ fn set_role(account: &str, role: Role) -> Result<(), String> {
     }
 }
 
+/// Returns what to tell the operator.
+fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String> {
+    let mut templates = TEMPLATES.iter();
+    let Some(template) = templates.find(|template| template.name.eq_ignore_ascii_case(item)) else {
+        let names = TEMPLATES.each_ref().map(|template| template.name);
+        return Err(format!(
+            "there's no item {item:?}. There are: {}",
+            names.join(", ")
+        ));
+    };
+    let name = template.name;
+    let stack = Stack::new(template.class, amount)
+        .ok_or_else(|| format!("a stack of {name} has 1 to {}", template.max_stack))?;
+    let store = SqliteStore::open_file(data_dir());
+    let given = store.and_then(|store| store.give_item(character, stack));
+    match given.map_err(|err| format!("couldn't give the item: {err}"))? {
+        GiveItem::Given(id) => Ok(format!(
+            "{character:?} has a new item 0x{id:08X}: {name}, {amount}"
+        )),
+        GiveItem::NoCharacter => Err(format!("there's no character {character:?}")),
+        GiveItem::PackFull => Err(format!("{character:?} already has {MAX_PACK_ITEMS} items")),
+    }
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -101,21 +140,38 @@ fn open_store() -> Result<SqliteStore, String> {
         .map_err(|err| format!("couldn't open the databases in {}: {err}", dir.display()))
 }
 
+/// Do what the operator asked for. Returns what to tell them.
+fn run(command: Command) -> Result<String, String> {
+    match command {
+        Command::SetRole { account, role } => {
+            let role = match role {
+                RoleArg::Player => Role::Player,
+                RoleArg::Advocate => Role::Advocate,
+                RoleArg::Moderator => Role::Moderator,
+                RoleArg::Admin => Role::Admin,
+            };
+            set_role(&account, role)?;
+            Ok(format!("{account:?} is now: {}", role.as_str()))
+        }
+        Command::GiveItem {
+            character,
+            item,
+            amount,
+        } => give_item(&character, &item, amount),
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
-    if let Some(Command::SetRole { account, role }) = args.command {
-        let role = match role {
-            RoleArg::Player => Role::Player,
-            RoleArg::Advocate => Role::Advocate,
-            RoleArg::Moderator => Role::Moderator,
-            RoleArg::Admin => Role::Admin,
-        };
-        if let Err(err) = set_role(&account, role) {
-            eprintln!("{err}");
-            std::process::exit(1);
+    if let Some(command) = args.command {
+        match run(command) {
+            Ok(done) => println!("{done}"),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
         }
-        println!("{account:?} is now: {}", role.as_str());
         return Ok(());
     }
 
@@ -141,6 +197,7 @@ async fn main() -> std::io::Result<()> {
         now: Arc::new(now_secs),
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),
+        passwords: Arc::new(server::hash_in_background()),
     })
     .await
 }
