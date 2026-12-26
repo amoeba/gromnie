@@ -1,15 +1,19 @@
 //! What moving does to the world: who sees it, and who's near.
 
+use asheron_rs::types::PackedMotionCommand;
+
 use super::{Presence, Session, State};
 use crate::movement::{Correction, Position, Report, Sequences, Snapshot};
 
 /// What to tell a client about a character that it sees already.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Changes {
     pub(crate) state: Snapshot,
     pub(crate) position: bool,
     pub(crate) jump: bool,
     pub(crate) motion: bool,
+    /// Told along with the motion.
+    pub(crate) gestures: Vec<PackedMotionCommand>,
 }
 
 impl Changes {
@@ -27,6 +31,7 @@ impl Changes {
             position: new.position != told.position,
             jump: jump.is_some(),
             motion,
+            gestures: state.gestures.since(told.gestures),
         };
         (changes.position || changes.jump || changes.motion).then_some(changes)
     }

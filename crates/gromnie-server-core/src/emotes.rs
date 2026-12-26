@@ -1,0 +1,256 @@
+//! The poses and gestures of chat emotes, such as `*sit*` and `*wave*`. The
+//! client finds the one that belongs to the text, and says both.
+//!
+//! A pose lasts until the player does something else, so it's part of how a
+//! character moves. A gesture happens once: whoever was told about it doesn't
+//! need to hear of it again, and it's over for those who come later.
+
+use asheron_rs::enums::Command;
+use asheron_rs::types::PackedMotionCommand;
+
+/// How many gestures to remember for others who haven't been told yet.
+const REMEMBERED: usize = 4;
+
+/// The poses in ACE's list of chat emotes (`SoulEmote.cs`).
+const POSES: [Command; 36] = [
+    Command::AFKState,
+    Command::AkimboState,
+    Command::AtEaseState,
+    Command::ATOYOT,
+    Command::BowDeepState,
+    Command::ClapHandsState,
+    Command::CrossArmsState,
+    Command::CurtseyState,
+    Command::DrudgeDanceState,
+    Command::HaveASeatState,
+    Command::KneelState,
+    Command::LeanState,
+    Command::MeditateState,
+    Command::PleadState,
+    Command::PointDownState,
+    Command::PointLeftState,
+    Command::PointRightState,
+    Command::PointState,
+    Command::PossumState,
+    Command::PrayState,
+    Command::ReadState,
+    Command::SaluteState,
+    Command::ScratchHeadState,
+    Command::ShakeFistState,
+    Command::SitBackState,
+    Command::SitCrossleggedState,
+    Command::SitState,
+    Command::SlouchState,
+    Command::SnowAngelState,
+    Command::SurrenderState,
+    Command::TalktotheHandState,
+    Command::TapFootState,
+    Command::ThinkerState,
+    Command::WaveState,
+    Command::WindedState,
+    Command::WoahState,
+];
+
+/// The gestures in the same list.
+const GESTURES: [Command; 38] = [
+    Command::Beckon,
+    Command::BeSeeingYou,
+    Command::BlowKiss,
+    Command::Cheer,
+    Command::ClapHands,
+    Command::Cringe,
+    Command::Cry,
+    Command::DrudgeDance,
+    Command::HaveASeat,
+    Command::HeartyLaugh,
+    Command::Helper,
+    Command::Knock,
+    Command::Laugh,
+    Command::MimeDrink,
+    Command::MimeEat,
+    Command::Mock,
+    Command::Nod,
+    Command::NudgeLeft,
+    Command::NudgeRight,
+    Command::PointDown,
+    Command::PointLeft,
+    Command::PointRight,
+    Command::ScanHorizon,
+    Command::ScratchHead,
+    Command::ShakeFist,
+    Command::ShakeHead,
+    Command::Shiver,
+    Command::Shoo,
+    Command::Shrug,
+    Command::SmackHead,
+    Command::Spit,
+    Command::Teapot,
+    Command::WarmHands,
+    Command::Wave,
+    Command::WaveHigh,
+    Command::WaveLow,
+    Command::YawnStretch,
+    Command::YMCA,
+];
+
+/// The upper half of a pose's full motion ID, from ACE's `MotionCommand`.
+const POSE: u32 = 0x4300;
+/// The same for `ATOYOT` only.
+const ATOYOT_POSE: u32 = 0x4200;
+
+/// A command that's in one of the lists.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pose(&'static Command);
+
+impl Pose {
+    /// Find the pose with a full motion ID. Everything else that a client can
+    /// ask for, such as lying dead, is `None`.
+    pub(crate) fn from_motion_id(id: u32) -> Option<Self> {
+        let command = Command::try_from(id as u16).ok()?;
+        let kind = match command {
+            Command::ATOYOT => ATOYOT_POSE,
+            _ => POSE,
+        };
+        let pose = POSES.iter().find(|pose| **pose == command)?;
+        (id >> 16 == kind).then_some(Self(pose))
+    }
+
+    pub(crate) fn command(self) -> Command {
+        self.0.clone()
+    }
+}
+
+/// A gesture that a client says its character makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Gesture {
+    command: &'static Command,
+    /// The client counts its gestures. It repeats one until it's over.
+    number: u16,
+}
+
+impl Gesture {
+    /// `None` for anything that isn't a gesture at its usual speed. ACE
+    /// refuses those too.
+    pub(crate) fn new(motion: &PackedMotionCommand) -> Option<Self> {
+        let command = GESTURES.iter().find(|it| **it == motion.command_id)?;
+        (motion.speed == 1.0).then_some(Self {
+            command,
+            number: motion.packed_sequence & 0x7FFF,
+        })
+    }
+
+    /// Whether it's not a repetition, given the number of the last one. The
+    /// numbers have 15 bits. In retail captures, each was 1 higher than the
+    /// one before.
+    pub(crate) fn is_after(&self, last: u16) -> bool {
+        (1..0x4000).contains(&(self.number.wrapping_sub(last) & 0x7FFF))
+    }
+
+    pub(crate) fn number(&self) -> u16 {
+        self.number
+    }
+}
+
+/// The last gestures that a character made.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Gestures {
+    /// The newest is the last one.
+    recent: [Option<&'static Command>; REMEMBERED],
+    /// How many there were in total. Clients play a gesture if its number is
+    /// higher than that of the last one they played, so these count up. The
+    /// client starts at 0 for someone who comes into sight, and takes numbers
+    /// over 0x3FFF for older ones. So after that many, new arrivals see none
+    /// until the count starts over.
+    count: u16,
+}
+
+impl Gestures {
+    pub(crate) fn count(&self) -> u16 {
+        self.count
+    }
+
+    pub(crate) fn add(&mut self, gesture: &Gesture) {
+        self.recent.rotate_left(1);
+        self.recent[REMEMBERED - 1] = Some(gesture.command);
+        self.count = self.count.wrapping_add(1);
+    }
+
+    /// The gestures since there were `told`, oldest first. If there were too
+    /// many, the oldest are missing.
+    pub(crate) fn since(&self, told: u16) -> Vec<PackedMotionCommand> {
+        let new = usize::from(self.count.wrapping_sub(told)).min(REMEMBERED);
+        let gestures = self.recent.iter().zip((0..REMEMBERED as u16).rev());
+        gestures
+            .skip(REMEMBERED - new)
+            .filter_map(|(command, later)| {
+                let number = self.count.wrapping_sub(later);
+                Some(PackedMotionCommand {
+                    command_id: (*command)?.clone(),
+                    // The highest bit means that it's the player's doing.
+                    packed_sequence: number | 0x8000,
+                    speed: 1.0,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gesture(command_id: Command, number: u16) -> Option<Gesture> {
+        Gesture::new(&PackedMotionCommand {
+            command_id,
+            packed_sequence: number | 0x8000,
+            speed: 1.0,
+        })
+    }
+
+    #[test]
+    fn poses_have_the_ids_that_retail_clients_sent() {
+        // From captures of January 2017
+        for (id, command) in [
+            (0x4200_00F9, Command::ATOYOT),
+            (0x4300_00F7, Command::KneelState),
+            (0x4300_0118, Command::SnowAngelState),
+            (0x4300_011B, Command::AFKState),
+            (0x4300_013D, Command::SitState),
+            (0x4300_0144, Command::DrudgeDanceState),
+        ] {
+            let pose = Pose::from_motion_id(id).map(Pose::command);
+            assert_eq!(pose, Some(command), "{id:#x}");
+        }
+        for id in [0, 0x13D, 0x4300_00F9, 0x4200_013D, 0x4300_FFFF, 0x4000_0011] {
+            assert_eq!(Pose::from_motion_id(id), None, "{id:#x}");
+        }
+    }
+
+    #[test]
+    fn numbers_of_gestures_start_over() {
+        let wave = |number| gesture(Command::Wave, number).unwrap();
+        assert!(wave(1).is_after(0) && wave(0).is_after(0x7FFF));
+        assert!(!wave(1).is_after(1) && !wave(1).is_after(2) && !wave(0x7FFF).is_after(0));
+        assert_eq!(gesture(Command::SitState, 1), None);
+        assert_eq!(gesture(Command::LogOut, 1), None);
+    }
+
+    #[test]
+    fn only_the_last_gestures_are_remembered() {
+        let mut gestures = Gestures::default();
+        assert!(gestures.since(0).is_empty());
+        for _ in 0..5 {
+            gestures.add(&gesture(Command::Wave, 1).unwrap());
+        }
+        gestures.add(&gesture(Command::Cheer, 1).unwrap());
+        let numbers = |told| {
+            let new = gestures.since(told).into_iter();
+            new.map(|gesture| gesture.packed_sequence & 0x7FFF)
+                .collect::<Vec<u16>>()
+        };
+        assert_eq!(numbers(0), [3, 4, 5, 6]);
+        assert_eq!(numbers(5), [6]);
+        assert!(numbers(6).is_empty());
+        assert_eq!(gestures.since(5)[0].command_id, Command::Cheer);
+    }
+}

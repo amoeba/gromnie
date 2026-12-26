@@ -69,6 +69,10 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Admin and moderation | S2C | `LoginAccountBanned`, `LoginAccountBooted` |
 | Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex` |
 
+Emote animations have no messages of their own. Their text is in Local chat, and
+their poses and gestures are part of `MovementMoveToState` and
+`MovementSetObjectMovement`.
+
 ## In scope, not supported yet
 
 | Mechanic | Kind | Messages |
