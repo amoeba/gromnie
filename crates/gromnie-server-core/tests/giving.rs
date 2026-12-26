@@ -488,6 +488,22 @@ async fn totals_are_right_if_gifts_arrive_in_another_order() {
     }
 }
 
+/// Each gift only adds itself to what Bo has.
+#[tokio::test]
+async fn totals_grow_with_each_gift_before_a_move() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let more = test.give(APPLE, 2).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    tell(&mut alice, give(bo, apples, 5)).await;
+    tell(&mut alice, give(bo, more, 2)).await;
+    let mut told = tell(&mut bob, drop_item(bread)).await;
+    told.retain(|told| matches!(told, Told::Burden(_)));
+    let bread = 4 * 35;
+    let burdens = [250 + bread, 350 + bread, 350];
+    assert_eq!(told, burdens.map(Told::Burden));
+}
+
 /// The store has the gift, but Bo moves something before they hear about it.
 #[tokio::test]
 async fn totals_are_right_if_a_gift_arrives_after_a_move() {

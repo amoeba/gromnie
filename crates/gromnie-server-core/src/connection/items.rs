@@ -29,6 +29,7 @@ use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
+use crate::world::gifts::Gift;
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::{Presence, World};
 
@@ -139,8 +140,9 @@ impl Load {
         self.0.insert(item.id, (item.stack.burden(), coins));
     }
 
-    pub(super) fn has(&self, id: u32) -> bool {
-        self.0.contains_key(&id)
+    /// Returns whether it was there.
+    fn remove(&mut self, id: u32) -> bool {
+        self.0.remove(&id).is_some()
     }
 
     pub(super) fn burden(&self) -> i32 {
@@ -716,11 +718,13 @@ impl Connection {
         }
         self.flow.load = Load::new(&before);
         let mut load = Load::new(&carried(&inventory.after(planned, moved.new_id)));
-        for gift in received.gifts {
+        for Gift { item, .. } in &received.gifts {
             // Otherwise the move knew about it, and may have changed it.
-            if !self.flow.load.has(gift.item.id) {
-                load.add(&gift.item);
+            if !self.flow.load.remove(item.id) {
+                load.add(item);
             }
+        }
+        for gift in received.gifts {
             outputs.extend(self.build_gift(gift));
         }
         let old = std::mem::replace(&mut self.flow.load, load);
