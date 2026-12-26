@@ -11,7 +11,7 @@ use crate::protocol::parse_login_request;
 
 /// How many logins from an address can be answered at once. The oldest makes
 /// room for a new one, but those that were refused go first. They're only kept
-/// to answer repeats.
+/// to answer repeats, and to see that the client knows.
 pub const MAX_LOGINS: usize = 64;
 
 pub struct Handshake {

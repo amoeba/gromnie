@@ -140,9 +140,9 @@ impl Connection {
             .is_some_and(|known| login.account == known.account && login.password == known.password)
     }
 
-    /// Whether the client had the wrong password.
+    /// Whether the client had the wrong password, or none.
     pub(crate) fn is_refused(&self) -> bool {
-        self.flow.phase == Phase::AwaitLogin && self.flow.credentials.is_some()
+        self.flow.mistake.is_some()
     }
 
     pub(super) fn forget_first_reply(&mut self) {
