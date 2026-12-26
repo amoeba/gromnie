@@ -17,6 +17,8 @@ use gromnie_server_core::looks::tables::{self, Tables};
 const DATABASE: u32 = 0x5442;
 /// Which data file it is: ACE's `DatDatabaseType.Portal`.
 const PORTAL: u32 = 1;
+/// What each block of the file starts with: where the next block is.
+const BLOCK_POINTER_SIZE: u32 = size_of::<u32>() as u32;
 /// The file about character creation. Its first 4 bytes are this ID.
 const CHARACTER_GENERATOR: u32 = 0x0E00_0002;
 /// More than any file that's read here has: the largest is about 200 KB.
@@ -34,6 +36,10 @@ impl Portal {
         let header = DatDatabaseHeader::read(&mut file).map_err(|err| err.to_string())?;
         if (header.file_type, header.data_set) != (DATABASE, PORTAL) {
             return Err("it isn't a client_portal.dat".into());
+        }
+        // asheron-rs would panic or never finish.
+        if header.block_size <= BLOCK_POINTER_SIZE {
+            return Err("it's damaged: it has blocks without contents".into());
         }
         let database = DatDatabase::read(&mut file).map_err(|err| err.to_string())?;
         let files = database.list_files(true).map_err(|err| err.to_string())?;
