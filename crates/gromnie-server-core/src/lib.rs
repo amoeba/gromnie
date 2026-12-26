@@ -57,7 +57,8 @@
 //! `skills` the skills and their costs, `movement` where characters are and how
 //! they move, `fellowship` the fellowship rules, `allegiance` those of
 //! allegiances, `squelch` whom players don't want to hear, `titles` what
-//! characters can call themselves, `time_played` how long they have been
+//! characters can call themselves, `examine` what they see of each other,
+//! `time_played` how long they have been
 //! played, `world` what connections share, `throttle` how often things may
 //! happen, and `store` the persistence
 //! contract.
@@ -68,6 +69,7 @@ mod allegiance;
 pub mod appearance;
 mod charter;
 mod connection;
+mod examine;
 pub mod experience;
 mod fellowship;
 mod fragments;

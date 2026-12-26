@@ -6,7 +6,7 @@
 const SAVE_INTERVAL: f64 = 300.0;
 /// The most that counts between two signs of life from a client. Anything longer
 /// means that the server's clock was set, or that it slept.
-const MAX_STEP: f64 = 300.0;
+pub(crate) const MAX_STEP: f64 = 300.0;
 
 const MINUTE: u32 = 60;
 const HOUR: u32 = 60 * MINUTE;
@@ -72,9 +72,9 @@ pub(crate) fn format_age(seconds: u32) -> String {
     text + &format!("{}s", seconds % MINUTE)
 }
 
-/// A time as in the retail server's answer to `/birth`, with the time zone.
+/// The year, month and day of a time, and the seconds since that day began.
 /// Returns `None` if it can't be right.
-pub(crate) fn format_birth(seconds_since_1970: f64) -> Option<String> {
+fn date(seconds_since_1970: f64) -> Option<(u64, usize, u64, u32)> {
     const YEAR_10000: f64 = 253_402_300_800.0;
     if !(1.0..YEAR_10000).contains(&seconds_since_1970) {
         return None;
@@ -98,14 +98,42 @@ pub(crate) fn format_birth(seconds_since_1970: f64) -> Option<String> {
         days -= length;
         month += 1;
     }
+    Some((year, month, days + 1, time))
+}
+
+/// A time as in the retail server's answer to `/birth`, with the time zone.
+/// Returns `None` if it can't be right.
+pub(crate) fn format_birth(seconds_since_1970: f64) -> Option<String> {
+    let (year, month, day, time) = date(seconds_since_1970)?;
     let hour = time / HOUR;
     let half = if hour < 12 { "AM" } else { "PM" };
     let hour = if hour % 12 == 0 { 12 } else { hour % 12 };
     let (minute, second) = (time % HOUR / MINUTE, time % MINUTE);
-    let day = days + 1;
     Some(format!(
         "{month}/{day}/{year} {hour}:{minute:02}:{second:02} {half} UTC"
     ))
+}
+
+/// A day as the retail server told those who examined a character. Returns
+/// `None` if it can't be right.
+pub(crate) fn format_birthday(seconds_since_1970: f64) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let (year, month, day, _) = date(seconds_since_1970)?;
+    let month = MONTHS.get(month - 1)?;
+    Some(format!("{day:02} {month} {year}"))
 }
 
 #[cfg(test)]
@@ -148,6 +176,18 @@ mod tests {
         let wrong = [0.0, -1.0, 253_402_300_800.0, f64::NAN, f64::INFINITY];
         for seconds in wrong {
             assert_eq!(format_birth(seconds), None, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn birthdays_look_like_in_retail_captures() {
+        let day = |time: f64| format_birthday(time).unwrap();
+        assert_eq!(day(1.0), "01 January 1970");
+        assert_eq!(day(1_709_251_199.0), "29 February 2024");
+        assert_eq!(day(1_709_251_200.0), "01 March 2024");
+        assert_eq!(day(1_735_689_599.0), "31 December 2024");
+        for time in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(format_birthday(time), None);
         }
     }
 

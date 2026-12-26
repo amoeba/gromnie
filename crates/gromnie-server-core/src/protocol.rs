@@ -9,7 +9,9 @@ use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
     GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
-use asheron_rs::gameactions::{CommunicationChannelBroadcast, CommunicationTalkDirect};
+use asheron_rs::gameactions::{
+    CommunicationChannelBroadcast, CommunicationTalkDirect, ItemAppraise,
+};
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -98,6 +100,7 @@ macro_rules! action_opcode {
     };
 }
 
+pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
@@ -1156,6 +1159,12 @@ pub(crate) fn parse_train_skill(data: &[u8]) -> Option<(u32, u32)> {
 /// Parse `SocialSetDisplayCharacterTitle`: the number of a title.
 pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
     read_u32(&mut Cursor::new(action_data)).ok()
+}
+
+/// Parse `ItemAppraise`: the ID of what to examine, or 0 for nothing.
+pub(crate) fn parse_appraise(action_data: &[u8]) -> Option<u32> {
+    let appraise = ItemAppraise::read(&mut Cursor::new(action_data)).ok()?;
+    Some(appraise.object_id.0)
 }
 
 /// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for

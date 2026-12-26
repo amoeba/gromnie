@@ -4,6 +4,7 @@
 //! and emits the private-update packets the client reads.
 
 use super::Connection;
+use crate::examine::Traits;
 use crate::experience::{AttributeStat, CharacterStats, VitalStat};
 use crate::fellowship::Fellow;
 use crate::protocol;
@@ -87,6 +88,7 @@ impl Connection {
         let (stats, outcome) = self.update_stats(character_id, change).await?;
         if let Some(presence) = &self.presence {
             presence.set_run_rate(stats.run_rate());
+            presence.set_traits(Traits::of(&stats));
         }
         Some((stats, outcome?))
     }

@@ -607,6 +607,12 @@ impl Fellowships {
         outbox
     }
 
+    /// The name of the fellowship that this character is in.
+    pub(crate) fn fellowship_name(&self, character: u32) -> Option<&str> {
+        let id = self.fellowship_of(character).ok()?;
+        Some(&self.fellowships.get(&id)?.name)
+    }
+
     fn snapshot(&self, id: u64) -> Option<Snapshot> {
         let fellowship = self.fellowships.get(&id)?;
         Some(Snapshot {
