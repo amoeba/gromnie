@@ -373,6 +373,23 @@ async fn characters_enter_without_clothes_that_cant_be_loaded() {
 }
 
 #[tokio::test]
+async fn the_same_clothes_can_be_worn_in_two_places() {
+    let (server, store) = server();
+    let mut tables = tables();
+    for table in tables.looks.values_mut() {
+        table.shirts = vec![HAT];
+    }
+    store.inner.set_look_tables(tables).unwrap();
+    let choice = Choice {
+        clothes: [[0, 2], [0, 93], NAKED[2], NAKED[3]],
+        ..CHOICE
+    };
+    let (look, _) = own_look(&server, "Bones", choice).await;
+    let (_, palettes, _) = shown(&look);
+    assert_eq!(palettes[0], (0x8018, 72, 8), "the color of the later one");
+}
+
+#[tokio::test]
 async fn a_body_can_have_other_parts_than_its_setup() {
     let (server, store) = server();
     let body = Changes {
