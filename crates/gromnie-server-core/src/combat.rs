@@ -1,0 +1,197 @@
+//! The numbers of melee combat: whether an attack hits, and what it does.
+//!
+//! Captures only show the results, so the formulas are ACE's, at commit 5929bee,
+//! except where retail captures from January 2017 show something else.
+//! Each function says where its formula is in `Source/ACE.Server`. Chance comes in
+//! as `roll`, a number from 0 up to 1, so that each of them can be tested.
+
+use asheron_rs::enums::{AttackHeight, Command};
+
+/// What bare hands do. The variance is ACE's (`WorldObjects/Player_Combat.cs`,
+/// `GetBaseDamageMod`). ACE has 2 for the most, but in the captures, new players
+/// with nothing in or on their hands did more: about 2.4 to 2.7 fits their hits.
+pub(crate) const UNARMED: Damage = Damage {
+    most: 2.5,
+    variance: 0.75,
+};
+/// The weapon time of bare hands. ACE guesses 40, but in the captures an
+/// unenchanted player with quickness 50 swung at speed 1.2, and one with
+/// quickness 100 at 1.5, which is 0.
+pub(crate) const UNARMED_TIME: u32 = 0;
+/// How often a hit is critical (`WorldObjects/WorldObject_Weapon.cs`,
+/// `GetWeaponCriticalChance`).
+pub(crate) const CRITICAL_CHANCE: f32 = 0.1;
+
+/// What an attack does before anything changes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Damage {
+    pub(crate) most: f32,
+    pub(crate) variance: f32,
+}
+
+/// How likely an attack is to hit (`WorldObjects/SkillCheck.cs`).
+pub(crate) fn hit_chance(attack: u32, defense: u32) -> f64 {
+    let ahead = f64::from(attack) - f64::from(defense);
+    1.0 - 1.0 / (1.0 + (0.03 * ahead).exp())
+}
+
+/// What strength multiplies the damage by (`WorldObjects/SkillFormula.cs`,
+/// `GetAttributeMod`).
+fn strength_factor(strength: u32) -> f32 {
+    (1.0 + (strength as f32 - 55.0) * 0.011).max(1.0)
+}
+
+/// What armor leaves of the damage (`WorldObjects/SkillFormula.cs`,
+/// `CalcArmorMod`).
+fn armor_factor(armor: f32) -> f32 {
+    const HALF: f32 = 200.0 / 3.0;
+    if armor >= 0.0 {
+        HALF / (armor + HALF)
+    } else {
+        1.0 - armor / HALF
+    }
+}
+
+/// The damage of a hit by a player, from the damage of the weapon, the power bar
+/// (0 to 1), the player's strength, and the target's armor and resistance there
+/// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A critical hit does twice the
+/// most that the weapon can do.
+///
+/// ACE rounds to the nearest number, but retail rounded up: with a Training Cestus
+/// (4 to 8), 8,121 hits by a player with strength 10 all did 2
+/// or 3, and 931 of 932 critical hits did 5. No armor gives that with ACE's
+/// rounding.
+pub(crate) fn damage(
+    weapon: Damage,
+    roll: f32,
+    critical: bool,
+    power: f32,
+    strength: u32,
+    armor: f32,
+    resistance: f32,
+) -> u32 {
+    let least = weapon.most * (1.0 - weapon.variance);
+    let base = if critical {
+        weapon.most * 2.0
+    } else {
+        least + (weapon.most - least) * roll
+    };
+    let power = power.clamp(0.0, 1.0) + 0.5;
+    let whole = base * power * strength_factor(strength);
+    (whole * armor_factor(armor) * resistance.max(0.0)).ceil() as u32
+}
+
+/// How fast a player swings, as a multiple of the animation's own speed
+/// (`WorldObjects/Creature_Combat.cs`, `GetAnimSpeed`).
+pub(crate) fn swing_speed(quickness: u32, weapon_time: u32) -> f32 {
+    let time = 1.0 - f64::from(quickness) / 300.0 + f64::from(weapon_time) / 150.0;
+    if time <= 0.0 {
+        return 2.0;
+    }
+    (1.0 / time).clamp(0.5, 2.0) as f32
+}
+
+/// A way to hit something with bare hands.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Swing {
+    pub(crate) command: Command,
+    /// When the hit lands and when the swing ends, in seconds at normal speed.
+    pub(crate) lands: f64,
+    pub(crate) lasts: f64,
+}
+
+/// How someone swings, by how much of the power bar they use. The limit is ACE's
+/// (`WorldObjects/Player_Melee.cs`, `GetSwingAnimation`), and fits the captures.
+/// The times are medians of what retail took.
+///
+/// TODO: ACE and maybe retail had players kick with more than 3/4 of the bar.
+pub(crate) fn swing(height: &AttackHeight, power: f32) -> Swing {
+    let is_weak = power < 0.33;
+    let (command, lands, lasts) = match (height, is_weak) {
+        (AttackHeight::High, true) => (Command::AttackHigh1, 0.26, 1.35),
+        (AttackHeight::Medium, true) => (Command::AttackMed1, 0.58, 1.15),
+        (AttackHeight::Low, true) => (Command::AttackLow1, 0.59, 1.14),
+        (AttackHeight::High, false) => (Command::AttackHigh2, 0.46, 1.15),
+        (AttackHeight::Medium, false) => (Command::AttackMed2, 0.46, 1.15),
+        (AttackHeight::Low, false) => (Command::AttackLow2, 0.50, 1.15),
+    };
+    Swing {
+        command,
+        lands,
+        lasts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_skills_hit_half_the_time() {
+        assert_eq!(hit_chance(100, 100), 0.5);
+        assert!((hit_chance(150, 100) - 0.8176).abs() < 0.0001);
+        assert!((hit_chance(100, 150) - 0.1824).abs() < 0.0001);
+        assert_eq!(hit_chance(u32::MAX, 0), 1.0);
+        assert_eq!(hit_chance(0, u32::MAX), 0.0);
+    }
+
+    #[test]
+    fn strength_only_helps_above_55() {
+        assert_eq!(strength_factor(10), 1.0);
+        assert_eq!(strength_factor(55), 1.0);
+        assert!((strength_factor(100) - 1.495).abs() < 0.0001);
+    }
+
+    #[test]
+    fn armor_takes_a_part_of_the_damage() {
+        assert_eq!(armor_factor(0.0), 1.0);
+        assert!((armor_factor(200.0 / 3.0) - 0.5).abs() < 0.0001);
+        assert!((armor_factor(-200.0 / 3.0) - 2.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn unarmed_damage_depends_on_the_roll_and_the_power_bar() {
+        let hit = |roll, critical, power| damage(UNARMED, roll, critical, power, 100, 0.0, 1.0);
+        // 0.625 to 2.5, times 1.495 for the strength, times 0.5 to 1.5 for the power.
+        assert_eq!(hit(0.0, false, 0.0), 1);
+        assert_eq!(hit(0.0, false, 1.0), 2);
+        assert_eq!(hit(1.0, false, 1.0), 6);
+        assert_eq!(hit(0.0, true, 1.0), 12);
+        // The client can't ask for more than a full bar.
+        assert_eq!(hit(1.0, false, 50.0), 6);
+        assert_eq!(hit(1.0, false, f32::NAN), 0);
+    }
+
+    #[test]
+    fn damage_matches_what_a_new_player_did_to_drudge_skulkers() {
+        // Retail, January 2017: strength 100, bare hands. The armor and the
+        // resistance to bludgeoning are ACE World's for class 7.
+        let hit = |roll, critical, power| damage(UNARMED, roll, critical, power, 100, 6.0, 0.66);
+        assert_eq!(hit(0.0, false, 0.0), 1);
+        assert_eq!(hit(1.0, false, 0.0), 2);
+        assert_eq!(hit(0.0, true, 0.0), 3);
+        assert_eq!(hit(0.0, true, 0.5), 5);
+    }
+
+    #[test]
+    fn quick_players_swing_faster() {
+        assert_eq!(swing_speed(0, 0), 1.0);
+        assert_eq!(swing_speed(100, UNARMED_TIME), 1.5);
+        assert_eq!(swing_speed(50, UNARMED_TIME), 1.2);
+        // A Training Cestus has 25.
+        assert!((swing_speed(10, 25) - 0.88235).abs() < 0.00001);
+        assert_eq!(swing_speed(300, 0), 2.0);
+        assert_eq!(swing_speed(1000, 0), 2.0);
+        assert_eq!(swing_speed(0, 1000), 0.5);
+    }
+
+    #[test]
+    fn stronger_swings_look_different() {
+        use AttackHeight::*;
+        let number = |height, power| swing(&height, power).command as u16;
+        let weak = [High, Medium, Low].map(|height| number(height, 0.3));
+        assert_eq!(weak, [0x62, 0x63, 0x64]);
+        let strong = [High, Medium, Low].map(|height| number(height, 0.35));
+        assert_eq!(strong, [0x65, 0x66, 0x67]);
+    }
+}

@@ -15,6 +15,7 @@ use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
 use super::allegiance::to_client_options;
+use super::combat;
 use super::effects::physics_state;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
@@ -176,7 +177,8 @@ pub(crate) fn encode_login_player_description(
     let first_options = (to_client_options(stats.allegiance)
         | deceives
         | gifts::to_client_options(stats)
-        | trade::to_client_options(stats))
+        | trade::to_client_options(stats)
+        | combat::to_client_options(stats))
     .bits();
     write_u32s(&mut out, &[option_flags, first_options]);
     if let Some(shortcuts) = shortcuts {

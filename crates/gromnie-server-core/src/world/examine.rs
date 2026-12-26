@@ -23,7 +23,7 @@ const FAILURE_LASTS: f64 = 5.0;
 /// What there is to know about a character, apart from what others always see
 /// and what's about its fellowship or allegiance.
 pub(super) struct Details {
-    traits: Traits,
+    pub(super) traits: Traits,
     disclosure: Disclosure,
     /// When the character was created, in seconds.
     created_at: Option<f64>,
@@ -89,7 +89,7 @@ impl Attempts {
 }
 
 /// A random number from 0 to 1, without 1.
-fn roll() -> f64 {
+pub(super) fn roll() -> f64 {
     // This is the standard library's only source of randomness.
     let bits = RandomState::new().hash_one(0) >> 11; // As many as an f64 can have
     bits as f64 / (1u64 << 53) as f64

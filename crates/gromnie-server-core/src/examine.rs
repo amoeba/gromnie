@@ -36,6 +36,8 @@ pub(crate) struct Traits {
     pub(crate) titles: u32,
     pub(crate) assess_person: u32,
     pub(crate) deception: u32,
+    /// How good the character is at fighting with bare hands.
+    pub(crate) unarmed: u32,
 }
 
 impl Traits {
@@ -54,6 +56,7 @@ impl Traits {
             titles: u32::try_from(stats.titles.earned().len()).unwrap_or(u32::MAX),
             assess_person: skill(ASSESS_PERSON),
             deception: skill(DECEPTION),
+            unarmed: stats.unarmed_skill(),
         }
     }
 }

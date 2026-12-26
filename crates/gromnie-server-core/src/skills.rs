@@ -38,11 +38,13 @@ const OLTHOI_SOLDIER: u32 = 12;
 pub(crate) const ASSESS_PERSON: u32 = 19;
 pub(crate) const DECEPTION: u32 = 20;
 pub(crate) const RUN: u32 = 24;
+/// Heavy, Light and Finesse Weapons.
+const ONE_HANDED: [u32; 3] = [44, 45, 46];
 
 // Where the attributes are in `CharacterStats::attributes`.
-const STRENGTH: usize = 0;
+pub(crate) const STRENGTH: usize = 0;
 const ENDURANCE: usize = 1;
-const QUICKNESS: usize = 2;
+pub(crate) const QUICKNESS: usize = 2;
 const COORDINATION: usize = 3;
 const FOCUS: usize = 4;
 const SELF: usize = 5;
@@ -412,13 +414,28 @@ impl CharacterStats {
     /// How good the character is at a skill that it has trained.
     pub fn skill_level(&self, skill: &SkillInfo) -> Option<u32> {
         let stat = self.skills.get(skill.id)?;
+        let points = stat.innate_points() + u32::from(stat.ranks());
+        Some(self.attributes_share(skill).saturating_add(points))
+    }
+
+    /// What the character's attributes add to a skill.
+    fn attributes_share(&self, skill: &SkillInfo) -> u32 {
         let attribute = |index: &usize| self.attributes[*index].base();
         let sum = skill.attributes.iter().map(attribute);
         let sum = sum.fold(0, u32::saturating_add);
         // Rounded to the nearest, and halves up
-        let from_attributes = sum.saturating_add(skill.divisor / 2) / skill.divisor;
-        let points = stat.innate_points() + u32::from(stat.ranks());
-        Some(from_attributes.saturating_add(points))
+        sum.saturating_add(skill.divisor / 2) / skill.divisor
+    }
+
+    /// How good the character is at hitting with bare hands: as good as at its best
+    /// skill with weapons for one hand (ACE's `GetCurrentWeaponSkill` in
+    /// `Player_Combat.cs`). Without training, only the attributes count.
+    pub(crate) fn unarmed_skill(&self) -> u32 {
+        let levels = ONE_HANDED.iter().filter_map(|id| info(*id)).map(|skill| {
+            let trained = self.skill_level(skill);
+            trained.unwrap_or_else(|| self.attributes_share(skill))
+        });
+        levels.max().unwrap_or_default()
     }
 }
 
@@ -459,6 +476,24 @@ mod tests {
             [Trained, Specialized].map(|a| ranks(a, u32::MAX)),
             [208, 226]
         );
+    }
+
+    #[test]
+    fn bare_hands_are_as_good_as_the_best_weapon_skill() {
+        let mut stats = CharacterStats::new();
+        stats.skills = Skills::default();
+        for attribute in &mut stats.attributes {
+            attribute.innate = 60;
+        }
+        // Heavy and Light Weapons: (Strength + Coordination) / 3
+        assert_eq!(stats.unarmed_skill(), 40);
+        stats.attributes[QUICKNESS].innate = 90;
+        // Finesse Weapons: (Quickness + Coordination) / 3
+        assert_eq!(stats.unarmed_skill(), 50);
+        for attribute in &mut stats.attributes {
+            attribute.innate = u32::MAX;
+        }
+        assert!(stats.unarmed_skill() >= u32::MAX / 3);
     }
 
     #[test]

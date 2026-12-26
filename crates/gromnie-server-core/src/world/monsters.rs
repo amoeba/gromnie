@@ -9,9 +9,9 @@ use crate::movement::Position;
 use crate::store::{Store, StoreError};
 
 /// A monster in the world, and what happened to it.
-struct Living {
-    monster: Arc<Monster>,
-    health: u32,
+pub(super) struct Living {
+    pub(super) monster: Arc<Monster>,
+    pub(super) health: u32,
 }
 
 /// All monsters, by ID.
@@ -21,6 +21,10 @@ pub(super) struct Monsters(BTreeMap<u32, Living>);
 impl Monsters {
     pub(super) fn has(&self, id: u32) -> bool {
         self.0.contains_key(&id)
+    }
+
+    pub(super) fn get_mut(&mut self, id: u32) -> Option<&mut Living> {
+        self.0.get_mut(&id)
     }
 
     /// What changed in what someone at `here` sees, who saw `seen` before.

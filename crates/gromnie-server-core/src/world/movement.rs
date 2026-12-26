@@ -164,6 +164,7 @@ impl State {
     ) -> Option<Correction> {
         let session = self.sessions.get_mut(&character)?;
         let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
+        session.give_up();
         let correction = session.body.teleport(now, to);
         let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told

@@ -18,6 +18,7 @@ mod builders;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod combat;
 mod effects;
 mod examine;
 mod fellowship;
