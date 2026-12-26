@@ -1,0 +1,72 @@
+//! Reading what the server needs from the operator's own `client_portal.dat`.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Cursor;
+use std::path::Path;
+
+use asheron_rs::dat::reader::{SyncDatFileReader, SyncFileRangeReader};
+use asheron_rs::dat::{
+    CharGenLooks, DatDatabase, DatDatabaseHeader, DatDirectoryEntry, DatFile, PaletteSet,
+};
+use gromnie_server_core::looks::tables::{self, LookTables};
+
+/// What data files start their header with: "BT".
+const DATABASE: u32 = 0x5442;
+/// Which data file it is: ACE's `DatDatabaseType.Portal`.
+const PORTAL: u32 = 1;
+/// The file about character creation. Its first 4 bytes are this ID.
+const CHARACTER_GENERATOR: u32 = 0x0E00_0002;
+/// More than any file that's read here has: the largest is about 200 KB.
+const LARGEST_FILE: u32 = 10_000_000;
+
+struct Portal {
+    reader: SyncFileRangeReader<File>,
+    block_size: usize,
+    files: HashMap<u32, DatDirectoryEntry>,
+}
+
+impl Portal {
+    fn open(path: &Path) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|err| err.to_string())?;
+        let header = DatDatabaseHeader::read(&mut file).map_err(|err| err.to_string())?;
+        if (header.file_type, header.data_set) != (DATABASE, PORTAL) {
+            return Err("it isn't a client_portal.dat".into());
+        }
+        let database = DatDatabase::read(&mut file).map_err(|err| err.to_string())?;
+        let files = database.list_files(true).map_err(|err| err.to_string())?;
+        Ok(Self {
+            reader: SyncFileRangeReader::new(file),
+            block_size: database.header.block_size as usize,
+            files: files.into_iter().map(|f| (f.object_id, f)).collect(),
+        })
+    }
+
+    fn read(&mut self, id: u32) -> Result<Vec<u8>, String> {
+        let entry = self.files.get(&id);
+        let entry = entry.ok_or_else(|| format!("it has no file 0x{id:08X}"))?;
+        if entry.file_size > LARGEST_FILE {
+            return Err(format!("the file 0x{id:08X} in it is too large"));
+        }
+        SyncDatFileReader::new(entry.file_size as usize, self.block_size)
+            .and_then(|mut reader| reader.read_file(&mut self.reader, entry.file_offset))
+            .map_err(|err| format!("the file 0x{id:08X} in it: {err}"))
+    }
+
+    fn palette_set(&mut self, id: u32) -> Result<PaletteSet, String> {
+        let bytes = self.read(id)?;
+        let file = DatFile::<PaletteSet>::read(&mut Cursor::new(bytes));
+        file.map(|file| file.inner)
+            .map_err(|err| format!("the palettes 0x{id:08X}: {err}"))
+    }
+}
+
+/// What players can look like.
+pub fn looks(client_portal: &Path) -> Result<LookTables, String> {
+    let mut portal = Portal::open(client_portal)?;
+    let bytes = portal.read(CHARACTER_GENERATOR)?;
+    let mut reader = Cursor::new(bytes);
+    reader.set_position(4);
+    let looks = CharGenLooks::read(&mut reader).map_err(|err| err.to_string())?;
+    tables::from_data_file(&looks, |id| portal.palette_set(id))
+}

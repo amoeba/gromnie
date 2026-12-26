@@ -10,6 +10,7 @@ name = "gromnie-server"
 path = "src/main.rs"
 
 [dependencies]
+asheron-rs.workspace = true
 gromnie-server-core = { path = "../gromnie-server-core" }
 gromnie-server-storage = { path = "../gromnie-server-storage" }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "sync", "time", "rt"] }
@@ -21,4 +22,3 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 gromnie-client = { path = "../gromnie-client" }
 gromnie-events = { path = "../gromnie-events" }
-asheron-rs.workspace = true

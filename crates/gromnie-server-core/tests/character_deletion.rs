@@ -41,7 +41,8 @@ fn restore(id: u32) -> Vec<u8> {
 
 fn create(account: &str, name: &str) -> Vec<u8> {
     let mut payload = string_bytes(account);
-    payload.extend([0; 17 * 4 + 6 * 8 + 9 * 4]); // Appearance and stats
+    payload.extend([1u32, 1, 1].map(u32::to_le_bytes).concat()); // An Aluvian man
+    payload.extend([0; 14 * 4 + 6 * 8 + 9 * 4]); // Appearance and stats
     payload.extend(55u32.to_le_bytes());
     payload.extend([0; 55 * 4]); // Skills
     payload.extend(string_bytes(name));

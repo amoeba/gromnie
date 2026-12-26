@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use gromnie_server_core::Connection;
+use gromnie_server_core::looks;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::World;
 use tokio::sync::OnceCell;
@@ -91,6 +92,9 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
     };
     store.migrate().await?;
     console_log!("gromnie-server: using D1 store");
+    if let Some(notice) = looks::notice(&store).await {
+        console_log!("gromnie-server: {notice}");
+    }
     Ok(Arc::new(store))
 }
 

@@ -8,7 +8,6 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::appearance::CharacterSetup;
 use crate::movement::{
     Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
     Snapshot,
@@ -18,7 +17,7 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
-use crate::world::Changes;
+use crate::world::{Avatar, Changes};
 
 /// Factors for walking backwards and sideways, from ACE and the client.
 const BACKWARDS_SPEED: f32 = 0.65;
@@ -226,11 +225,10 @@ impl Connection {
     /// Show the client a character that it doesn't know yet.
     pub(super) fn build_appearance(
         &mut self,
-        id: u32,
-        name: &str,
-        setup: CharacterSetup,
+        avatar: &Avatar,
         mut state: Snapshot,
     ) -> Vec<Vec<u8>> {
+        let id = avatar.id;
         let movement = state.sequences.movement;
         // From anywhere else, the jump would go too far.
         let place = |position: &Position| (position.cell, position.origin);
@@ -252,7 +250,7 @@ impl Connection {
         if changes.jump || changes.motion {
             state.sequences.movement = first.wrapping_sub(1);
         }
-        let mut outputs = self.build_player_create_object(id, name, setup, &state);
+        let mut outputs = self.build_player_create_object(avatar, &state);
         outputs.extend(self.build_changes(id, changes));
         outputs
     }

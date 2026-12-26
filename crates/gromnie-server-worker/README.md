@@ -36,6 +36,20 @@ its D1 and on-disk storage experimental, so back that directory up.
 
 If you don't need Cloudflare's runtime, the native `gromnie-server` is simpler.
 
+## What players look like
+
+Until you import what they can choose from, everyone has the plain body of their
+heritage and gender. It comes from your own game client, using the native
+server:
+
+```bash
+cargo run -p gromnie-server -- import-looks "path/to/client_portal.dat" --sql looks.sql
+wrangler d1 execute gromnie-world --remote --file looks.sql
+```
+
+Players look the way they chose the next time they enter the world. The file is
+made from the game's own, so don't publish it.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this

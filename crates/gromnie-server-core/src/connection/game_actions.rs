@@ -546,6 +546,14 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameBanned));
                 return;
             };
+            let Some(looks) = parsed.looks else {
+                self.log(&format!(
+                    "CHARGEN_REJECTED: {name:?} with heritage {} and gender {}",
+                    parsed.heritage_group, parsed.gender
+                ));
+                outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
+                return;
+            };
             let skills = match Skills::choose(&parsed.skills, parsed.heritage_group) {
                 Ok(skills) => skills,
                 Err(err) => {
@@ -559,7 +567,7 @@ impl Connection {
             let stats = CharacterStats {
                 skills,
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
-                looks: parsed.looks,
+                looks: Some(looks),
                 ..CharacterStats::new()
             };
             let now = (self.now_fn)();

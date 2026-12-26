@@ -9,6 +9,7 @@ use tokio::sync::Barrier;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -225,6 +226,10 @@ impl Store for TestStore {
         key: CharacterKey<'a>,
     ) -> StoreFuture<'a, Option<CharacterRecord>> {
         self.inner.find_character(key)
+    }
+
+    fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
+        self.inner.look_table(heritage, gender)
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

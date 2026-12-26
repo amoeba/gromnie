@@ -7,15 +7,19 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod import;
 mod server;
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
-use gromnie_server_storage::SqliteStore;
+use gromnie_server_storage::{SqliteStore, look_tables_as_sql};
 use tracing_subscriber::EnvFilter;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -55,6 +59,19 @@ enum Command {
         account: String,
         role: RoleArg,
     },
+    /// Import what players can look like from your game client, and exit. The
+    /// server can be running.
+    ///
+    /// Without this, everyone has the plain body of their heritage and gender.
+    /// Players look the way they chose the next time they enter the world.
+    ImportLooks {
+        /// The client_portal.dat in the client's folder. It's only read
+        client_portal: PathBuf,
+        /// Write SQL to this new file instead, for the world database of a
+        /// server on Cloudflare
+        #[arg(long)]
+        sql: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -82,6 +99,28 @@ fn set_role(account: &str, role: Role) -> Result<(), String> {
     }
 }
 
+/// Returns what to tell the operator.
+fn import_looks(client_portal: &Path, sql: Option<&Path>) -> Result<String, String> {
+    let looks = import::looks(client_portal)
+        .map_err(|err| format!("couldn't read {}: {err}", client_portal.display()))?;
+    let Some(sql) = sql else {
+        let store = SqliteStore::open_file(data_dir());
+        store
+            .and_then(|store| store.set_look_tables(&looks))
+            .map_err(|err| format!("couldn't store the looks: {err}"))?;
+        return Ok("players look the way they chose the next time they enter the world".into());
+    };
+    let statements = look_tables_as_sql(&looks).map_err(|err| err.to_string())?;
+    // Don't overwrite anything.
+    let file = File::create_new(sql);
+    file.and_then(|mut file| file.write_all(statements.as_bytes()))
+        .map_err(|err| format!("couldn't write {}: {err}", sql.display()))?;
+    Ok(format!(
+        "wrote {}. Run it on the world database. It's from the game's files, so don't publish it",
+        sql.display()
+    ))
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -101,21 +140,34 @@ fn open_store() -> Result<SqliteStore, String> {
         .map_err(|err| format!("couldn't open the databases in {}: {err}", dir.display()))
 }
 
+/// Do what the operator asked for. Returns what to tell them.
+fn run(command: Command) -> Result<String, String> {
+    match command {
+        Command::SetRole { account, role } => {
+            let role = match role {
+                RoleArg::Player => Role::Player,
+                RoleArg::Advocate => Role::Advocate,
+                RoleArg::Moderator => Role::Moderator,
+                RoleArg::Admin => Role::Admin,
+            };
+            set_role(&account, role)?;
+            Ok(format!("{account:?} is now: {}", role.as_str()))
+        }
+        Command::ImportLooks { client_portal, sql } => import_looks(&client_portal, sql.as_deref()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args = Args::parse();
-    if let Some(Command::SetRole { account, role }) = args.command {
-        let role = match role {
-            RoleArg::Player => Role::Player,
-            RoleArg::Advocate => Role::Advocate,
-            RoleArg::Moderator => Role::Moderator,
-            RoleArg::Admin => Role::Admin,
-        };
-        if let Err(err) = set_role(&account, role) {
-            eprintln!("{err}");
-            std::process::exit(1);
+    if let Some(command) = args.command {
+        match run(command) {
+            Ok(done) => println!("{done}"),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
         }
-        println!("{account:?} is now: {}", role.as_str());
         return Ok(());
     }
 
@@ -133,6 +185,9 @@ async fn main() -> std::io::Result<()> {
 
     tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
     tracing::info!("storage: sqlite (DATA_DIR={})", data_dir().display());
+    if let Some(notice) = looks::notice(&store).await {
+        tracing::warn!("{notice}");
+    }
 
     server::run(server::ServerArgs {
         host: args.host,

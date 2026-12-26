@@ -1,14 +1,19 @@
 //! The looks that a player chose when they created their character.
 //!
-//! They're only stored so far: nobody sees them yet.
+//! `tables` says what they look like, if the operator imported that.
+
+pub mod store;
+pub mod tables;
 
 use serde::{Deserialize, Serialize};
+
+use crate::store::Store;
 
 /// What the client sent, along with the heritage and gender that it's for.
 ///
 /// The numbers can be anything. Except for `palette_template`, they're places in
-/// lists that the client has for each heritage and gender, which the server
-/// doesn't have. **Check them before using them.**
+/// lists that the client has for each heritage and gender. **Check them before
+/// using them**, as `LookTable::look` does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Looks {
     pub eyes: u32,
@@ -99,6 +104,20 @@ impl Looks {
             trousers: garment(trousers, trousers_color, trousers_hue),
             shoes: garment(shoes, shoes_color, shoes_hue),
         })
+    }
+}
+
+/// What to tell the operator when the server starts, if players won't look the
+/// way they chose.
+pub async fn notice(store: &dyn Store) -> Option<String> {
+    // They're imported all at once, so any will do.
+    match store.look_table(1, 1).await {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(
+            "characters have plain looks, as nobody imported what players can choose from. Use import-looks to do that"
+                .into(),
+        ),
+        Err(err) => Some(format!("characters have plain looks: {err}")),
     }
 }
 

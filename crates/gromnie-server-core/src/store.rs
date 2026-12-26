@@ -41,6 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::looks::tables::{LookTable, LookTables};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 
@@ -376,6 +377,14 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
 
+    /// What characters of a heritage and gender can look like. `None` if the
+    /// operator didn't import that, which only they can.
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>>;
+
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
     /// an error.
@@ -460,15 +469,16 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the world database (world info). The default rows are
+/// Canonical schema for the world database (world info and looks). The default rows are
 /// inserted by the schema migration; customize by updating them afterwards.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
         None => "world_info".to_string(),
     };
+    let looks = crate::looks::store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1');"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {looks}"
     )
 }
 
@@ -488,6 +498,7 @@ pub struct MemoryStore {
     oaths: Arc<Mutex<HashMap<u32, Oath>>>,
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
+    looks: Arc<Mutex<LookTables>>,
 }
 
 #[derive(Clone, Debug)]
@@ -509,6 +520,12 @@ impl MemoryStore {
         }
         lock(&self.moderation)?.roles.insert(account.into(), role);
         Ok(true)
+    }
+
+    /// Replace what characters can look like, for the operator.
+    pub fn set_look_tables(&self, tables: LookTables) -> Result<(), StoreError> {
+        *lock(&self.looks)? = tables;
+        Ok(())
     }
 
     /// What moderators did, oldest first.
@@ -963,6 +980,14 @@ impl Store for MemoryStore {
                 max_connections: 1,
             })
         })
+    }
+
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.looks)?.get(&(heritage, gender)).cloned()) })
     }
 
     fn get_role<'a>(

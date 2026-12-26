@@ -16,9 +16,9 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
-| Character select | List, create and enter with characters; logging off to character select. The looks chosen at creation are stored, but nobody sees them yet | |
+| Character select | List, create and enter with characters; logging off to character select. The clothes chosen at creation are stored, but nobody sees them yet | |
 | World entry | Everyone enters at one fixed spawn point | |
-| Seeing players | Players appear and disappear for others who are near | Appearance changes |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes and skin that they chose, if the operator [imported those](#looks) | Clothes, appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -38,6 +38,21 @@ A mechanic that isn't listed is **undecided**.
 | Character info | `/age` and `/birth`, about the player's own character | |
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
+
+### Looks
+
+What players can look like is in the game's files, which gromnie-server doesn't
+come with. Import it from your own client:
+
+```bash
+gromnie-server import-looks "path/to/client_portal.dat"
+```
+
+The server can be running: players look the way they chose the next time they
+enter the world. Until then, and for characters whose choices don't exist,
+everyone has the plain body of their heritage and gender. For a server on
+Cloudflare, see
+[its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 
 ## Out
 

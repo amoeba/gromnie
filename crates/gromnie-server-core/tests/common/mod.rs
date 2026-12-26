@@ -17,6 +17,7 @@ use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -120,6 +121,8 @@ pub struct FlakyStore {
     pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
     pub failing_oaths: AtomicBool,
+    /// Only for reading what characters can look like.
+    pub failing_looks: AtomicBool,
     stuck: AtomicBool,
     /// How many uses still work while it's stuck.
     uses_left: AtomicUsize,
@@ -339,6 +342,13 @@ impl Store for FlakyStore {
 
     fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
         self.unless_failing(self.inner.clear_friends(id))
+    }
+
+    fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
+        if self.failing_looks.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.look_table(heritage, gender))
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

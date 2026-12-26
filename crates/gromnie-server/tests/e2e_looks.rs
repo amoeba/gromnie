@@ -1,0 +1,79 @@
+//! End-to-end tests for importing what players can look like, with the real
+//! binary.
+
+mod common;
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::Command;
+
+use common::{TestServer, temp_data_dir};
+
+const NOTICE: &str = "characters have plain looks";
+
+/// Run `import-looks` with `args`. Returns whether it worked, and what it said.
+fn import(data: &Path, args: &[&OsStr]) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
+        .arg("import-looks")
+        .args(args)
+        .env("DATA_DIR", data)
+        .output()
+        .unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+fn log(server: &TestServer) -> String {
+    std::fs::read_to_string(server.dir.join("server.log")).unwrap()
+}
+
+#[test]
+fn the_server_says_once_that_nothing_was_imported() {
+    let server = TestServer::spawn("plain-looks", None);
+    assert_eq!(log(&server).matches(NOTICE).count(), 1);
+}
+
+#[test]
+fn files_that_arent_a_client_portal_are_refused() {
+    let dir = temp_data_dir("bad-looks");
+    let missing = dir.join("missing.dat");
+    let (worked, said) = import(&dir, &[missing.as_os_str()]);
+    assert!(!worked && said.contains("missing.dat"), "{said}");
+    for (name, contents) in [
+        ("empty.dat", Vec::new()),
+        ("zeros.dat", vec![0; 10_000]),
+        ("ones.dat", vec![0xFF; 10_000]),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        let (worked, said) = import(&dir, &[path.as_os_str()]);
+        assert!(!worked && said.contains("couldn't read"), "{name}: {said}");
+        assert!(!said.contains("panicked"), "{name}: {said}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ```sh
+/// CLIENT_PORTAL_DAT=/path/to/client_portal.dat \
+///   cargo test -p gromnie-server --test e2e_looks -- --ignored
+/// ```
+#[test]
+#[ignore = "needs a client_portal.dat, set in CLIENT_PORTAL_DAT"]
+fn a_real_client_portal_is_imported() {
+    let portal = std::env::var_os("CLIENT_PORTAL_DAT").expect("CLIENT_PORTAL_DAT isn't set");
+    let dir = temp_data_dir("looks");
+    let (worked, said) = import(&dir, &[&portal]);
+    assert!(worked, "{said}");
+
+    let sql = dir.join("looks.sql");
+    let args = [&portal, OsStr::new("--sql"), sql.as_os_str()];
+    let (worked, said) = import(&dir, &args);
+    assert!(worked, "{said}");
+    let statements = std::fs::read_to_string(&sql).unwrap();
+    assert_eq!(statements.matches("INSERT INTO looks ").count(), 26);
+    let (worked, said) = import(&dir, &args);
+    assert!(!worked, "it overwrote a file: {said}");
+
+    let server = TestServer::spawn("looks", Some(dir));
+    assert!(!log(&server).contains(NOTICE));
+}
