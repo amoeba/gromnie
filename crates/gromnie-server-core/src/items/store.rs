@@ -6,10 +6,21 @@
 
 use std::collections::BTreeMap;
 
-use super::{FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, Stack};
+use super::moves::ChangedItem;
+use super::{
+    FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move,
+    NewItem, Stack, definitions,
+};
 use crate::store::StoreError;
 
-fn table(prefix: Option<&str>, name: &str) -> String {
+/// A move that was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved {
+    /// The ID of the item that's new, if there is one.
+    pub new_id: Option<u32>,
+}
+
+pub(super) fn table(prefix: Option<&str>, name: &str) -> String {
     prefix.map_or(name.into(), |prefix| format!("{prefix}.{name}"))
 }
 
@@ -17,32 +28,131 @@ fn table(prefix: Option<&str>, name: &str) -> String {
 /// there ever was, so the first statement after the table adds one just before
 /// the range, once, and the last takes it away. Only that one can be there, with
 /// nobody as its owner. The other checks keep out rows that a store couldn't
-/// read, as one of those would hide everything that its owner has.
+/// read, as one of those would hide everything that its owner has. A new item is
+/// the last one in the main pack.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let [items, sequence] = ["items", "sqlite_sequence"].map(|name| table(prefix, name));
     let before = FIRST_ITEM_ID - 1;
     let max = u32::MAX;
     format!(
-        "CREATE TABLE IF NOT EXISTS {items} (id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN {FIRST_ITEM_ID} AND {LAST_ITEM_ID} OR (id = {before} AND owner = 0)), class INTEGER NOT NULL CHECK (typeof(class) = 'integer' AND class BETWEEN 0 AND {max}), amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount BETWEEN 1 AND {max}), owner INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS {items}_by_owner ON items (owner); INSERT INTO {items} (id, class, amount, owner) SELECT {before}, 0, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM {sequence} WHERE name = 'items'); DELETE FROM {items} WHERE id = {before};"
+        "CREATE TABLE IF NOT EXISTS {items} (id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN {FIRST_ITEM_ID} AND {LAST_ITEM_ID} OR (id = {before} AND owner = 0)), class INTEGER NOT NULL CHECK (typeof(class) = 'integer' AND class BETWEEN 0 AND {max}), amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount BETWEEN 1 AND {max}), owner INTEGER NOT NULL, container INTEGER NOT NULL DEFAULT 0 CHECK (typeof(container) = 'integer' AND container BETWEEN 0 AND {max}), place INTEGER NOT NULL DEFAULT {max} CHECK (typeof(place) = 'integer' AND place BETWEEN 0 AND {max})); CREATE INDEX IF NOT EXISTS {items}_by_owner ON items (owner); INSERT INTO {items} (id, class, amount, owner) SELECT {before}, 0, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM {sequence} WHERE name = 'items'); DELETE FROM {items} WHERE id = {before};"
     )
+}
+
+/// Selects `count`: 1 if the table has all of its columns. An older one doesn't
+/// get them.
+pub fn count_tables(prefix: Option<&str>) -> String {
+    let tables = table(prefix, "sqlite_master");
+    format!(
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'items' AND sql LIKE '% container INTEGER %'"
+    )
+}
+
+/// Refuse a database without those.
+pub fn check_table(count: u32) -> Result<(), StoreError> {
+    if count > 0 {
+        return Ok(());
+    }
+    Err(StoreError::new(
+        "the shard database is from an older version: its items aren't in packs. Delete that database to start with an empty one",
+    ))
 }
 
 /// Parameter: the character's ID. Selects the fields of `ItemRecord`, in their
 /// order.
 pub fn list_items(prefix: Option<&str>) -> String {
     let items = table(prefix, "items");
-    format!("SELECT id, class, amount FROM {items} WHERE owner = ?1 ORDER BY id")
+    format!("SELECT id, class, amount, container, place FROM {items} WHERE owner = ?1 ORDER BY id")
 }
 
-/// Parameters: the character's name, in any case, the class and the amount.
-/// Returns the item's `id`, or nothing if there's no such character or their
-/// pack is full. Older databases can have the same name more than once; the
-/// first of them counts.
-pub fn give_item(prefix: Option<&str>) -> String {
-    let [items, characters] = ["items", "characters"].map(|name| table(prefix, name));
+/// Parameters: the character's name, in any case, the class, the amount, and
+/// whether it's a pack. Returns the item's `id`, or nothing if there's no such
+/// character or their main pack is full. Older databases can have the same name
+/// more than once; the first of them counts.
+///
+/// `world` is the alias of the world database. D1 can't use this, as its
+/// databases are apart.
+pub fn give_item(shard: &str, world: &str) -> String {
     format!(
-        "INSERT INTO {items} (class, amount, owner) SELECT ?2, ?3, c.id FROM {characters} c WHERE c.name = ?1 COLLATE NOCASE AND (SELECT COUNT(*) FROM {items} WHERE owner = c.id) < {MAX_PACK_ITEMS} AND NOT EXISTS (SELECT 1 FROM {characters} o WHERE o.name = c.name COLLATE NOCASE AND o.id < c.id) RETURNING id"
+        "INSERT INTO {shard}.items (class, amount, owner) SELECT ?2, ?3, c.id FROM {shard}.characters c WHERE c.name = ?1 COLLATE NOCASE AND (SELECT COUNT(*) FROM {shard}.items WHERE owner = c.id AND container = 0 AND (class IN (SELECT class FROM {world}.item_definitions WHERE items_capacity IS NOT NULL)) = ?4) < CASE WHEN ?4 THEN {MAX_SIDE_PACKS} ELSE {MAX_PACK_ITEMS} END AND NOT EXISTS (SELECT 1 FROM {shard}.characters o WHERE o.name = c.name COLLATE NOCASE AND o.id < c.id) RETURNING id"
     )
+}
+
+/// Gives a new character their first items. This has to run in the transaction
+/// that adds them, and only if it did. Parameters: account, name, and the items
+/// from `new_items`.
+pub fn add_starting_items(prefix: Option<&str>) -> String {
+    let [items, characters] = ["items", "characters"].map(|name| table(prefix, name));
+    // CROSS JOIN keeps the order of the items.
+    format!(
+        "INSERT INTO {items} (class, amount, owner) SELECT json_extract(n.value, '$[0]'), json_extract(n.value, '$[1]'), c.id FROM json_each(?3) n CROSS JOIN {characters} c WHERE c.account = ?1 AND c.name = ?2"
+    )
+}
+
+/// As JSON, for `add_starting_items`.
+pub fn new_items(items: &[NewItem]) -> String {
+    let items = items
+        .iter()
+        .map(|item| format!("[{},{}]", item.class, item.amount));
+    format!("[{}]", items.collect::<Vec<_>>().join(","))
+}
+
+/// Statements that have to run in one transaction, in this order. Parameters of
+/// the first: the character's ID and what `move_parameters` returns. It changes
+/// everything or nothing, and returns the `id` of each item that changed. It
+/// does nothing if the character doesn't have exactly what they had before.
+///
+/// An item that's gone gets nobody as its owner. The second statement removes
+/// those, and has no parameters. So even if it did run alone, nothing that
+/// someone has would be lost.
+pub fn move_items(prefix: Option<&str>) -> [String; 2] {
+    let items = table(prefix, "items");
+    let field = |index| format!("json_extract(value, '$[{index}]')");
+    let [id, class, amount, container, place, gone] = [0, 1, 2, 3, 4, 5].map(field);
+    [
+        format!(
+            "INSERT INTO {items} (id, class, amount, container, place, owner) SELECT {id}, {class}, {amount}, {container}, {place}, CASE WHEN {gone} THEN 0 ELSE ?1 END FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner = ?1) = json_array_length(?2) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = ?1 AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, owner = excluded.owner RETURNING id"
+        ),
+        format!("DELETE FROM {items} WHERE owner = 0"),
+    ]
+}
+
+/// What the character had before and what changes, as JSON. It's all numbers.
+pub fn move_parameters(planned: &Move) -> [String; 2] {
+    let before = planned.before.iter().map(|item| {
+        let ItemRecord {
+            id,
+            class,
+            amount,
+            container,
+            place,
+        } = item;
+        format!("[{id},{class},{amount},{container},{place}]")
+    });
+    let changed = planned.changed.iter().map(|item| {
+        let id = item.id.map_or("null".into(), |id| id.to_string());
+        // The table has no items with an amount of 0, not even for a moment.
+        let amount = item.amount.max(1);
+        let gone = u32::from(item.amount == 0);
+        let ChangedItem {
+            class,
+            container,
+            place,
+            ..
+        } = item;
+        format!("[{id},{class},{amount},{container},{place},{gone}]")
+    });
+    let json = |rows: Vec<String>| format!("[{}]", rows.join(","));
+    [json(before.collect()), json(changed.collect())]
+}
+
+/// What came of a move, from the IDs that the first statement of `move_items`
+/// returned.
+pub fn moved(planned: &Move, ids: &[u32]) -> Option<Moved> {
+    let known = |id: &u32| planned.changed.iter().any(|item| item.id == Some(*id));
+    (ids.len() == planned.changed.len()).then(|| Moved {
+        new_id: ids.iter().copied().find(|id| !known(id)),
+    })
 }
 
 /// The items in memory, by ID, with their owners.
@@ -60,21 +170,99 @@ impl Items {
     }
 
     pub(crate) fn give(&mut self, owner: u32, stack: Stack) -> Result<GiveItem, StoreError> {
-        if self.list(owner).len() >= MAX_PACK_ITEMS.into() {
+        let is_pack = stack.capacity().is_some();
+        let is_pack_class = |class| {
+            let mut all = definitions::temporary().into_iter();
+            all.any(|other| other.class == class && other.items_capacity.is_some())
+        };
+        let max = if is_pack {
+            MAX_SIDE_PACKS
+        } else {
+            MAX_PACK_ITEMS
+        };
+        let has = self.list(owner).into_iter();
+        let same = has.filter(|item| item.container == 0 && is_pack_class(item.class) == is_pack);
+        if same.count() >= max.into() {
             return Ok(GiveItem::PackFull);
         }
-        let id = FIRST_ITEM_ID.checked_add(self.created);
-        let id = id
-            .filter(|id| *id <= LAST_ITEM_ID)
-            .ok_or_else(|| StoreError::new("no item IDs are left"))?;
-        self.created += 1;
-        let item = ItemRecord {
-            id,
-            class: stack.template.class,
-            amount: stack.amount.into(),
+        let item = NewItem {
+            class: stack.class(),
+            amount: stack.amount,
         };
-        self.items.insert(id, (owner, item));
-        Ok(GiveItem::Given(id))
+        let ids = self.add(owner, &[item])?;
+        Ok(GiveItem::Given(ids[0]))
+    }
+
+    fn next_id(&mut self) -> Result<u32, StoreError> {
+        self.next_ids(1).map(|ids| ids[0])
+    }
+
+    /// Use up this many IDs, or none if there aren't that many.
+    fn next_ids(&mut self, count: usize) -> Result<Vec<u32>, StoreError> {
+        let first = u64::from(FIRST_ITEM_ID) + u64::from(self.created);
+        let ids = first..=u64::from(LAST_ITEM_ID);
+        let ids: Vec<u32> = ids.take(count).map(|id| id as u32).collect();
+        if ids.len() < count {
+            return Err(StoreError::new("no item IDs are left"));
+        }
+        self.created += ids.len() as u32;
+        Ok(ids)
+    }
+
+    /// Create all of `items`, or none. Returns their IDs.
+    pub(crate) fn add(&mut self, owner: u32, items: &[NewItem]) -> Result<Vec<u32>, StoreError> {
+        let ids = self.next_ids(items.len())?;
+        for (&id, item) in ids.iter().zip(items) {
+            let record = ItemRecord {
+                id,
+                class: item.class,
+                amount: item.amount.into(),
+                container: 0,
+                place: u32::MAX,
+            };
+            self.items.insert(id, (owner, record));
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn change(
+        &mut self,
+        owner: u32,
+        planned: &Move,
+    ) -> Result<Option<Moved>, StoreError> {
+        let mut before = planned.before.clone();
+        before.sort_by_key(|item| item.id);
+        if self.list(owner) != before {
+            return Ok(None);
+        }
+        // First, as it's the only thing that can fail.
+        let has_new = planned.changed.iter().any(|item| item.id.is_none());
+        let new_id = has_new.then(|| self.next_id()).transpose()?;
+        for &ChangedItem {
+            id,
+            class,
+            amount,
+            container,
+            place,
+        } in &planned.changed
+        {
+            let Some(id) = id.or(new_id) else {
+                continue;
+            };
+            if amount == 0 {
+                self.items.remove(&id);
+                continue;
+            }
+            let item = ItemRecord {
+                id,
+                class,
+                amount,
+                container,
+                place,
+            };
+            self.items.insert(id, (owner, item));
+        }
+        Ok(Some(Moved { new_id }))
     }
 
     pub(crate) fn remove_owners(&mut self, owners: &[u32]) {

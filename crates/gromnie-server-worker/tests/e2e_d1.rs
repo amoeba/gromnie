@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::{GameAction, PacketHeaderFlags};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -22,11 +22,15 @@ use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
 use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::{ItemRecord, Move, store as item_store};
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::{
     OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
     build_c2s_packet, parse_fragment,
 };
+use gromnie_server_core::store::{MemoryStore, Store};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -137,6 +141,10 @@ database_id = "00000000-0000-0000-0000-000000000003"
                 .arg("127.0.0.1")
                 .arg("--port")
                 .arg(port_http.to_string())
+                // Any free port for debugging. By default, wrangler looks whether
+                // 9229 is free and only opens it later, so workers that start at
+                // the same time can fail with "Address already in use".
+                .args(["--inspector-port", "0"])
                 .arg("--persist-to")
                 .arg(persist);
         }
@@ -649,11 +657,15 @@ struct SkillClient(UdpSocket, Mutex<PacketSealer>);
 impl SkillClient {
     /// Log in, and get to character select.
     fn connect(port: u16) -> Self {
+        Self::connect_as(port, "worker-skills")
+    }
+
+    fn connect_as(port: u16, account: &str) -> Self {
         let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         let timeout = Some(Duration::from_secs(10));
         socket.set_read_timeout(timeout).unwrap();
         socket.connect(("127.0.0.1", port)).unwrap();
-        socket.send(&login_request("worker-skills")).unwrap();
+        socket.send(&login_request(account)).unwrap();
         let mut reply = [0; 2048];
         let size = socket.recv(&mut reply).unwrap();
         let mut sealer = PacketSealer::default();
@@ -691,9 +703,13 @@ impl SkillClient {
     }
 
     fn enter(&self, character: u32) {
+        self.enter_as("worker-skills", character);
+    }
+
+    fn enter_as(&self, account: &str, character: u32) {
         self.send(0xF7C8, &[]);
         self.wait_for(&0xF7DFu32.to_le_bytes());
-        let who = [words(&[character]), string_bytes("worker-skills")];
+        let who = [words(&[character]), string_bytes(account)];
         self.send(0xF657, &who.concat());
         self.wait_for(b"Welcome to gromnie.");
     }
@@ -1079,10 +1095,10 @@ async fn worker_d1_refuses_old_character_ids() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// The operator gives someone an item with the SQL in the README. This also shows
-/// that D1 allows what the schema does to number items.
+/// A new character has items, and the operator gives them another with the SQL in
+/// the README. This also shows that D1 allows what the schema does to number items.
 #[tokio::test]
-async fn worker_d1_shows_items_that_the_operator_gave() {
+async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     if !gate() {
         return;
     }
@@ -1116,10 +1132,13 @@ async fn worker_d1_shows_items_that_the_operator_gave() {
         .with_account("ari", "pw")
         .with_connect_timeout(Duration::from_secs(20));
     let client = client.connect().await.expect("login should succeed");
+    // The name is in use, so this must not give Ari the first items again.
+    client.create_character("Ari").await.expect_err("in use");
     let mut events = client.subscribe();
     client.enter_world("Ari").await.expect("enter the world");
-    let item = async {
-        loop {
+    let mut items = Vec::new();
+    let all = async {
+        while items.len() < 4 {
             let event = events.recv().await.unwrap();
             if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
                 object_id,
@@ -1129,14 +1148,101 @@ async fn worker_d1_shows_items_that_the_operator_gave() {
                 ..
             })) = event
             {
-                return (object_id, name, stack_size);
+                items.push((object_id - 0x8000_0000, name, stack_size.unwrap()));
             }
         }
     };
-    let item = tokio::time::timeout(Duration::from_secs(20), item).await;
-    let expected = (0x8000_0000, "Apple".to_string(), Some(5));
-    assert_eq!(item.expect("no item"), expected);
-    drop((client, worker));
+    let in_time = tokio::time::timeout(Duration::from_secs(20), all).await;
+    assert!(in_time.is_ok(), "only these came: {items:?}");
+    let expected = [
+        (0, "Apple", 5),
+        (1, "Bread", 5),
+        (2, "Pyreal", 100),
+        (3, "Apple", 5),
+    ];
+    assert_eq!(items, expected.map(|(id, name, n)| (id, name.into(), n)));
+    let database = rusqlite::Connection::open(&file).unwrap();
+    let count = database.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0));
+    assert_eq!(count, Ok(4));
+
+    // Then the player splits the stack, and merges it again.
+    let owner: u32 = {
+        let shard = rusqlite::Connection::open(&file).unwrap();
+        let sql = "SELECT DISTINCT owner FROM items";
+        let owner = shard.query_row(sql, [], |row| row.get(0));
+        owner.unwrap()
+    };
+    let stacks = || {
+        let shard = rusqlite::Connection::open(&file).ok()?;
+        let sql = "SELECT id, amount FROM items WHERE id > 0x80000002 ORDER BY id";
+        let mut stmt = shard.prepare(sql).ok()?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
+    };
+    let become_stacks = async |expected: &[(u32, u32)]| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while stacks().as_deref() != Some(expected) {
+            assert!(Instant::now() < deadline, "{:?}", stacks());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let [old, new, newer, newest] = [3, 4, 5, 6].map(|index| 0x8000_0000 + index);
+    drop(client);
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let split = GameAction::InventoryStackableSplitToContainer as u32;
+    let merge = GameAction::InventoryStackableMerge as u32;
+    let split = |client: &SkillClient, id: u32| {
+        client.send(0xF7B1, &words(&[0, split, id, owner, 0, 2]));
+    };
+    let merge = |client: &SkillClient, from: u32, to: u32, amount: u32| {
+        client.send(0xF7B1, &words(&[0, merge, from, to, amount]));
+    };
+    split(&client, old);
+    become_stacks(&[(old, 3), (new, 2)]).await;
+    merge(&client, old, new, 3);
+    become_stacks(&[(new, 5)]).await;
+    split(&client, new);
+    become_stacks(&[(new, 3), (newer, 2)]).await;
+    merge(&client, newer, new, 2);
+    become_stacks(&[(new, 5)]).await;
+    drop(worker);
+
+    // The newest item is gone, but its ID isn't used again after a restart.
+    let (worker, port) = start("restarted");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    split(&client, new);
+    become_stacks(&[(new, 3), (newest, 2)]).await;
+    drop(worker);
+
+    // workerd without wrangler has no way to run SQL from outside.
+    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+        let has = inventory(&file, owner).await;
+        let merge = statements(owner, &has.merge(newest, new, 2).unwrap().0);
+        let split = statements(owner, &has.split(new, 0, 0, 1).unwrap().0);
+        let set = |amount: u32| {
+            let sql = format!("UPDATE items SET amount = {amount} WHERE id = {new}");
+            let shard = rusqlite::Connection::open(&file).unwrap();
+            assert_eq!(shard.execute(&sql, []), Ok(1));
+        };
+        // Only one of the two rows of the merge isn't what it was planned with,
+        // but neither may change.
+        set(4);
+        for planned in [&merge, &split] {
+            assert!(run_on_d1(&persist, planned).is_empty());
+            become_stacks(&[(new, 4), (newest, 2)]).await;
+        }
+        set(3);
+        let both = [new, newest].map(|id| serde_json::json!({ "id": id }));
+        assert_eq!(run_on_d1(&persist, &merge), both);
+        become_stacks(&[(new, 5)]).await;
+        assert!(
+            run_on_d1(&persist, &merge).is_empty(),
+            "it was made already"
+        );
+        become_stacks(&[(new, 5)]).await;
+    }
     let _ = std::fs::remove_dir_all(&persist);
 }
 
@@ -1176,4 +1282,63 @@ async fn worker_d1_shows_the_npcs() {
     assert!(seen.is_ok(), "never saw {expected:?}");
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// What a character has in the database now.
+async fn inventory(file: &Path, owner: u32) -> Inventory {
+    let shard = rusqlite::Connection::open(file).unwrap();
+    let mut stmt = shard.prepare(&item_store::list_items(None)).unwrap();
+    let records = stmt.query_map([owner], |row| {
+        Ok(ItemRecord {
+            id: row.get(0)?,
+            class: row.get(1)?,
+            amount: row.get(2)?,
+            container: row.get(3)?,
+            place: row.get(4)?,
+        })
+    });
+    let records: Vec<ItemRecord> = records.unwrap().map(Result::unwrap).collect();
+    let classes: Vec<u32> = records.iter().map(|record| record.class).collect();
+    let found = MemoryStore::new().item_definitions(&classes).await.unwrap();
+    let (inventory, wrong) = Inventory::new(records, &by_class(found));
+    assert_eq!(wrong, []);
+    inventory
+}
+
+/// What the store runs for a move, with the parameters in it.
+fn statements(owner: u32, planned: &Move) -> String {
+    let [before, changed] = item_store::move_parameters(planned);
+    let sql = item_store::move_items(None).join("; ");
+    sql.replace("?1", &owner.to_string())
+        .replace("?2", &format!("'{before}'"))
+        .replace("?3", &format!("'{changed}'"))
+}
+
+/// Run statements on the shard database, in D1 itself. Returns the rows of the
+/// first one.
+fn run_on_d1(persist: &Path, statements: &str) -> Vec<serde_json::Value> {
+    let config = persist.join("wrangler.toml");
+    let database = r#"name = "gromnie-server"
+compatibility_date = "2026-12-18"
+
+[[d1_databases]]
+binding = "SHARD"
+database_name = "gromnie-shard"
+database_id = "00000000-0000-0000-0000-000000000002"
+"#;
+    std::fs::write(&config, database).unwrap();
+    let output = Command::new("npx")
+        .args(["wrangler@latest", "d1", "execute", "gromnie-shard"])
+        .args(["--local", "--json", "--command", statements])
+        .arg("--persist-to")
+        .arg(persist)
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let results: serde_json::Value = serde_json::from_str(&said)
+        .unwrap_or_else(|_| panic!("{said}{}", String::from_utf8_lossy(&output.stderr)));
+    results[0]["results"].as_array().unwrap().clone()
 }

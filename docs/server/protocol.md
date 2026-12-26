@@ -18,15 +18,17 @@ asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
 ## Supported
 
 The server handles or sends these today, as far as the mechanic needs them.
-Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
-`ItemCreateObject`, which are listed under World entry and Seeing players. NPCs
+Carrying items also uses `LoginPlayerDescription` and `ItemCreateObject`, which
+are listed under World entry and Seeing players. NPCs
 also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
 from Tells, and the messages of Examining players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Sessions | C2S | `OrderedGameAction` |
+| Sessions | Action | `CharacterRequestPing` |
 | Sessions | S2C | `OrderedGameEvent` |
+| Sessions | Event | `CharacterReturnPing` |
 | Character select | C2S | `DDDInterrogationResponseMessage`, `DDDOnEndDDD`, `CharacterSendCharGenResult`, `LoginSendEnterWorldRequest`, `LoginSendEnterWorld`, `LoginLogOffCharacter` |
 | Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError`, `LoginLogOffCharacter` |
 | Character deletion | C2S | `CharacterCharacterDelete`, `AdminSendAdminRestoreCharacter` |
@@ -35,6 +37,9 @@ from Tells, and the messages of Examining players.
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
 | World entry | Event | `LoginPlayerDescription` |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
+| Carrying items | Action | `InventoryPutItemInContainer`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer` |
+| Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId` |
+| Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
 | Tells | Action | `CommunicationTalkDirectByName`, `CommunicationTalkDirect` |
@@ -83,12 +88,13 @@ Emote animations have no messages of their own. Their text is in Local chat, and
 their poses and gestures are part of `MovementMoveToState` and
 `MovementSetObjectMovement`.
 
+Neither has the logout animation. `LoginLogOffCharacter` in Character select
+starts it, and it's one command in `MovementSetObjectMovement`.
+
 ## In scope, not supported yet
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Sessions | Action | `CharacterRequestPing` |
-| Sessions | Event | `CharacterReturnPing` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
@@ -122,9 +128,9 @@ their poses and gestures are part of `MovementMoveToState` and
 | Books and inscriptions | Event | `WritingBookOpen`, `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `WritingBookPageDataResponse`, `ItemGetInscriptionResponse` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryPutItemInContainer`, `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
-| Items and inventory | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed`, `ItemUpdateStackSize`, `ItemParentEvent`, `InventoryPickupEvent` |
-| Items and inventory | Event | `ItemServerSaysContainId`, `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
+| Items and inventory | S2C | `ItemParentEvent`, `InventoryPickupEvent` |
+| Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemServerSaysMoveItem`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
@@ -147,7 +153,7 @@ a mechanic that's in scope needs it, and move it to that mechanic's row above.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesPrivateUpdateDataId`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesPrivateUpdateDataId`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
 
 ## Packet flags
 
@@ -155,6 +161,6 @@ Flags in the packet header, below the messages. They all belong to Sessions.
 
 | Status | Flags |
 | --- | --- |
-| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC`, `NET_ERROR_DISCONNECT` |
-| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT`, `ECHO_REQUEST`, `ECHO_RESPONSE` |
+| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC`, `ECHO_REQUEST`, `ECHO_RESPONSE`, `NET_ERROR_DISCONNECT` |
+| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT` |
 | Not used | `SERVER_SWITCH`, `LOGON_SERVER_ADDR`, `EMPTY_HEADER1`, `REFERRAL`, `WORLD_LOGIN_REQUEST`, `NET_ERROR`, `CICMDCOMMAND`, `FLOW` |

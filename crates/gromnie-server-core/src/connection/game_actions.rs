@@ -12,32 +12,36 @@ use super::world_entry::{
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
 use crate::experience::CharacterStats;
+use crate::items::STARTING_ITEMS;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::GAME_ACTION_USE;
 use crate::protocol::{
     GAME_ACTION_ADD_FRIEND, GAME_ACTION_APPRAISE, GAME_ACTION_CHANNEL_BROADCAST,
-    GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE,
-    GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
-    GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_CLEAR_FRIENDS,
-    GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
-    GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT,
-    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_CONFIRMATION_RESPONSE,
-    GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
-    GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
-    GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
-    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
+    GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
+    GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
+    GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
+    GAME_ACTION_CLEAR_FRIENDS, GAME_ACTION_COMMUNICATION_EMOTE,
+    GAME_ACTION_COMMUNICATION_SOUL_EMOTE, GAME_ACTION_COMMUNICATION_TALK,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
+    GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
+    GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS, GAME_ACTION_FELLOWSHIP_CREATE,
+    GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT, GAME_ACTION_FELLOWSHIP_RECRUIT,
+    GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
+    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MERGE_STACKS,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
     GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
-    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_QUERY_AGE,
-    GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE,
-    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
-    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS,
-    OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
-    OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
+    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE,
+    GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
+    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
+    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_TRAIN_ATTRIBUTE,
+    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
+    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
+    name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::skills::Skills;
@@ -47,7 +51,7 @@ use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
-    Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup,
+    Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, ChatType, GameMessageGroup,
     PropertyBool,
 };
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
@@ -60,8 +64,6 @@ use asheron_rs::types::ObjectId;
 /// The chat channels that everyone can be in, by number.
 pub(super) const OPEN_CHANNELS: [(u32, &str); 4] =
     [(2, "General"), (3, "Trade"), (4, "LFG"), (5, "Roleplay")];
-/// The type of chat in rooms for allegiances.
-const ALLEGIANCE_CHAT: u32 = 1;
 /// The number of the option to listen to the first of `OPEN_CHANNELS`. The
 /// others follow in the same order.
 const LISTEN_TO_GENERAL: u32 = 0x23;
@@ -190,8 +192,12 @@ impl Connection {
             self.build_turbine_chat(&line)
         };
         let (opcode, payload) = match speech.kind {
-            SpeechKind::Channel(channel) => return turbine_chat(channel, channel),
-            SpeechKind::Allegiance(room) => return turbine_chat(room, ALLEGIANCE_CHAT),
+            SpeechKind::Channel(channel) => {
+                // The channels that everyone can join have the number of their type.
+                let chat_type = ChatType::try_from(channel).unwrap_or(ChatType::Undef);
+                return turbine_chat(channel, chat_type);
+            }
+            SpeechKind::Allegiance(room) => return turbine_chat(room, ChatType::Allegiance),
             SpeechKind::Kin(kin) => {
                 return self.build_kin_chat(kin, speech.speaker_id, &sender_name, &text);
             }
@@ -570,9 +576,14 @@ impl Connection {
                 gender: parsed.gender,
             };
             self.remove_deleted().await; // They could have the name.
-            let created = self
-                .store
-                .create_character(&account, &name, setup, now, Some(&stats));
+            let created = self.store.create_character(
+                &account,
+                &name,
+                setup,
+                now,
+                Some(&stats),
+                &STARTING_ITEMS,
+            );
             match created.await {
                 Ok(AddCharacter::Added(id)) => {
                     self.log(&format!(
@@ -698,6 +709,11 @@ impl Connection {
                 | GAME_ACTION_CLEAR_FRIENDS) => {
                     outputs.extend(self.handle_friends(opcode, &action.action_data).await);
                 }
+                opcode @ (GAME_ACTION_PUT_ITEM_IN_CONTAINER
+                | GAME_ACTION_MERGE_STACKS
+                | GAME_ACTION_SPLIT_STACK) => {
+                    outputs.extend(self.handle_item_move(opcode, &action.action_data).await);
+                }
                 GAME_ACTION_SET_DISPLAY_TITLE => {
                     outputs.extend(self.handle_set_title(&action.action_data).await);
                 }
@@ -772,6 +788,11 @@ impl Connection {
                             action.action_data.len()
                         )),
                     }
+                }
+                // The client times this for its Link Status panel.
+                GAME_ACTION_CHARACTER_REQUEST_PING => {
+                    let (id, _) = self.actor_identity();
+                    outputs.extend(self.build_ping_response(id));
                 }
                 // The client has loaded the world, or the place where it was
                 // teleported.

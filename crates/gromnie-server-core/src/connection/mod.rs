@@ -53,6 +53,7 @@ use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
 use crate::protocol;
+use crate::protocol::{ClientPacket, ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
@@ -60,7 +61,6 @@ use crate::protocol::{
     OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION,
     OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview, name_of_c2s_opcode,
 };
-use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::world::{Presence, World};
 
@@ -80,6 +80,8 @@ pub struct Connection {
     passwords: Arc<Passwords>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
+    /// While the character logs off.
+    logging_off: Option<log_off::LoggingOff>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -104,6 +106,7 @@ impl Connection {
             world: Arc::default(),
             passwords: Arc::new(Passwords::inline()),
             presence: None,
+            logging_off: None,
             login: None,
             trusts_sender: false,
         }
@@ -146,15 +149,28 @@ impl Connection {
         let Some(login) = &self.login else {
             return std::future::pending().await;
         };
+        let waits = self
+            .logging_off
+            .as_ref()
+            .is_some_and(|it| it.roster.is_none());
         let news = async {
             match &mut self.presence {
+                // The character is gone, but the store isn't done with it.
+                Some(presence) if waits && presence.is_replaced() => std::future::pending().await,
                 Some(presence) => presence.next().await,
+                None => std::future::pending().await,
+            }
+        };
+        let stored = async {
+            match &mut self.logging_off {
+                Some(logging_off) => logging_off.store().await,
                 None => std::future::pending().await,
             }
         };
         let event = tokio::select! {
             () = login.wait() => return self.follow_order(),
             event = news => event,
+            () = stored => None,
         };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
@@ -162,7 +178,7 @@ impl Connection {
         outputs
     }
 
-    /// Take the character out of the world, if there is one, and store how long
+    /// Log the character off, if there is one, and store how long
     /// it was played. A host should call this before it drops a connection, or
     /// up to a few minutes of that are lost.
     pub async fn close(&mut self) {
@@ -273,14 +289,28 @@ impl Connection {
             return outputs;
         }
 
+        self.count_time();
+        outputs.extend(self.handle_packet(datagram, packet).await);
+        // This comes last, so that logging off doesn't wait for the store.
         if self.count_time() {
             let (id, _) = self.actor_identity();
             self.save_time_played(id, self.take_time_played()).await;
         }
+        outputs
+    }
+
+    /// Handle a packet from the client that doesn't end the session.
+    async fn handle_packet(&mut self, datagram: &[u8], packet: ClientPacket) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        // The client can ask for an echo in any packet of an open session.
+        if let Some(client_time) = protocol::parse_echo_request(datagram) {
+            outputs.push(self.build_echo_response(client_time));
+        }
 
         let Some(fragments) = packet.fragments else {
             // Pings without a message: the client sends these in every phase.
-            if packet.header.flags.contains(PacketHeaderFlags::TIME_SYNC) {
+            let pings = PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ECHO_REQUEST;
+            if packet.header.flags.intersects(pings) {
                 return outputs;
             }
             if packet
@@ -327,6 +357,10 @@ impl Connection {
         parsed: Option<(u32, u32, Vec<u8>)>,
     ) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
+
+        if self.logging_off.is_some() {
+            return self.handle_while_logging_off(parsed);
+        }
 
         // Character creation can arrive in any phase (user may create a
         // character on the character-select screen before entering the world).

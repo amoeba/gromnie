@@ -47,6 +47,26 @@ impl Connection {
         pkt
     }
 
+    pub(crate) fn build_echo_response(&mut self, client_time: f32) -> Vec<u8> {
+        let key = self
+            .flow
+            .isaac
+            .as_mut()
+            .map(|isaac| isaac.next_key())
+            .unwrap_or(0);
+        let pkt = protocol::build_s2c_echo_response_packet(
+            self.flow.server_sequence,
+            self.flow.table,
+            0xB,
+            portal_time((self.now_fn)()) as u64 as u16,
+            client_time,
+            0.0, // we answer right away
+            key,
+        );
+        self.flow.server_sequence += 1;
+        pkt
+    }
+
     /// Build one or more S2C packets from a batch of queued messages, using
     /// ACE's per-queue bundle packing. Each packet consumes one server
     /// sequence and one ISAAC key; each message consumes one fragment sequence.
@@ -270,21 +290,36 @@ impl Connection {
         &mut self,
         account_name: &str,
     ) -> Result<Vec<Vec<u8>>, StoreError> {
+        let roster = self.encode_roster(account_name).await?;
+        Ok(self.build_roster(&roster))
+    }
+
+    /// The payloads of the character list and the world info.
+    pub(crate) async fn encode_roster(
+        &mut self,
+        account_name: &str,
+    ) -> Result<[Vec<u8>; 2], StoreError> {
         let roster_payload = self.encode_login_character_set(account_name).await?;
-        let world_payload = self.encode_world_info().await;
+        Ok([roster_payload, self.encode_world_info().await])
+    }
+
+    pub(crate) fn build_roster(
+        &mut self,
+        [roster_payload, world_payload]: &[Vec<u8>; 2],
+    ) -> Vec<Vec<u8>> {
         let messages = [
             protocol::OutgoingMessage {
                 opcode: OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-                payload: &roster_payload,
+                payload: roster_payload,
                 group: GameMessageGroup::UIQueue,
             },
             protocol::OutgoingMessage {
                 opcode: OPCODE_LOGIN_WORLD_INFO,
-                payload: &world_payload,
+                payload: world_payload,
                 group: GameMessageGroup::UIQueue,
             },
         ];
-        Ok(self.build_s2c_messages(&messages))
+        self.build_s2c_messages(&messages)
     }
 
     pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<Vec<u8>> {

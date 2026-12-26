@@ -437,3 +437,27 @@ async fn players_can_enter_while_the_npcs_cannot_be_loaded() {
     assert_eq!(ids(&appeared(&received)), [npc.id]);
     assert_eq!(ids(&appeared(&ari.pushed())), [npc.id]);
 }
+
+/// Characters stay in the world for 5 seconds while they log off.
+#[tokio::test]
+async fn npcs_do_nothing_for_someone_who_is_logging_off() {
+    let npc = npc(3.0);
+    let server = server(std::slice::from_ref(&npc));
+    let (mut ari, _) = enter(&server, "Ari").await;
+    let me = server.store.list_characters("Ari").await.unwrap()[0].id;
+    ari.start_log_off().await;
+    ari.pushed();
+    assert_eq!(use_object(&mut ari, npc.id).await, []);
+    let examine = game_action(EXAMINE, &words(&[npc.id]));
+    assert_eq!(ari.send(examine).await, []);
+
+    server.wait(5);
+    server.world.expire(server.now() as f64);
+    ari.pushed();
+    assert_eq!(use_object(&mut ari, npc.id).await, [], "nobody is there");
+    // That didn't use up anything, and the NPC is new to the client again.
+    let received = ari.enter(me).await;
+    assert_eq!(ids(&appeared(&received)), [npc.id]);
+    let received = use_object(&mut ari, npc.id).await;
+    assert_eq!(told(&received).len(), 1);
+}

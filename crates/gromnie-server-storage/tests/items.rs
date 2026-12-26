@@ -3,14 +3,18 @@
 use std::path::PathBuf;
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{
-    FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, Stack,
+    Definition, FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, NewItem, Stack,
 };
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store, StoreError};
 use gromnie_server_storage::SqliteStore;
 
 const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
+const SACK: u32 = 166;
 
 /// A store that the operator can put items in.
 trait Operated: Store {
@@ -34,8 +38,27 @@ fn stores() -> [Box<dyn Operated>; 2] {
     [Box::new(MemoryStore::new()), Box::new(sqlite)]
 }
 
-fn stack(class: u32, amount: u32) -> Stack {
-    Stack::new(class, amount).unwrap()
+async fn definition(store: &dyn Store, class: u32) -> Option<Definition> {
+    let found = store.item_definitions(&[class]).await;
+    found.unwrap().into_iter().next()
+}
+
+async fn stack(class: u32, amount: u32) -> Stack {
+    let definition = definition(&MemoryStore::new(), class).await;
+    Stack::new(definition.unwrap(), amount).unwrap()
+}
+
+async fn create(
+    store: &dyn Store,
+    account: &str,
+    name: &str,
+    items: &[NewItem],
+) -> Result<AddCharacter, StoreError> {
+    store.create_account(account, "pw", 0.0).await.unwrap();
+    let setup = CharacterSetup::default();
+    let stats = CharacterStats::new();
+    let created = store.create_character(account, name, setup, 0.0, Some(&stats), items);
+    created.await
 }
 
 async fn add(store: &dyn Store, name: &str) -> u32 {
@@ -63,8 +86,11 @@ impl TempDir {
 
     /// Run `sql` as the operator could.
     fn execute(&self, sql: &str) -> rusqlite::Result<usize> {
-        let shard = rusqlite::Connection::open(self.0.join("shard.db"))?;
-        shard.execute(sql, [])
+        self.execute_in("shard.db", sql)
+    }
+
+    fn execute_in(&self, database: &str, sql: &str) -> rusqlite::Result<usize> {
+        rusqlite::Connection::open(self.0.join(database))?.execute(sql, [])
     }
 }
 
@@ -81,13 +107,15 @@ async fn items_belong_to_who_was_given_them() {
         let bo = add(&*store, "Bo").await;
         let gifts = [("ARI", APPLE, 3), ("Bo", PYREAL, 25_000), ("Ari", APPLE, 3)];
         for (index, (name, class, amount)) in gifts.into_iter().enumerate() {
-            let given = store.give(name, stack(class, amount)).unwrap();
+            let given = store.give(name, stack(class, amount).await).unwrap();
             assert_eq!(given, GiveItem::Given(FIRST_ITEM_ID + index as u32));
         }
         let item = |index, class, amount| ItemRecord {
             id: FIRST_ITEM_ID + index,
             class,
             amount,
+            container: 0,
+            place: u32::MAX,
         };
         let has = store.list_items(ari).await.unwrap();
         assert_eq!(has, [item(0, APPLE, 3), item(2, APPLE, 3)]);
@@ -104,7 +132,8 @@ async fn nothing_is_created_for_nobody_or_in_a_full_pack() {
     for store in stores() {
         let ari = add(&*store, "Ari").await;
         add(&*store, "Bo").await;
-        let give = |name| store.give(name, stack(APPLE, 1)).unwrap();
+        let apple = stack(APPLE, 1).await;
+        let give = |name| store.give(name, apple.clone()).unwrap();
         assert_eq!(give("Cy"), GiveItem::NoCharacter);
         for index in 0..u32::from(MAX_PACK_ITEMS) {
             assert_eq!(give("Ari"), GiveItem::Given(FIRST_ITEM_ID + index));
@@ -122,7 +151,8 @@ async fn items_go_with_their_owner_and_their_ids_are_not_used_again() {
     for store in stores() {
         let ari = add(&*store, "Ari").await;
         let bo = add(&*store, "Bo").await;
-        let give = |name| store.give(name, stack(APPLE, 1)).unwrap();
+        let apple = stack(APPLE, 1).await;
+        let give = |name| store.give(name, apple.clone()).unwrap();
         give("Bo");
         give("Ari");
         assert!(store.delete_character("Ari", ari, 10.0).await.unwrap());
@@ -141,15 +171,15 @@ async fn a_restart_keeps_items_and_which_ids_were_used() {
     let dir = TempDir::new("restart");
     let store = dir.open();
     let ari = add(&store, "Ari").await;
-    store.give_item("Ari", stack(APPLE, 1)).unwrap();
-    store.give_item("Ari", stack(APPLE, 2)).unwrap();
+    store.give_item("Ari", stack(APPLE, 1).await).unwrap();
+    store.give_item("Ari", stack(APPLE, 2).await).unwrap();
     let before = store.list_items(ari).await.unwrap();
     drop(store);
     assert_eq!(dir.open().list_items(ari).await.unwrap(), before);
 
     dir.execute("DELETE FROM items").unwrap();
     let store = dir.open();
-    let given = store.give_item("Ari", stack(APPLE, 1)).unwrap();
+    let given = store.give_item("Ari", stack(APPLE, 1).await).unwrap();
     assert_eq!(given, GiveItem::Given(FIRST_ITEM_ID + 2));
 }
 
@@ -158,9 +188,11 @@ async fn no_item_is_created_once_all_ids_are_used() {
     let dir = TempDir::new("last");
     let store = dir.open();
     let ari = add(&store, "Ari").await;
-    let sql = format!("INSERT INTO items VALUES ({LAST_ITEM_ID}, {APPLE}, 1, {ari})");
+    let sql = format!(
+        "INSERT INTO items (id, class, amount, owner) VALUES ({LAST_ITEM_ID}, {APPLE}, 1, {ari})"
+    );
     dir.execute(&sql).unwrap();
-    assert!(store.give_item("Ari", stack(APPLE, 1)).is_err());
+    assert!(store.give_item("Ari", stack(APPLE, 1).await).is_err());
     assert_eq!(store.list_items(ari).await.unwrap().len(), 1);
 }
 
@@ -169,7 +201,7 @@ async fn the_database_refuses_items_that_cannot_be() {
     let dir = TempDir::new("impossible");
     let store = dir.open();
     let ari = add(&store, "Ari").await;
-    store.give_item("Ari", stack(APPLE, 1)).unwrap();
+    store.give_item("Ari", stack(APPLE, 1).await).unwrap();
     let next = FIRST_ITEM_ID + 1;
     let too_large = u64::from(u32::MAX) + 1;
     for values in [
@@ -186,7 +218,7 @@ async fn the_database_refuses_items_that_cannot_be() {
         format!("{next}, {too_large}, 1, {ari}"),
         format!("{next}, 'apple', 1, {ari}"),
     ] {
-        let sql = format!("INSERT INTO items VALUES ({values})");
+        let sql = format!("INSERT INTO items (id, class, amount, owner) VALUES ({values})");
         assert!(dir.execute(&sql).is_err(), "{values}");
     }
     assert_eq!(store.list_items(ari).await.unwrap().len(), 1);
@@ -202,12 +234,335 @@ async fn only_the_first_character_with_a_name_is_given_items() {
     dir.execute("UPDATE characters SET name = 'ari' WHERE name = 'Bo'")
         .unwrap();
     for _ in 0..MAX_PACK_ITEMS {
-        let given = store.give_item("Ari", stack(APPLE, 1)).unwrap();
+        let given = store.give_item("Ari", stack(APPLE, 1).await).unwrap();
         assert!(matches!(given, GiveItem::Given(_)), "{given:?}");
     }
-    let full = store.give_item("Ari", stack(APPLE, 1)).unwrap();
+    let full = store.give_item("Ari", stack(APPLE, 1).await).unwrap();
     assert_eq!(full, GiveItem::PackFull);
     let has = store.list_items(first).await.unwrap();
     assert_eq!(has.len(), usize::from(MAX_PACK_ITEMS));
     assert_eq!(store.list_items(second).await.unwrap(), []);
+}
+
+const STARTING: [NewItem; 2] = [
+    NewItem {
+        class: PYREAL,
+        amount: 100,
+    },
+    NewItem {
+        class: APPLE,
+        amount: 5,
+    },
+];
+
+#[tokio::test]
+async fn a_character_starts_with_items_only_if_it_is_new() {
+    for store in stores() {
+        let created = create(&*store, "ari", "Ari", &STARTING).await.unwrap();
+        let AddCharacter::Added(ari) = created else {
+            panic!("{created:?}");
+        };
+        let has = store.list_items(ari).await.unwrap();
+        let expected = [(0, PYREAL, 100), (1, APPLE, 5)].map(|(index, class, amount)| ItemRecord {
+            id: FIRST_ITEM_ID + index,
+            class,
+            amount,
+            container: 0,
+            place: u32::MAX,
+        });
+        assert_eq!(has, expected);
+
+        for account in ["ari", "bo"] {
+            let again = create(&*store, account, "Ari", &STARTING).await.unwrap();
+            assert!(matches!(again, AddCharacter::NameInUse), "{again:?}");
+        }
+        assert_eq!(store.list_items(ari).await.unwrap(), expected);
+        let given = store.give("Ari", stack(APPLE, 1).await).unwrap();
+        assert_eq!(given, GiveItem::Given(FIRST_ITEM_ID + 2));
+    }
+}
+
+/// Without all of their items, there's no character either.
+#[tokio::test]
+async fn characters_and_their_items_are_created_together() {
+    let dir = TempDir::new("together");
+    let store = dir.open();
+    let one_left = LAST_ITEM_ID - 1;
+    let sql =
+        format!("INSERT INTO items (id, class, amount, owner) VALUES ({one_left}, {APPLE}, 1, 1)");
+    dir.execute(&sql).unwrap();
+    assert!(create(&store, "ari", "Ari", &STARTING).await.is_err());
+    assert_eq!(store.list_characters("ari").await.unwrap().len(), 0);
+    let created = create(&store, "ari", "Ari", &STARTING[..1]).await.unwrap();
+    assert!(matches!(created, AddCharacter::Added(_)), "{created:?}");
+}
+
+#[tokio::test]
+async fn all_stores_have_the_same_definitions() {
+    for store in stores() {
+        assert_eq!(definition(&*store, 1).await, None);
+        for class in [SACK, APPLE, 259, PYREAL] {
+            let expected = definition(&MemoryStore::new(), class).await;
+            assert!(expected.is_some());
+            assert_eq!(definition(&*store, class).await, expected);
+        }
+    }
+    let store = SqliteStore::in_memory().unwrap();
+    let apple = definition(&store, APPLE).await;
+    assert_eq!(store.find_definition("aPPle").unwrap(), apple);
+    assert_eq!(store.find_definition("App").unwrap(), None);
+    assert_eq!(store.definition_names(2).unwrap(), ["Sack", "Apple"]);
+}
+
+/// Real data can replace the temporary definitions, and what players have stays
+/// as it is.
+#[tokio::test]
+async fn definitions_can_be_replaced() {
+    let dir = TempDir::new("definitions");
+    let store = dir.open();
+    create(&store, "ari", "Ari", &STARTING).await.unwrap();
+    let ari = store.list_characters("ari").await.unwrap()[0].id;
+    let before = store.list_items(ari).await.unwrap();
+    drop(store);
+    let execute = |sql: &str| assert_eq!(dir.execute_in("world.db", sql).unwrap(), 1, "{sql}");
+    execute("UPDATE item_definitions SET name = 'Old' WHERE class = 258");
+    execute("DELETE FROM item_definitions WHERE class = 273");
+    execute(
+        "UPDATE item_definitions SET temporary = 0, name = 'Rye Bread', scale = 1, use_radius = 0.5, icon_overlay = 7 WHERE class = 259",
+    );
+
+    let store = dir.open();
+    let memory = MemoryStore::new();
+    for class in [APPLE, PYREAL] {
+        assert_eq!(
+            definition(&store, class).await,
+            definition(&memory, class).await,
+            "temporary ones are up to date"
+        );
+    }
+    let expected = Definition {
+        name: "Rye Bread".into(),
+        scale: Some(1.0),
+        use_radius: Some(0.5),
+        icon_overlay: Some(7),
+        ..definition(&memory, 259).await.unwrap()
+    };
+    assert_eq!(definition(&store, 259).await, Some(expected));
+    assert_eq!(store.list_items(ari).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn the_database_refuses_definitions_that_cannot_be() {
+    let dir = TempDir::new("bad-definitions");
+    let store = dir.open();
+    for change in [
+        "class = -1",
+        "class = 4294967296",
+        "name = ''",
+        "name = NULL",
+        "name = x'00'",
+        "plural = ''",
+        "kind = 1.5",
+        "icon = 'red'",
+        "usable = -1",
+        "scale = 'big'",
+        "scale = -1",
+        "scale = 9e999",
+        "value = 4294967296",
+        "max_stack = 0",
+        "max_stack = 65536",
+        "items_capacity = 256",
+        "temporary = 2",
+    ] {
+        let sql = format!("UPDATE item_definitions SET {change} WHERE class = 258");
+        assert!(dir.execute_in("world.db", &sql).is_err(), "{change}");
+    }
+    assert!(definition(&store, APPLE).await.is_some());
+}
+
+async fn inventory(store: &dyn Store, owner: u32) -> Inventory {
+    let classes = [SACK, APPLE, PYREAL];
+    let found = store.item_definitions(&classes).await.unwrap();
+    let (inventory, wrong) =
+        Inventory::new(store.list_items(owner).await.unwrap(), &by_class(found));
+    assert_eq!(wrong, []);
+    inventory
+}
+
+#[tokio::test]
+async fn only_seven_packs_fit_besides_the_other_items() {
+    for store in stores() {
+        add(&*store, "Ari").await;
+        let [sack, apple] = [stack(SACK, 1).await, stack(APPLE, 1).await];
+        let give = |stack: &Stack| store.give("Ari", stack.clone()).unwrap();
+        for _ in 0..7 {
+            assert!(matches!(give(&sack), GiveItem::Given(_)));
+        }
+        assert_eq!(give(&sack), GiveItem::PackFull);
+        for _ in 0..MAX_PACK_ITEMS {
+            assert!(matches!(give(&apple), GiveItem::Given(_)));
+        }
+        assert_eq!(give(&apple), GiveItem::PackFull);
+    }
+}
+
+/// Every store has to do the same with the same moves, whatever they are.
+#[tokio::test]
+async fn stores_agree_about_moves() {
+    let stores = stores();
+    let mut owner = 0;
+    for store in &stores {
+        owner = add(&**store, "Ari").await;
+        for (class, amount) in [(SACK, 1), (SACK, 1), (APPLE, 90), (APPLE, 50), (PYREAL, 9)] {
+            store.give("Ari", stack(class, amount).await).unwrap();
+        }
+    }
+    let mut number: u64 = 3;
+    let mut below = |limit: usize| {
+        number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
+        (number >> 33) as usize % limit
+    };
+    let mut done = 0;
+    for _ in 0..1_500 {
+        let has = inventory(&*stores[0], owner).await;
+        let ids: Vec<u32> = has.items().iter().map(|item| item.id).collect();
+        let [id, other] = [ids[below(ids.len())], ids[below(ids.len())]];
+        let container = [0, other][below(2)];
+        let [position, amount] = [below(9) as u32, below(9) as u32];
+        let planned = match below(3) {
+            0 => has.put(id, container, position).map(|planned| planned.0),
+            1 => has.merge(id, other, amount).map(|planned| planned.0),
+            _ => {
+                let planned = has.split(id, container, position, amount);
+                planned.map(|planned| planned.0)
+            }
+        };
+        let Ok(planned) = planned else { continue };
+        let [memory, sqlite] = &stores;
+        let moved = memory.move_items(owner, &planned).await.unwrap();
+        assert!(moved.is_some());
+        assert_eq!(sqlite.move_items(owner, &planned).await.unwrap(), moved);
+        let records = memory.list_items(owner).await.unwrap();
+        assert_eq!(sqlite.list_items(owner).await.unwrap(), records);
+        done += 1;
+    }
+    assert!(done > 300, "{done}");
+}
+
+/// Two connections could plan a move at the same time, or one could repeat it.
+#[tokio::test]
+async fn only_the_first_of_two_moves_is_made() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        store.give("Bo", stack(APPLE, 7).await).unwrap();
+        for amount in [5, 6, 7] {
+            store.give("Ari", stack(APPLE, amount).await).unwrap();
+        }
+        let [a, b, c] = [1, 2, 3].map(|index| FIRST_ITEM_ID + index);
+        let has = inventory(&*store, ari).await;
+        let merge = has.merge(a, b, 5).unwrap().0;
+        let others = [
+            has.merge(a, c, 5).unwrap().0,
+            has.split(a, 0, 0, 4).unwrap().0,
+            has.put(c, 0, 0).unwrap().0,
+            merge.clone(),
+        ];
+        // Nobody can make someone else's move.
+        assert_eq!(store.move_items(bo, &merge).await.unwrap(), None);
+        assert_eq!(inventory(&*store, ari).await.items(), has.items());
+
+        assert!(store.move_items(ari, &merge).await.unwrap().is_some());
+        let after = store.list_items(ari).await.unwrap();
+        let amounts: Vec<u32> = after.iter().map(|item| item.amount).collect();
+        assert_eq!(amounts, [11, 7]);
+        for other in others {
+            assert_eq!(store.move_items(ari, &other).await.unwrap(), None);
+            assert_eq!(store.list_items(ari).await.unwrap(), after);
+        }
+        assert_eq!(store.list_items(bo).await.unwrap().len(), 1);
+        assert_eq!(store.list_items(0).await.unwrap(), [], "it's really gone");
+    }
+}
+
+/// Only one of the items isn't what the move was planned with, but the other must
+/// not change either.
+#[tokio::test]
+async fn a_move_with_one_outdated_item_changes_nothing() {
+    let dir = TempDir::new("outdated");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    for amount in [5, 6] {
+        store.give_item("Ari", stack(APPLE, amount).await).unwrap();
+    }
+    let [a, b] = [FIRST_ITEM_ID, FIRST_ITEM_ID + 1];
+    for outdated in [a, b] {
+        let has = inventory(&store, ari).await;
+        let moves = [
+            has.merge(a, b, 5).unwrap().0,
+            has.merge(a, b, 1).unwrap().0,
+            has.split(a, 0, 0, 1).unwrap().0,
+        ];
+        let sql = format!("UPDATE items SET amount = amount + 1 WHERE id = {outdated}");
+        dir.execute(&sql).unwrap();
+        let now = store.list_items(ari).await.unwrap();
+        for planned in moves {
+            assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+            assert_eq!(store.list_items(ari).await.unwrap(), now);
+        }
+    }
+}
+
+/// If there's no ID for the new stack, the old one has to stay as it is.
+#[tokio::test]
+async fn a_split_that_fails_takes_nothing() {
+    let dir = TempDir::new("failed-split");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    let sql = format!(
+        "INSERT INTO items (id, class, amount, owner) VALUES ({LAST_ITEM_ID}, {APPLE}, 5, {ari})"
+    );
+    dir.execute(&sql).unwrap();
+    let before = store.list_items(ari).await.unwrap();
+    let has = inventory(&store, ari).await;
+    let split = has.split(LAST_ITEM_ID, 0, 0, 2).unwrap().0;
+    assert!(store.move_items(ari, &split).await.is_err());
+    assert_eq!(store.list_items(ari).await.unwrap(), before);
+}
+
+#[test]
+fn a_database_whose_items_are_not_in_packs_is_refused() {
+    let dir = TempDir::new("old");
+    drop(dir.open());
+    dir.execute("DROP TABLE items").unwrap();
+    dir.execute("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, class INTEGER NOT NULL, amount INTEGER NOT NULL, owner INTEGER NOT NULL)")
+        .unwrap();
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("older version"), "{error}");
+}
+
+/// Its definitions have other columns, so this version couldn't use them.
+#[tokio::test]
+async fn a_world_database_with_other_columns_is_refused() {
+    let dir = TempDir::new("other-columns");
+    let store = dir.open();
+    create(&store, "ari", "Ari", &STARTING).await.unwrap();
+    drop(store);
+    dir.execute_in(
+        "world.db",
+        "ALTER TABLE item_definitions DROP COLUMN items_capacity",
+    )
+    .unwrap();
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("world database"), "{error}");
+
+    // Without it, everything that players have is still there.
+    std::fs::remove_file(dir.0.join("world.db")).unwrap();
+    let store = dir.open();
+    let ari = store.list_characters("ari").await.unwrap()[0].id;
+    assert_eq!(inventory(&store, ari).await.items().len(), STARTING.len());
 }

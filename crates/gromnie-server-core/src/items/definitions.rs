@@ -1,0 +1,298 @@
+//! What kinds of items there are. They're in the world database, apart from the
+//! items that characters have in the shard database. An item only has the class
+//! ID of its definition, so definitions can be replaced without touching what
+//! anyone has.
+//!
+//! The columns are for what retail servers sent about nearly every kind of
+//! item, or about many, when somebody carried it. What retail only sent for
+//! what can be worn or wielded isn't here yet. What was different
+//! for each item, such as its workmanship, doesn't belong here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use asheron_rs::enums::{ItemType, ObjectDescriptionFlag, Usable};
+use serde::Deserialize;
+
+use super::store::table;
+use crate::store::StoreError;
+
+/// A kind of item: a row of `item_definitions`, with a field for each column
+/// except `temporary`. The numbers are as the client gets them.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Definition {
+    /// Retail's number for it, the weenie class ID.
+    pub class: u32,
+    pub name: String,
+    /// If it isn't the name with an "s".
+    pub plural: Option<String>,
+    /// `ItemType`
+    pub kind: u32,
+    /// `ObjectDescriptionFlag`
+    pub behavior: u32,
+    /// `Usable`
+    pub usable: Option<u32>,
+    /// From how far away it can be used.
+    pub use_radius: Option<f32>,
+    /// `ItemType`: what it can be used on.
+    pub target_kind: Option<u32>,
+    /// Icons don't have the 0x06000000 that such IDs start with.
+    pub icon: u32,
+    pub icon_overlay: Option<u32>,
+    pub icon_underlay: Option<u32>,
+    pub setup_id: u32,
+    pub sounds: Option<u32>,
+    pub effects: Option<u32>,
+    pub scale: Option<f32>,
+    /// Of one.
+    pub value: u32,
+    /// Of one.
+    pub burden: u32,
+    /// How many can be one item.
+    pub max_stack: u16,
+    /// How many items fit in it, if it's a pack.
+    pub items_capacity: Option<u8>,
+}
+
+/// The columns, apart from `temporary`, and what each accepts.
+const COLUMNS: [(&str, Column); 19] = [
+    ("class", Column::Class),
+    ("name", Column::Text),
+    ("plural", Column::OptionalText),
+    ("kind", Column::Number),
+    ("behavior", Column::Number),
+    ("usable", Column::OptionalNumber),
+    ("use_radius", Column::OptionalLength),
+    ("target_kind", Column::OptionalNumber),
+    ("icon", Column::Number),
+    ("icon_overlay", Column::OptionalNumber),
+    ("icon_underlay", Column::OptionalNumber),
+    ("setup_id", Column::Number),
+    ("sounds", Column::OptionalNumber),
+    ("effects", Column::OptionalNumber),
+    ("scale", Column::OptionalLength),
+    ("value", Column::Number),
+    ("burden", Column::Number),
+    ("max_stack", Column::Amount),
+    ("items_capacity", Column::OptionalCapacity),
+];
+
+#[derive(Clone, Copy)]
+enum Column {
+    Class,
+    Text,
+    OptionalText,
+    Number,
+    OptionalNumber,
+    OptionalLength,
+    Amount,
+    OptionalCapacity,
+}
+
+impl Column {
+    /// The checks keep out what `Definition` couldn't have.
+    fn sql(self, name: &str) -> String {
+        let number =
+            |max: u32| format!("typeof({name}) = 'integer' AND {name} BETWEEN 0 AND {max}");
+        let any = number(u32::MAX);
+        let text = format!("typeof({name}) = 'text' AND {name} <> ''");
+        match self {
+            Self::Class => format!("{name} INTEGER PRIMARY KEY CHECK ({any})"),
+            Self::Text => format!("{name} TEXT NOT NULL CHECK ({text})"),
+            Self::OptionalText => format!("{name} TEXT CHECK ({name} IS NULL OR {text})"),
+            Self::Number => format!("{name} INTEGER NOT NULL CHECK ({any})"),
+            Self::OptionalNumber => format!("{name} INTEGER CHECK ({name} IS NULL OR {any})"),
+            Self::OptionalLength => format!(
+                "{name} REAL CHECK ({name} IS NULL OR typeof({name}) = 'real' AND {name} BETWEEN 0 AND 1000)"
+            ),
+            Self::Amount => format!(
+                "{name} INTEGER NOT NULL CHECK ({} AND {name} > 0)",
+                number(u16::MAX.into())
+            ),
+            Self::OptionalCapacity => format!(
+                "{name} INTEGER CHECK ({name} IS NULL OR {})",
+                number(u8::MAX.into())
+            ),
+        }
+    }
+}
+
+fn column_names(prefix: &str) -> String {
+    COLUMNS
+        .map(|(name, _)| format!("{prefix}{name}"))
+        .join(", ")
+}
+
+impl Definition {
+    /// As SQL, in the order of `COLUMNS`.
+    fn values(&self) -> String {
+        let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        let number = |number: Option<u32>| number.map_or("NULL".into(), |n| n.to_string());
+        let length = |length: Option<f32>| length.map_or("NULL".into(), |l| format!("{l:?}"));
+        let values: [String; COLUMNS.len()] = [
+            self.class.to_string(),
+            text(&self.name),
+            self.plural.as_deref().map_or("NULL".into(), text),
+            self.kind.to_string(),
+            self.behavior.to_string(),
+            number(self.usable),
+            length(self.use_radius),
+            number(self.target_kind),
+            self.icon.to_string(),
+            number(self.icon_overlay),
+            number(self.icon_underlay),
+            self.setup_id.to_string(),
+            number(self.sounds),
+            number(self.effects),
+            length(self.scale),
+            self.value.to_string(),
+            self.burden.to_string(),
+            self.max_stack.to_string(),
+            number(self.items_capacity.map(Into::into)),
+        ];
+        values.join(", ")
+    }
+}
+
+/// TODO: These are temporary, until there's data for all items. All of it is
+/// from what retail servers sent about these in January 2017.
+pub(crate) fn temporary() -> [Definition; 4] {
+    let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
+        class,
+        name: name.into(),
+        plural: plural.map(Into::into),
+        kind: ItemType::FOOD.bits(),
+        behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::FOOD).bits(),
+        usable: Some(Usable::SOURCE_CONTAINED.bits()),
+        use_radius: None,
+        target_kind: None,
+        icon,
+        icon_overlay: None,
+        icon_underlay: None,
+        setup_id,
+        sounds: Some(0x2000_0014),
+        effects: Some(0x3400_002B),
+        scale: None,
+        value: 7,
+        burden: 50,
+        max_stack: 100,
+        items_capacity: None,
+    };
+    [
+        food(258, "Apple", None, 0x1049, 0x0200_00EB),
+        Definition {
+            value: 5,
+            burden: 35,
+            ..food(259, "Bread", Some("Loaves of Bread"), 0x103F, 0x0200_0176)
+        },
+        Definition {
+            kind: ItemType::MONEY.bits(),
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+            sounds: None,
+            effects: None,
+            value: 1,
+            burden: 0,
+            max_stack: 25_000,
+            ..food(273, "Pyreal", None, 0x229F, 0x0200_0B77)
+        },
+        // TODO: retail's sacks also have a palette and a texture. They matter
+        // once sacks can lie on the ground.
+        Definition {
+            kind: ItemType::CONTAINER.bits(),
+            behavior: (ObjectDescriptionFlag::OPENABLE
+                | ObjectDescriptionFlag::INSCRIBABLE
+                | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            usable: Some(
+                (Usable::SOURCE_CONTAINED | Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE).bits(),
+            ),
+            value: 65,
+            burden: 15,
+            max_stack: 1,
+            items_capacity: Some(24),
+            ..food(166, "Sack", None, 0x1A82, 0x0200_0181)
+        },
+    ]
+}
+
+/// All columns, as the table has them.
+fn columns() -> String {
+    let columns = COLUMNS.map(|(name, column)| column.sql(name)).join(", ");
+    format!("{columns}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))")
+}
+
+/// Selects `count`: 1 if there's a table with other columns. This has to run
+/// before the schema, which couldn't add its rows to that one.
+pub fn count_old_tables(prefix: Option<&str>) -> String {
+    let tables = table(prefix, "sqlite_master");
+    let columns = columns().replace('\'', "''");
+    format!(
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'item_definitions' AND instr(sql, '{columns}') = 0"
+    )
+}
+
+/// Refuse a database with such a table.
+pub fn check_old_tables(count: u32) -> Result<(), StoreError> {
+    if count == 0 {
+        return Ok(());
+    }
+    Err(StoreError::new(
+        "the world database is from another version: its item definitions have other columns. Delete that database to start with a new one. What characters have isn't in it",
+    ))
+}
+
+/// Definitions by their class.
+pub fn by_class(definitions: Vec<Definition>) -> HashMap<u32, Arc<Definition>> {
+    let definitions = definitions.into_iter();
+    definitions
+        .map(|definition| (definition.class, Arc::new(definition)))
+        .collect()
+}
+
+/// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
+/// database, or `None` for D1.
+///
+/// This also adds the temporary definitions, and corrects those that are there
+/// already. It leaves alone any with `temporary` = 0, which is what new rows
+/// have, so real data can replace them. Running it again writes nothing.
+pub(crate) fn schema(prefix: Option<&str>) -> String {
+    let definitions = table(prefix, "item_definitions");
+    let columns = columns();
+    let names = column_names("");
+    let rows = temporary().map(|definition| format!("({}, 1)", definition.values()));
+    let rows = rows.join(", ");
+    let changes = COLUMNS.map(|(name, _)| format!("{name} = excluded.{name}"));
+    let changes = changes.join(", ");
+    let new = column_names("excluded.");
+    format!(
+        "CREATE TABLE IF NOT EXISTS {definitions} ({columns}); INSERT INTO {definitions} ({names}, temporary) VALUES {rows} ON CONFLICT (class) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
+    )
+}
+
+/// Selects `definition`: a `Definition` as JSON.
+fn select(prefix: Option<&str>) -> String {
+    let definitions = table(prefix, "item_definitions");
+    let fields = COLUMNS.map(|(name, _)| format!("'{name}', {name}"));
+    let fields = fields.join(", ");
+    format!("SELECT json_object({fields}) AS definition FROM {definitions}")
+}
+
+/// Parameter: classes, as a JSON array.
+pub fn list(prefix: Option<&str>) -> String {
+    let select = select(prefix);
+    format!("{select} WHERE class IN (SELECT value FROM json_each(?1))")
+}
+
+/// Parameter: a name, in any case. If there are several, the lowest class
+/// counts.
+pub fn find(prefix: Option<&str>) -> String {
+    let select = select(prefix);
+    format!("{select} WHERE name = ?1 COLLATE NOCASE ORDER BY class LIMIT 1")
+}
+
+/// Parameter: how many. Selects `name`.
+pub fn names(prefix: Option<&str>) -> String {
+    let definitions = table(prefix, "item_definitions");
+    format!("SELECT name FROM {definitions} ORDER BY class LIMIT ?1")
+}

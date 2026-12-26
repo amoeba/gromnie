@@ -16,7 +16,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::store::Moved;
+use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
@@ -119,9 +120,10 @@ impl Store for TestStore {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> StoreFuture<'a, AddCharacter> {
         self.inner
-            .create_character(account, name, setup, created_at, stats)
+            .create_character(account, name, setup, created_at, stats, items)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -145,6 +147,14 @@ impl Store for TestStore {
             }
             self.inner.list_items(id).await
         })
+    }
+
+    fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        self.inner.item_definitions(classes)
+    }
+
+    fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {
+        self.inner.move_items(id, planned)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
@@ -568,16 +578,19 @@ impl Player {
         seen
     }
 
-    /// Leave the world and come back.
-    async fn relog(self, server: &Server) -> (Player, Vec<Seen>) {
+    /// Disconnect and come back at once.
+    async fn relog(mut self, server: &Server) -> (Player, Vec<Seen>) {
+        assert_eq!(self.send(packet(0x8000, &[])).await, []);
         let Player {
             account, id, name, ..
-        } = self.leave().await;
+        } = self;
         server.enter_again(&account, id, &name).await
     }
 
-    async fn leave(mut self) -> Self {
+    /// Disconnect, and wait until the character is gone.
+    async fn leave(mut self, server: &Server) -> Self {
         assert_eq!(self.send(packet(0x8000, &[])).await, []);
+        server.wait(5);
         self
     }
 
@@ -783,7 +796,7 @@ async fn friends_are_told_who_comes_and_goes() {
     let [mut player, friend] = server.friends().await;
     let mut stranger = server.enter("Stranger").await;
 
-    let friend = friend.leave().await;
+    let friend = friend.leave(&server).await;
     assert_eq!(player.pushed(), went(&friend));
     server.wait(NOTICE_INTERVAL);
     let (friend, _) = friend.relog(&server).await;
@@ -807,7 +820,7 @@ async fn reconnecting_quickly_does_not_flood_friends() {
     for i in 0..30 {
         // The world only lets an account in 5 times at once.
         if i < 4 {
-            friend = friend.leave().await;
+            friend = friend.leave(&server).await;
             notices += player.pushed().len() / 2;
             (friend, _) = friend.relog(&server).await;
             notices += player.pushed().len() / 2;
@@ -825,7 +838,8 @@ async fn reconnecting_quickly_does_not_flood_friends() {
     player.pushed();
     let list = vec![(friend.id, friend.name.clone(), true)];
     assert_eq!(player.list().await, [Seen::List(list)]);
-    friend.leave().await;
+    friend.leave(&server).await;
+    server.wait(NOTICE_INTERVAL);
     assert_eq!(player.pushed().len(), 2);
 }
 
@@ -833,10 +847,10 @@ async fn reconnecting_quickly_does_not_flood_friends() {
 async fn a_quick_return_is_no_news() {
     let server = Server::new();
     let [mut player, friend] = server.friends().await;
-    let friend = friend.leave().await;
+    let friend = friend.leave(&server).await;
     assert_eq!(player.pushed(), went(&friend));
     let (friend, _) = friend.relog(&server).await;
-    let friend = friend.leave().await;
+    let friend = friend.leave(&server).await;
     server.wait(NOTICE_INTERVAL);
     assert_eq!(player.pushed(), [], "{} is still away", friend.name);
 }
@@ -856,7 +870,7 @@ async fn a_friend_who_does_not_exist_anymore_stays_offline() {
     let (again, seen) = player.relog(&server).await;
     player = again;
     assert!(seen.contains(&list), "{seen:?}");
-    let other = other.leave().await;
+    let other = other.leave(&server).await;
     server.wait(NOTICE_INTERVAL);
     let _other = other.relog(&server).await;
     server.wait(NOTICE_INTERVAL);
@@ -936,7 +950,7 @@ async fn someone_who_hides_looks_like_someone_who_is_away() {
     let hidden = player.remove(friend.id).await;
     let added = player.add("Friend").await;
     assert_eq!(added[0], Seen::Added(friend.id, "Friend".into(), false));
-    let friend = friend.leave().await;
+    let friend = friend.leave(&server).await;
     assert_eq!(player.remove(friend.id).await, hidden);
     assert_eq!(player.add("Friend").await, added);
 }
@@ -946,7 +960,7 @@ async fn someone_who_hides_still_sees_friends() {
     let server = Server::new();
     let [mut player, friend] = server.friends().await;
     player.appear_offline(true).await;
-    let friend = friend.leave().await;
+    let friend = friend.leave(&server).await;
     assert_eq!(player.pushed(), went(&friend));
 }
 
@@ -1036,7 +1050,7 @@ async fn a_failing_store_changes_nothing() {
     assert_eq!(server.stored(player.id).await, [friend.id]);
 
     // An empty list would be wrong, so nobody gets in without theirs.
-    let player = player.leave().await;
+    let player = player.leave(&server).await;
     let mut player = server.log_in("Player", player.id, "Player").await;
     server.fail(true);
     assert_eq!(player.enter_world().await, []);
@@ -1117,7 +1131,7 @@ async fn a_new_session_knows_what_the_old_one_did_last() {
 async fn nothing_works_outside_of_the_world() {
     let server = Server::new();
     let [player, friend] = server.friends().await;
-    let mut player = player.leave().await;
+    let mut player = player.leave(&server).await;
     let id = player.id;
     for mut player in [server.log_in("Player", id, "Player").await, {
         player.conn = Connection::new(|| 0.0, |_| {}, server.store.clone());
@@ -1128,7 +1142,7 @@ async fn nothing_works_outside_of_the_world() {
         assert_eq!(player.clear().await, []);
         assert_eq!(player.list().await, []);
     }
-    let mut left = friend.leave().await;
+    let mut left = friend.leave(&server).await;
     assert_eq!(left.add("Player").await, []);
     assert_eq!(left.list().await, []);
     assert_eq!(server.stored(id).await, [left.id]);

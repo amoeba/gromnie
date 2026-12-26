@@ -18,7 +18,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::store::Moved;
+use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
@@ -40,6 +41,7 @@ pub const CHARACTER_ERROR: u32 = 0xF659;
 pub const WORLD_INFO: u32 = 0xF7E1;
 pub const GAME_EVENT: u32 = 0xF7B0;
 pub const HEAR_SPEECH: u32 = 0x2BB;
+pub const MOTION: u32 = 0xF74C;
 
 pub const TALK: u32 = 0x15;
 pub const TRAIN_ATTRIBUTE: u32 = 0x45;
@@ -128,8 +130,14 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// Only for reading the NPCs.
     pub failing_npcs: AtomicBool,
+    /// Only for moving items.
+    pub failing_moves: AtomicBool,
+    /// What another connection does right before the next move.
+    pub earlier_move: Mutex<Option<Move>>,
     /// What everyone has besides their own items.
     pub stray_items: Mutex<Vec<ItemRecord>>,
+    /// Classes without a definition.
+    pub missing_definitions: Mutex<Vec<u32>>,
     stuck: AtomicBool,
     /// How many uses still work while it's stuck.
     uses_left: AtomicUsize,
@@ -230,10 +238,11 @@ impl Store for FlakyStore {
         setup: CharacterSetup,
         now: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> StoreFuture<'a, AddCharacter> {
         self.unless_failing(
             self.inner
-                .create_character(account, name, setup, now, stats),
+                .create_character(account, name, setup, now, stats, items),
         )
     }
 
@@ -337,6 +346,30 @@ impl Store for FlakyStore {
         let strays = self.stray_items.lock().unwrap().clone();
         let items = self.unless_failing(self.inner.list_items(id));
         Box::pin(async move { Ok([items.await?, strays].concat()) })
+    }
+
+    fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        let missing = self.missing_definitions.lock().unwrap().clone();
+        let found = self.unless_failing(self.inner.item_definitions(classes));
+        Box::pin(async move {
+            let mut found = found.await?;
+            found.retain(|definition| !missing.contains(&definition.class));
+            Ok(found)
+        })
+    }
+
+    fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_moves.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        let earlier = self.earlier_move.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(earlier) = earlier {
+                assert!(self.inner.move_items(id, &earlier).await?.is_some());
+            }
+            self.unless_failing(self.inner.move_items(id, planned))
+                .await
+        })
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
@@ -445,6 +478,8 @@ impl Server {
             account: account.to_string(),
             partial: HashMap::new(),
             logs,
+            now: self.now.clone(),
+            world: self.world.clone(),
         }
     }
 
@@ -501,6 +536,8 @@ pub struct Player {
     pub account: String,
     partial: HashMap<u32, Vec<u8>>,
     logs: Arc<Mutex<Vec<String>>>,
+    now: Arc<AtomicU64>,
+    world: Arc<World>,
 }
 
 impl Player {
@@ -528,19 +565,34 @@ impl Player {
         self.send(message(ENTER_WORLD, &data)).await
     }
 
+    /// Ask to log off, and wait until that's done.
     pub async fn log_off(&mut self) -> Vec<Received> {
+        let received = self.start_log_off().await;
+        if !opcodes(&received).contains(&MOTION) {
+            return received; // It's no character, or not this player's.
+        }
+        let now = self.now.fetch_add(5, Ordering::Relaxed) + 5;
+        self.world.expire(now as f64);
+        self.pushed()
+    }
+
+    /// Ask to log off. The character stays for 5 seconds.
+    pub async fn start_log_off(&mut self) -> Vec<Received> {
         self.send(message(LOG_OFF, &[])).await
     }
 
-    /// What the server sends without being asked. Polls once and gives up.
+    /// What the server sends without being asked, until it would have to wait.
     pub fn pushed(&mut self) -> Vec<Received> {
         let mut context = Context::from_waker(Waker::noop());
-        // Otherwise tokio makes tests that never wait do that at some point.
-        let next = tokio::task::unconstrained(self.conn.next_push());
-        let next = pin!(next).poll(&mut context);
-        match next {
-            Poll::Ready(datagrams) => self.read(datagrams),
-            Poll::Pending => Vec::new(),
+        let mut received = Vec::new();
+        loop {
+            // Otherwise tokio makes tests that never wait do that at some point.
+            let next = tokio::task::unconstrained(self.conn.next_push());
+            let next = pin!(next).poll(&mut context);
+            match next {
+                Poll::Ready(datagrams) => received.extend(self.read(datagrams)),
+                Poll::Pending => return received,
+            }
         }
     }
 

@@ -41,8 +41,8 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
-use crate::items::store::Items;
-use crate::items::{GiveItem, ItemRecord, Stack};
+use crate::items::store::{Items, Moved};
+use crate::items::{Definition, GiveItem, ItemRecord, Move, NewItem, Stack, definitions};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::npcs::{self, NpcRecord};
@@ -243,9 +243,9 @@ pub trait Store: Send + Sync + 'static {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
-    /// Add a character with its stats to `account`, unless any account has one
+    /// Add a character with its stats and `items` to `account`, unless any account has one
     /// with this name. Case doesn't matter. An account can have
-    /// `MAX_CHARACTERS`. The checks and both insertions have to be atomic. IDs
+    /// `MAX_CHARACTERS`. The checks and all insertions have to be atomic. IDs
     /// are from `FIRST_CHARACTER_ID` to `LAST_CHARACTER_ID`, and never used
     /// again. It's an error if none are left.
     fn create_character<'a>(
@@ -255,9 +255,10 @@ pub trait Store: Send + Sync + 'static {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>>;
 
-    /// Add a character that doesn't have stats yet.
+    /// Add a character that doesn't have stats or items yet.
     fn add_character<'a>(
         &'a self,
         account: &'a str,
@@ -265,7 +266,7 @@ pub trait Store: Send + Sync + 'static {
         setup: CharacterSetup,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
-        self.create_character(account, name, setup, created_at, None)
+        self.create_character(account, name, setup, created_at, None, &[])
     }
 
     fn list_characters<'a>(
@@ -289,12 +290,30 @@ pub trait Store: Send + Sync + 'static {
         seconds: u32,
     ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
 
-    /// List the items that a character has, in the order of their IDs. There's no
-    /// way to create one here, as only the operator can, outside of the game.
+    /// List the items that a character has, in the order of their IDs. Apart
+    /// from `create_character`, there's no way to give them more here, as only the
+    /// operator can, outside of the game.
     fn list_items(
         &self,
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>>;
+
+    /// The definitions of these classes of items, in any order, without those
+    /// that there aren't any of.
+    fn item_definitions<'a>(
+        &'a self,
+        classes: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>>;
+
+    /// Move, merge or split items that a character has, completely or not at
+    /// all. Returns `None` without doing anything if what they have isn't
+    /// exactly what the move was planned with. This has to be atomic, so that no
+    /// two connections can lose or double an item.
+    fn move_items<'a>(
+        &'a self,
+        character_id: u32,
+        planned: &'a Move,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
 
     /// List a character's friends in the order of their IDs.
     fn list_friends<'a>(
@@ -496,16 +515,18 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the world database (world info, and NPCs: see `npcs`). The default rows are
-/// inserted by the schema migration; customize by updating them afterwards.
+/// Canonical schema for the world database (world info, what kinds of items there
+/// are, and NPCs). The default rows are inserted by the schema migration; customize
+/// by updating them afterwards. See `items::definitions` and `npcs`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
         None => "world_info".to_string(),
     };
+    let items = definitions::schema(prefix);
     let npcs = npcs::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {npcs}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {npcs}"
     )
 }
 
@@ -652,6 +673,7 @@ impl Store for MemoryStore {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
@@ -675,6 +697,7 @@ impl Store for MemoryStore {
             if id > LAST_CHARACTER_ID {
                 return Err(StoreError::no_ids_left());
             }
+            lock(&self.items)?.add(id, items)?;
             stored.characters.push(CharacterRecord {
                 id,
                 account: account.to_string(),
@@ -777,6 +800,23 @@ impl Store for MemoryStore {
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
         Box::pin(async move { Ok(lock(&self.items)?.list(character_id)) })
+    }
+
+    fn item_definitions<'a>(
+        &'a self,
+        classes: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>> {
+        let all = definitions::temporary().into_iter();
+        let wanted = all.filter(|definition| classes.contains(&definition.class));
+        Box::pin(std::future::ready(Ok(wanted.collect())))
+    }
+
+    fn move_items<'a>(
+        &'a self,
+        character_id: u32,
+        planned: &'a Move,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { lock(&self.items)?.change(character_id, planned) })
     }
 
     fn list_friends<'a>(

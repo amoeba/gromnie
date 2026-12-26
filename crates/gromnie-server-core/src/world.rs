@@ -264,6 +264,9 @@ struct Session {
     has_friends_news: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
+    /// When the character is gone, if it's logging off. Its connection may be
+    /// gone already.
+    leaves_at: Option<f64>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -300,6 +303,11 @@ impl Default for World {
     }
 }
 
+/// How long others see someone who logs off, in seconds. In the retail
+/// captures, it was 5.10 to 5.31 from the client's request, however long the
+/// server took to start the animation.
+const LEAVING_TIME: f64 = 5.0;
+
 /// How often a host should call `World::expire`: soon enough for others to see
 /// that someone runs on before the shortest jump ends.
 pub const UPKEEP_INTERVAL: Duration = Duration::from_millis(200);
@@ -310,11 +318,13 @@ impl World {
     }
 
     /// Drop invitations and offers that nobody answered in time, and tell the
-    /// players. Also tell them about friends who came or went, and about vitals
+    /// players. Take those out of the world who have logged off.
+    /// Also tell them about friends who came or went, and about vitals
     /// and movement that were held back. All of these also happen when players do
     /// something, so a host only has to call this every `UPKEEP_INTERVAL`.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
+        state.finish_leaving(now);
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
         state.announce_all(now);
@@ -427,6 +437,8 @@ impl World {
         let character = fellow.id;
         let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut state = self.lock();
+        // Hosts may not call `expire` while nobody is connected.
+        state.finish_leaving(now);
         // Go on where the session before it stopped, so that every second
         // counts once.
         let replaced = state.sessions.get_mut(&character);
@@ -475,6 +487,7 @@ impl World {
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
                 has_allegiance_news: false,
+                leaves_at: None,
                 behind: false,
             },
         );
@@ -566,6 +579,19 @@ impl State {
         }
     }
 
+    /// Take those out of the world who asked for it long enough ago.
+    fn finish_leaving(&mut self, now: f64) {
+        // It's never further ahead, unless the clock was set back.
+        let is_due = |at: f64| at <= now || at > now + LEAVING_TIME;
+        let due =
+            |(id, session): (&u32, &Session)| session.leaves_at.is_some_and(is_due).then_some(*id);
+        let mut gone: Vec<u32> = self.sessions.iter().filter_map(due).collect();
+        gone.sort_unstable();
+        for character in gone {
+            self.leave(character);
+        }
+    }
+
     fn leave(&mut self, character: u32) {
         if let Some(mut session) = self.sessions.remove(&character) {
             self.keep_time(character, session.clock.take());
@@ -630,7 +656,35 @@ impl Presence {
         let session = state
             .as_mut()
             .and_then(|s| s.sessions.get_mut(&self.character));
-        session.is_some_and(|session| session.clock.advance(now))
+        session.is_some_and(|session| session.leaves_at.is_none() && session.clock.advance(now))
+    }
+
+    /// Start to log off. The character is gone after `LEAVING_TIME`, even if
+    /// this is dropped, and time doesn't count as played anymore. Returns what
+    /// to tell the client, unless the character was leaving already or another
+    /// connection plays it now.
+    pub(crate) fn log_off(&self, now: f64) -> Option<(Option<Visibility>, Snapshot)> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        if session.leaves_at.is_some() {
+            return None;
+        }
+        session.leaves_at = Some(now + LEAVING_TIME);
+        session.body.log_out();
+        let shown = session.body.take_visibility();
+        let body = *session.body.state();
+        // What was played and not stored counts when the character comes back.
+        let played = std::mem::take(&mut session.clock).take();
+        state.keep_time(self.character, played);
+        state.announce(self.character, now);
+        Some((shown, body))
+    }
+
+    /// Leave the world at once, even while logging off.
+    pub(crate) fn leave(self) {
+        if let Some(mut state) = self.world() {
+            state.leave(self.character);
+        }
     }
 
     /// Take the seconds that were played and haven't been stored. Returns
@@ -974,7 +1028,11 @@ impl Presence {
 impl Drop for Presence {
     fn drop(&mut self) {
         if let Some(mut state) = self.world() {
-            state.leave(self.character);
+            let session = state.sessions.get(&self.character);
+            // Others see someone who logs off for a while longer.
+            if session.is_some_and(|session| session.leaves_at.is_none()) {
+                state.leave(self.character);
+            }
         }
     }
 }
