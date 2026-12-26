@@ -31,6 +31,7 @@ mod looks;
 mod moderation;
 mod movement;
 mod npcs;
+mod shortcuts;
 mod skills;
 mod staff;
 mod state;
@@ -315,7 +316,7 @@ impl Connection {
             outputs.push(self.build_echo_response(client_time));
         }
 
-        let Some(fragments) = packet.fragments else {
+        let Some(mut fragments) = packet.fragments else {
             // Pings without a message: the client sends these in every phase.
             let pings = PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ECHO_REQUEST;
             if packet.header.flags.intersects(pings) {
@@ -332,6 +333,10 @@ impl Connection {
             outputs.extend(self.handle_message(datagram, None).await);
             return outputs;
         };
+        // Clients number their messages, but often don't put them in a packet in
+        // that order. In the retail captures, one that moves a shortcut can say
+        // where it is now before it says that the slot is empty.
+        fragments.sort_by_key(|fragment| (fragment.sequence, fragment.index));
         for fragment in fragments {
             let id = fragment.id;
             if let Some(message) = self.fragments.add(fragment) {
@@ -603,17 +608,19 @@ impl Connection {
                         let items = self.load_items(id).await;
                         let heritage = self.flow.character_setup.heritage_group;
                         let gained = match (&friends, &items) {
-                            (Some(_), Some(_)) => {
+                            (Some(_), Some(items)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
+                                    let is_stored = |item| item == id || items.is_stored(item);
+                                    stats.shortcuts.retain(is_stored);
                                     stats.welcome()
                                 })
                                 .await
                             }
                             _ => None,
                         };
-                        let (Some((stats, leveled)), Some(friends), Some(items)) =
+                        let (Some((mut stats, leveled)), Some(friends), Some(items)) =
                             (gained, friends, items)
                         else {
                             outputs.extend(
@@ -623,6 +630,9 @@ impl Connection {
                             return outputs;
                         };
                         self.flow.load = Load::new(items.items());
+                        // The client isn't told about the other items, but they
+                        // can come back.
+                        stats.shortcuts.retain(|item| item == id || items.has(item));
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
