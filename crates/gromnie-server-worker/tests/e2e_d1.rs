@@ -1356,8 +1356,12 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
     let (port, http) = (free_udp_port(), free_http_port());
     let mut worker = WorkerGuard::new("books", port, http, &persist, "books");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
-    drop(enter(port, "ari", "Ari").await);
-    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let player = enter(port, "ari", "Ari").await;
+    let file = shard_file(&persist).unwrap();
+    // Otherwise they could get the IDs after the book's.
+    wait_for_placed_items(&file).await;
+    drop(player);
+    let shard = rusqlite::Connection::open(file).unwrap();
     let sql = "INSERT INTO items (id, class, amount, owner) SELECT ?1, ?2, 1, id FROM characters";
     assert_eq!(shard.execute(sql, [BOOK, GUIDE]), Ok(1));
 
