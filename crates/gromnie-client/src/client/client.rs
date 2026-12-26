@@ -25,7 +25,7 @@ use crate::client::event_queue::EventSender;
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::pending_message::PendingMessage;
-use crate::client::protocol::{C2SPacketExt, CustomLoginRequest};
+use crate::client::protocol::{C2SPacketExt, CustomLoginRequest, encrypt_checksum};
 use crate::client::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError,
     ConnectingProgress as SceneConnectingProgress, ConnectingScene, EnteringWorldState, ErrorScene,
@@ -50,7 +50,7 @@ use crate::client::{ClientEvent, ClientSystemEvent};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::NativeUdpTransport;
 use crate::transport::{ClientTransport, TransportChannel};
-use asheron_rs::network::crypto::checksum;
+use asheron_rs::network::crypto::{Isaac, checksum};
 use gromnie_events::{ParsedProtocolMessage, ProtocolEvent};
 
 /// Maximum number of packets we can send without receiving before considering connection dead
@@ -296,32 +296,38 @@ impl Client {
         (client, action_tx)
     }
 
-    /// Centralized packet sending with sequence management
-    /// Matches actestclient's Send() method logic:
-    /// - incrementSequence: increment send_count BEFORE using it
-    /// - includeSequence: use send_count in packet header, otherwise use 0
+    /// Forget what only applies to the session that's over.
+    fn forget_session(&mut self) {
+        self.pending_fragments.clear();
+        self.pending_trade = None;
+        self.send_count = 0;
+        self.recv_count = 0;
+        self.last_ack_sent = 0;
+        self.unacked_send_count = 0;
+        self.fragment_sequence = 1;
+        self.next_game_action_sequence = 0;
+    }
+
+    /// Give a packet the next sequence number and the key that goes with it.
+    /// Returns the key.
+    fn encrypt(&mut self, packet: &mut C2SPacket) -> Result<u32, std::io::Error> {
+        let connection = self
+            .session
+            .connection
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("Session not established"))?;
+        self.send_count += 1;
+        packet.sequence = self.send_count;
+        packet.flags |= PacketHeaderFlags::ENCRYPTED_CHECKSUM;
+        Ok(connection.keys.next_key())
+    }
+
+    /// Centralized packet sending for everything without fragments
+    /// - ConnectResponse has no sequence number and a plain checksum
+    /// - All others are encrypted, as servers can't trust them otherwise
     /// - Id/Table are only set if ClientId > 0 (actestclient line 292-297)
     /// - Automatically includes ACKs when we have received packets that need acknowledging
-    async fn send_packet(
-        &mut self,
-        mut packet: C2SPacket,
-        include_sequence: bool,
-        increment_sequence: bool,
-    ) -> Result<(), std::io::Error> {
-        // Increment sequence FIRST if requested (matches actestclient behavior)
-        if increment_sequence {
-            self.send_count += 1;
-        }
-
-        // Set sequence based on include_sequence flag
-        packet.sequence = if include_sequence { self.send_count } else { 0 };
-
-        // Track unacked sends - only increment for sequenced packets that expect a response
-        // Non-sequenced packets (TimeSync, ConnectResponse) don't expect sequenced responses
-        if include_sequence {
-            self.unacked_send_count += 1;
-        }
-
+    async fn send_packet(&mut self, mut packet: C2SPacket) -> Result<(), std::io::Error> {
         // Check if we've sent too many packets without receiving a response
         if self.unacked_send_count >= MAX_UNACKED_SENDS {
             error!(
@@ -358,7 +364,9 @@ impl Client {
         // CRITICAL: Automatically include ACK if we have received packets that need acknowledging
         // This matches actestclient behavior (NetworkManager.Send lines 266-270)
         // The server uses ACKs to determine if the client is still alive!
-        if self.recv_count > self.last_ack_sent {
+        // Retail clients never sent one with a ConnectResponse, and gromnie-server ignores that.
+        let is_connect_response = packet.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE);
+        if self.recv_count > self.last_ack_sent && !is_connect_response {
             let ack_seq = self.recv_count;
             packet = packet.with_ack_sequence(ack_seq); // Safely sets both field and flag
             self.last_ack_sent = ack_seq;
@@ -374,8 +382,14 @@ impl Client {
         // When ClientId is 0, these should remain at their default values from packet construction
         // This affects checksum calculation!
 
-        // Serialize with checksum
-        let buffer = packet.serialize()?;
+        let buffer = if is_connect_response {
+            packet.serialize()?
+        } else {
+            let key = self.encrypt(&mut packet)?;
+            let mut buffer = packet.serialize()?;
+            encrypt_checksum(&mut buffer, key);
+            buffer
+        };
 
         // Determine destination channel
         let dest_channel = if packet.flags.contains(PacketHeaderFlags::CONNECT_RESPONSE) {
@@ -753,8 +767,7 @@ impl Client {
             fragments: None,
         };
 
-        // TimeSync: includeSequence=false, incrementSequence=false (like actestclient line 678)
-        self.send_packet(packet, false, false).await
+        self.send_packet(packet).await
     }
 
     /// Send a bare Disconnect (0x8000) packet. ACE terminates the session on receipt.
@@ -790,7 +803,7 @@ impl Client {
             fragments: None,
         };
         info!(target: "net", "Sending Disconnect packet");
-        self.send_packet(packet, false, false).await
+        self.send_packet(packet).await
     }
 
     /// Get the client ID
@@ -987,17 +1000,8 @@ impl Client {
 
         // Clear session state
         self.session.connection = None;
-        self.pending_fragments.clear();
-        self.pending_trade = None;
-
-        // Reset sequence counters for fresh connection
-        self.send_count = 0;
-        self.recv_count = 0;
-        self.last_ack_sent = 0;
-        self.unacked_send_count = 0;
         self.last_receive_time = None;
-        self.fragment_sequence = 1;
-        self.next_game_action_sequence = 0;
+        self.forget_session();
 
         // Emit disconnected event
         self.raw_event_tx
@@ -1185,10 +1189,6 @@ impl Client {
     ) -> Result<(), std::io::Error> {
         let frag_sequence = blob_fragment.sequence;
 
-        // Increment send_count first, then use it (matches actestclient behavior)
-        self.send_count += 1;
-        let packet_sequence = self.send_count;
-
         // Track unacked sends - fragmented messages always expect a response
         self.unacked_send_count += 1;
 
@@ -1209,7 +1209,7 @@ impl Client {
 
         // Create C2SPacket with BlobFragments flag
         let mut packet = C2SPacket {
-            sequence: packet_sequence,
+            sequence: 0, // Will be set by encrypt
             flags: PacketHeaderFlags::BLOB_FRAGMENTS,
             checksum: 0, // Will be calculated
             recipient_id: client_id,
@@ -1234,6 +1234,7 @@ impl Client {
         if let Some(seq) = ack_seq {
             packet = packet.with_ack_sequence(seq);
         }
+        let key = self.encrypt(&mut packet)?;
 
         // Serialize packet to get size
         let mut buffer = Vec::new();
@@ -1267,9 +1268,10 @@ impl Client {
         // 3. Total checksum
         let total_checksum = header_checksum.wrapping_add(fragment_checksum);
         buffer[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4].copy_from_slice(&total_checksum.to_le_bytes());
+        encrypt_checksum(&mut buffer, key);
 
-        debug!(target: "net", "Sending fragmented message: seq={}, frag_seq={}, size={}, checksum=0x{:08X}",
-            packet_sequence, frag_sequence, buffer.len(), total_checksum);
+        debug!(target: "net", "Sending fragmented message: seq={}, frag_seq={}, size={}",
+            packet.sequence, frag_sequence, buffer.len());
 
         // After connection, all packets with Id > 0 go to the login channel
         debug!(target: "net", "Sending fragmented message to login channel");
@@ -1563,10 +1565,24 @@ impl Client {
             // Our session index is in the payload's net_id field
             debug!(target: "net", "🔑 Session established: client_id={}, table={}, server_id={}, cookie=0x{:016X}",
                 connect_req_packet.net_id, packet.iteration, packet.id, connect_req_packet.cookie);
+            // The server repeats this if it got more than one login request. The
+            // keys go on where they are then, unless there's a new seed.
+            let seed = connect_req_packet.incoming_seed;
+            let known = self.session.connection.take();
+            let known = known
+                .filter(|known| known.cookie == connect_req_packet.cookie && known.seed == seed);
+            let keys = known.map(|known| known.keys).unwrap_or_else(|| {
+                self.forget_session();
+                // The first encrypted packet has sequence 2
+                self.send_count = 1;
+                Isaac::new(seed)
+            });
             self.session.set_connection(ConnectionState {
                 cookie: connect_req_packet.cookie,
                 client_id: connect_req_packet.net_id as u16, // Use net_id from payload - this is our session index!
                 table: packet.iteration, // Use iteration from packet header as table value
+                seed,
+                keys,
             });
             self.session
                 .transition_to(SessionState::AuthConnectResponse);
@@ -1785,13 +1801,6 @@ impl Client {
 
         debug!(target: "net", "Sending LoginRequest for account: {}", self.account.name);
 
-        // LoginRequest: includeSequence=false, incrementSequence=true (like actestclient line 164)
-        // Sequence in header is 0, but send_count gets incremented
-        // NOTE: We're building this packet manually, so we need to send it directly and manage sequence manually
-
-        // Increment send_count for LoginRequest (matches actestclient)
-        self.send_count += 1;
-
         // Send to login channel
         self.transport
             .send(&self.server, TransportChannel::Login, buffer)
@@ -1850,8 +1859,7 @@ impl Client {
         debug!(target: "net", "Sending ConnectResponse to complete handshake");
         debug!(target: "net", "  Cookie: 0x{:016X}", cookie);
 
-        // ConnectResponse: includeSequence=false, incrementSequence=false (like actestclient line 558)
-        self.send_packet(packet, false, false).await
+        self.send_packet(packet).await
     }
 
     // ========== Scene Transition Methods ==========
@@ -3122,6 +3130,118 @@ mod tests {
         }
     }
 
+    fn connect_request(cookie: u64, incoming_seed: u32) -> Vec<u8> {
+        let mut packet = vec![0; PACKET_HEADER_SIZE];
+        let flags = PacketHeaderFlags::CONNECT_REQUEST.bits();
+        packet[4..8].copy_from_slice(&flags.to_le_bytes());
+        packet[16..18].copy_from_slice(&32u16.to_le_bytes());
+        packet.extend_from_slice(&[0; 8]); // The time
+        packet.extend_from_slice(&cookie.to_le_bytes());
+        for value in [7, 0x5E44E4, incoming_seed, 0] {
+            packet.extend_from_slice(&u32::to_le_bytes(value));
+        }
+        packet
+    }
+
+    /// Each of the 34 million encrypted packets that retail clients sent in
+    /// captures of whole sessions used the key with the index of its sequence
+    /// number, and the first one had number 2.
+    #[tokio::test]
+    async fn encrypts_checksums_like_retail_clients() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let peer = "127.0.0.1:9000".parse().unwrap();
+        client.do_login().await.unwrap();
+        client.do_login().await.unwrap(); // No answer yet, so try again
+        let request = connect_request(1, 0xC1E27);
+        client.process_packet(&request, request.len(), &peer).await;
+        client
+            .send_fragmented_message(vec![1; 500], GameMessageGroup::Weenie)
+            .await
+            .unwrap();
+        // The answer to the second login. The keys must not start again.
+        client.process_packet(&request, request.len(), &peer).await;
+        client.recv_count = 5; // Something to acknowledge
+        client.send_keepalive().await.unwrap();
+        client.send_disconnect_packet().await.unwrap();
+
+        let sent = transport.0.lock().unwrap().clone();
+        let mut keys = Isaac::new(0xC1E27);
+        let mut layout = Vec::new();
+        for datagram in sent {
+            let packet = C2SPacket::read(&mut Cursor::new(&datagram)).unwrap();
+            let encrypted = packet.flags.contains(PacketHeaderFlags::ENCRYPTED_CHECKSUM);
+            let key = if encrypted { keys.next_key() } else { 0 };
+            let (header, body) = datagram.split_at(PACKET_HEADER_SIZE);
+            let mut header = header.to_vec();
+            header[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+                .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+            let body_checksum = if packet.fragments.is_some() {
+                let (fragment_header, data) = body.split_at(FRAGMENT_HEADER_SIZE);
+                checksum(fragment_header).wrapping_add(checksum(data))
+            } else {
+                checksum(body)
+            };
+            let expected = checksum(&header).wrapping_add(body_checksum ^ key);
+            assert_eq!(packet.checksum, expected, "{:?}", packet.flags);
+            let kind = packet.flags
+                - PacketHeaderFlags::ENCRYPTED_CHECKSUM
+                - PacketHeaderFlags::ACK_SEQUENCE;
+            layout.push((packet.sequence, encrypted, kind));
+        }
+        assert_eq!(
+            layout,
+            [
+                (0, false, PacketHeaderFlags::LOGIN_REQUEST),
+                (0, false, PacketHeaderFlags::LOGIN_REQUEST),
+                (0, false, PacketHeaderFlags::CONNECT_RESPONSE),
+                (2, true, PacketHeaderFlags::BLOB_FRAGMENTS),
+                (3, true, PacketHeaderFlags::BLOB_FRAGMENTS),
+                (0, false, PacketHeaderFlags::CONNECT_RESPONSE),
+                (4, true, PacketHeaderFlags::TIME_SYNC),
+                (5, true, PacketHeaderFlags::DISCONNECT),
+            ]
+        );
+    }
+
+    /// gromnie-server uses the same cookie when a player starts over.
+    #[tokio::test]
+    async fn a_new_seed_starts_the_keys_over() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let peer = "127.0.0.1:9000".parse().unwrap();
+        for seed in [1, 2] {
+            // Things from the session before
+            client.recv_count = 5;
+            client.fragment_sequence = 9;
+            client.next_game_action_sequence = 9;
+            let request = connect_request(1, seed);
+            client.process_packet(&request, request.len(), &peer).await;
+            client.send_keepalive().await.unwrap();
+        }
+        assert_eq!(client.fragment_sequence, 1);
+        assert_eq!(client.next_game_action_sequence, 0);
+        let mut sent = transport.0.lock().unwrap().clone();
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE.bits().to_le_bytes();
+        assert_eq!(sent[0][4..8], flags);
+        assert_eq!(sent[2][4..8], flags);
+        let last = sent.pop().unwrap();
+        let mut expected = last.clone();
+        expected[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+            .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+        let (header, body) = expected.split_at(PACKET_HEADER_SIZE);
+        let expected = checksum(header).wrapping_add(checksum(body) ^ Isaac::new(2).next_key());
+        assert_eq!(last[..4], 2u32.to_le_bytes());
+        assert_eq!(
+            last[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
+            expected.to_le_bytes()
+        );
+    }
+
     /// Chat sent while reconnecting, for example, is dropped.
     #[tokio::test]
     async fn sending_without_a_session_is_an_error() {
@@ -3148,6 +3268,8 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
+            keys: Isaac::new(0),
         });
         client.recv_count = 5; // Something to acknowledge
         let message: Vec<u8> = (0..1001u32).map(|i| i as u8).collect();
@@ -3162,11 +3284,10 @@ mod tests {
             .unwrap();
 
         let sent = transport.0.lock().unwrap().clone();
+        let mut keys = Isaac::new(0);
         assert!(sent.iter().all(|p| p.len() <= PACKET_HEADER_SIZE + 464));
         for packet in &sent {
-            // The checksum isn't encrypted, so the packet mustn't say it is.
-            let flags = C2SPacket::read(&mut Cursor::new(packet)).unwrap().flags;
-            assert!(!flags.contains(PacketHeaderFlags::ENCRYPTED_CHECKSUM));
+            let key = keys.next_key();
             // ACE adds up separate checksums for the header, any ACK, and the
             // fragment's header and data.
             let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
@@ -3179,10 +3300,9 @@ mod tests {
             let (ack, fragment) =
                 packet[PACKET_HEADER_SIZE..].split_at(if has_ack { 4 } else { 0 });
             let (fragment_header, data) = fragment.split_at(FRAGMENT_HEADER_SIZE);
-            let expected = [&header[..], ack, fragment_header, data]
-                .iter()
-                .map(|part| checksum(part))
-                .fold(0u32, u32::wrapping_add);
+            let body = [ack, fragment_header, data].map(checksum);
+            let body = body.into_iter().fold(0, u32::wrapping_add);
+            let expected = checksum(&header).wrapping_add(body ^ key);
             assert_eq!(
                 packet[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4],
                 expected.to_le_bytes()
@@ -3227,6 +3347,8 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
+            keys: Isaac::new(0),
         });
 
         for (group, len) in [
@@ -3283,6 +3405,8 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
+            keys: Isaac::new(0),
         });
 
         MessageHandler::handle(
