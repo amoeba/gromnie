@@ -11,6 +11,7 @@
 //! await before it drops a connection.
 
 mod allegiance;
+mod barber;
 mod builders;
 mod character_deletion;
 mod character_info;

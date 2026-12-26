@@ -24,7 +24,6 @@ use super::skills::write_skill_table;
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::items::{Item, MAX_PACK_ITEMS};
-use crate::looks::tables::OBJECT_DESCRIPTION;
 use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
 use crate::protocol;
 use crate::protocol::{
@@ -239,11 +238,7 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
     let mut out = Vec::new();
     out.extend_from_slice(&avatar.id.to_le_bytes());
 
-    match look {
-        Some(look) => out.extend(protocol::encode_message(&look.description)),
-        // An ObjDesc without any palettes, textures or models
-        None => out.extend_from_slice(&[OBJECT_DESCRIPTION, 0, 0, 0]),
-    }
+    out.extend(protocol::encode_message(&avatar.appearance.description()));
 
     // PhysicsDesc: CSetup|MTable|STable|PeTable|Position, and maybe ObjScale.
     const PHYSICS_FLAGS: u32 = 0x0001 | 0x0002 | 0x0800 | 0x1000 | 0x8000;
@@ -256,7 +251,8 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
     write_u32s(
         &mut out,
         &[
-            body.motion_table_id,
+            look.and_then(|look| look.motion_table_id)
+                .unwrap_or(body.motion_table_id),
             body.sound_table_id,
             body.physics_table_id,
             look.and_then(|look| look.setup_id)
@@ -275,7 +271,7 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
         sequences.teleport,
         sequences.server_control,
         sequences.force_position,
-        0, // Visual description
+        sequences.look,
         INSTANCE_SEQUENCE,
     ] {
         push_u16(&mut out, sequence);

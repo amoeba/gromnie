@@ -6,6 +6,7 @@ use asheron_rs::enums::GameMessageGroup;
 use asheron_rs::messages::s2c::LoginAccountBanned;
 
 use super::Connection;
+use super::barber::BARBER;
 use super::state::Phase;
 use super::world_entry::write_string16l;
 use crate::moderation::{AUDIT, ban_notice, suffix};
@@ -136,6 +137,9 @@ impl Connection {
         };
         if self.presence.is_none() {
             return Vec::new();
+        }
+        if command.trim().eq_ignore_ascii_case(BARBER) {
+            return self.handle_barber().await;
         }
         let lines = self.run_command(command).await;
         let lines = lines.unwrap_or_else(|line| vec![line]);
