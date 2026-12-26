@@ -1292,7 +1292,7 @@ mod tests {
         let slots = EquipMask::MELEE_WEAPON;
         let mut item = Item {
             id: 0x8000_0001,
-            stack: Stack::new(dagger.into(), 1).unwrap(),
+            stack: Stack::new(dagger, 1).unwrap(),
             container: WORN,
             place: slots.bits(),
         };
