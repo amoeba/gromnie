@@ -202,7 +202,7 @@ impl Inventory {
             self.carried(to.id)?;
         }
         let max = to.stack.definition.max_stack;
-        if from.stack.class() != to.stack.class() || max == 1 {
+        if from.stack.class() != to.stack.class() || max == 1 || to.stack.capacity().is_some() {
             return Err(Refusal::DifferentStacks);
         }
         let amount = u16::try_from(amount).map_err(|_| Refusal::BadAmount)?;
@@ -254,7 +254,10 @@ impl Inventory {
     fn take(&self, id: u32, amount: u32) -> Result<(Item, Stack), Refusal> {
         let mut item = self.get(id)?.clone();
         let amount = u16::try_from(amount).map_err(|_| Refusal::BadAmount)?;
-        let max = item.stack.definition.max_stack;
+        let max = match item.stack.capacity() {
+            Some(_) => 0, // Nobody could tell which one has what's in it.
+            None => item.stack.definition.max_stack,
+        };
         if amount == 0 || amount >= item.stack.amount || amount > max {
             return Err(Refusal::BadAmount);
         }
@@ -617,6 +620,30 @@ mod tests {
         assert_eq!(hidden.len(), 1);
         assert_eq!(inventory.put(2, 1, 0), Err(Refusal::BadContainer));
         assert!(inventory.put(10, 1, 5).is_ok(), "it's there already");
+    }
+
+    /// Otherwise, what's in one that's gone would be nowhere.
+    #[test]
+    fn packs_are_not_stacks_even_if_their_definition_says_so() {
+        let mut definitions = temporary();
+        let sack = definitions.iter_mut().find(|d| d.class == SACK);
+        sack.unwrap().max_stack = 10;
+        let record = |id, class, amount, container| ItemRecord {
+            id,
+            class,
+            amount,
+            container,
+            place: id,
+        };
+        let all = vec![
+            record(1, SACK, 2, 0),
+            record(2, SACK, 1, 0),
+            record(3, APPLE, 5, 2),
+        ];
+        let (inventory, _) = Inventory::new(all, &by_class(definitions.into()));
+        assert_eq!(inventory.merge(2, 1, 1), Err(Refusal::DifferentStacks));
+        let split = inventory.split(1, 0, 0, 1);
+        assert_eq!(split.map(|_| ()), Err(Refusal::BadAmount));
     }
 
     #[test]

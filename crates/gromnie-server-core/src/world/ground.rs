@@ -65,7 +65,8 @@ pub(super) struct Ground {
 }
 
 impl Ground {
-    fn put(&mut self, item: Item, spot: Position, now: f64) {
+    /// Returns the item's token.
+    fn put(&mut self, item: Item, spot: Position, now: f64) -> u64 {
         self.last_token += 1;
         let id = item.id;
         let lying = Lying {
@@ -75,6 +76,7 @@ impl Ground {
             since: now,
         };
         self.items.insert(id, lying);
+        self.last_token
     }
 
     fn old(&self, now: f64) -> Vec<u32> {
@@ -164,12 +166,27 @@ impl Turn<'_> {
     }
 
     /// The store doesn't have the items with the IDs in `gone` on the ground
-    /// anymore, but it has `new` ones at `spot`.
-    pub(crate) fn finish(mut self, now: f64, gone: &[u32], new: Vec<Item>, spot: Position) {
+    /// anymore, but it has `new` ones at `spot`. The client of whoever did it is
+    /// told about that, but not about what others do from then on. So what it has
+    /// seen must be known before anyone else has their turn.
+    pub(crate) fn finish(
+        mut self,
+        now: f64,
+        gone: &[u32],
+        new: Vec<Item>,
+        spot: Position,
+        by: Option<&mut Presence>,
+    ) {
+        let mut seen = BTreeMap::new();
         let mut state = self.world.lock();
         state.remove(gone);
         for item in new {
-            state.ground.put(item, spot, now);
+            let id = item.id;
+            seen.insert(id, state.ground.put(item, spot, now));
+        }
+        if let Some(presence) = by {
+            presence.seen_items.retain(|id, _| !gone.contains(id));
+            presence.seen_items.extend(seen);
         }
         state.tell_near([spot; 2], None);
         drop(state);
@@ -227,7 +244,9 @@ impl World {
                 Entry::Occupied(old) if old.get().item == item && old.get().spot == spot => {
                     state.ground.items.insert(item.id, old.remove());
                 }
-                _ => state.ground.put(item, spot, now),
+                _ => {
+                    state.ground.put(item, spot, now);
+                }
             }
         }
         for session in state.sessions.values_mut() {
@@ -293,22 +312,16 @@ impl Presence {
         }
         Ok((lying.item.clone(), lying.spot))
     }
-
-    /// The client has been told what became of these items.
-    pub(crate) fn has_seen(&mut self, items: &[u32]) {
-        let state = self.world.lock();
-        for id in items {
-            match state.ground.items.get(id) {
-                Some(lying) => self.seen_items.insert(*id, lying.token),
-                None => self.seen_items.remove(id),
-            };
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::super::Sighting;
     use super::*;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
     use crate::items::Stack;
     use crate::items::definitions::temporary;
 
@@ -345,6 +358,41 @@ mod tests {
         assert_eq!(changed.gone, [7]);
         assert_eq!(changed.new[0].0.id, 200);
         assert_eq!(seen.len(), MAX_SEEN);
+    }
+
+    /// Right after someone's turn, another player can have theirs, before the
+    /// first one does anything else.
+    #[tokio::test]
+    async fn nobody_misses_what_others_do_right_after_them() {
+        let world = Arc::new(World::new());
+        let store = crate::store::MemoryStore::new();
+        let enter = |id: u32| {
+            let stats = CharacterStats::new();
+            let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+            world.enter(0.0, fellow, Default::default(), String::new(), stats)
+        };
+        let [mut first, mut second] = [2, 3].map(enter);
+        let items = |sightings: Vec<Sighting>| {
+            let about_item = |sighting| match sighting {
+                Sighting::ItemAppeared(item, _) => Some((item.id, true)),
+                Sighting::ItemLeft(id) => Some((id, false)),
+                _ => None,
+            };
+            Vec::from_iter(sightings.into_iter().filter_map(about_item))
+        };
+        let spot = Position::SPAWN;
+
+        let turn = world.ground(&store, 0.0).await.unwrap();
+        turn.finish(0.0, &[], vec![item(5), item(6)], spot, Some(&mut first));
+        assert_eq!(items(first.look(0.0)), [], "it was told already");
+        assert_eq!(items(second.look(0.0)), [(5, true), (6, true)]);
+
+        let turn = world.ground(&store, 0.0).await.unwrap();
+        turn.finish(0.0, &[5], vec![item(6)], spot, Some(&mut first));
+        let turn = world.ground(&store, 0.0).await.unwrap();
+        turn.finish(0.0, &[], vec![item(6)], spot, Some(&mut second));
+        assert_eq!(items(first.look(0.0)), [(6, false), (6, true)]);
+        assert_eq!(items(second.look(0.0)), [(5, false)]);
     }
 
     #[tokio::test]

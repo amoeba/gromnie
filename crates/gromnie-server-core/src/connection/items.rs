@@ -647,11 +647,7 @@ impl Connection {
                 .map(|item| item.id)
                 .collect();
             let new = lying(&inventory.after(planned, moved.new_id));
-            let known: Vec<u32> = new.iter().map(|item| item.id).chain(gone.clone()).collect();
-            turn.finish((self.now_fn)(), &gone, new, spot);
-            if let Some(presence) = &mut self.presence {
-                presence.has_seen(&known);
-            }
+            turn.finish((self.now_fn)(), &gone, new, spot, self.presence.as_mut());
         }
         let mut outputs = Vec::new();
         if burden != old_burden {
