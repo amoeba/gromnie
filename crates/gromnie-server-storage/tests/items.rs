@@ -21,6 +21,7 @@ const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
 const SACK: u32 = 166;
 const GUIDE: u32 = 29328;
+const LETTER: u32 = 30492;
 const DAGGER: u32 = 314;
 const SHIRT: u32 = 130;
 const ALL: [u32; 6] = [APPLE, 259, PYREAL, SACK, DAGGER, SHIRT];
@@ -311,7 +312,7 @@ async fn all_stores_have_the_same_definitions() {
     for store in stores() {
         assert_eq!(definition(&*store, 1).await, None);
         for class in [
-            SACK, APPLE, 259, PYREAL, GUIDE, 364, 365, 314, 44, 118, 130, 127, 132,
+            SACK, APPLE, 259, PYREAL, GUIDE, 364, 365, 314, 44, 118, 130, 127, 132, 5027, LETTER,
         ] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
@@ -1058,13 +1059,15 @@ async fn a_world_database_with_other_columns_is_refused() {
 
 #[tokio::test]
 async fn all_stores_have_the_same_books() {
-    let expected = MemoryStore::new().book_pages(GUIDE).await.unwrap();
-    assert!(expected.iter().any(|page| page.text.contains('\n')));
     for store in stores() {
-        assert_eq!(store.book_pages(GUIDE).await.unwrap(), expected);
+        for book in [GUIDE, LETTER] {
+            let expected = MemoryStore::new().book_pages(book).await.unwrap();
+            assert!(expected.iter().any(|page| page.text.contains('\n')));
+            assert_eq!(store.book_pages(book).await.unwrap(), expected);
+            let definition = definition(&*store, book).await.unwrap();
+            assert!(expected.len() <= definition.max_pages.unwrap().into());
+        }
         assert_eq!(store.book_pages(APPLE).await.unwrap(), []);
-        let guide = definition(&*store, GUIDE).await.unwrap();
-        assert!(expected.len() <= guide.max_pages.unwrap().into());
     }
 }
 
@@ -1099,6 +1102,9 @@ async fn temporary_pages_are_corrected_until_there_are_others() {
     for _ in 0..2 {
         let pages = dir.open().book_pages(GUIDE).await.unwrap();
         assert_eq!(pages, [page("", "First"), page("Me", "Second")]);
+        // Other books keep the pages that they came with.
+        let letter = MemoryStore::new().book_pages(LETTER).await.unwrap();
+        assert_eq!(dir.open().book_pages(LETTER).await.unwrap(), letter);
     }
 }
 

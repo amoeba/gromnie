@@ -104,10 +104,14 @@ pub fn find(prefix: Option<&str>) -> String {
 /// it was before. The others are those of `items::store::move_items`, which only do
 /// something after that.
 ///
-/// Parameters: `?1` to `?4` are the character's ID, the quest, and the new stamp.
-/// After those, the first has the old stamp or two nulls, and the first two of
-/// `move_parameters`. The second has all three of those. The last has no
-/// parameters at all.
+/// Parameters of the first two, starting with `?1`:
+///
+/// 1. The character's ID, the quest, how often and when in the new stamp, the same
+///    two of the old stamp or two nulls, and the first two of `move_parameters`.
+/// 2. The same first four, without the old stamp, and all three of
+///    `move_parameters`.
+///
+/// The last has none.
 pub fn move_items(prefix: Option<&str>) -> [String; 3] {
     let stamps = stamps(prefix);
     let had_all = has_all(prefix, "?7", "?8");
