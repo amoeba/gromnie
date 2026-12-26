@@ -6,7 +6,8 @@
 //! what's in `Npc`.
 
 use asheron_rs::enums::{
-    GameEvent, ItemType, ObjectDescriptionFlag, PhysicsState, RadarBehavior, Usable, WeenieError,
+    GameEvent, ItemType, ObjectDescriptionFlag, PhysicsState, RadarBehavior, RadarColor, Usable,
+    WeenieError,
 };
 use asheron_rs::gameevents::ItemUseDone;
 use asheron_rs::messages::s2c::ItemCreateObject;
@@ -36,6 +37,7 @@ const ITEMS_CAPACITY: u32 = 0x2;
 const CONTAINERS_CAPACITY: u32 = 0x4;
 const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
+const RADAR_COLOR: u32 = 0x10_0000;
 const RADAR_BEHAVIOR: u32 = 0x80_0000;
 
 /// The icon of 62 of the 69 NPCs in the captures, without the 0x06000000 that
@@ -47,12 +49,6 @@ const RADIUS: f32 = 3.0;
 /// Retail didn't say how much NPCs can carry.
 const UNKNOWN_CAPACITY: u8 = 0xFF;
 
-/// `VENDOR` is what makes the client show it as an NPC on the radar. Retail sent
-/// it for all of them, also for those that don't sell anything. None said which
-/// color to use instead, except for one that said yellow, which is the same.
-const BEHAVIOR: ObjectDescriptionFlag =
-    ObjectDescriptionFlag::STUCK.union(ObjectDescriptionFlag::VENDOR);
-
 /// TODO: They're all bare, because their definitions don't say anything about
 /// looks and clothes yet.
 fn describe(npc: &Npc) -> ItemCreateObject {
@@ -60,6 +56,24 @@ fn describe(npc: &Npc) -> ItemCreateObject {
     let scale = body.scale();
     let [x, y, z] = npc.position.origin;
     let [facing_w, facing_z] = npc.position.heading;
+    let mut state = PhysicsState::REPORT_COLLISION
+        | PhysicsState::IGNORE_COLLISION
+        | PhysicsState::GRAVITY
+        | PhysicsState::REPORT_COLLISION_AS_ENVIRONMENT;
+    let mut header = ITEMS_CAPACITY | CONTAINERS_CAPACITY | USABLE | USE_RADIUS | RADAR_BEHAVIOR;
+    let mut behavior = ObjectDescriptionFlag::STUCK;
+    let mut blip_color = None;
+    // As retail did, in the captures from WintersEbb. If a player drops an item on
+    // a vendor, the client uses the vendor to sell it. So only vendors can have
+    // that flag, or nobody could give the others anything. It also makes them
+    // yellow on the radar, which has to be said for the others.
+    if npc.shop.is_some() {
+        behavior |= ObjectDescriptionFlag::VENDOR;
+    } else {
+        state |= PhysicsState::EDGE_SLIDE;
+        header |= RADAR_COLOR;
+        blip_color = Some(RadarColor::Yellow);
+    }
     ItemCreateObject {
         object_id: ObjectId(npc.id),
         object_description: ObjDesc {
@@ -74,10 +88,7 @@ fn describe(npc: &Npc) -> ItemCreateObject {
         },
         physics_description: PhysicsDesc {
             flags: SETUP | MOTION_TABLE | SOUND_TABLE | POSITION | scale.map_or(0, |_| SCALE),
-            state: PhysicsState::REPORT_COLLISION
-                | PhysicsState::IGNORE_COLLISION
-                | PhysicsState::GRAVITY
-                | PhysicsState::REPORT_COLLISION_AS_ENVIRONMENT,
+            state,
             movement_buffer: None,
             autonomous: None,
             animation_frame: None,
@@ -120,12 +131,12 @@ fn describe(npc: &Npc) -> ItemCreateObject {
             object_instance_sequence: INSTANCE_SEQUENCE,
         },
         weenie_description: PublicWeenieDesc {
-            header: ITEMS_CAPACITY | CONTAINERS_CAPACITY | USABLE | USE_RADIUS | RADAR_BEHAVIOR,
+            header,
             name: npc.name.clone(),
             weenie_class_id: PackedDWORD(npc.class),
             icon: PackedDWORD(ICON),
             type_: ItemType::CREATURE,
-            behavior: BEHAVIOR,
+            behavior,
             header2: None,
             plural_name: None,
             items_capacity: Some(UNKNOWN_CAPACITY),
@@ -146,7 +157,7 @@ fn describe(npc: &Npc) -> ItemCreateObject {
             valid_slots: None,
             slot: None,
             priority: None,
-            blip_color: None,
+            blip_color,
             radar_enum: Some(RadarBehavior::ShowAlways),
             physics_script: None,
             workmanship: None,

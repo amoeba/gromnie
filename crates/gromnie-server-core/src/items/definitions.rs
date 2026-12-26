@@ -127,6 +127,12 @@ fn column_names(prefix: &str) -> String {
 }
 
 impl Definition {
+    /// What more than one are called.
+    pub(crate) fn plural(&self) -> String {
+        let plural = self.plural.clone();
+        plural.unwrap_or_else(|| format!("{}s", self.name))
+    }
+
     /// As SQL, in the order of `COLUMNS`.
     fn values(&self) -> String {
         let text = |text: &str| format!("'{}'", text.replace('\'', "''"));

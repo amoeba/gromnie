@@ -44,7 +44,8 @@
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
 //! Characters carry the items that the operator gave them (`items`). NPCs stand in
-//! the world, and say a line to players who use them (`npcs`).
+//! the world, say a line to players who use them (`npcs`), and give them something
+//! for items that they want (`quests`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -89,6 +90,7 @@ pub mod npcs;
 mod packet_keys;
 pub mod passwords;
 pub mod protocol;
+pub mod quests;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;

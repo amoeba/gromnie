@@ -31,6 +31,7 @@ mod looks;
 mod moderation;
 mod movement;
 mod npcs;
+mod quests;
 mod shortcuts;
 mod skills;
 mod staff;

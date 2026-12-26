@@ -5,19 +5,21 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     ChatFragmentType, ContainerProperties, EndTradeReason, GameAction, GameEvent,
-    PropertyInstanceId, PropertyInt, S2CMessage, TradeSide, WeenieError, WeenieErrorWithString,
+    PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, TradeSide, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
-    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
-    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, TradeAcceptTrade,
-    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
-    TradeTradeFailure,
+    CommunicationHearDirectSpeech, CommunicationTransientString, CommunicationWeenieError,
+    CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
+    ItemServerSaysMoveItem, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade,
+    TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
     ItemCreateObject, ItemDeleteObject, ItemServerSaysRemove, ItemUpdateStackSize,
-    MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
+    MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64,
+    QualitiesUpdateInstanceId,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
@@ -121,6 +123,15 @@ pub enum Told {
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
+    /// What someone says to the player: their ID and the text.
+    Says(u32, String),
+    Level(i32),
+    Credits(i32),
+    /// All experience, and what can still be spent.
+    Experience(i64),
+    Unspent(i64),
+    /// Text about reaching a level.
+    Advanced(String),
     /// The red text over the world.
     Status(String),
     /// A trade starts: who asked for it, whom the client trades with, and the stamp.
@@ -194,11 +205,24 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             return match update.key {
                 PropertyInt::EncumbranceVal => Told::Burden(update.value),
                 PropertyInt::CoinValue => Told::Coins(update.value),
+                PropertyInt::Level => Told::Level(update.value),
+                PropertyInt::AvailableSkillCredits => Told::Credits(update.value),
+                other => panic!("{other:?}"),
+            };
+        }
+        if is(S2CMessage::QualitiesPrivateUpdateInt64) {
+            let update: QualitiesPrivateUpdateInt64 = read(payload);
+            return match update.key {
+                PropertyInt64::TotalExperience => Told::Experience(update.value),
+                PropertyInt64::AvailableExperience => Told::Unspent(update.value),
                 other => panic!("{other:?}"),
             };
         }
         if is(S2CMessage::CommunicationTextboxString) {
             let text: CommunicationTextboxString = read(payload);
+            if text.type_ == ChatFragmentType::Advancement {
+                return Told::Advanced(text.text);
+            }
             assert_eq!(text.type_, ChatFragmentType::Default);
             return Told::Text(text.text);
         }
@@ -228,6 +252,11 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         if event == GameEvent::CommunicationWeenieErrorWithString as u32 {
             let error: CommunicationWeenieErrorWithString = read(&payload[12..]);
             return Told::Error(error.type_, error.text);
+        }
+        if event == GameEvent::CommunicationHearDirectSpeech as u32 {
+            let tell: CommunicationHearDirectSpeech = read(&payload[12..]);
+            assert_eq!(tell.type_, ChatFragmentType::Tell);
+            return Told::Says(tell.sender_id.0, tell.message);
         }
         if let Some(told) = told_about_trade(event, &payload[12..]) {
             return told;

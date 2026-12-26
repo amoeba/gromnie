@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     ChatFragmentType, CreatureType, GameAction, GameEvent, ItemType, ObjectDescriptionFlag,
-    PropertyInt, PropertyString, RadarBehavior, Usable, WeenieError,
+    PropertyInt, PropertyString, RadarBehavior, RadarColor, Usable, WeenieError,
 };
 use asheron_rs::gameevents::{CommunicationHearDirectSpeech, ItemSetAppraiseInfo, ItemUseDone};
 use asheron_rs::messages::s2c::{ItemCreateObject, ItemDeleteObject};
@@ -128,8 +128,8 @@ async fn players_see_npcs_as_retail_showed_them() {
     let objects = appeared(&received);
     assert_eq!(ids(&objects), [greeter.id, wanderer.id]);
 
-    // What isn't from the definition is the same for each of 69 retail NPCs that
-    // answered players in the captures.
+    // What isn't from the definition is the same for most of the 79 retail vendors
+    // in the captures from WintersEbb.
     let weenie = &objects[0].weenie_description;
     assert_eq!(weenie.name, greeter.name);
     assert_eq!(weenie.weenie_class_id.0, greeter.class);
@@ -159,6 +159,15 @@ async fn players_see_npcs_as_retail_showed_them() {
     );
     let facing = &position.frame.orientation;
     assert!((facing.w - greeter.qw).abs() < 1e-4 && (facing.z - greeter.qz).abs() < 1e-4);
+
+    // Those who sell nothing were different, or players couldn't give them anything:
+    // the client uses a vendor instead.
+    let weenie = &objects[1].weenie_description;
+    assert_eq!(weenie.behavior, ObjectDescriptionFlag::STUCK);
+    assert_eq!(weenie.header, 0x90_0036);
+    assert_eq!(weenie.blip_color, Some(RadarColor::Yellow));
+    assert_eq!(weenie.radar_enum, Some(RadarBehavior::ShowAlways));
+    assert_eq!(objects[1].physics_description.state.bits(), 0x60_0418);
 }
 
 #[tokio::test]
