@@ -11,7 +11,7 @@ use asheron_rs::messages::s2c::{EffectsPlayScriptType, EffectsSoundEvent, ItemSe
 use asheron_rs::readers::ACDataType;
 use common::{
     CREATE_OBJECT, DELETE_OBJECT, LOG_OFF, Player, Received, Server, game_action, message, opcodes,
-    train,
+    packet, train,
 };
 use gromnie_server_core::experience::CharacterStats;
 
@@ -301,6 +301,46 @@ async fn nobody_stays_hidden() {
     watcher.pushed();
     act(&mut player, RECALL, &[]).await;
     assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+}
+
+#[tokio::test]
+async fn those_who_arrive_see_who_is_hidden() {
+    let server = Server::new();
+    let (mut player, id) = enter(&server, "Actor").await;
+    act(&mut player, RECALL, &[]).await;
+    let watcher_id = server.add("watcher", "Watcher").await;
+    let mut watcher = server.log_in("watcher").await;
+    let received = watcher.enter(watcher_id).await;
+    assert!(effects(&received).contains(&Appears(id, HIDDEN)));
+    act(&mut watcher, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), []);
+
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
+    // Saying it again doesn't show the effect again.
+    for _ in 0..5 {
+        assert_eq!(act(&mut player, LOGIN_COMPLETE, &[]).await, []);
+    }
+    assert_eq!(watcher.pushed(), []);
+}
+
+#[tokio::test]
+async fn a_player_who_leaves_while_hidden_is_gone() {
+    const DISCONNECT: u32 = 0x8000;
+    for disconnects in [false, true] {
+        let server = Server::new();
+        let (mut player, id, mut watcher) = two(&server).await;
+        act(&mut player, RECALL, &[]).await;
+        assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+        if disconnects {
+            player.send(packet(DISCONNECT, &[])).await;
+        } else {
+            player.log_off().await;
+        }
+        assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
+        wait(&server, 60);
+        assert_eq!(watcher.pushed(), []);
+    }
 }
 
 #[tokio::test]
