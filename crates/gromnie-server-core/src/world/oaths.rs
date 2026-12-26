@@ -655,7 +655,13 @@ mod tests {
     fn enter_again(world: &Arc<World>, id: u32, account: &str) -> Presence {
         let stats = CharacterStats::new();
         let fellow = Fellow::new(id, account, &stats);
-        world.enter(fellow, CharacterSetup::default(), account.into(), stats)
+        world.enter(
+            0.0,
+            fellow,
+            CharacterSetup::default(),
+            account.into(),
+            stats,
+        )
     }
 
     fn offers(presence: &mut Presence) -> Vec<u32> {

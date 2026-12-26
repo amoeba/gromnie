@@ -395,6 +395,11 @@ impl Server {
         self.now.fetch_add(seconds, Ordering::Relaxed);
     }
 
+    /// Set the clock back, as hosts can.
+    pub fn set_back(&self, seconds: u64) {
+        self.now.fetch_sub(seconds, Ordering::Relaxed);
+    }
+
     /// Give `account` a character, and return its ID.
     pub async fn add(&self, account: &str, name: &str) -> u32 {
         register(&*self.store, account).await;
