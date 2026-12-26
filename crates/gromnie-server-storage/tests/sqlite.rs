@@ -332,6 +332,20 @@ async fn titles_are_stored_and_older_characters_have_none() {
 }
 
 #[tokio::test]
+async fn shortcuts_are_stored_and_older_characters_have_none() {
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("shortcuts").is_some());
+    let mut stats: CharacterStats = serde_json::from_value(old).unwrap();
+    assert_eq!(stats, CharacterStats::new());
+
+    stats.shortcuts.set(17, u32::MAX);
+    let store = gromnie_server_storage::SqliteStore::in_memory().unwrap();
+    store.save_stats(1, &stats).await.unwrap();
+    let loaded = store.get_stats(1).await.unwrap().unwrap();
+    assert_eq!(loaded.shortcuts, stats.shortcuts);
+}
+
+#[tokio::test]
 async fn stats_are_only_replaced_if_nobody_else_wrote() {
     for store in [
         Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
