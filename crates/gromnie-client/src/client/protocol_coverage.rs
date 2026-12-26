@@ -105,9 +105,9 @@ fn emit_parse_failure(client: &mut Client, message: &RawMessage, reason: String)
 /// Serialize a parsed generated message with full field fidelity.
 ///
 /// Generated messages implement `Serialize`, so consumers can read fields that
-/// have not been mapped to a typed event (or to WIT) yet. If serialization
-/// fails (for example, a non-finite float), keep a debug representation rather
-/// than dropping the message.
+/// have not been mapped to a typed event (or to WIT) yet. JSON has no non-finite
+/// floats, so those become `null`. If serialization fails, keep a debug
+/// representation rather than dropping the message.
 fn parsed_fields<T: Serialize + std::fmt::Debug>(value: &T) -> serde_json::Value {
     serde_json::to_value(value)
         .unwrap_or_else(|_| serde_json::Value::String(format!("{:?}", value)))
@@ -1351,9 +1351,7 @@ pub fn c2s_coverage(opcode: C2SMessage) -> C2sCoverage {
 
         C2SMessage::DDDRequestDataMessage => C2sCoverage::Typed,
 
-        C2SMessage::DDDInterrogationResponseMessage => {
-            C2sCoverage::Custom("raw up-to-date DDD response bytes")
-        }
+        C2SMessage::DDDInterrogationResponseMessage => C2sCoverage::Typed,
 
         C2SMessage::DDDOnEndDDD => C2sCoverage::Typed,
 
@@ -1473,7 +1471,7 @@ mod tests {
             .iter()
             .filter(|opcode| matches!(c2s_coverage((*opcode).clone()), C2sCoverage::Unsupported(_)))
             .count();
-        assert_eq!((c2s_typed, c2s_custom, c2s_unsupported), (13, 2, 0));
+        assert_eq!((c2s_typed, c2s_custom, c2s_unsupported), (14, 1, 0));
     }
 
     #[test]
@@ -1561,14 +1559,18 @@ mod tests {
             C2SMessage::LoginSendEnterWorld,
         );
 
-        // Every C2S opcode now goes through the generic serializer except the
-        // two documented custom byte formats.
+        // Every C2S opcode now goes through the generic serializer except
+        // character creation, which uses ACE's format.
         assert!(matches!(
             c2s_coverage(C2SMessage::CharacterCharacterDelete),
             C2sCoverage::Typed
         ));
         assert!(matches!(
             c2s_coverage(C2SMessage::DDDInterrogationResponseMessage),
+            C2sCoverage::Typed
+        ));
+        assert!(matches!(
+            c2s_coverage(C2SMessage::CharacterSendCharGenResult),
             C2sCoverage::Custom(_)
         ));
     }
