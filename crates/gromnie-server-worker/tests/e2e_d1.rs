@@ -1035,3 +1035,64 @@ async fn worker_d1_refuses_old_character_ids() {
 
     let _ = std::fs::remove_dir_all(&persist);
 }
+
+/// The operator gives someone an item with the SQL in the README. This also shows
+/// that D1 allows what the schema does to number items.
+#[tokio::test]
+async fn worker_d1_shows_items_that_the_operator_gave() {
+    if !gate() {
+        return;
+    }
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-items",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("items", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let file = shard_file(&persist).expect("a shard database");
+    let readme = include_str!("../README.md");
+    let command = readme
+        .lines()
+        .find(|line| line.contains("INSERT INTO items"));
+    let sql = command.unwrap().trim().trim_matches('"');
+    let sql = sql.replace("Their Character", "ari");
+    let given = rusqlite::Connection::open(&file).unwrap().execute(&sql, []);
+    assert_eq!(given.unwrap(), 1);
+
+    let (worker, port) = start("again");
+    let client = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{port}"))
+        .with_account("ari", "pw")
+        .with_connect_timeout(Duration::from_secs(20));
+    let client = client.connect().await.expect("login should succeed");
+    let mut events = client.subscribe();
+    client.enter_world("Ari").await.expect("enter the world");
+    let item = async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                stack_size,
+                container_id: Some(_),
+                ..
+            })) = event
+            {
+                return (object_id, name, stack_size);
+            }
+        }
+    };
+    let item = tokio::time::timeout(Duration::from_secs(20), item).await;
+    let expected = (0x8000_0000, "Apple".to_string(), Some(5));
+    assert_eq!(item.expect("no item"), expected);
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}

@@ -27,6 +27,8 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::store as item_store;
+use gromnie_server_core::items::{GiveItem, ItemRecord, Stack};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
@@ -190,6 +192,31 @@ impl SqliteStore {
             .map_err(err)?;
         transaction.commit().map_err(err)?;
         Ok(exists)
+    }
+
+    /// Give the character called `name`, in any case, a new item, for the
+    /// operator. They see it the next time they enter the world.
+    pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        let params = (name, stack.class(), stack.amount());
+        let given = transaction
+            .query_row(&item_store::give_item(SHARD), params, |row| row.get(0))
+            .optional()
+            .map_err(err)?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM shard.characters WHERE name = ?1 COLLATE NOCASE)",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        transaction.commit().map_err(err)?;
+        Ok(match given {
+            Some(id) => GiveItem::Given(id),
+            None if exists => GiveItem::PackFull,
+            None => GiveItem::NoCharacter,
+        })
     }
 
     /// Run all of `statements`, or none.
@@ -506,6 +533,24 @@ impl Store for SqliteStore {
             self.lock()?
                 .query_row(&sql, [character_id, seconds], |row| row.get(0))
                 .map_err(err)
+        })
+    }
+
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&item_store::list_items(SHARD)).map_err(err)?;
+            let items = stmt.query_map([character_id], |row| {
+                Ok(ItemRecord {
+                    id: row.get(0)?,
+                    class: row.get(1)?,
+                    amount: row.get(2)?,
+                })
+            });
+            items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
         })
     }
 

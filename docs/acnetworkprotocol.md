@@ -113,14 +113,17 @@ are tested in `crates/gromnie-server-core/tests/crypto.rs`:
 
 gromnie-server checks this for everything that clients send:
 
-- LoginRequest and ConnectResponse have a plain checksum, as there are no keys
-  yet.
-- After that, only packets with the right key do anything, and each key works
-  once. Retail clients encrypted everything that carries a message or a ping.
+- The handshake is plain: LoginRequest, and also ConnectResponse, though the
+  client has the seeds by then.
+- Messages, pings and everything else that a session consists of need the right
+  key, and each key works once. Retail clients encrypted all of these.
 - Retail clients also sent some packets with a plain checksum: ACKs, requests to
   send packets again, and `DISCONNECT`. The server ignores them, except that a
   plain `DISCONNECT` ends the session if nothing encrypted follows within 30
   seconds.
+- A repeated LoginRequest gets the same answer again. Once the client has used
+  its keys, it starts a new session instead, but only with the same account and
+  password, and after 5 seconds without anything encrypted.
 
 `tests/crypto.rs` asserts that:
 - gromnie's single- and multi-fragment encrypted packets verify the way the
@@ -226,7 +229,7 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 ## Known gaps / not yet confirmed
 
 - Full reliability/retransmission behavior (NAKs/retransmit cache) is not
-  implemented; gromnie logs and ignores plain ACK pings and DISCONNECT.
+  implemented; gromnie ignores ACKs and requests to send packets again.
 - ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
   cadence, 20-second TimeSync cadence) is simplified to request-driven
   immediate sends.
@@ -253,7 +256,9 @@ player object in the 3D world:
 
 - `OrderedGameEvent` (0xF7B0, UIQueue 0x9): `Login_PlayerDescription` (0x0013)
   with name, level, experience, attributes/vitals, skills and skill credits,
-  player options, and empty inventory/equipped lists.
+  player options, the IDs of the items in the main pack, their total burden
+  (`EncumbranceVal`) and the total of the coins (`CoinValue`). The list of
+  equipped items is always empty.
 - `OrderedGameEvent`: `Social_CharacterTitleTable` (0x0029, version 1 followed
   by display title and PackableList of titles — confirmed by
   `entergameworld.pcap`) and `Social_FriendsUpdate` (0x0021, empty full list).
@@ -276,6 +281,8 @@ player object in the 3D world:
   PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
   the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
   provides shared retro-compatible decoders for gromnie-client and the test client.
+- `Item_CreateObject` for each item in the main pack, after the player and their
+  position. It names the player as its container and has no position.
 
 ## Character creation
 
@@ -330,5 +337,5 @@ Character creation establishes the player's appearance setup:
   the server currently sends an empty `ObjDesc` (no palette/texture/model
   overrides for hair or clothing yet).
 
-Inventory items and world objects are not sent yet because the prototype has
-no items; `PlayerDescription` advertises zero inventory/equipped items.
+Nobody can wear anything yet, and there are no objects in the world other than
+players.

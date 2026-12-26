@@ -17,10 +17,12 @@ use super::Connection;
 use super::allegiance::to_client_options;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
+use super::items::{content_profile, total_burden, total_coins};
 use super::movement::write_position;
 use super::skills::write_skill_table;
 use crate::appearance::{CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
+use crate::items::{Item, MAX_PACK_ITEMS};
 use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
 use crate::protocol;
 use crate::protocol::{
@@ -74,10 +76,11 @@ pub(crate) fn encode_login_player_description(
     stats: &CharacterStats,
     setup: CharacterSetup,
     allegiance_rank: u32,
+    items: &[Item],
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 6] = [
+    let int_props: [(u32, i32); 8] = [
         (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
         (
             PropertyInt::AvailableSkillCredits as u32,
@@ -91,6 +94,11 @@ pub(crate) fn encode_login_player_description(
         (PropertyInt::Gender as u32, setup.gender as i32),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
+        (
+            PropertyInt::EncumbranceVal as u32,
+            total_burden(items) as i32,
+        ),
+        (PropertyInt::CoinValue as u32, total_coins(items) as i32),
     ];
     let int64_props: [(u32, i64); 2] = [
         (
@@ -152,7 +160,7 @@ pub(crate) fn encode_login_player_description(
     write_skill_table(&mut out, stats);
 
     // PlayerModule: option flags, CharacterOptions1, 8 empty spell lists,
-    // SpellbookFilters, CharacterOptions2, inventory/equipped counts.
+    // SpellbookFilters, CharacterOptions2, inventory, equipped count.
     let option_flags = 0x40 | 0x20 | 0x400; // CharacterOptions2 | SpellbookFilters | SpellLists8
     let (deceives, shown) = examine::to_client_options(stats.disclosure);
     let first_options = (to_client_options(stats.allegiance) | deceives).bits();
@@ -169,7 +177,12 @@ pub(crate) fn encode_login_player_description(
     }
     options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
     write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
-    write_u32s(&mut out, &[0, 0]); // inventory count, equipped count
+    let content = content_profile(items);
+    write_u32s(&mut out, &[content.count]);
+    for entry in &content.list {
+        out.extend(protocol::encode_message(entry));
+    }
+    write_u32s(&mut out, &[0]); // equipped count
     debug_assert_eq!(stats.attributes.len(), ATTRIBUTES_COUNT);
     debug_assert_eq!(stats.vitals.len(), VITALS_COUNT);
     out
@@ -276,7 +289,7 @@ pub(crate) fn encode_player_create_object(
     write_u32s(&mut out, &[0x10]); // ItemType::CREATURE
     write_u32s(&mut out, &[0x04 | 0x08 | 0x10]); // STUCK|PLAYER|ATTACKABLE
     align4(&mut out);
-    write_u8_into(&mut out, 102); // ItemsCapacity
+    write_u8_into(&mut out, MAX_PACK_ITEMS); // ItemsCapacity
     write_u8_into(&mut out, 7); // ContainersCapacity
     write_u32s(&mut out, &[0x0000_0001]); // Usable::No
     out.extend_from_slice(&0.5f32.to_le_bytes()); // UseRadius
@@ -310,9 +323,10 @@ impl Connection {
         name: &str,
         stats: &CharacterStats,
         setup: CharacterSetup,
+        items: &[Item],
     ) -> Vec<Vec<u8>> {
         let payload =
-            encode_login_player_description(name, stats, setup, self.flow.allegiance_rank);
+            encode_login_player_description(name, stats, setup, self.flow.allegiance_rank, items);
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 

@@ -230,10 +230,10 @@ interface host {
 
     /// Full `PublicWeenieDesc` (behavioral descriptor).
     ///
-    /// Fields the pinned `asheron-rs` parser cannot preserve are omitted:
-    /// `weenie-class-id`, `icon`, `icon-overlay`, `icon-underlay` are
-    /// opaque `PackedDWORD` values the reader discards, and `restrictions`
-    /// (`RestrictionDB`) holds a hash table that has no WIT representation.
+    /// Some fields are omitted: `weenie-class-id`, `icon`, `icon-overlay` and
+    /// `icon-underlay`, because `asheron-rs` couldn't read them when this was
+    /// written, and `restrictions` (`RestrictionDB`), which holds a hash table
+    /// that has no WIT representation.
     record public-weenie-desc-msg {
         header: u32,
         name: string,
