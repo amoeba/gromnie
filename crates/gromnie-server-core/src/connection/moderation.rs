@@ -189,7 +189,7 @@ impl Connection {
             return Err(notice);
         }
         match Command::parse(command).map_err(|err| err.to_string())? {
-            Command::Reports => self.list_reports(now).await,
+            Command::Reports => self.list_reports(role, now).await,
             Command::Act {
                 action,
                 name,
@@ -300,16 +300,19 @@ impl Connection {
             return Err(format!("{name} isn't {state}."));
         }
 
-        // All of this took time. Whoever asked may have lost the right to it.
-        if self.role_of(&record.moderator_account).await? < role {
+        // All of this took time. The store checks again whether they may, but
+        // it doesn't know about boots.
+        if self.is_ended() {
             return Err(CommandError::Unknown.to_string());
         }
-        if let Some(notice) = self.gag_notice() {
-            return Err(notice);
-        }
-        if let Err(err) = self.store.moderate(record).await {
+        let is_done = self.store.moderate(role, record).await.map_err(|err| {
             self.log(&format!("STORE_ERROR moderate({record:?}): {err}"));
-            return Err(NOTHING_DONE.into());
+            NOTHING_DONE.to_string()
+        })?;
+        if !is_done {
+            self.log(&format!("MODERATION_DENIED {record:?}"));
+            self.check_right(role, &record.moderator_account).await?;
+            return Err(format!("You can't do that to {name}."));
         }
         self.log(&format!("MODERATION {record:?}"));
         let (lasting, reason) = (sanction.describe(*now), suffix(&record.reason));
@@ -341,11 +344,27 @@ impl Connection {
         })
     }
 
-    async fn list_reports(&self, now: f64) -> Result<Vec<String>, String> {
+    fn is_ended(&self) -> bool {
+        self.login.as_ref().is_none_or(|login| login.is_ended())
+    }
+
+    /// Whether `account`, which is this one, can still use commands as `role`.
+    /// It may have lost that while a command waited for the store.
+    async fn check_right(&self, role: Role, account: &str) -> Result<(), String> {
+        let is_demoted = self.role_of(account).await? < role;
+        if is_demoted || self.is_ended() {
+            return Err(CommandError::Unknown.to_string());
+        }
+        self.gag_notice().map_or(Ok(()), Err)
+    }
+
+    async fn list_reports(&self, role: Role, now: f64) -> Result<Vec<String>, String> {
         let reports = self.store.recent_reports().await.map_err(|err| {
             self.log(&format!("STORE_ERROR recent_reports: {err}"));
             "The server couldn't read the reports. Try again.".to_string()
         })?;
+        let account = self.flow.account.as_deref().unwrap_or_default();
+        self.check_right(role, account).await?;
         if reports.is_empty() {
             return Err("There are no reports.".into());
         }

@@ -1644,6 +1644,54 @@ async fn worker_d1_completes_quests_once() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// D1 has to say whether it did what a moderator wants, or whether they lost the
+/// right to it meanwhile.
+#[tokio::test]
+async fn worker_d1_checks_moderators_when_it_stores() {
+    if !gate() {
+        return;
+    }
+
+    let (udp, http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-moderators",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("moderators", udp, http, &persist, "moderators");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(udp, "mo", "Mo").await);
+    drop(enter(udp, "bob", "Bob").await);
+    let auth = auth_database(&persist).expect("an auth database");
+    auth.busy_timeout(Duration::from_secs(10)).unwrap();
+    // What the README says to run
+    let sql = "INSERT OR REPLACE INTO account_roles SELECT name, created_at, 'moderator' FROM accounts WHERE name = 'mo'";
+    assert_eq!(auth.execute(sql, []), Ok(1));
+    let client = SkillClient::connect_as(udp, "mo");
+    client.enter_as("mo", FIRST_ID);
+    let command = |text: &str, answer: &str| {
+        let talk = GameAction::CommunicationTalk as u32;
+        client.send(0xF7B1, &[words(&[0, talk]), string_bytes(text)].concat());
+        client.wait_for(answer.as_bytes());
+    };
+    let count = |table: &str| {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE account = 'bob'");
+        let count = auth.query_row(&sql, [], |row| row.get::<_, u32>(0));
+        count.unwrap()
+    };
+    command("@gag Bob, 1h", "Gagged the account of Bob for 60 minutes.");
+    assert_eq!((count("sanctions"), count("moderation_log")), (1, 1));
+    command("@ungag Bob", "Bob can talk again.");
+    assert_eq!((count("sanctions"), count("moderation_log")), (0, 2));
+
+    // The connection doesn't know about this yet, as if it had just happened.
+    let sql = "INSERT INTO sanctions VALUES ('mo', 'gag', NULL, '')";
+    assert_eq!(auth.execute(sql, []), Ok(1));
+    command("@gag Bob, 1h", "You can't do that to Bob.");
+    assert_eq!((count("sanctions"), count("moderation_log")), (0, 2));
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// What a character has in the database now.
 async fn inventory(file: &Path, owner: u32) -> Inventory {
     let shard = rusqlite::Connection::open(file).unwrap();

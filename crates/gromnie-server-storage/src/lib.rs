@@ -303,11 +303,13 @@ impl SqliteStore {
     }
 
     /// Run all of `statements`, or none.
-    fn run(&self, statements: Vec<Statement>) -> Result<(), StoreError> {
+    /// Returns whether the first statement changed something.
+    fn run(&self, statements: Vec<Statement>) -> Result<bool, StoreError> {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        execute_all(&transaction, statements)?;
-        transaction.commit().map_err(err)
+        let is_changed = execute_all(&transaction, statements)?;
+        transaction.commit().map_err(err)?;
+        Ok(is_changed)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
@@ -320,14 +322,16 @@ impl SqliteStore {
 fn execute_all(
     transaction: &Transaction<'_>,
     statements: Vec<Statement>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
+    let mut first = None;
     for (sql, values) in statements {
         let values = values.into_iter().map(parameter);
-        transaction
+        let changed = transaction
             .execute(&sql, params_from_iter(values))
             .map_err(err)?;
+        first.get_or_insert(changed);
     }
-    Ok(())
+    Ok(first.is_some_and(|changed| changed > 0))
 }
 
 /// The alias of the database with accounts and what moderators do.
@@ -1264,16 +1268,20 @@ impl Store for SqliteStore {
 
     fn moderate<'a>(
         &'a self,
+        role: Role,
         record: &'a Record,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.run(moderation_store::moderate(DATABASE, record)) })
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.run(moderation_store::moderate(DATABASE, role, record)) })
     }
 
     fn add_report<'a>(
         &'a self,
         report: &'a Report,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.run(moderation_store::add_report(DATABASE, report)) })
+        Box::pin(async move {
+            self.run(moderation_store::add_report(DATABASE, report))?;
+            Ok(())
+        })
     }
 
     fn recent_reports(

@@ -117,15 +117,28 @@ impl From<Option<f64>> for Value<'_> {
 /// SQL with its parameters.
 pub type Statement<'a> = (String, Vec<Value<'a>>);
 
-/// Do what `record` says, and log it. These have to run in one transaction, in
-/// this order.
-pub fn moderate<'a>(prefix: Option<&str>, record: &'a Record) -> Vec<Statement<'a>> {
-    let sanctions = table(prefix, "sanctions");
-    let log = table(prefix, "moderation_log");
+/// Log what `record` says, and do it, if the moderator may as `role`. These have
+/// to run in one transaction, in this order. The first one changes a row only if
+/// they may, and nothing else happens otherwise.
+pub fn moderate<'a>(prefix: Option<&str>, role: Role, record: &'a Record) -> Vec<Statement<'a>> {
+    let [sanctions, log, roles, accounts] =
+        ["sanctions", "moderation_log", "account_roles", "accounts"]
+            .map(|name| table(prefix, name));
+    let enough = match role {
+        Role::Admin => "'admin'",
+        _ => "'moderator', 'admin'",
+    };
+    // Whether the account in this parameter has at least `role`.
+    let has_role = |parameter| {
+        format!(
+            "EXISTS (SELECT 1 FROM {roles} r JOIN {accounts} a ON a.name = r.account AND a.created_at = r.account_created_at WHERE r.account = {parameter} AND r.role IN ({enough}))"
+        )
+    };
+    let (moderator_has_role, target_has_role) = (has_role("?2"), has_role("?5"));
     let impose = |kind| {
         (
             format!(
-                "INSERT OR REPLACE INTO {sanctions} (account, kind, until, reason) VALUES (?1, ?2, ?3, ?4)"
+                "INSERT OR REPLACE INTO {sanctions} (account, kind, until, reason) SELECT ?1, ?2, ?3, ?4 WHERE changes() = 1"
             ),
             vec![
                 Value::Text(&record.account),
@@ -137,7 +150,7 @@ pub fn moderate<'a>(prefix: Option<&str>, record: &'a Record) -> Vec<Statement<'
     };
     let lift = |kind| {
         (
-            format!("DELETE FROM {sanctions} WHERE account = ?1 AND kind = ?2"),
+            format!("DELETE FROM {sanctions} WHERE account = ?1 AND kind = ?2 AND changes() = 1"),
             vec![Value::Text(&record.account), Value::Text(kind)],
         )
     };
@@ -148,10 +161,9 @@ pub fn moderate<'a>(prefix: Option<&str>, record: &'a Record) -> Vec<Statement<'
         Action::Gag => Some(impose("gag")),
         Action::Ungag => Some(lift("gag")),
     };
-    let mut statements: Vec<Statement> = change.into_iter().collect();
-    statements.push((
+    let mut statements = vec![(
         format!(
-            "INSERT INTO {log} (at, moderator_account, moderator, action, account, character, until, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+            "INSERT INTO {log} (at, moderator_account, moderator, action, account, character, until, reason) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE {moderator_has_role} AND NOT {target_has_role} AND NOT EXISTS (SELECT 1 FROM {sanctions} WHERE account = ?2 AND (until IS NULL OR until > ?1))"
         ),
         vec![
             Value::Number(record.at),
@@ -163,7 +175,8 @@ pub fn moderate<'a>(prefix: Option<&str>, record: &'a Record) -> Vec<Statement<'
             record.until.into(),
             Value::Text(&record.reason),
         ],
-    ));
+    )];
+    statements.extend(change);
     statements.push((
         format!("DELETE FROM {log} WHERE id <= (SELECT MAX(id) FROM {log}) - {MAX_RECORDS}"),
         Vec::new(),
@@ -224,7 +237,20 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
-    pub(crate) fn moderate(&mut self, record: &Record) {
+    /// Returns whether the moderator may do it as `role`. Otherwise, nothing
+    /// changes.
+    pub(crate) fn moderate(&mut self, role: Role, record: &Record) -> bool {
+        let has_role = |account| self.roles.get(account).is_some_and(|it| *it >= role);
+        let is_restricted = self
+            .sanctions
+            .get(&record.moderator_account)
+            .is_some_and(|it| {
+                let mut sanctions = it.ban.iter().chain(&it.gag);
+                sanctions.any(|sanction| sanction.is_active(record.at))
+            });
+        if !has_role(&record.moderator_account) || has_role(&record.account) || is_restricted {
+            return false;
+        }
         let sanctions = self.sanctions.entry(record.account.clone()).or_default();
         let sanction = Some(Sanction {
             until: record.until,
@@ -241,6 +267,7 @@ impl Tables {
         if self.log.len() > MAX_RECORDS {
             self.log.pop_front();
         }
+        true
     }
 
     pub(crate) fn add_report(&mut self, report: &Report) {
