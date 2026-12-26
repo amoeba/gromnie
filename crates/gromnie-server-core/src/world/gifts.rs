@@ -3,7 +3,7 @@
 //! The store makes the move. The world only says who can take part, and tells the
 //! one who got something.
 
-use super::{News, Presence, squelch};
+use super::{Delivery, News, Presence, Session, State, squelch};
 use crate::items::Item;
 
 /// Someone who's near enough to be given something.
@@ -13,15 +13,19 @@ pub(crate) struct Recipient {
     pub(crate) name: String,
     /// Whether they want gifts.
     pub(crate) accepts: bool,
+    /// The items that they offer in a trade, by their IDs. Nothing can go into
+    /// those.
+    pub(crate) offers: Vec<u32>,
 }
 
 /// Why someone can't be given anything.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum NoRecipient {
     /// The client doesn't see such a player, or they're leaving. This says the
     /// same about those who are too far away to be seen or don't exist.
     Unknown,
-    TooFar,
+    /// With their name.
+    TooFar(String),
 }
 
 /// What someone got.
@@ -31,19 +35,35 @@ pub(crate) struct Gift {
     pub(crate) item: Item,
 }
 
-/// What a client has to be told about gifts.
+/// What a client has to be told about what others did.
 #[derive(Debug, Default)]
-pub(crate) struct Gifts {
-    /// Those that the client still shows on the ground or in someone's hand. They
+pub(crate) struct Deliveries {
+    /// Those that the client still shows on the ground, or in someone's hand. They
     /// have to leave that first, or the client would lose them later.
-    pub(crate) left_world: Vec<u32>,
-    pub(crate) gifts: Vec<Gift>,
+    pub(crate) left_ground: Vec<u32>,
+    pub(crate) put_away: Vec<u32>,
+    pub(crate) deliveries: Vec<Delivery>,
 }
 
 impl Presence {
     /// The player whom this one could give something now.
     pub(crate) fn recipient(&self, id: u32) -> Result<Recipient, NoRecipient> {
         let state = self.world().ok_or(NoRecipient::Unknown)?;
+        let session = self.neighbor(&state, id)?;
+        Ok(Recipient {
+            id,
+            name: session.avatar.name.clone(),
+            accepts: !session.refuses_gifts,
+            offers: state.trades.offers_of(id),
+        })
+    }
+
+    /// Another player who's near enough to deal with.
+    pub(super) fn neighbor<'a>(
+        &self,
+        state: &'a State,
+        id: u32,
+    ) -> Result<&'a Session, NoRecipient> {
         let giver = state.sessions.get(&self.character);
         let here = giver.ok_or(NoRecipient::Unknown)?.body.position();
         let known = self.seen.get(&id);
@@ -54,44 +74,55 @@ impl Presence {
         });
         let session = session.ok_or(NoRecipient::Unknown)?;
         if !here.can_reach(session.body.position()) {
-            return Err(NoRecipient::TooFar);
+            return Err(NoRecipient::TooFar(session.avatar.name.clone()));
         }
-        Ok(Recipient {
-            id,
-            name: session.avatar.name.clone(),
-            accepts: !session.refuses_gifts,
-        })
+        Ok(session)
     }
 
     /// Tell someone what this player gave them. They may have left since, and see
     /// it when they come back.
-    pub(crate) fn hand_over(&self, to: u32, gift: Gift) {
+    ///
+    /// If they offered the pack that it went into while it was being stored, they
+    /// can't trade that anymore.
+    pub(crate) fn hand_over(&self, now: f64, to: u32, gift: Gift) {
         let mut state = self.world.lock();
+        let pack = gift.item.container;
         if let Some(session) = state.sessions.get_mut(&to) {
-            session.gifts.push(gift);
-            session.tell_about_players();
+            session.deliver(Delivery::Gift(gift));
+        }
+        if state.trades.offers_of(to).contains(&pack) {
+            state.spoil_trade(now, to);
         }
     }
 
-    /// What others gave this player and the client doesn't know yet. `look` also
-    /// has those.
-    pub(crate) fn take_gifts(&mut self) -> Gifts {
+    /// What others did for this player and the client doesn't know yet. `look`
+    /// also has that.
+    pub(crate) fn take_deliveries(&mut self) -> Deliveries {
         let mut state = self.world();
         let sessions = state.as_mut().map(|state| &mut state.sessions);
         let session = sessions.and_then(|sessions| sessions.get_mut(&self.character));
-        let gifts = session
-            .map(|session| std::mem::take(&mut session.gifts))
+        let deliveries = session
+            .map(|session| std::mem::take(&mut session.deliveries))
             .unwrap_or_default();
         drop(state);
-        let ids = gifts.iter().map(|gift| gift.item.id);
-        let mut left_world = Vec::new();
-        for id in ids {
-            let lay = self.seen_items.remove(&id).is_some();
+        let new = deliveries.iter().filter_map(Delivery::new_item);
+        let left_ground = new
+            .clone()
+            .filter(|id| self.seen_items.remove(id).is_some());
+        let left_ground = left_ground.collect();
+        let came = deliveries.iter().flat_map(|delivery| delivery.changes().1);
+        let mut put_away = Vec::new();
+        for id in new.chain(came.map(|item| item.id)) {
             let mut others = self.seen.values_mut();
-            let was_held = others.any(|seen| seen.held.remove(&id).is_some());
-            left_world.extend((lay || was_held).then_some(id));
+            if others.any(|seen| seen.held.remove(&id).is_some()) {
+                put_away.push(id);
+            }
         }
-        Gifts { left_world, gifts }
+        Deliveries {
+            left_ground,
+            put_away,
+            deliveries,
+        }
     }
 
     /// Tell someone who doesn't want gifts that this player had one, unless they

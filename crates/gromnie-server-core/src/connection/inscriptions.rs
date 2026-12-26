@@ -64,8 +64,6 @@ impl Connection {
     /// An item that the player may examine, and its burden with everything that's
     /// in it. `None` if they neither see nor carry it, so nobody can find out that
     /// it exists. Everything that shows items to players has to be in here.
-    ///
-    /// TODO: What the partner offers in a trade.
     async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
         let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
         if let Some(stack) = in_sight {
@@ -115,16 +113,17 @@ impl Connection {
 
     /// Write on an item that the player carries, or remove what they wrote. As in
     /// retail, there's no answer: the client shows what the player typed, and
-    /// asks about the item when they examine it again.
+    /// asks about the item when they examine it again. Only trades have one, so that
+    /// the player doesn't believe that it worked.
     ///
     /// TODO: Players who are gagged can still inscribe.
-    pub(super) async fn handle_inscribe(&mut self, action_data: &[u8]) {
+    pub(super) async fn handle_inscribe(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(set) = parse::<WritingSetInscription>(action_data) else {
             self.log(&format!(
                 "UNPARSEABLE_INSCRIPTION size={}",
                 action_data.len()
             ));
-            return;
+            return Vec::new();
         };
         let id = set.object_id.0;
         if !self.has_character()
@@ -132,15 +131,19 @@ impl Connection {
             || !is_inscription(&set.inscription)
             || !self.flow.inscriptions.allow((self.now_fn)(), "")
         {
-            return;
+            return Vec::new();
+        }
+        // The other player agrees to an item as it is.
+        if self.is_traded(id) {
+            return self.build_status("You can't inscribe what you offer in a trade.");
         }
         let (character_id, name) = self.actor_identity();
         let Some(inventory) = self.load_items(character_id).await else {
-            return;
+            return Vec::new();
         };
         let mut items = inventory.items().iter();
         if !items.any(|item| item.id == id && is_inscribable(&item.stack.definition)) {
-            return;
+            return Vec::new();
         }
         let inscription = Inscription {
             scribe_id: character_id,
@@ -150,6 +153,7 @@ impl Connection {
         if let Err(err) = self.store.inscribe(id, &inscription).await {
             self.log(&format!("STORE_ERROR inscribe({id}): {err}"));
         }
+        Vec::new()
     }
 }
 

@@ -49,6 +49,25 @@ impl Connection {
         self.build_look(id, &Appearance { setup, look }, number)
     }
 
+    /// Change the clothes after a swap took some. That can't happen when the client
+    /// is told about the swap, as nothing can wait for the store then. If this is
+    /// cancelled, the next call starts again.
+    pub(super) async fn shed_clothes(&mut self) -> Vec<Vec<u8>> {
+        if !self.flow.has_shed_clothes {
+            return Vec::new();
+        }
+        let mut outputs = Vec::new();
+        if self.is_in_world() {
+            let (id, _) = self.actor_identity();
+            self.flow.look_is_outdated = true;
+            if let Some(items) = self.load_items(id).await {
+                outputs = self.change_clothes(items.items()).await;
+            }
+        }
+        self.flow.has_shed_clothes = false;
+        outputs
+    }
+
     /// The look that the player chose, with the clothes. `None` if they didn't, if nobody can
     /// choose it, or if the operator didn't import what players can choose from.
     /// None of these keep anyone out of the world.

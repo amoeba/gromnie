@@ -13,6 +13,7 @@ use common::looks::{
     CAP_MODEL, CHEST, CHOICE, Choice, DRESSED, HEAD, LEG, OBJ_DESC_EVENT, SHIRT_MODEL, changed,
     create, look, server, shown, tables,
 };
+use common::trading::{accept, offer, open};
 use common::vendors::{sell, vendor};
 use common::*;
 use gromnie_server_core::store::Store;
@@ -183,4 +184,38 @@ async fn characters_without_looks_wear_clothes_too() {
     let head = EquipMask::HEAD.bits();
     assert_eq!(told(&received)[0], Told::Wears(cap, head));
     assert_eq!(tell(&mut ari, put(cap, test.ari, 0)).await.len(), 4);
+}
+
+/// Whoever agrees last has the store swap the items, but both looks can change.
+#[tokio::test]
+async fn swapped_clothes_come_off() {
+    for wearer_is_last in [false, true] {
+        let mut test = Dressing::new(CHOICE).await;
+        let watcher = test.store.find("Watcher").await;
+        let cap = test.give(CAP).await;
+        let on = test.change(wear(cap, EquipMask::HEAD)).await;
+        assert_eq!(on.0, [(HEAD, CAP_MODEL)]);
+        let started = told(&test.player.send(open(watcher)).await);
+        let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+            panic!("{started:?}");
+        };
+        test.player.send(offer(cap)).await;
+        test.watcher.pushed();
+        test.server.wait(2);
+        let agree = [accept(*stamp, &[cap], &[]), accept(*stamp, &[], &[cap])];
+        let [wearer, other] = agree;
+        let mut received = Vec::new();
+        if wearer_is_last {
+            test.watcher.send(other).await;
+            received.extend(test.player.send(wearer).await);
+        } else {
+            test.player.send(wearer).await;
+            test.watcher.send(other).await;
+        }
+        received.extend(test.player.pushed());
+        let (id, look, _) = changed(&received);
+        assert_eq!((id, shown(&look).0), (test.id, vec![HAIR]));
+        assert_eq!(shown(&changed(&test.watcher.pushed()).1).0, [HAIR]);
+        assert!(test.player.pushed().is_empty());
+    }
 }

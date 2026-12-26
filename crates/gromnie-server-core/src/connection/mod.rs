@@ -36,6 +36,7 @@ mod skills;
 mod staff;
 mod state;
 mod titles;
+mod trade;
 mod training;
 mod vendors;
 mod world_entry;
@@ -156,6 +157,10 @@ impl Connection {
     /// It's safe to cancel this. Outside of the world, it only finishes if a
     /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
+        let look = self.shed_clothes().await;
+        if !look.is_empty() {
+            return look;
+        }
         let Some(login) = &self.login else {
             return std::future::pending().await;
         };
@@ -633,6 +638,7 @@ impl Connection {
                         self.flow.load = Load::new(items.items());
                         self.flow.clothes = worn_clothes(items.items());
                         self.flow.look_is_outdated = false;
+                        self.flow.has_shed_clothes = false;
                         // The client isn't told about the other items, but they
                         // can come back.
                         stats.shortcuts.retain(|item| item == id || items.has(item));

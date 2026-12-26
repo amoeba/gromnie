@@ -10,29 +10,6 @@ use common::examining::*;
 use common::items::*;
 use common::*;
 
-const HAND: EquipMask = EquipMask::MELEE_WEAPON;
-const SHIELD: EquipMask = EquipMask::SHIELD;
-
-/// What the client is told when a player puts something on that they carried.
-fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) -> Vec<Told> {
-    let slots = slots.bits();
-    let mut told = vec![
-        Told::Wears(item, slots),
-        Told::ContainerIs(item, 0),
-        Told::WielderIs(item, by),
-        Told::SlotsAre(item, slots),
-    ];
-    told.extend(hand.map(|hand| Told::Held(item, by, hand)));
-    told
-}
-
-/// What it's told before it hears where the item goes.
-fn taken_off(item: u32, is_held: bool) -> Vec<Told> {
-    let mut told = vec![Told::WielderIs(item, 0), Told::SlotsAre(item, 0)];
-    told.extend(is_held.then_some(Told::Taken(item)));
-    told
-}
-
 /// Enter the world again after a minute. Returns what the client is told about
 /// the items, and the items and slots in the list of what the character wears.
 async fn enter_again(test: &Test) -> (Player, Vec<Told>, Vec<(u32, u32)>) {
@@ -223,12 +200,6 @@ fn hears(player: &mut Player) -> Vec<Told> {
     };
     let received = player.pushed().into_iter().filter(about_item);
     told(&received.collect::<Vec<_>>())
-}
-
-/// What others are told when it leaves a hand. Without the first one, their client
-/// says that someone else wields it when they get it later.
-fn put_away(item: u32) -> [Told; 2] {
-    [Told::WielderIs(item, 0), Told::Taken(item)]
 }
 
 #[tokio::test]

@@ -7,11 +7,11 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString};
-use asheron_rs::gameactions::{InventoryUseEvent, WritingSetInscription};
+use asheron_rs::gameactions::InventoryUseEvent;
 use asheron_rs::gameevents::WritingBookOpen;
 use asheron_rs::types::ObjectId;
 use common::examining::*;
-use common::items::{APPLE, SACK, Test, Told, drop_item, give, put, read, tell};
+use common::items::{APPLE, SACK, Test, Told, drop_item, give, inscribe, put, read, tell};
 use common::*;
 use gromnie_server_core::items::FIRST_ITEM_ID;
 use gromnie_server_core::items::books::PageChange;
@@ -27,17 +27,6 @@ impl Test {
         let inscription = self.store.inner.inscription(item).await.unwrap();
         inscription.map(|inscription| inscription.text)
     }
-}
-
-fn inscribe(item: u32, text: &str) -> Vec<u8> {
-    let set = WritingSetInscription {
-        object_id: ObjectId(item),
-        inscription: text.into(),
-    };
-    game_action(
-        GameAction::WritingSetInscription as u32,
-        &encode_message(&set),
-    )
 }
 
 #[tokio::test]

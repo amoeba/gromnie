@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use asheron_rs::enums::EquipMask;
 
-use super::{Presence, Session, Sighting};
+use super::{Presence, Session, Sighting, State};
 use crate::items::{Item, Stack, hand};
 use crate::movement::Position;
 
@@ -53,36 +53,54 @@ pub(super) fn look(session: &Session, seen: &mut SeenHeld) -> (Vec<u32>, Vec<Sig
     (gone, new.collect())
 }
 
+impl State {
+    /// A swap took these items from someone, who may have held some of them.
+    pub(super) fn empty_hands(&mut self, player: u32, gave: &[Item]) {
+        self.change_held(player, |session| {
+            let is_left = |held: &&Item| gave.iter().all(|item| item.id != held.id);
+            session.held.iter().filter(is_left).cloned().collect()
+        });
+    }
+
+    fn change_held(&mut self, player: u32, held: impl FnOnce(&Session) -> Vec<Item>) {
+        let Some(session) = self.sessions.get_mut(&player) else {
+            return;
+        };
+        let held = held(session);
+        if session.held != held {
+            session.held = held;
+            let places = [*session.body.announced(), *session.body.position()];
+            self.tell_near(places, Some(player));
+        }
+    }
+}
+
 impl Presence {
     /// The character has these items now, of which others see those in its hands.
     pub(crate) fn hold(&self, items: &[Item]) {
-        let held = in_hands(items).map(|(item, _)| item.clone()).collect();
-        self.change_held(held);
+        self.change_held(|session| {
+            // A swap can have taken something since, which the player hears of next.
+            let taken = |id| {
+                let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
+                gave.any(|item| item.id == id)
+            };
+            let held = in_hands(items).filter(|(item, _)| !taken(item.id));
+            held.map(|(item, _)| item.clone()).collect()
+        });
     }
 
     /// The same, but only for what it doesn't hold anymore. Do this before anyone
     /// can see where that is now: a client has one place for an item.
     pub(crate) fn let_go(&self, items: &[Item]) {
-        let held = self.world().and_then(|state| {
-            let session = state.sessions.get(&self.character)?;
-            let mut held = session.held.clone();
-            held.retain(|item| items.contains(item));
-            Some(held)
+        self.change_held(|session| {
+            let held = session.held.iter().filter(|item| items.contains(item));
+            held.cloned().collect()
         });
-        self.change_held(held.unwrap_or_default());
     }
 
-    fn change_held(&self, held: Vec<Item>) {
-        let Some(mut state) = self.world() else {
-            return;
-        };
-        let Some(session) = state.sessions.get_mut(&self.character) else {
-            return;
-        };
-        if session.held != held {
-            session.held = held;
-            let places = [*session.body.announced(), *session.body.position()];
-            state.tell_near(places, Some(self.character));
+    fn change_held(&self, held: impl FnOnce(&Session) -> Vec<Item>) {
+        if let Some(mut state) = self.world() {
+            state.change_held(self.character, held);
         }
     }
 

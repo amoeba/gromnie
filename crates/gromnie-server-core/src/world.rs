@@ -40,6 +40,7 @@ pub(crate) mod holding;
 mod npcs;
 mod oaths;
 mod staff;
+pub(crate) mod trades;
 
 pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
@@ -63,6 +64,10 @@ const DELETIONS: (u32, f64) = (15, 10.0);
 /// The same for going to the barber, whether or not anything changes there. That
 /// reads the store, and everyone near is told about a new look.
 const HAIRCUTS: (u32, f64) = (3, 20.0);
+/// The same for asking others to trade, which opens a window for them.
+///
+/// TODO: undecided. Retail had a limit too, but only for about 2 seconds.
+const TRADE_REQUESTS: (u32, f64) = (5, 10.0);
 /// The same for asking others whether one may swear allegiance to them.
 const OFFERS: (u32, f64) = (5, 10.0);
 /// The same for asking about the allegiance.
@@ -216,12 +221,40 @@ pub(crate) enum Sighting {
     Holds(holding::Held),
     /// Someone doesn't have this item in their hand anymore.
     PutAway(u32),
-    /// Another player gave this one something.
-    Received(gifts::Gift),
+    /// Another player did something with this one.
+    Received(Delivery),
+}
+
+/// Something between two players that one of them has to be told, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Delivery {
+    Gift(gifts::Gift),
+    Trade(trades::Event),
+}
+
+impl Delivery {
+    /// The item that the client gets to know with this.
+    fn new_item(&self) -> Option<u32> {
+        match self {
+            Self::Gift(gift) => Some(gift.item.id),
+            Self::Trade(trades::Event::Shown(_, item)) => Some(item.id),
+            Self::Trade(_) => None,
+        }
+    }
+
+    /// What the player doesn't have anymore, and what they have now.
+    pub(crate) fn changes(&self) -> (&[Item], &[Item]) {
+        match self {
+            Self::Gift(gift) => (&[], std::slice::from_ref(&gift.item)),
+            Self::Trade(trades::Event::Swapped(swapped)) => (&swapped.gave, &swapped.got),
+            Self::Trade(_) => (&[], &[]),
+        }
+    }
 }
 
 struct State {
     ground: ground::Ground,
+    trades: trades::Trades,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -246,6 +279,8 @@ struct State {
     uses: Throttle,
     /// By account.
     haircuts: Throttle,
+    /// By account.
+    trade_requests: Throttle,
     /// By account.
     entries: Throttle,
     /// By account.
@@ -290,11 +325,12 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
-    /// What others gave the player since the last look.
-    gifts: Vec<gifts::Gift>,
+    /// What others did with the player since the last look.
+    deliveries: Vec<Delivery>,
     refuses_gifts: bool,
     /// What the character has in its hands.
     held: Vec<Item>,
+    ignores_trades: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -313,6 +349,7 @@ impl Default for World {
             locks: friends::Locks::default(),
             state: Mutex::new(State {
                 ground: ground::Ground::default(),
+                trades: trades::Trades::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -324,6 +361,7 @@ impl Default for World {
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
+                trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
@@ -361,6 +399,7 @@ impl World {
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         state.finish_leaving(now);
+        state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
         state.announce_all(now);
@@ -524,9 +563,10 @@ impl World {
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
-                gifts: Vec::new(),
+                deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
                 held: Vec::new(),
+                ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,
                 leaves_at: None,
                 behind: false,
@@ -594,6 +634,11 @@ impl Session {
         self.mailbox.capacity() > RESERVED && self.mailbox.try_send(news).is_ok()
     }
 
+    fn deliver(&mut self, delivery: Delivery) {
+        self.deliveries.push(delivery);
+        self.tell_about_players();
+    }
+
     fn tell_about_players(&mut self) {
         if !self.has_players_news {
             self.has_players_news = self.mailbox.try_send(News::Players).is_ok();
@@ -635,6 +680,7 @@ impl State {
     }
 
     fn leave(&mut self, character: u32) {
+        self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
             self.keep_time(character, session.clock.take());
             self.watch.leave(character, &session.friends);
@@ -721,6 +767,7 @@ impl Presence {
         // What was played and not stored counts when the character comes back.
         let played = std::mem::take(&mut session.clock).take();
         state.keep_time(self.character, played);
+        state.end_trade(self.character);
         state.announce(self.character, now);
         Some((shown, body))
     }
@@ -952,7 +999,10 @@ impl Presence {
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
-        let gifts = std::mem::take(&mut session.gifts);
+        let deliveries = std::mem::take(&mut session.deliveries);
+        // The client gets to know these again, so whoever holds them has to come
+        // after that.
+        let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
         // Only once an item left the place where it was, someone can hold it.
         let mut held = Vec::new();
         self.seen.retain(|id, seen| {
@@ -977,6 +1027,10 @@ impl Presence {
                         sightings.push(Sighting::Moved(*id, changes));
                     }
                     if let Some(session) = session {
+                        for id in &new_items {
+                            let was_held = seen.held.remove(id).is_some();
+                            sightings.extend(was_held.then_some(Sighting::PutAway(*id)));
+                        }
                         let (gone, new) = holding::look(session, &mut seen.held);
                         sightings.extend(gone.into_iter().map(Sighting::PutAway));
                         held.extend(new);
@@ -1036,11 +1090,12 @@ impl Presence {
         }
         let items = state.ground.look(&here, &mut self.seen_items);
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
+        // What others gave or offered may have been on the ground, and has to leave
+        // that first. It may also be there again since.
+        sightings.extend(deliveries.into_iter().map(Sighting::Received));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(held);
-        // A gift may have been on the ground, and has to leave that first.
-        sightings.extend(gifts.into_iter().map(Sighting::Received));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings
     }
@@ -1189,7 +1244,10 @@ mod tests {
             Sighting::ItemLeft(id) => format!("-{id:x}"),
             Sighting::Holds(held) => format!("{} holds {}", held.by, held.item.id),
             Sighting::PutAway(id) => format!("{id} is put away"),
-            Sighting::Received(gift) => format!("{} from {}", gift.item.id, gift.from),
+            Sighting::Received(Delivery::Gift(gift)) => {
+                format!("{} from {}", gift.item.id, gift.from)
+            }
+            Sighting::Received(Delivery::Trade(event)) => format!("{event:?}"),
         };
         sightings.iter().map(name).collect()
     }
@@ -1283,6 +1341,59 @@ mod tests {
         assert_eq!(names(&new.look(0.0)), ["+1"]);
     }
 
+    fn held_dagger() -> Item {
+        let mut definitions = crate::items::definitions::temporary().into_iter();
+        let dagger = definitions.find(|kind| kind.name == "Dagger").unwrap();
+        Item {
+            id: 0x8000_0001,
+            stack: Stack::new(dagger, 1).unwrap(),
+            container: WORN,
+            place: EquipMask::MELEE_WEAPON.bits(),
+        }
+    }
+
+    /// The partner's connection can finish the swap at any time, so also while the
+    /// player's own one is at the end of a move that was stored before.
+    #[test]
+    fn nobody_holds_what_a_swap_took() {
+        let world = Arc::new(World::new());
+        let mut watcher = enter(&world, fellow(1), 0);
+        let mut holder = enter(&world, fellow(2), 0);
+        let dagger = held_dagger();
+        let before_swap = [dagger.clone()];
+        holder.hold(&before_swap);
+        watcher.look(0.0);
+        holder.look(0.0);
+
+        holder.start_trade(0.0, 1).unwrap();
+        holder.offer(0.0, dagger.clone()).unwrap();
+        let ids = [dagger.id];
+        let stamp = world.lock().trades.stamp_of(2);
+        assert_eq!(
+            holder.accept_trade(9.0, stamp, &ids, &[]),
+            trades::Consent::Given
+        );
+        let consent = watcher.accept_trade(9.0, stamp, &[], &ids);
+        let trades::Consent::Complete(swap) = consent else {
+            panic!("{consent:?}");
+        };
+        let received = Item {
+            container: 0,
+            ..dagger.clone()
+        };
+        let swapped = |partner, gave, got| trades::Swapped { partner, gave, got };
+        let result = [
+            swapped(2, vec![], vec![received]),
+            swapped(1, vec![dagger], vec![]),
+        ];
+        watcher.finish_swap(9.0, &swap, Ok(result));
+        holder.hold(&before_swap);
+        assert!(world.lock().sessions[&2].held.is_empty());
+        let seen = names(&watcher.look(9.0));
+        assert_eq!(seen[0], "2147483649 is put away");
+        assert!(!seen.iter().any(|name| name.contains("holds")), "{seen:?}");
+    }
+
     /// The item can turn up elsewhere while they're vanishing, but a client has one
     /// place for it.
     #[test]
@@ -1290,14 +1401,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut watcher = enter(&world, fellow(1), 0);
         let holder = enter(&world, fellow(2), 0);
-        let mut definitions = crate::items::definitions::temporary().into_iter();
-        let dagger = definitions.find(|kind| kind.name == "Dagger").unwrap();
-        let mut item = Item {
-            id: 0x8000_0001,
-            stack: Stack::new(dagger, 1).unwrap(),
-            container: WORN,
-            place: EquipMask::MELEE_WEAPON.bits(),
-        };
+        let mut item = held_dagger();
         holder.hold(std::slice::from_ref(&item));
         assert_eq!(names(&watcher.look(0.0)), ["+2", "2 holds 2147483649"]);
 
@@ -1318,7 +1422,7 @@ mod tests {
         holder.hold(&[]);
         (item.container, item.place) = (0, 0);
         let from = "Player 2".into();
-        holder.hand_over(1, gifts::Gift { from, item });
+        holder.hand_over(0.0, 1, gifts::Gift { from, item });
         assert_eq!(names(&watcher.look(0.0)), ["2147483649 from Player 2"]);
     }
 

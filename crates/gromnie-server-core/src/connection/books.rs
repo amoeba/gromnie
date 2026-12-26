@@ -159,6 +159,7 @@ impl Connection {
         let number = book.pages.len() as u32;
         let success = book.is_writable
             && number < book.max_pages
+            && !self.is_traded(id)
             && self.flow.page_changes.allow((self.now_fn)(), "")
             && self
                 .store_page(character_id, id, number, PageChange::Add { author: &name })
@@ -166,7 +167,7 @@ impl Connection {
         // If this fails, the client asks for the book again. If that's empty, it
         // adds a page again, which would never end.
         if !success && number == 0 {
-            return Vec::new();
+            return self.explain_refusal(id);
         }
         let response = protocol::encode_message(&WritingBookAddPageResponse {
             book_id: add.object_id,
@@ -174,7 +175,11 @@ impl Connection {
             success,
         });
         let event = GameEvent::WritingBookAddPageResponse as u32;
-        self.build_ordered_game_event(character_id, event, &response)
+        let mut outputs = self.build_ordered_game_event(character_id, event, &response);
+        if !success {
+            outputs.extend(self.explain_refusal(id));
+        }
+        outputs
     }
 
     /// Write on a page. The client sends this when the player turns away from a
@@ -201,7 +206,11 @@ impl Connection {
         });
         let (character_id, _) = self.actor_identity();
         let event = GameEvent::WritingBookModifyPageResponse as u32;
-        self.build_ordered_game_event(character_id, event, &response)
+        let mut outputs = self.build_ordered_game_event(character_id, event, &response);
+        if !success {
+            outputs.extend(self.explain_refusal(id));
+        }
+        outputs
     }
 
     /// Remove a page. The client sends this when the player turns away from a
@@ -222,7 +231,20 @@ impl Connection {
         });
         let (character_id, _) = self.actor_identity();
         let event = GameEvent::WritingBookDeletePageResponse as u32;
-        self.build_ordered_game_event(character_id, event, &response)
+        let mut outputs = self.build_ordered_game_event(character_id, event, &response);
+        if !success {
+            outputs.extend(self.explain_refusal(id));
+        }
+        outputs
+    }
+
+    /// The client doesn't tell the player that a change to a book failed. If that's
+    /// because of a trade, they can do something about it.
+    fn explain_refusal(&mut self, id: u32) -> Vec<Vec<u8>> {
+        if !self.is_traded(id) {
+            return Vec::new();
+        }
+        self.build_status("You can't change a book that you offer in a trade.")
     }
 
     fn log_unparseable_change(&self, action_data: &[u8]) -> Vec<Vec<u8>> {
@@ -250,13 +272,18 @@ impl Connection {
         let Some(page) = page.filter(|_| book.is_writable) else {
             return false;
         };
-        if let PageChange::Write { text } = change {
-            if text == page.text {
-                return true;
-            }
-            // The client doesn't notice if a page couldn't be removed, and would
-            // write on the wrong one after that. So removing them isn't limited,
-            // but there can't be more of that than of adding them.
+        if matches!(change, PageChange::Write { text } if text == page.text) {
+            return true;
+        }
+        // The other player agrees to a book as it is. Empty pages can still go, as the
+        // client doesn't notice if they stay, and would write on the wrong one.
+        let is_blank = matches!(change, PageChange::Remove) && page.text.is_empty();
+        if self.is_traded(id) && !is_blank {
+            return false;
+        }
+        if let PageChange::Write { .. } = change {
+            // Removing pages isn't limited for the same reason, but there can't be
+            // more of that than of adding them.
             if !self.flow.page_changes.allow((self.now_fn)(), "") {
                 return false;
             }

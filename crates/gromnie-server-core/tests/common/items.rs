@@ -4,12 +4,16 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, EquipMask, GameAction, GameEvent, ParentLocation,
-    PropertyInstanceId, PropertyInt, S2CMessage, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, ContainerProperties, EndTradeReason, EquipMask, GameAction, GameEvent,
+    ParentLocation, PropertyInstanceId, PropertyInt, S2CMessage, TradeSide, WeenieError,
+    WeenieErrorWithString,
 };
+use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
-    CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
-    ItemServerSaysMoveItem, ItemWearItem,
+    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
+    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem,
+    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
+    TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
@@ -21,6 +25,7 @@ use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 use super::*;
@@ -140,9 +145,33 @@ pub enum Told {
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
+    /// The red text over the world.
+    Status(String),
+    /// A trade starts: who asked for it, whom the client trades with, and the stamp.
+    TradeStarts(u32, u32, f64),
+    TradeEnds(EndTradeReason),
+    /// The player offers this item.
+    Offers(u32),
+    /// The other player does.
+    Shows(u32),
+    /// The player can't offer this item.
+    CannotOffer(u32, u32),
+    /// This player agrees, or 0 if the client was wrong about what's offered.
+    Accepts(u32),
+    /// This player doesn't agree anymore.
+    Withdraws(u32),
+    /// This player took everything back, or 0 after a swap.
+    Resets(u32),
+    /// Nobody agrees anymore, as the swap wasn't possible.
+    NobodyAccepts,
+    TradeIsDone,
 }
 
 pub fn told(received: &[Received]) -> Vec<Told> {
+    // Clients could ignore an event with a lower number than the one before.
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let numbers = events.map(|(_, payload)| u32::from_le_bytes(payload[4..8].try_into().unwrap()));
+    assert!(numbers.is_sorted_by(|before, after| before < after));
     let one = |(opcode, payload): &Received| {
         let is = |message: S2CMessage| *opcode == message as u32;
         if is(S2CMessage::QualitiesUpdateInstanceId) {
@@ -248,11 +277,50 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let error: CommunicationWeenieErrorWithString = read(&payload[12..]);
             return Told::Error(error.type_, error.text);
         }
+        if let Some(told) = told_about_trade(event, &payload[12..]) {
+            return told;
+        }
         assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
         let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
         Told::Refused(failed.object_id.0, failed.reason)
     };
     received.iter().map(one).collect()
+}
+
+fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
+    let is = |other: GameEvent| event == other as u32;
+    Some(if is(GameEvent::CommunicationTransientString) {
+        Told::Status(read::<CommunicationTransientString>(payload).message)
+    } else if is(GameEvent::TradeRegisterTrade) {
+        let trade: TradeRegisterTrade = read(payload);
+        Told::TradeStarts(trade.initiator_id.0, trade.partner_id.0, trade.stamp)
+    } else if is(GameEvent::TradeCloseTrade) {
+        Told::TradeEnds(read::<TradeCloseTrade>(payload).reason)
+    } else if is(GameEvent::TradeAddToTrade) {
+        let added: TradeAddToTrade = read(payload);
+        assert_eq!(added.slot, 0);
+        match added.side {
+            TradeSide::Self_ => Told::Offers(added.object_id.0),
+            TradeSide::Partner => Told::Shows(added.object_id.0),
+        }
+    } else if is(GameEvent::TradeTradeFailure) {
+        let failure: TradeTradeFailure = read(payload);
+        Told::CannotOffer(failure.object_id.0, failure.reason)
+    } else if is(GameEvent::TradeAcceptTrade) {
+        Told::Accepts(read::<TradeAcceptTrade>(payload).object_id.0)
+    } else if is(GameEvent::TradeDeclineTrade) {
+        Told::Withdraws(read::<TradeDeclineTrade>(payload).object_id.0)
+    } else if is(GameEvent::TradeResetTrade) {
+        Told::Resets(read::<TradeResetTrade>(payload).object_id.0)
+    } else if is(GameEvent::TradeClearTradeAcceptance) {
+        Told::NobodyAccepts
+    } else if is(GameEvent::CommunicationWeenieError) {
+        let error = read::<CommunicationWeenieError>(payload).type_;
+        assert_eq!(error, WeenieError::TradeComplete);
+        Told::TradeIsDone
+    } else {
+        return None;
+    })
 }
 
 pub fn action(action: GameAction, numbers: &[u32]) -> Vec<u8> {
@@ -332,4 +400,44 @@ pub fn stand_at(number: u32, mut origin: [f32; 3]) -> Vec<u8> {
     let kind = GameAction::MovementAutonomousPosition as u32;
     let payload = [&number.to_le_bytes()[..], &kind.to_le_bytes(), &data[..]].concat();
     message(0xF7B1, &payload)
+}
+
+pub fn inscribe(item: u32, text: &str) -> Vec<u8> {
+    let set = WritingSetInscription {
+        object_id: ObjectId(item),
+        inscription: text.into(),
+    };
+    game_action(
+        GameAction::WritingSetInscription as u32,
+        &encode_message(&set),
+    )
+}
+
+pub const HAND: EquipMask = EquipMask::MELEE_WEAPON;
+pub const SHIELD: EquipMask = EquipMask::SHIELD;
+
+/// What the client is told when a player puts something on that they carried.
+pub fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) -> Vec<Told> {
+    let slots = slots.bits();
+    let mut told = vec![
+        Told::Wears(item, slots),
+        Told::ContainerIs(item, 0),
+        Told::WielderIs(item, by),
+        Told::SlotsAre(item, slots),
+    ];
+    told.extend(hand.map(|hand| Told::Held(item, by, hand)));
+    told
+}
+
+/// What it's told before it hears where the item goes.
+pub fn taken_off(item: u32, is_held: bool) -> Vec<Told> {
+    let mut told = vec![Told::WielderIs(item, 0), Told::SlotsAre(item, 0)];
+    told.extend(is_held.then_some(Told::Taken(item)));
+    told
+}
+
+/// What others are told when it leaves a hand. Without the first one, their client
+/// says that someone else wields it when they get it later.
+pub fn put_away(item: u32) -> [Told; 2] {
+    [Told::WielderIs(item, 0), Told::Taken(item)]
 }

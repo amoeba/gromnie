@@ -728,8 +728,8 @@ async fn stores_agree_about_the_ground() {
         number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
         (number >> 33) as usize % limit
     };
-    let mut done = [0; 6];
-    for _ in 0..6_000 {
+    let mut done = [0; 7];
+    for _ in 0..7_000 {
         let [memory, sqlite] = &stores;
         let which = below(2);
         let [owner, friend] = [owners[which], owners[1 - which]];
@@ -743,7 +743,7 @@ async fn stores_agree_about_the_ground() {
         };
         let container = [0, other][below(2)];
         let [position, amount] = [below(9) as u32, below(20) as u32];
-        let kind = below(6);
+        let kind = below(7);
         let planned = match kind {
             0 => has.put(id, container, position).map(|planned| planned.0),
             1 => has.merge(id, other, amount).map(|planned| planned.0),
@@ -754,6 +754,13 @@ async fn stores_agree_about_the_ground() {
             3 => has.drop(id, spot(amount as f32)).map(|planned| planned.0),
             4 => {
                 let planned = has.split_to_ground(id, amount, spot(amount as f32));
+                planned.map(|planned| planned.0)
+            }
+            5 => {
+                let theirs = inventory(&**memory, friend).await;
+                let gets = theirs.items().iter().map(|item| item.id);
+                let gets: Vec<u32> = gets.filter(|_| below(3) == 0).collect();
+                let planned = has.trade(&[id], friend, &theirs, &gets);
                 planned.map(|planned| planned.0)
             }
             _ => {
@@ -900,6 +907,81 @@ async fn an_outdated_gift_changes_nothing() {
             assert_eq!(store.move_items(ari, planned).await.unwrap(), None);
         }
         assert_eq!(has().await, after);
+    }
+}
+
+/// Whoever of the two did something else in the meantime, both keep what they
+/// have. The swap is made only once.
+#[tokio::test]
+async fn an_outdated_swap_changes_nothing() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        for (name, class, amount) in [("Ari", APPLE, 7), ("Bo", PYREAL, 3), ("Bo", APPLE, 2)] {
+            store.give(name, stack(class, amount).await).unwrap();
+        }
+        let [apples, coins, others] = [0, 1, 2].map(|index| FIRST_ITEM_ID + index);
+        let plan = async || {
+            let theirs = inventory(&*store, bo).await;
+            let has = inventory(&*store, ari).await;
+            has.trade(&[apples], bo, &theirs, &[coins]).unwrap().0
+        };
+        let has = async || {
+            let [aris, bos] = [ari, bo].map(|owner| store.list_items(owner));
+            [aris.await.unwrap(), bos.await.unwrap()]
+        };
+        for (owner, id) in [(ari, apples), (bo, coins), (bo, others)] {
+            let outdated = plan().await;
+            let split = inventory(&*store, owner).await.split(id, 0, 9, 1);
+            let split = split.unwrap().0;
+            assert!(store.move_items(owner, &split).await.unwrap().is_some());
+            let before = has().await;
+            assert_eq!(store.move_items(ari, &outdated).await.unwrap(), None);
+            assert_eq!(has().await, before);
+        }
+        let planned = plan().await;
+        assert_eq!(store.move_items(bo, &planned).await.unwrap(), None);
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        let after = has().await;
+        let ids = |index: usize| after[index].iter().map(|item| item.id).collect::<Vec<_>>();
+        assert!(ids(0).contains(&coins) && !ids(0).contains(&apples));
+        assert!(ids(1).contains(&apples) && !ids(1).contains(&coins));
+        assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+        assert_eq!(has().await, after);
+    }
+}
+
+/// They have the same class, amount, pack and place, so only their IDs tell who
+/// gets which. A swap creates nothing, so there's no new ID to mix up either.
+#[tokio::test]
+async fn equal_items_go_to_the_right_player() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        for name in ["Ari", "Bo", "Bo", "Ari"] {
+            store.give(name, stack(APPLE, 5).await).unwrap();
+        }
+        let [a, b, c, d] = [0, 1, 2, 3].map(|index| FIRST_ITEM_ID + index);
+        let ids = async |owner| {
+            let items = store.list_items(owner).await.unwrap();
+            assert!(
+                items
+                    .iter()
+                    .all(|item| (item.class, item.amount) == (APPLE, 5))
+            );
+            items.iter().map(|item| item.id).collect::<Vec<_>>()
+        };
+        for (gives, gets, aris, bos) in [
+            (vec![a], vec![b], [b, d], [a, c]),
+            (vec![b, d], vec![a, c], [a, c], [b, d]),
+        ] {
+            let theirs = inventory(&*store, bo).await;
+            let has = inventory(&*store, ari).await;
+            let planned = has.trade(&gives, bo, &theirs, &gets).unwrap().0;
+            let moved = store.move_items(ari, &planned).await.unwrap();
+            assert!(moved.unwrap().new_ids.is_empty());
+            assert_eq!([ids(ari).await, ids(bo).await], [aris, bos]);
+        }
     }
 }
 

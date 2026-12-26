@@ -18,11 +18,11 @@ use super::allegiance::to_client_options;
 use super::effects::physics_state;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
-use super::gifts;
 use super::items::{content_profile, total_burden, total_coins, worn_items};
 use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
+use super::{gifts, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::items::moves::Inventory;
@@ -173,8 +173,11 @@ pub(crate) fn encode_login_player_description(
     let shortcuts = shortcuts::to_client(&stats.shortcuts);
     let option_flags = 0x40 | 0x20 | 0x400 | shortcuts.as_ref().map_or(0, |_| SHORTCUTS);
     let (deceives, shown) = examine::to_client_options(stats.disclosure);
-    let first_options =
-        (to_client_options(stats.allegiance) | deceives | gifts::to_client_options(stats)).bits();
+    let first_options = (to_client_options(stats.allegiance)
+        | deceives
+        | gifts::to_client_options(stats)
+        | trade::to_client_options(stats))
+    .bits();
     write_u32s(&mut out, &[option_flags, first_options]);
     if let Some(shortcuts) = shortcuts {
         write_u32s(&mut out, &[shortcuts.count]);
