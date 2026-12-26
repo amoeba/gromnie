@@ -325,17 +325,17 @@ Character creation establishes the player's appearance setup:
   retail CharacterGenerator table (human heritages share setup `0x02000001`
   for male and `0x0200004E` for female; non-human heritages have their own
   setups).
-  It also stores the chosen face, hair, skin and clothes (`looks.rs`), but
-  doesn't send them to anyone yet.
+  It also stores the chosen face, hair, skin and clothes (`looks.rs`).
 - On successful creation the server sends
   `Character_CharGenVerificationResponse` (0xF643, OK) with the new character
   id/name and then re-sends `LoginLoginCharacterSet` (0xF658).
 - On world entry the persisted setup is sent in the player
   `Item_CreateObject`'s `PhysicsDesc.SetupId`; `Login_PlayerDescription`
-  also carries `HeritageGroup` and `Gender` int properties. This is enough
-  for the client to render the basic body model from its local portal DAT;
-  the server currently sends an empty `ObjDesc` (no palette/texture/model
-  overrides for hair or clothing yet).
+  also carries `HeritageGroup` and `Gender` int properties.
+- The same `Item_CreateObject` has an `ObjDesc` with the palettes, textures and
+  models of the chosen face, hair, eyes and skin, if the operator imported what
+  players can choose from (`looks/tables.rs`). Without that, it's empty and the
+  client shows the basic body model. The clothes aren't sent yet.
 
 Nobody can wear anything yet, and there are no objects in the world other than
 players.

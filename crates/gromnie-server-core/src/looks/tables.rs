@@ -309,6 +309,23 @@ mod tests {
         sex
     }
 
+    #[test]
+    fn later_changes_replace_earlier_ones_of_the_same_thing() {
+        let changes = |parts: &[_], textures: &[_]| Changes {
+            parts: parts.to_vec(),
+            textures: textures.to_vec(),
+        };
+        let first = changes(
+            &[(16, 1), (9, 2)],
+            &[(16, 10, 11), (16, 20, 21), (9, 10, 12)],
+        );
+        let second = changes(&[(16, 3)], &[(16, 10, 13)]);
+        let merged = merge(&[&first, &second]);
+        assert_eq!(merged.parts, [(9, 2), (16, 3)]);
+        let textures = [(16, 20, 21), (9, 10, 12), (16, 10, 13)];
+        assert_eq!(merged.textures, textures);
+    }
+
     fn everyone() -> CharGenLooks {
         let mut looks = CharGenLooks::default();
         for heritage in 1..=13 {
