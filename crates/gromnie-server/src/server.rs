@@ -426,7 +426,15 @@ mod tests {
         for port in 2..5_000 {
             assert!(log_in([10, 0, 0, 2], port), "{port}");
         }
+        // The next one from the same address as the first replaces it once there
+        // are too many.
+        for port in 2..=MAX_HALF_OPEN_PER_IP as u16 {
+            assert!(log_in([10, 0, 0, 1], port), "{port}");
+        }
+        assert!(!log_in([10, 0, 0, 1], u16::MAX));
+
         // In total, there's still a limit.
+        log_in([10, 0, 0, 1], 1);
         let others = (0..=u8::MAX).flat_map(|a| (0..4).map(move |b| [10, 1, a, b]));
         assert!(!others.map(|ip| log_in(ip, 2)).last().unwrap());
         assert_eq!(half_open.len(), MAX_HALF_OPEN);

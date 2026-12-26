@@ -49,6 +49,32 @@ async fn other_logins_do_not_keep_a_player_out() {
     assert!(entered(&player.enter(ari).await));
 }
 
+/// There's a limit to how many can wait, but it never keeps anyone out for good.
+#[tokio::test]
+async fn a_player_who_was_pushed_out_can_log_in_again() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    let mut handshake = handshake(&server);
+    let mut player = server.connect("player");
+    let answer = handshake.handle_datagram(&login("player")).await;
+    player.sealer.receive(&answer[0]);
+    for i in 0..MAX_LOGINS {
+        handshake.handle_datagram(&login(&format!("{i}"))).await;
+    }
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    assert!(handshake.handle_datagram(&response).await.is_empty());
+    assert!(handshake.take_connection().is_none());
+
+    let again = handshake.handle_datagram(&login("player")).await;
+    assert_ne!(again, answer);
+    player.sealer.receive(&again[0]);
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    assert!(!handshake.handle_datagram(&response).await.is_empty());
+    player.conn = handshake.take_connection().expect("the player connected");
+    let ari = server.store.list_characters("player").await.unwrap()[0].id;
+    assert!(entered(&player.enter(ari).await));
+}
+
 #[tokio::test]
 async fn garbage_and_wrong_passwords_take_no_room() {
     let server = Arc::new(Server::new());

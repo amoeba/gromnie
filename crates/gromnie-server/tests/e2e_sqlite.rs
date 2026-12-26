@@ -378,18 +378,18 @@ async fn other_logins_do_not_keep_a_player_out() {
 #[tokio::test]
 async fn made_up_logins_do_not_fill_up_the_server() {
     let server = TestServer::spawn("flood", None);
+    let player = TwoSocketClient::connect(&server, "player").await;
+    let cookie = player.request_login().await;
     let mut flood = TwoSocketClient::connect(&server, "").await;
-    let mut first = None;
     for i in 0..100 {
         flood.account = Box::leak(format!("flood{i}").into_boxed_str());
-        let cookie = flood.request_login().await;
-        first.get_or_insert(cookie);
+        flood.request_login().await;
     }
-    // The oldest made room.
-    let late = tokio::time::timeout(Duration::from_millis(500), flood.respond(first.unwrap()));
+    // The player was waiting for the longest, so that login made room.
+    let late = tokio::time::timeout(Duration::from_millis(500), player.respond(cookie));
     assert!(late.await.is_err());
-    let client = TwoSocketClient::connect(&server, "player").await;
-    let cookie = client.request_login().await;
-    client.respond(cookie).await;
-    assert!(contains(&client.roster().await, b"player"));
+    // It works again right away.
+    let cookie = player.request_login().await;
+    player.respond(cookie).await;
+    assert!(contains(&player.roster().await, b"player"));
 }
