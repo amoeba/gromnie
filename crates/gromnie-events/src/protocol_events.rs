@@ -395,9 +395,9 @@ pub struct FellowshipInfo {
     pub even_xp_split: bool,
     /// Sorted by ID.
     pub members: Vec<FellowInfo>,
-    /// By the ID of the member who left. Empty if it couldn't be decoded.
+    /// By the ID of the member who left.
     pub recently_departed: BTreeMap<u32, i32>,
-    /// By name. Empty if it couldn't be decoded.
+    /// By name.
     pub locks: BTreeMap<String, FellowshipLockData>,
 }
 

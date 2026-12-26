@@ -58,14 +58,21 @@ pub fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
 }
 
 pub fn login_request(account: &str) -> Vec<u8> {
+    login_request_with(account, "pw")
+}
+
+pub fn login_request_with(account: &str, password: &str) -> Vec<u8> {
     let mut body = string_bytes("1.0");
     for value in [100u32, 2, 0, 0] {
         body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
     }
     body.extend_from_slice(&string_bytes(account));
     body.extend_from_slice(&0u32.to_le_bytes()); // account to log in as
-    body.extend_from_slice(&3u32.to_le_bytes());
-    body.extend_from_slice(b"\x02pw\0"); // packed length + password + padding
+    let length = password.len() as u8; // As packed, if it's below 128
+    body.extend_from_slice(&(u32::from(length) + 1).to_le_bytes());
+    body.push(length);
+    body.extend_from_slice(password.as_bytes());
+    body.resize(body.len().next_multiple_of(4), 0);
     packet(0x0001_0000, &body)
 }
 
@@ -202,7 +209,7 @@ impl Store for FlakyStore {
         name: &'a str,
         password: &'a str,
         now: f64,
-    ) -> StoreFuture<'a, ()> {
+    ) -> StoreFuture<'a, bool> {
         self.unless_failing(self.inner.create_account(name, password, now))
     }
 

@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 
 use asheron_rs::gameactions::{
-    CommunicationAddToChannel, CommunicationChannelList as ListRequest,
-    CommunicationRemoveFromChannel,
+    CommunicationAddToChannel, CommunicationChannelBroadcast,
+    CommunicationChannelList as ListRequest, CommunicationRemoveFromChannel,
 };
 use asheron_rs::gameevents::{CommunicationChannelIndex, CommunicationChannelList};
 use asheron_rs::readers::ACDataType;
@@ -20,7 +20,6 @@ use crate::moderation::{Role, Roles, StaffChannel};
 use crate::protocol::{
     GAME_ACTION_ADD_TO_CHANNEL, GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CHANNEL_INDEX,
     GAME_ACTION_CHANNEL_LIST, GAME_ACTION_REMOVE_FROM_CHANNEL, encode_message,
-    parse_channel_broadcast,
 };
 
 const EVENT_COMMUNICATION_CHANNEL_LIST: u32 = 0x0148;
@@ -45,8 +44,8 @@ pub(super) fn parse_action(opcode: u32, data: &[u8]) -> Option<Action> {
     let mut cursor = Cursor::new(data);
     match opcode {
         GAME_ACTION_CHANNEL_BROADCAST => {
-            let (channel, text) = parse_channel_broadcast(data)?;
-            Some(Action::Say(StaffChannel::find(channel)?, text))
+            let chat = CommunicationChannelBroadcast::read(&mut cursor).ok()?;
+            Some(Action::Say(StaffChannel::find(chat.channel)?, chat.message))
         }
         GAME_ACTION_ADD_TO_CHANNEL => {
             let request = CommunicationAddToChannel::read(&mut cursor).ok()?;

@@ -2794,8 +2794,7 @@ mod tests {
         }
     }
 
-    /// asheron-rs can't read either of these: a quitter's ID isn't a boolean,
-    /// and it doesn't know the status code.
+    /// asheron-rs doesn't know this status code.
     #[tokio::test]
     async fn fellowship_and_status_events_are_typed() {
         let (mut client, mut event_rx, _action_tx) = test_client().await;

@@ -1,9 +1,9 @@
 //! Host the AC server core as a native binary (login port + world port).
 //!
 //! Storage: SQLite in three databases (auth/shard/world) at the `DATA_DIR`
-//! env var (default `./gromnie-data`); falls back to in-memory if SQLite
-//! can't open. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive,
-//! default `info`).
+//! env var (default `./gromnie-data`). If they can't be used, it exits with
+//! status 1. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive, default
+//! `info`).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use gromnie_server_core::moderation::Role;
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_storage::SqliteStore;
 use tracing_subscriber::EnvFilter;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -70,9 +70,8 @@ enum RoleArg {
     Admin,
 }
 
-/// This never uses the in-memory store, as it would forget the role.
 fn set_role(account: &str, role: Role) -> Result<(), String> {
-    let store = gromnie_server_storage::SqliteStore::open_file(data_dir());
+    let store = SqliteStore::open_file(data_dir());
     let exists = store.and_then(|store| store.set_role(account, role));
     if exists.map_err(|err| format!("couldn't set the role: {err}"))? {
         Ok(())
@@ -91,29 +90,15 @@ fn now_secs() -> f64 {
 }
 
 fn data_dir() -> PathBuf {
-    std::env::var("DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("gromnie-data"))
+    std::env::var_os("DATA_DIR").map_or_else(|| PathBuf::from("gromnie-data"), PathBuf::from)
 }
 
-fn build_store() -> (Arc<dyn Store>, &'static str) {
+/// There's no fallback to an empty store: anybody could register the names of
+/// existing accounts, and bans wouldn't count.
+fn open_store() -> Result<SqliteStore, String> {
     let dir = data_dir();
-    match gromnie_server_storage::SqliteStore::open_file(&dir) {
-        Ok(store) => {
-            if let Err(err) = store.migrate() {
-                tracing::warn!("SQLite migrations failed ({err}); falling back to in-memory");
-                return (Arc::new(MemoryStore::new()), "in-memory");
-            }
-            (Arc::new(store), "sqlite")
-        }
-        Err(err) => {
-            tracing::warn!(
-                "failed to open SQLite in {} ({err}); falling back to in-memory",
-                dir.display()
-            );
-            (Arc::new(MemoryStore::new()), "in-memory")
-        }
-    }
+    SqliteStore::open_file(&dir)
+        .map_err(|err| format!("couldn't open the databases in {}: {err}", dir.display()))
 }
 
 #[tokio::main]
@@ -138,18 +123,21 @@ async fn main() -> std::io::Result<()> {
         EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let (store, store_kind) = build_store();
+    let store = match open_store() {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
 
     tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
-    tracing::info!(
-        "storage: {store_kind} (DATA_DIR={})",
-        std::env::var("DATA_DIR").unwrap_or_else(|_| "gromnie-data".to_string())
-    );
+    tracing::info!("storage: sqlite (DATA_DIR={})", data_dir().display());
 
     server::run(server::ServerArgs {
         host: args.host,
         port: args.port,
-        store,
+        store: Arc::new(store),
         now: Arc::new(now_secs),
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),

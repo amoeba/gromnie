@@ -72,6 +72,15 @@ impl Session {
 }
 
 impl Presence {
+    /// Set how fast the character runs from its next motion on.
+    pub(crate) fn set_run_rate(&self, rate: f32) {
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.body.run_rate = rate;
+        }
+    }
+
     /// Do what the client says that its character does, if it's plausible.
     pub(crate) fn follow(&self, now: f64, report: &Report) -> Option<Correction> {
         let mut state = self.world()?;

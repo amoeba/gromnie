@@ -23,7 +23,7 @@ use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, 
 use crate::moderation::{Accounts, Role};
 use crate::movement::{Body, Position, Sequences, Snapshot};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
-use crate::store::MemberRecord;
+use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
@@ -157,7 +157,7 @@ fn check_length(text: &str) -> Result<(), MessageTooLong> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum TellError {
     TooLong,
-    /// There's nobody here by that name, or they have too much waiting.
+    /// The character isn't here, or doesn't exist, or they have too much waiting.
     Unavailable,
     /// The character with this name squelched the sender.
     Blocked(String),
@@ -361,6 +361,8 @@ impl World {
         stats: CharacterStats,
     ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
+        let mut body = Body::default();
+        body.run_rate = stats.run_rate();
         let character = fellow.id;
         let mut state = self.lock();
         // Go on where the session before it stopped, so that every second
@@ -400,7 +402,7 @@ impl World {
                 muted_channels: stats.muted_channels,
                 role: Role::Player,
                 left_staff_channels: stats.left_staff_channels,
-                body: Body::default(),
+                body,
                 clock,
                 mailbox: sender,
                 has_players_news: false,
@@ -690,9 +692,13 @@ impl Presence {
         Ok(())
     }
 
-    /// Send a private message to the character called `target`, in any case.
+    /// Send a private message to another player, however far away they are.
     /// Returns who got it, or `None` if there was nothing to send.
-    pub(crate) fn tell(&self, target: &str, text: String) -> Result<Option<Sent>, TellError> {
+    pub(crate) fn tell(
+        &self,
+        target: CharacterKey,
+        text: String,
+    ) -> Result<Option<Sent>, TellError> {
         if text.chars().count() > MAX_MESSAGE_LENGTH {
             return Err(TellError::TooLong);
         }
@@ -705,12 +711,14 @@ impl Presence {
         let Some(sender) = state.sessions.get(&self.character) else {
             return Ok(None);
         };
-        let target = target.trim();
-        let recipient = state
-            .sessions
-            .values()
-            .find(|session| session.avatar.name.eq_ignore_ascii_case(target))
-            .ok_or(TellError::Unavailable)?;
+        let recipient = match target {
+            CharacterKey::Id(id) => state.sessions.get(&id),
+            CharacterKey::Name(name) => state
+                .sessions
+                .values()
+                .find(|session| session.avatar.name.eq_ignore_ascii_case(name.trim())),
+        };
+        let recipient = recipient.ok_or(TellError::Unavailable)?;
         if recipient.blocks(sender.person(), squelch::TELL) {
             return Err(TellError::Blocked(recipient.avatar.name.clone()));
         }
@@ -910,7 +918,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut listener = enter(&world, fellow(1), 0);
         let sender = enter(&world, fellow(2), 0);
-        let tell = || sender.tell("player 1", "Psst".into());
+        let tell = || sender.tell(CharacterKey::Name("player 1"), "Psst".into());
         assert_eq!(listener.try_next(), Some(News::Players));
         for _ in 0..RESERVED {
             assert!(matches!(tell(), Ok(Some(_))));

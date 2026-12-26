@@ -22,6 +22,9 @@ use gromnie_server_core::world::World;
 const TALK: u32 = 0x15;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
+const TELL_BY_ID: u32 = 0x32;
+const TRAIN_ATTRIBUTE: u32 = 0x45;
+const RAISE_SKILL: u32 = 0x46;
 const RECALL: u32 = 0x63; // To the lifestone
 const JUMP: u32 = 0xF61B;
 const MOVE_TO_STATE: u32 = 0xF61C;
@@ -39,6 +42,9 @@ const TURN_LEFT: u32 = 0x6500_000E;
 const SIDESTEP_RIGHT: u32 = 0x6500_000F;
 const SIDESTEP_LEFT: u32 = 0x6500_0010;
 const NON_COMBAT: u32 = 0x8000_003D;
+
+/// How fast new characters run, as a factor. They have 15 points in Run.
+const NEW_RATE: f32 = 1.1919;
 
 // ---------- datagram constructors ----------
 
@@ -145,6 +151,8 @@ enum Seen {
     Teleport(u16),
     /// Something that someone said or did.
     Heard(u32, String),
+    /// A tell from someone.
+    Told(u32, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -293,6 +301,15 @@ fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
             let text = read_string(reader).unwrap();
             read_string(reader).unwrap();
             return Some(Seen::Heard(read_u32(reader).unwrap(), text));
+        }
+        0xF7B0 => {
+            let [_, _, event] = std::array::from_fn(|_| read_u32(reader).unwrap());
+            if event != 0x2BD {
+                return None;
+            }
+            let text = read_string(reader).unwrap();
+            read_string(reader).unwrap();
+            return Some(Seen::Told(read_u32(reader).unwrap(), text));
         }
         0x1E0 | 0x1E2 => {
             let id = read_u32(reader).unwrap();
@@ -513,7 +530,7 @@ async fn others_see_a_player_run_and_stop() {
         [],
         "nothing new for the runner"
     );
-    let forward = Some((Command::RunForward, 1.0));
+    let forward = Some((Command::RunForward, NEW_RATE));
     let runs = Moves {
         forward,
         ..Moves::default()
@@ -556,8 +573,29 @@ async fn others_see_which_way_a_player_moves() {
                 ..Keys::default()
             },
             Moves {
-                forward: Some((Command::WalkForward, -0.65)),
+                forward: Some((Command::WalkForward, -0.7747)),
                 turn: Some((Command::TurnRight, -1.5)),
+                ..Moves::default()
+            },
+        ),
+        (
+            Keys {
+                forward: Some(WALK_BACKWARDS),
+                ..Keys::default()
+            },
+            Moves {
+                forward: Some((Command::WalkForward, -0.65)),
+                ..Moves::default()
+            },
+        ),
+        (
+            Keys {
+                sidestep: Some(SIDESTEP_LEFT),
+                run: true,
+                ..Keys::default()
+            },
+            Moves {
+                sidestep: Some((Command::SideStepRight, -1.4874)),
                 ..Moves::default()
             },
         ),
@@ -589,6 +627,94 @@ async fn others_see_which_way_a_player_moves() {
     }
 }
 
+/// How `runner` runs, sidesteps and walks backwards, as `watcher` sees it.
+async fn speeds(runner: &mut Player, watcher: &mut Player) -> [f32; 3] {
+    let run = Keys {
+        run: true,
+        ..Keys::default()
+    };
+    let mut speeds = [0.0; 3];
+    for (speed, keys) in speeds.iter_mut().zip([
+        RUNNING,
+        Keys {
+            sidestep: Some(SIDESTEP_RIGHT),
+            ..run
+        },
+        Keys {
+            forward: Some(WALK_BACKWARDS),
+            ..run
+        },
+    ]) {
+        runner.press(keys).await;
+        let seen = watcher.pushed();
+        let Some(Seen::Moves(_, moves)) = seen.last().cloned() else {
+            panic!("{seen:?}");
+        };
+        *speed = moves.forward.or(moves.sidestep).unwrap().1;
+    }
+    speeds
+}
+
+#[tokio::test]
+async fn better_runners_are_seen_to_run_faster() {
+    let server = Server::new();
+    let [mut runner, mut watcher] = server.two().await;
+    assert_eq!(
+        speeds(&mut runner, &mut watcher).await,
+        [NEW_RATE, 1.4874, -0.7747]
+    );
+    drop(runner);
+    let characters = server.store.list_characters("first").await.unwrap();
+    let id = characters[0].id;
+    let mut stats = server.store.get_stats(id).await.unwrap().unwrap();
+    stats.attributes[2].innate = 925; // Quickness
+    server.store.save_stats(id, &stats).await.unwrap();
+
+    let (mut runner, _) = server.enter("first").await;
+    watcher.pushed();
+    // Sidesteps have a limit.
+    assert_eq!(
+        speeds(&mut runner, &mut watcher).await,
+        [3.2633, 3.0, -2.1211]
+    );
+}
+
+#[tokio::test]
+async fn training_makes_the_next_run_faster() {
+    let server = Server::new();
+    let [mut runner, mut watcher] = server.two().await;
+    let runs = |id, speed| {
+        let forward = Some((Command::RunForward, speed));
+        Seen::Moves(
+            id,
+            Moves {
+                forward,
+                ..Moves::default()
+            },
+        )
+    };
+    let words = |values: [u32; 2]| values.map(u32::to_le_bytes).concat();
+    runner.press(RUNNING).await;
+    watcher.pushed();
+
+    // One point of Quickness, while running
+    runner.act(TRAIN_ATTRIBUTE, &words([3, 110])).await;
+    assert_eq!(watcher.pushed(), [], "a run goes on as it was");
+    let (mut third, seen) = server.enter("third").await;
+    let old = runs(runner.id, NEW_RATE);
+    assert!(seen.contains(&old), "the same for newcomers: {seen:?}");
+    watcher.pushed();
+    runner.press(RUNNING).await;
+    let new = runs(runner.id, 1.2037);
+    assert_eq!(watcher.pushed(), slice::from_ref(&new));
+    assert_eq!(third.pushed(), [new]);
+
+    // One rank of Run
+    runner.act(RAISE_SKILL, &words([24, 178])).await;
+    runner.press(RUNNING).await;
+    assert_eq!(watcher.pushed(), [runs(runner.id, 1.2154)]);
+}
+
 #[tokio::test]
 async fn new_arrivals_see_players_where_they_are() {
     let server = Server::new();
@@ -600,10 +726,12 @@ async fn new_arrivals_see_players_where_they_are() {
     let appeared = Seen::Appeared(runner.id, runner.place());
     let at = seen.iter().position(|seen| *seen == appeared);
     let at = at.unwrap_or_else(|| panic!("{seen:?}"));
-    assert!(
-        matches!(&seen[at + 1], Seen::Moves(id, moves) if *id == runner.id && moves.forward.is_some()),
-        "{seen:?}"
-    );
+    let forward = Some((Command::RunForward, NEW_RATE));
+    let runs = Moves {
+        forward,
+        ..Moves::default()
+    };
+    assert_eq!(seen[at + 1], Seen::Moves(runner.id, runs));
 }
 
 #[tokio::test]
@@ -683,6 +811,17 @@ async fn local_chat_reaches_96_meters() {
 }
 
 #[tokio::test]
+async fn tells_by_id_reach_any_distance() {
+    let server = Server::new();
+    let [mut speaker, mut listener] = server.two().await;
+    speaker.run(&server, 250.0).await;
+    listener.pushed();
+    let tell = [&string_bytes("Hi")[..], &listener.id.to_le_bytes()].concat();
+    speaker.act(TELL_BY_ID, &tell).await;
+    assert_eq!(listener.pushed(), [Seen::Told(speaker.id, "Hi".into())]);
+}
+
+#[tokio::test]
 async fn jumps_are_seen_with_a_plausible_speed() {
     let server = Server::new();
     let [mut jumper, mut watcher] = server.two().await;
@@ -755,7 +894,7 @@ async fn landing_puts_a_jumper_back_on_the_ground_and_on_their_way() {
     jumper.report().await;
     let landed = Seen::At(jumper.id, jumper.place());
     let runs = Moves {
-        forward: Some((Command::RunForward, 1.0)),
+        forward: Some((Command::RunForward, NEW_RATE)),
         ..Moves::default()
     };
     let runs = Seen::Moves(jumper.id, runs);
@@ -1171,7 +1310,7 @@ async fn other_motions_are_not_passed_on() {
             .collect()
     };
     let (sitting, waving) = (0x4300_0143, 0x1300_0087);
-    let run = Some((Command::RunForward, 1.0));
+    let run = Some((Command::RunForward, NEW_RATE));
     for (motion, forward) in [
         // Sitting down, in place of a direction
         (u32s(&[0x7, 2, NON_COMBAT, sitting]), None),

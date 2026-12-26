@@ -6,7 +6,7 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    Channel, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
+    CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
     PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
@@ -31,7 +31,6 @@ use crate::skills;
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
-const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
 
 // WeenieError / WeenieErrorWithString / TurbineChatChannel values from ACE.
@@ -77,10 +76,11 @@ pub(crate) fn encode_login_player_description(
     name: &str,
     stats: &CharacterStats,
     setup: CharacterSetup,
+    allegiance_rank: u32,
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 5] = [
+    let int_props: [(u32, i32); 6] = [
         (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
         (
             PropertyInt::AvailableSkillCredits as u32,
@@ -92,6 +92,8 @@ pub(crate) fn encode_login_player_description(
             setup.heritage_group as i32,
         ),
         (PropertyInt::Gender as u32, setup.gender as i32),
+        // Retail sends it even if it's 0.
+        (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
     ];
     let int64_props: [(u32, i64); 2] = [
         (
@@ -304,7 +306,8 @@ impl Connection {
         stats: &CharacterStats,
         setup: CharacterSetup,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_login_player_description(name, stats, setup);
+        let payload =
+            encode_login_player_description(name, stats, setup, self.flow.allegiance_rank);
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 
@@ -324,22 +327,6 @@ impl Connection {
             EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
             &payload,
         )
-    }
-
-    /// Give the client a line on a channel. Its own player's lines come without
-    /// a name, which clients show as "You say". asheron-rs can't write this: see
-    /// `parse_channel_broadcast`.
-    pub(super) fn build_channel_broadcast(
-        &mut self,
-        channel: Channel,
-        speaker: &str,
-        text: &str,
-    ) -> Vec<Vec<u8>> {
-        let (id, _) = self.actor_identity();
-        let mut payload = channel.bits().to_le_bytes().to_vec();
-        write_string16l(&mut payload, speaker);
-        write_string16l(&mut payload, text);
-        self.build_ordered_game_event(id, EVENT_COMMUNICATION_CHANNEL_BROADCAST, &payload)
     }
 
     pub(super) fn build_left_chat_channel(
@@ -402,6 +389,14 @@ impl Connection {
             &payload,
             GameMessageGroup::SmartBox,
         )
+    }
+
+    /// Tell the client its character's rank in the allegiance, or 0 without one.
+    pub(super) fn build_rank_update(&mut self, rank: u32) -> Vec<Vec<u8>> {
+        self.flow.rank_sequence = self.flow.rank_sequence.wrapping_add(1);
+        let mut payload = vec![self.flow.rank_sequence];
+        write_u32s(&mut payload, &[PropertyInt::AllegianceRank as u32, rank]);
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT, &payload)
     }
 
     /// Tell the client how many seconds its character has been played.

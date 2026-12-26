@@ -14,14 +14,14 @@ async fn accounts_are_created_once_and_remembered() {
         Box::new(MemoryStore::new()) as Box<dyn Store>,
     ] {
         let store: Box<dyn Store> = store; // dyn, to keep both branches equal
-        store.create_account("alice", "secret", 1.0).await.unwrap();
+        assert!(store.create_account("alice", "secret", 1.0).await.unwrap());
         let acct = store.get_account("alice").await.unwrap().unwrap();
         assert_eq!(acct.name, "alice");
         assert_eq!(acct.password, "secret");
         assert_eq!(acct.created_at, 1.0);
 
         // INSERT OR IGNORE: the original password is kept.
-        store.create_account("alice", "changed", 2.0).await.unwrap();
+        assert!(!store.create_account("alice", "changed", 2.0).await.unwrap());
         let acct = store.get_account("alice").await.unwrap().unwrap();
         assert_eq!(acct.password, "secret");
 
@@ -425,4 +425,18 @@ async fn a_character_is_not_created_if_its_stats_cannot_be_stored() {
     assert_eq!(store.list_characters("bob").await.unwrap(), []);
     drop(store); // Windows can't delete files that are open
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_database_with_another_schema_is_refused() {
+    let dir = std::env::temp_dir().join(format!("gromnie-other-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    other
+        .execute_batch("CREATE VIEW characters AS SELECT 1 AS id")
+        .unwrap();
+    drop(other);
+    gromnie_server_storage::SqliteStore::open_file(&dir).unwrap_err();
+    std::fs::remove_dir_all(dir).unwrap();
 }

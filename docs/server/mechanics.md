@@ -20,13 +20,13 @@ A mechanic that isn't listed is **undecided**.
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
-| Tells | Tells by name | Tells by object ID |
+| Tells | Tells by name, and to the selected player | |
 | Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
 | Squelches | By character, by account and for everyone; offline players too | |
 | AFK | AFK mode and message | |
 | Fellowships | Create, recruit, dismiss, quit, leader, openness, chat | Updates for a single member |
 | Attribute training | Spend experience on attributes and vitals | |
-| Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls | Run speeds that depend on skill |
+| Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. Others see everyone run as fast as their Run skill allows | |
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |

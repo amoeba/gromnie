@@ -1,5 +1,11 @@
 //! What tests about allegiances have in common.
 
+use asheron_rs::gameevents::{
+    AllegianceAllegianceInfoResponseEvent, AllegianceAllegianceUpdate,
+    CommunicationChannelBroadcast,
+};
+use asheron_rs::types::{AllegianceData, AllegianceProfile};
+
 use super::*;
 
 pub const SWEAR: u32 = 0x1D;
@@ -69,6 +75,26 @@ pub fn requests(received: &[Received]) -> Vec<(u32, String)> {
     oaths.map(|e| (word(&e, 4), string(&e[8..]))).collect()
 }
 
+/// AllegianceRank, a property of the player's character
+const RANK: u32 = 30;
+
+/// The ranks that the client was told since it entered the world.
+pub fn ranks(received: &[Received]) -> Vec<u32> {
+    let updates = received.iter().filter(|(opcode, _)| *opcode == 0x2CD);
+    let ranks = updates.filter(|(_, payload)| word(payload, 1) == RANK);
+    ranks.map(|(_, payload)| word(payload, 5)).collect()
+}
+
+/// The rank in the character's description, which the client gets first.
+pub fn first_rank(received: &[Received]) -> Option<u32> {
+    let descriptions = events(received, 0x13);
+    let description = &descriptions[0];
+    let count = usize::from(u16::from_le_bytes([description[8], description[9]]));
+    let mut ints = description[12..].chunks(8).take(count);
+    ints.find(|int| word(int, 0) == RANK)
+        .map(|int| word(int, 4))
+}
+
 /// The rooms for allegiance chat that the client was told, 0 for none.
 pub fn rooms(received: &[Received]) -> Vec<u32> {
     let events = events(received, ROOMS).into_iter();
@@ -95,15 +121,20 @@ pub fn heard(received: &[Received]) -> Vec<(u32, String, String, u32)> {
     .collect()
 }
 
+/// Read all of a payload.
+fn read<T: ACDataType>(data: &[u8]) -> T {
+    let mut reader = Cursor::new(data);
+    let read = T::read(&mut reader).unwrap();
+    assert_eq!(reader.position(), data.len() as u64, "bytes are left");
+    read
+}
+
 /// What was said to relatives: the channel, speaker and text.
 pub fn broadcasts(received: &[Received]) -> Vec<(u32, String, String)> {
     let events = events(received, CHANNEL_BROADCAST).into_iter();
-    let parse = |event: Vec<u8>| {
-        let speaker = string(&event[4..]);
-        let size = (2 + speaker.len()).next_multiple_of(4);
-        (word(&event, 0), speaker, string(&event[4 + size..]))
-    };
-    events.map(parse).collect()
+    let chat = events.map(|event| read::<CommunicationChannelBroadcast>(&event));
+    chat.map(|chat| (chat.channel.bits(), chat.sender_name, chat.message))
+        .collect()
 }
 
 #[derive(Debug, PartialEq)]
@@ -134,75 +165,45 @@ impl Profile {
     }
 }
 
-/// Read an AllegianceUpdate the way that retail messages are laid out.
-/// asheron-rs can't: it expects the wrong size for the two ages.
+/// Read an AllegianceUpdate.
 pub fn profile(data: &[u8]) -> Profile {
-    members_from(word(data, 0), &data[4..])
+    let update: AllegianceAllegianceUpdate = read(data);
+    members_from(update.rank, update.profile)
 }
 
-/// Read the part of it that an AllegianceInfoResponse also has. That one
-/// doesn't say the `rank`.
-pub fn members_from(rank: u32, data: &[u8]) -> Profile {
-    let mut rest = data;
-    let take = |rest: &mut &[u8], size: usize| {
-        let (taken, left) = rest.split_at(size);
-        *rest = left;
-        taken.to_vec()
-    };
-    let int = |rest: &mut &[u8]| word(&take(rest, 4), 0);
-    let short = |rest: &mut &[u8]| {
-        let bytes = take(rest, 2);
-        u16::from_le_bytes([bytes[0], bytes[1]])
-    };
-    let text = |rest: &mut &[u8]| {
-        let text = string(rest);
-        take(rest, (2 + text.len()).next_multiple_of(4));
-        text
-    };
-    let (members, followers) = (int(&mut rest), int(&mut rest));
-    let count = short(&mut rest);
-    assert_eq!(short(&mut rest), 0xB);
-    assert_eq!((short(&mut rest), short(&mut rest)), (0, 256), "officers");
-    assert_eq!(int(&mut rest), 0, "officer titles");
-    assert_eq!(take(&mut rest, 16), [0; 16], "broadcasts");
-    assert_eq!((text(&mut rest), text(&mut rest)), ("".into(), "".into()));
-    let room = int(&mut rest);
-    assert_eq!(take(&mut rest, 16), [0; 16], "bindstone");
-    assert_eq!(take(&mut rest, 4), 1f32.to_le_bytes(), "its rotation");
-    assert_eq!(take(&mut rest, 12), [0; 12], "its rotation");
-    let title = text(&mut rest);
-    let named_at = int(&mut rest);
-    assert!(title.is_empty() || named_at > 0);
-    assert_eq!(take(&mut rest, 8), [0; 8], "lock and approved vassal");
-    let mut listed = Vec::new();
-    for index in 0..count {
-        let parent = if index == 0 { 0 } else { int(&mut rest) };
-        let id = int(&mut rest);
-        assert_eq!(take(&mut rest, 8), [0; 8], "experience");
-        let flags = int(&mut rest);
-        assert_eq!(flags & !1, 0xC);
-        let (gender, heritage) = (rest[0], rest[1]);
-        assert_eq!((gender, heritage), (1, 1));
-        take(&mut rest, 2);
-        let (rank, level) = (short(&mut rest), int(&mut rest));
-        take(&mut rest, 12); // Loyalty, leadership and ages
-        listed.push(Member {
+/// Read an AllegianceInfoResponse: whom it's about, and the rest, which doesn't
+/// say the rank.
+pub fn info(data: &[u8]) -> (u32, Profile) {
+    let info: AllegianceAllegianceInfoResponseEvent = read(data);
+    (info.target_id.0, members_from(0, info.profile))
+}
+
+fn members_from(rank: u32, profile: AllegianceProfile) -> Profile {
+    let tree = profile.hierarchy;
+    assert_eq!(tree.old_version, 0xB);
+    assert!(tree.allegiance_name.is_empty() || tree.name_last_set_time > 0);
+    let monarch = tree.monarch_data.map(|monarch| (0, monarch));
+    let rest = tree.records.into_iter();
+    let rest = rest.map(|record| (record.tree_parent.0, record.allegiance_data));
+    let member = |(parent, member): (u32, AllegianceData)| {
+        assert_eq!(member.flags & !1, 0xC);
+        assert_eq!((member.gender as u8, member.heritage as u8), (1, 1));
+        Member {
             parent,
-            id,
-            name: text(&mut rest),
-            rank,
-            level,
-            online: flags & 1 != 0,
-        });
-    }
-    assert!(rest.is_empty(), "{} bytes are left", rest.len());
+            id: member.character_id.0,
+            name: member.name,
+            rank: member.rank,
+            level: member.level.unwrap(),
+            online: member.flags & 1 != 0,
+        }
+    };
     Profile {
         rank,
-        members,
-        followers,
-        room,
-        title,
-        listed,
+        members: profile.total_members,
+        followers: profile.total_vassals,
+        room: tree.chat_room_id,
+        title: tree.allegiance_name,
+        listed: monarch.into_iter().chain(rest).map(member).collect(),
     }
 }
 

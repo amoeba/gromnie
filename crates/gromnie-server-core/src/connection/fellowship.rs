@@ -1,6 +1,8 @@
 //! Fellowship game actions and events, as ACE encodes them.
 
 use asheron_rs::enums::Channel;
+use asheron_rs::gameevents::{CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit};
+use asheron_rs::types::ObjectId;
 
 use super::Connection;
 use super::world_entry::{
@@ -8,16 +10,16 @@ use super::world_entry::{
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
 use crate::fellowship::{Action, Error, Event, Fellow, Snapshot};
-use crate::protocol::CONFIRMATION_TYPE_FELLOWSHIP;
+use crate::protocol::{CONFIRMATION_TYPE_FELLOWSHIP, encode_message};
 use crate::world::{Avatar, News, Presence, Sighting};
 
-// asheron-rs expects more than the ID of whoever left in the first of these.
 const EVENT_FELLOWSHIP_QUIT: u32 = 0x00A3;
 const EVENT_FELLOWSHIP_DISMISS: u32 = 0x00A4;
 const EVENT_FELLOWSHIP_UPDATE_DONE: u32 = 0x01C9;
 const EVENT_FELLOWSHIP_FULL_UPDATE: u32 = 0x02BE;
 
 const EVENT_FELLOWSHIP_DISBAND: u32 = 0x02BF;
+const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_CHARACTER_CONFIRMATION_REQUEST: u32 = 0x0274;
 const EVENT_CHARACTER_CONFIRMATION_DONE: u32 = 0x0276;
 
@@ -49,7 +51,8 @@ fn error_code(error: Error) -> Result<u32, &'static str> {
     })
 }
 
-/// The payload of Fellowship_FullUpdate.
+/// The payload of Fellowship_FullUpdate. asheron-rs would write the members in
+/// random order.
 fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
     let mut out = Vec::new();
     // Hash tables go out bucket by bucket, like ACE's.
@@ -142,6 +145,23 @@ impl Connection {
         outputs
     }
 
+    /// What someone said in a chat channel. The speaker's own copy has no name,
+    /// which clients show as "You say".
+    pub(super) fn build_channel_broadcast(
+        &mut self,
+        channel: Channel,
+        sender_name: &str,
+        message: &str,
+    ) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = encode_message(&CommunicationChannelBroadcast {
+            channel,
+            sender_name: sender_name.to_string(),
+            message: message.to_string(),
+        });
+        self.build_ordered_game_event(id, EVENT_COMMUNICATION_CHANNEL_BROADCAST, &payload)
+    }
+
     fn build_fellowship_event(&mut self, event: Event) -> Vec<Vec<u8>> {
         let with_string = |error, text: &str| {
             (
@@ -155,8 +175,16 @@ impl Connection {
                 encode_full_update(&fellowship),
             ),
             Event::UpdateDone => (EVENT_FELLOWSHIP_UPDATE_DONE, Vec::new()),
-            Event::Quit(id) => (EVENT_FELLOWSHIP_QUIT, id.to_le_bytes().to_vec()),
-            Event::Dismiss(id) => (EVENT_FELLOWSHIP_DISMISS, id.to_le_bytes().to_vec()),
+            Event::Quit(id) => {
+                let object_id = ObjectId(id);
+                let quit = FellowshipQuit { object_id };
+                (EVENT_FELLOWSHIP_QUIT, encode_message(&quit))
+            }
+            Event::Dismiss(id) => {
+                let object_id = ObjectId(id);
+                let dismiss = FellowshipDismiss { object_id };
+                (EVENT_FELLOWSHIP_DISMISS, encode_message(&dismiss))
+            }
             Event::Disband => (EVENT_FELLOWSHIP_DISBAND, Vec::new()),
             Event::SetOpen(true, fellowship) => with_string(NOW_OPEN, &fellowship),
             Event::SetOpen(false, fellowship) => with_string(NOW_CLOSED, &fellowship),
@@ -228,8 +256,8 @@ mod tests {
         assert_eq!(read.locks.max_size, 32);
         let member = &read.members.table[&ObjectId(2)];
         assert_eq!((member.name.as_str(), member.level), ("P02", 7));
-        assert_eq!((member.max_stamina, member.current_stamina), (70, 50));
-        assert_eq!((member.max_mana, member.current_mana), (50, 3));
+        assert_eq!((member.max_stamina, member.current_stamina), (62, 50));
+        assert_eq!((member.max_mana, member.current_mana), (60, 3));
         assert!(!member.share_loot);
     }
 

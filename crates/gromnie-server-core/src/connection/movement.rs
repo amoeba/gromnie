@@ -25,12 +25,10 @@ const RUN_FORWARD: u16 = 0x07;
 const TURN_RIGHT: u16 = 0x0D;
 const SIDESTEP_RIGHT: u16 = 0x0F;
 
-/// How fast a character without a run skill runs, as a factor (ACE's
-/// GetRunRate).
-const RUN_RATE: f32 = 1.0;
-/// ACE's factors for walking backwards and sideways.
+/// Factors for walking backwards and sideways, from ACE and the client.
 const BACKWARDS_SPEED: f32 = 0.65;
 const SIDESTEP_SPEED: f32 = 3.12 / 1.25 * 0.5;
+const MAX_SIDESTEP_SPEED: f32 = 3.0;
 
 fn write_f32s(out: &mut Vec<u8>, values: &[f32]) {
     for value in values {
@@ -69,25 +67,29 @@ fn encode_position(id: u32, state: &Snapshot) -> Vec<u8> {
 /// The payload of Movement_SetObjectMovement. asheron-rs can't write it: its
 /// MovementData has a movement type of 4 bytes instead of 1. The layout is
 /// from ACE and retail captures.
-fn encode_motion(id: u32, motion: &Motion, movement: u16, sequences: &Sequences) -> Vec<u8> {
+///
+/// Clients don't know how fast others run, so the speeds have to include it.
+fn encode_motion(id: u32, motion: &Motion, movement: u16, state: &Snapshot) -> Vec<u8> {
     let mut out = Vec::new();
     write_u32s(&mut out, &[id]);
     push_u16(&mut out, INSTANCE_SEQUENCE);
     push_u16(&mut out, movement);
-    push_u16(&mut out, sequences.server_control);
+    push_u16(&mut out, state.sequences.server_control);
     push_u16(&mut out, 1); // The player's doing, and padding
     out.push(0); // MovementType::InterpretedMotionState
     out.push(if motion.charging_jump { 2 } else { 0 }); // StandingLongJump
     push_u16(&mut out, NON_COMBAT);
 
+    let rate = if motion.runs { state.run_rate } else { 1.0 };
+    let sideways = (SIDESTEP_SPEED * rate).min(MAX_SIDESTEP_SPEED);
     let forward = motion.forward.map(|forward| match forward {
         Forward::Walk => (WALK_FORWARD, 1.0),
-        Forward::Run => (RUN_FORWARD, RUN_RATE),
-        Forward::Back => (WALK_FORWARD, -BACKWARDS_SPEED),
+        Forward::Run => (RUN_FORWARD, rate),
+        Forward::Back => (WALK_FORWARD, -BACKWARDS_SPEED * rate),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {
-        Sidestep::Left => (SIDESTEP_RIGHT, -SIDESTEP_SPEED),
-        Sidestep::Right => (SIDESTEP_RIGHT, SIDESTEP_SPEED),
+        Sidestep::Left => (SIDESTEP_RIGHT, -sideways),
+        Sidestep::Right => (SIDESTEP_RIGHT, sideways),
     });
     let turn = motion.turn.map(|speed| (TURN_RIGHT, speed));
     let mut flags = 0u32;
@@ -202,9 +204,9 @@ impl Connection {
         id: u32,
         motion: &Motion,
         movement: u16,
-        sequences: &Sequences,
+        state: &Snapshot,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_motion(id, motion, movement, sequences);
+        let payload = encode_motion(id, motion, movement, state);
         self.build_object_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
     }
 
@@ -265,13 +267,13 @@ impl Connection {
             // character stops first.
             let still = Motion::default();
             let movement = jump.movement_sequence;
-            outputs.extend(self.build_motion(id, &still, movement, &state.sequences));
+            outputs.extend(self.build_motion(id, &still, movement, &state));
             let payload = encode_jump(id, &jump, &state.sequences);
             outputs.extend(self.build_object_message(OPCODE_MOVEMENT_VECTOR_UPDATE, &payload));
         }
         if motion {
             let movement = state.sequences.movement;
-            outputs.extend(self.build_motion(id, &state.motion, movement, &state.sequences));
+            outputs.extend(self.build_motion(id, &state.motion, movement, &state));
         }
         outputs
     }
@@ -288,18 +290,23 @@ mod tests {
         let motion = Motion {
             forward: Some(Forward::Run),
             turn: Some(-1.5),
+            runs: true,
             ..Motion::default()
         };
-        let sequences = Sequences {
-            server_control: 2,
-            ..Sequences::default()
+        let state = Snapshot {
+            run_rate: 1.5,
+            sequences: Sequences {
+                server_control: 2,
+                ..Sequences::default()
+            },
+            ..Snapshot::default()
         };
         let mut expected = vec![7, 0, 0, 0, 1, 0, 6, 0, 2, 0, 1, 0, 0, 0, 0x3D, 0];
         let still = [&expected[..], &[0; 4]].concat();
         expected.extend([
-            0x66, 0, 0, 0, 7, 0, 0x0D, 0, 0, 0, 0x80, 0x3F, 0, 0, 0xC0, 0xBF,
+            0x66, 0, 0, 0, 7, 0, 0x0D, 0, 0, 0, 0xC0, 0x3F, 0, 0, 0xC0, 0xBF,
         ]);
-        assert_eq!(encode_motion(7, &motion, 6, &sequences), expected);
-        assert_eq!(encode_motion(7, &Motion::default(), 6, &sequences), still);
+        assert_eq!(encode_motion(7, &motion, 6, &state), expected);
+        assert_eq!(encode_motion(7, &Motion::default(), 6, &state), still);
     }
 }

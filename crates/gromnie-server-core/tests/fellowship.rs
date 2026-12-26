@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::gameevents::{FellowshipFullUpdate, LoginPlayerDescription};
+use asheron_rs::enums::Channel;
+use asheron_rs::gameevents::{
+    CommunicationChannelBroadcast, FellowshipFullUpdate, LoginPlayerDescription,
+};
 use asheron_rs::readers::{ACDataType, read_string, read_u32, read_wstring};
 use asheron_rs::types::{Fellowship, ObjectId};
 use asheron_rs::writers::write_wstring;
@@ -31,6 +34,7 @@ const CHANNEL_BROADCAST: u32 = 0x147;
 
 const TALK: u32 = 0x15;
 const TELL: u32 = 0x5D;
+const TELL_BY_ID: u32 = 0x32;
 const TURBINE_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
@@ -320,9 +324,9 @@ impl Inbox {
                 }
             }
             CHANNEL_BROADCAST => {
-                assert_eq!(read_u32(&mut reader).unwrap(), FELLOW_CHANNEL);
-                let sender = read_string(&mut reader).unwrap();
-                Seen::Chat(sender, read_string(&mut reader).unwrap())
+                let chat = CommunicationChannelBroadcast::read(&mut reader).unwrap();
+                assert_eq!(chat.channel, Channel::FELLOW);
+                Seen::Chat(chat.sender_name, chat.message)
             }
             0x2BD => {
                 let text = read_string(&mut reader).unwrap();
@@ -571,6 +575,11 @@ impl Player {
         self.send(game_action(TELL, &data)).await
     }
 
+    async fn tell_id(&mut self, target: u32, text: &str) -> Vec<Seen> {
+        let data = [&string_bytes(text)[..], &target.to_le_bytes()].concat();
+        self.send(game_action(TELL_BY_ID, &data)).await
+    }
+
     async fn create(&mut self, name: &str) -> Vec<Seen> {
         let mut data = string_bytes(name);
         data.extend_from_slice(&1u32.to_le_bytes()); // share XP
@@ -628,8 +637,8 @@ async fn creating_a_fellowship_makes_you_its_leader() {
     let fellow = &fellowship.members.table[&ObjectId(leader.id)];
     assert_eq!(fellow.name, "leader");
     assert_eq!(fellow.level, 2, "after the welcome experience");
-    assert_eq!((fellow.current_health, fellow.max_health), (50, 50));
-    assert_eq!((fellow.current_mana, fellow.max_mana), (50, 50));
+    assert_eq!((fellow.current_health, fellow.max_health), (50, 55));
+    assert_eq!((fellow.current_mana, fellow.max_mana), (50, 60));
 }
 
 #[tokio::test]
@@ -1073,7 +1082,14 @@ async fn updates_have_current_vitals() {
     player.send(game_action(0x44, &train_health)).await;
     let seen = player.act(UPDATE_REQUEST, 1).await;
     let fellow = &only_update(&seen).members.table[&ObjectId(player.id)];
-    assert_eq!((fellow.current_health, fellow.max_health), (60, 60));
+    assert_eq!((fellow.current_health, fellow.max_health), (50, 56));
+
+    // Endurance is part of it, too.
+    let train_endurance = [2u32, 110].map(u32::to_le_bytes).concat();
+    player.send(game_action(0x45, &train_endurance)).await;
+    let seen = player.act(UPDATE_REQUEST, 1).await;
+    let fellow = &only_update(&seen).members.table[&ObjectId(player.id)];
+    assert_eq!((fellow.max_health, fellow.max_stamina), (57, 61));
 }
 
 #[tokio::test]
@@ -1202,6 +1218,88 @@ async fn only_the_recipient_gets_a_tell() {
             sender.id,
             "Note".into()
         )]
+    );
+}
+
+#[tokio::test]
+async fn a_tell_can_be_for_a_player_with_an_id() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let mut friend = server.enter("friend").await;
+    let mut bystander = server.enter("bystander").await;
+    sender.pushed();
+    assert_eq!(
+        sender.tell_id(friend.id, "Psst").await,
+        [Seen::Told("You tell friend, \"Psst\"".into())]
+    );
+    let told = |from: &Player, to: u32, text: &str| {
+        Seen::Tell(from.id, from.name.clone(), to, text.into())
+    };
+    assert_eq!(friend.pushed(), [told(&sender, friend.id, "Psst")]);
+    assert_eq!(bystander.pushed(), []);
+
+    // To oneself, it's only shown once.
+    let note = told(&sender, sender.id, "Note");
+    assert_eq!(sender.tell_id(sender.id, "Note").await, [note]);
+}
+
+#[tokio::test]
+async fn tells_by_id_do_not_say_who_exists() {
+    let server = Server::new();
+    let mut sender = server.enter("sender").await;
+    let gone = server.enter("gone").await;
+    let offline = gone.id;
+    drop(gone);
+    sender.pushed();
+    for target in [offline, 0, 999, 0x5000_0001, u32::MAX] {
+        assert_eq!(
+            sender.tell_id(target, "Psst").await,
+            [Seen::Error(CHARACTER_NOT_AVAILABLE)],
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tells_by_id_have_the_same_rules_as_those_by_name() {
+    let server = Server::new();
+    let mut player = server.enter("player").await;
+    let mut pest = server.enter("pest").await;
+    player.act(SET_AFK_MODE, 1).await;
+    let told = Seen::Told("You tell player, \"Hi\"".into());
+    let [away] = is_away(DEFAULT_AFK_MESSAGE);
+    assert_eq!(pest.tell_id(player.id, "Hi").await, [told.clone(), away]);
+    player.pushed();
+
+    assert_eq!(pest.tell_id(player.id, " ").await, []);
+    assert_eq!(
+        pest.tell_id(player.id, &"a".repeat(1001)).await,
+        [text("That message is too long.")]
+    );
+    let whole = [&string_bytes("Hi")[..], &player.id.to_le_bytes()].concat();
+    for length in 0..whole.len() {
+        let truncated = game_action(TELL_BY_ID, &whole[..length]);
+        assert_eq!(pest.send(truncated).await, [], "{length}");
+    }
+
+    player.squelch(true, pest.id, "", TELLS).await;
+    let blocked = Seen::ErrorAbout(MESSAGE_BLOCKED, "player has you squelched.".into());
+    assert_eq!(pest.tell_id(player.id, "Hi").await, [told, blocked]);
+
+    let mut new = server.enter("pest").await;
+    pest.tell_id(new.id, "Boo").await;
+    assert!(
+        !new.pushed()
+            .iter()
+            .any(|seen| matches!(seen, Seen::Tell(..)))
+    );
+    assert_eq!(
+        player
+            .pushed()
+            .iter()
+            .filter(|seen| matches!(seen, Seen::Tell(..)))
+            .count(),
+        0
     );
 }
 
@@ -1408,6 +1506,34 @@ async fn one_kind_of_message_can_be_squelched() {
     assert_eq!(heard(&mut pest, &mut player).await, [0, 1, 1, 0]);
     player.squelch(false, pest.id, "", TELLS).await;
     assert_eq!(heard(&mut pest, &mut player).await, [0, 1, 1, 1]);
+}
+
+/// The bytes on the wire of what a player is told when `leader` talks and leaves
+#[tokio::test]
+async fn chat_and_departures_are_laid_out_as_in_retail() {
+    let server = Server::new();
+    let [mut leader, _second, _third] = fellowship_of_three(&server).await;
+    let mut said = 0x800u32.to_le_bytes().to_vec();
+    said.extend(string_bytes("Hey"));
+    let said = game_action(CHANNEL_BROADCAST, &said);
+    let said = leader.conn.handle_datagram(&said).await;
+    let quit = game_action(QUIT, &0u32.to_le_bytes());
+    let quit = leader.conn.handle_datagram(&quit).await;
+
+    let event = |sequence: u32, words: &[u32], text: &[u8]| {
+        let header = [0xF7B0, leader.id, sequence];
+        let words = header.iter().chain(words).flat_map(|w| w.to_le_bytes());
+        words.chain(text.iter().copied()).collect::<Vec<u8>>()
+    };
+    let sequence = |datagram: &[u8]| u32::from_le_bytes(datagram[44..48].try_into().unwrap());
+    let echo = event(
+        sequence(&said[0]),
+        &[0x147, 0x800],
+        b"\0\0\0\0\x03\0Hey\0\0\0",
+    );
+    assert_eq!(said[0][36..], echo);
+    let left = event(sequence(&quit[0]), &[0xA3, leader.id], b"");
+    assert_eq!(quit[0][36..], left);
 }
 
 #[tokio::test]

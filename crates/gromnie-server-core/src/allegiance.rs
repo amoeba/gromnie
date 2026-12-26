@@ -350,6 +350,11 @@ impl Allegiances {
         Some(found.record.id)
     }
 
+    /// This member's rank, or 0 for someone without an allegiance.
+    pub(crate) fn rank_of(&self, id: u32) -> u32 {
+        self.members.get(&id).map_or(0, |member| member.rank)
+    }
+
     pub(crate) fn profile(&self, id: u32, is_online: impl Fn(u32) -> bool) -> Option<Profile> {
         let member = self.members.get(&id)?;
         let monarch = self.members.get(&member.monarch)?;

@@ -9,6 +9,7 @@ use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
     GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
+use asheron_rs::gameactions::{CommunicationChannelBroadcast, CommunicationTalkDirect};
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -26,10 +27,8 @@ pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
-/// Parse untrusted input without panicking. asheron-rs's generated readers
-/// trust length prefixes on the wire; a malformed or hostile payload could
-/// otherwise ask the allocation layer for gigabytes. Any failure — including
-/// a panic inside a generated reader — is reported as `None`.
+/// Parse untrusted input without panicking. Any failure — including a panic
+/// inside one of asheron-rs's generated readers — is reported as `None`.
 fn safe_parse<T, F>(f: F) -> Option<T>
 where
     F: FnOnce() -> Option<T>,
@@ -99,6 +98,7 @@ macro_rules! action_opcode {
 }
 
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
+pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
     action_opcode!(CommunicationTalkDirectByName);
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
@@ -890,8 +890,18 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
     })
 }
 
+/// Extract (message, target's ID) from a Communication_TalkDirect payload.
+pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(String, u32)> {
+    safe_parse(|| {
+        // asheron-rs also reads strings with a 32-bit length, so check it first.
+        read_short_string(&mut Cursor::new(action_data))?;
+        let tell = CommunicationTalkDirect::read(&mut Cursor::new(action_data)).ok()?;
+        Some((tell.message, tell.target_id.0))
+    })
+}
+
 /// Both sets of options in Character_CharacterOptionsEvent. That's enough
-/// for now, and asheron-rs would trust the lengths of the lists before it.
+/// for now, and the lists before it are skipped without reading them.
 pub(crate) fn parse_character_options(
     action_data: &[u8],
 ) -> Option<(CharacterOptions1, CharacterOptions2)> {
@@ -1215,25 +1225,16 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
                 accept: read_bool(&mut cursor).ok()?,
             }
         }
-        GAME_ACTION_CHANNEL_BROADCAST => match parse_channel_broadcast(data)? {
-            (Channel::FELLOW, text) => Action::Say(text),
-            _ => return None,
-        },
+        GAME_ACTION_CHANNEL_BROADCAST => {
+            let chat = CommunicationChannelBroadcast::read(&mut cursor).ok()?;
+            (chat.channel == Channel::FELLOW).then_some(Action::Say(chat.message))?
+        }
         _ => return None,
     })
 }
 
-/// Parse a Communication_ChannelBroadcast that a client sent: the channel, and
-/// what to say there. asheron-rs can't, since it has the fields of the event
-/// here, and the other way around (amoeba/asheron-rs#32).
-pub(crate) fn parse_channel_broadcast(data: &[u8]) -> Option<(Channel, String)> {
-    let mut cursor = Cursor::new(data);
-    let channel = Channel::from_bits_retain(read_u32(&mut cursor).ok()?);
-    Some((channel, read_short_string(&mut cursor)?))
-}
-
-/// `read_string`, but safe for untrusted input: it trusts the string's length,
-/// which can be 32-bit and negative, when it allocates.
+/// `read_string`, but only for strings with a 16-bit length. Nothing that a
+/// client sends has to be longer.
 pub(crate) fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
     let rest = cursor.get_ref().get(cursor.position() as usize..)?;
     let (length, text) = rest.split_first_chunk()?;
@@ -1287,6 +1288,18 @@ mod tests {
         assert_eq!(parse(b"\xFF\xFF\x02\0\0\0Hi\x03\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi\xFF\xFF\x03\0\0\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi"), None);
+    }
+
+    #[test]
+    fn a_tell_by_id_is_a_text_and_an_id() {
+        let parse = parse_communication_talk_direct;
+        let tell = b"\x03\0Hey\0\0\0\x01\0\0\x50"; // The text is padded to 4 bytes
+        assert_eq!(parse(tell), Some(("Hey".into(), 0x5000_0001)));
+        for length in 0..tell.len() {
+            assert_eq!(parse(&tell[..length]), None, "{length}");
+        }
+        let long_form = b"\xFF\xFF\xFF\xFF\xFF\x7FHi\x01\0\0\x50"; // Asks for 2 GiB
+        assert_eq!(parse(long_form), None);
     }
 
     #[test]

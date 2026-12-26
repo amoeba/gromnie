@@ -771,10 +771,7 @@ impl GromnieClient {
         self.send_fellowship_action(GameActionMessage::CommunicationChannelBroadcast(
             CommunicationChannelBroadcast {
                 channel: Channel::FELLOW,
-                // asheron-rs has this action's fields and the event's mixed up.
-                // Servers read one string, the message, and ignore the rest.
-                sender_name: message.into(),
-                message: String::new(),
+                message: message.into(),
             },
         ))
     }
@@ -1146,7 +1143,7 @@ mod tests {
             &[0xA3, 1],
             &[0xA4, id],
             &[0x291, 1],
-            &[0x147, 0x800, name[0], name[1], 0],
+            &[0x147, 0x800, name[0], name[1]],
         ] {
             let mut bytes = Vec::new();
             sent.try_recv()
