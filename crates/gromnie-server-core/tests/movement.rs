@@ -433,8 +433,9 @@ impl Player {
     }
 
     fn is_confirmation(&self, seen: &Seen) -> bool {
-        let place = |place: &Place| (place.cell, place.origin, place.teleport, place.force);
-        matches!(seen, Seen::At(id, at) if *id == self.id && place(at) == place(&self.place()))
+        let mut place = self.place();
+        place.rotation = place.rotation.map(rounded);
+        *seen == Seen::At(self.id, place)
     }
 
     fn pushed(&mut self) -> Vec<Seen> {
@@ -1309,6 +1310,7 @@ async fn replayed_and_foreign_messages_are_ignored() {
     player.origin[0] += 5.0;
     player.report().await;
     watcher.pushed();
+    assert_eq!(player.confirmed, 2);
 
     let latest = (player.sequence, player.origin);
     for sequence in [old, latest.0] {
@@ -1325,6 +1327,7 @@ async fn replayed_and_foreign_messages_are_ignored() {
     let data = [player.position(), stamps].concat();
     player.act(AUTONOMOUS_POSITION, &data).await;
     assert_eq!(watcher.pushed(), []);
+    assert_eq!(player.confirmed, 2, "nothing about ignored messages");
 
     player.report().await;
     assert_eq!(watcher.pushed(), [Seen::At(player.id, player.place())]);
@@ -1473,6 +1476,7 @@ async fn truncated_messages_are_ignored() {
     let data = [motion, player.stamps(Some(1))].concat();
     assert_eq!(player.act(MOVE_TO_STATE, &data).await, []);
     assert_eq!(watcher.pushed(), []);
+    assert_eq!(player.confirmed, 0);
 }
 
 #[tokio::test]
