@@ -777,10 +777,11 @@ impl Connection {
                     let (id, _) = self.actor_identity();
                     outputs.extend(self.build_ping_response(id));
                 }
-                // Character_LoginCompleteNotification (0xa1): normal client action
-                // after entering the world.
+                // The client has loaded the world, or the place where it was
+                // teleported.
                 GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION => {
                     self.flow.login_complete = true;
+                    outputs.extend(self.handle_loaded());
                 }
                 _ => {
                     self.log(&format!(

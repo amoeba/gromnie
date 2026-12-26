@@ -26,6 +26,7 @@ const SOUL_EMOTE: u32 = 0x1E1;
 const TELL_BY_ID: u32 = 0x32;
 const TRAIN_ATTRIBUTE: u32 = 0x45;
 const RAISE_SKILL: u32 = 0x46;
+const LOGIN_COMPLETE: u32 = 0xA1;
 const RECALL: u32 = 0x63; // To the lifestone
 const JUMP: u32 = 0xF61B;
 const MOVE_TO_STATE: u32 = 0xF61C;
@@ -400,7 +401,9 @@ impl Server {
     /// Two players who stand next to each other.
     async fn two(&self) -> [Player; 2] {
         let mut first = self.enter("first").await.0;
-        let second = self.enter("second").await.0;
+        first.act(LOGIN_COMPLETE, &[]).await;
+        let mut second = self.enter("second").await.0;
+        second.act(LOGIN_COMPLETE, &[]).await;
         first.pushed();
         [first, second]
     }

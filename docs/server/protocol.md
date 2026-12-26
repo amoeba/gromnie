@@ -70,6 +70,7 @@ Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
+| Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
 | Admin and moderation | Action | `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex` |
@@ -105,7 +106,6 @@ their poses and gestures are part of `MovementMoveToState` and
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Animations | Action | `MovementDoMovementCommand`, `MovementStopMovementCommand` |
-| Physics | S2C | `ItemSetState` |
 | Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack`, `CombatQueryHealth` |
 | Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatQueryHealthResponse` |
 | Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
@@ -133,7 +133,7 @@ their poses and gestures are part of `MovementMoveToState` and
 | Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
 | Barber | Action | `CharacterFinishBarber` |
 | Barber | Event | `CharacterStartBarber` |
-| Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsSoundEvent`, `EffectsPlayScriptId`, `EffectsPlayScriptType` |
+| Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsPlayScriptId` |
 | Sounds and visual effects | Event | `MiscPortalStormBrewing`, `MiscPortalStormImminent`, `MiscPortalStorm`, `MiscPortalStormSubsided` |
 
 ## Object properties
