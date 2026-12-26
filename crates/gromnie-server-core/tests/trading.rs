@@ -544,13 +544,13 @@ async fn two_players_swap_their_items() {
     let told = tell(&mut bob, agree).await;
     let [own, others] = accepted(bo, "Bo");
     let sack_burden = test.store.inner.item_definitions(&[SACK]).await.unwrap()[0].burden as i32;
-    let swapped = |own: [Told; 2], totals: [Told; 2], items: [Told; 4]| {
+    let swapped = |own: [Told; 2], totals: [Told; 2], items: Vec<Told>| {
         let traded = [status("The items are being traded...")];
         let done = [Told::TradeIsDone, Told::Resets(0)];
         let all = own.into_iter().chain(traded).chain(totals);
         all.chain(items).chain(done).collect::<Vec<_>>()
     };
-    let bobs = [
+    let bobs = vec![
         Told::Contains(bread, ari, 0),
         Told::ContainsPack(sack, ari, 0),
         Told::ContainerIs(apples, bo),
@@ -558,11 +558,12 @@ async fn two_players_swap_their_items() {
     ];
     let totals = [Told::Burden(250), Told::Coins(7)];
     assert_eq!(told, swapped(own, totals, bobs));
-    let alices = [
+    let alices = vec![
         Told::Contains(apples, bo, 0),
         Told::Contains(coins, bo, 0),
         Told::ContainerIs(bread, ari),
         Told::ContainerIs(sack, ari),
+        Told::Holds(sack, vec![]),
     ];
     let totals = [Told::Burden(4 * 35 + sack_burden), Told::Coins(0)];
     assert_eq!(hears(&mut alice), swapped(others, totals, alices));

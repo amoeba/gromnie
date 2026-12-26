@@ -418,7 +418,9 @@ impl Connection {
         )
     }
 
-    /// The same messages as in retail, and in the same order.
+    /// The same messages as in retail, and in the same order. What's in a new pack
+    /// comes on top, as for gifts: the captures from retail have 282 swaps, but no
+    /// player in them gave a pack away.
     fn build_swap(&mut self, swapped: Swapped) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let mut outputs = self.build_status("The items are being traded...");
@@ -435,6 +437,10 @@ impl Connection {
         for item in swapped.got {
             let container = container_id(item.container, character_id);
             outputs.extend(self.build_item_container(item.id, container));
+            if item.stack.capacity().is_some() {
+                // Only empty ones can be traded.
+                outputs.extend(self.build_contents(item.id, &[]));
+            }
         }
         let done = CommunicationWeenieError {
             type_: WeenieError::TradeComplete,
