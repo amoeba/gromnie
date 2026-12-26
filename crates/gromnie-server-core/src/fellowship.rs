@@ -184,7 +184,8 @@ pub(crate) struct Fellowships {
     next_context: u32,
     /// When an inviter can ask an invitee again.
     cooldowns: HashMap<(u32, u32), f64>,
-    /// Whose clients show the fellowship panel.
+    /// Whose clients show the fellowship panel. It stays open when they leave a
+    /// fellowship, and they don't say so again in the next one.
     watching: HashSet<u32>,
     /// Whose vitals changed since their fellows were told.
     changed_vitals: HashSet<u32>,
@@ -758,6 +759,18 @@ mod tests {
         assert_eq!(f.change(0.0, healthier(2, 5)), told(5));
         f.expire(200.0);
         assert!(f.vitals_due.is_empty() && f.changed_vitals.is_empty());
+    }
+
+    #[test]
+    fn panels_stay_open_between_fellowships() {
+        let mut f = led_by_1(1..=3, &[2]);
+        f.act(NOW, 3, create("Rivals"));
+        f.act(NOW, 2, Action::RequestUpdate(true));
+        f.act(NOW, 2, QUIT);
+        assert_eq!(f.change(NOW, healthier(1, 1)), []);
+        join(&mut f, 3, 2);
+        let told = [(2, vitals(healthier(3, 1)))];
+        assert_eq!(f.change(NOW, healthier(3, 1)), told);
     }
 
     #[test]
