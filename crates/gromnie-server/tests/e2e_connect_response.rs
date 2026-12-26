@@ -104,7 +104,9 @@ async fn repeated_connect_responses_do_no_harm() {
 async fn gives_up_when_every_connect_response_is_ignored() {
     let server = TestServer::spawn("connect-response-lost", None);
     let (client, sent) = log_in(&server, usize::MAX, 1, Duration::from_secs(2)).await;
-    let error = client.err().expect("login should fail");
+    let Err(error) = client else {
+        panic!("login should fail");
+    };
     assert!(
         matches!(error, ApiError::Client(ClientError::LoginTimeout)),
         "{error}"
