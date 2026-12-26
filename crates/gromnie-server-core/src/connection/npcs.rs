@@ -189,17 +189,15 @@ impl Connection {
     /// Use something: a book that the character carries, or an NPC. The client
     /// waits until it's told that this is done, so there's always an answer.
     pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
-        let target = protocol::parse_use(action_data);
-        if target.is_none() {
+        let Some(target) = protocol::parse_use(action_data) else {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
-        }
-        let now = (self.now_fn)();
-        let allowed = self.presence.as_ref().and_then(|p| p.allow_use(now));
-        let (Some(target), Some(allowed)) = (target, allowed) else {
             return self.build_use_done(WeenieError::None);
         };
-        if !allowed {
-            return self.build_use_done(WeenieError::YoureTooBusy);
+        let now = (self.now_fn)();
+        match self.presence.as_ref().and_then(|p| p.allow_use(now)) {
+            None => return self.build_use_done(WeenieError::None),
+            Some(false) => return self.build_use_done(WeenieError::YoureTooBusy),
+            Some(true) => {}
         }
         match self.open_book(target).await {
             Ok(Some(mut outputs)) => {

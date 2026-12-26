@@ -213,6 +213,30 @@ async fn books_and_npcs_share_a_limit() {
 }
 
 #[tokio::test]
+async fn a_use_that_makes_no_sense_does_not_count() {
+    let test = Test::new().await;
+    let book = test.give(GUIDE, 1).await;
+    let mut ari = test.play().await;
+    for _ in 0..20 {
+        let cut_off = game_action(GameAction::InventoryUseEvent as u32, &[1, 2]);
+        assert_eq!(told(&ari.send(cut_off).await), DONE);
+    }
+    assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
+}
+
+/// They aren't items, so nobody has to look for them there.
+#[tokio::test]
+async fn npcs_can_be_used_while_the_items_cannot_be_loaded() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    test.store.failing_items.store(true, Ordering::Relaxed);
+    let [npc, _] = temporary();
+    let received = ari.send(use_item(npc.id)).await;
+    assert_eq!(told(&received[..1]), DONE);
+    assert!(received.len() > 1, "the NPC does something");
+}
+
+#[tokio::test]
 async fn a_book_stays_closed_while_the_database_fails() {
     let test = Test::new().await;
     let book = test.give(GUIDE, 1).await;
