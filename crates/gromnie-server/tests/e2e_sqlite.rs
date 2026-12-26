@@ -88,17 +88,17 @@ async fn login_failure_rejected() {
     let client = enter_as_new_hero(&server, "e2e-failure").await;
     drop(client);
 
-    // Wrong password: the server rejects, the client's connect fails.
+    // Wrong password: the server says so, and the client's connect fails.
     let result = GromnieClient::builder()
         .with_server(format!("127.0.0.1:{}", server.port))
         .with_account("e2e-failure", "wrong-pw")
-        .with_login_timeout(Duration::from_secs(5))
+        .with_connect_timeout(Duration::from_secs(20))
         .connect()
-        .await;
+        .await
+        .err();
     assert!(
-        result.is_err(),
-        "wrong password should fail the login, got Ok({:?})",
-        result.map(|c| c.scene())
+        matches!(&result, Some(ApiError::Authentication(why)) if why.contains("password")),
+        "{result:?}"
     );
 }
 

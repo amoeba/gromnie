@@ -23,7 +23,11 @@ pub(crate) enum Phase {
     AwaitEnterWorldRequest,
     AwaitEnterWorld,
     Ready,
-    /// The account is banned, or was booted.
+    /// The client can't log in, and has been told why. That can get lost, so
+    /// this answers it until it uses the keys that it got.
+    Refused,
+    /// The account is banned or was booted, or the client can't log in and has
+    /// been told why.
     Over,
 }
 
@@ -36,15 +40,24 @@ impl Phase {
             Phase::AwaitEnterWorldRequest => "AwaitEnterWorldRequest",
             Phase::AwaitEnterWorld => "AwaitEnterWorld",
             Phase::Ready => "Ready",
+            Phase::Refused => "Refused",
             Phase::Over => "Over",
         }
     }
 }
 
+/// Why a client can't log in with what it sent.
+#[derive(Clone, Copy)]
+pub(crate) enum Mistake {
+    WrongPassword,
+    NoPassword,
+}
+
 /// How the client logged in, or tried to, for if it does that again.
 pub(crate) struct Credentials {
     pub(crate) account: String,
-    pub(crate) password: String,
+    /// `None` if it came without one
+    pub(crate) password: Option<String>,
     /// What the server answered. It's kept until the client shows that it
     /// arrived.
     pub(crate) reply: Vec<Vec<u8>>,
@@ -79,6 +92,8 @@ pub(crate) struct FlowState {
     /// What the client's packets are verified with, once it got the seed.
     pub(crate) client_keys: Option<PacketKeys>,
     pub(crate) credentials: Option<Credentials>,
+    /// What to tell the client once it's connected, instead of letting it in.
+    pub(crate) mistake: Option<Mistake>,
     /// When the client last sent something that's surely from it.
     pub(crate) last_heard: f64,
     /// When the client is gone, unless we hear from it until then.
@@ -137,6 +152,7 @@ impl FlowState {
             isaac: None,
             client_keys: None,
             credentials: None,
+            mistake: None,
             last_heard: 0.0,
             leaves_at: None,
             dropped: 0,

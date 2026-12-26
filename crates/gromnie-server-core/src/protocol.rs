@@ -6,20 +6,31 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
-    GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
+    C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ChatType, ConfirmationType,
+    GameAction, GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::gameactions::{
     CommunicationChannelBroadcast, CommunicationTalkDirect, ItemAppraise,
+};
+use asheron_rs::messages::{
+    c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
+    s2c::{
+        self, CommunicationTurbineChatType1BlobDispatchTypeVariant as ChatEvent,
+        CommunicationTurbineChatType1BlobDispatchTypeVariantType1 as ChatLine,
+        CommunicationTurbineChatType5BlobDispatchTypeVariant as ChatReply,
+        CommunicationTurbineChatType5BlobDispatchTypeVariantType1 as ChatDone,
+    },
 };
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
 use asheron_rs::readers::{
-    ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64, read_wstring,
+    ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64,
 };
-use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
-use asheron_rs::writers::{ACWritable, write_string, write_wstring};
+use asheron_rs::types::{
+    BlobFragments, ConnectRequestHeader, EchoResponseHeader, ObjectId, WString,
+};
+use asheron_rs::writers::{ACWritable, write_string};
 
 use crate::fellowship::Action;
 use crate::looks::Looks;
@@ -113,6 +124,7 @@ pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
     action_opcode!(CommunicationTalkDirectByName);
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
     action_opcode!(CharacterLoginCompleteNotification);
+pub const GAME_ACTION_CHARACTER_REQUEST_PING: u32 = action_opcode!(CharacterRequestPing);
 pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = action_opcode!(CommunicationEmote);
 pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = action_opcode!(CommunicationSoulEmote);
 pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(CharacterTeleToPKLArena);
@@ -668,6 +680,49 @@ pub fn build_s2c_time_sync_packet(
     buf
 }
 
+/// Build the answer to a client's echo request, which the client measures its
+/// ping with: `now - client_time - holding_time`. So `holding_time` is how
+/// many seconds we had the request for, as in ACE and on retail servers.
+pub fn build_s2c_echo_response_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    time: u16,
+    client_time: f32,
+    holding_time: f32,
+    encrypted_key: u32,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::ECHO_RESPONSE | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: time,
+        size: 8,
+        iteration: table,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: Some(EchoResponseHeader {
+            local_time: client_time,
+            holding_time,
+        }),
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
+    buf[8..12].copy_from_slice(
+        &header_checksum
+            .wrapping_add(body_checksum ^ encrypted_key)
+            .to_le_bytes(),
+    );
+    buf
+}
+
 /// Encode a message payload using asheron-rs writers.
 #[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
@@ -688,7 +743,7 @@ pub struct ParsedLoginRequest {
 }
 
 impl ParsedLoginRequest {
-    /// Parse a CustomLoginRequest (everything after the 20-byte packet header).
+    /// Parse a login request (everything after the 20-byte packet header).
     ///
     /// Implements the LoginRequestHeader layout from protocol.xml:
     ///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
@@ -764,6 +819,16 @@ fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
     }
     let packet = C2SPacket::read(&mut Cursor::new(datagram)).ok()?;
     packet.connect_response
+}
+
+/// The client's time in a packet with an echo request, which can come with
+/// anything else that a packet holds.
+pub fn parse_echo_request(datagram: &[u8]) -> Option<f32> {
+    safe_parse(|| {
+        C2SPacket::read(&mut Cursor::new(datagram))
+            .ok()
+            .and_then(|packet| packet.echo_time)
+    })
 }
 
 /// Parse a received BlobFragments packet that holds one whole message.
@@ -1100,79 +1165,90 @@ pub(crate) struct ChannelChat {
     pub(crate) text: String,
 }
 
-// Communication_TurbineChat has a header, and then a layout that depends on
-// these. asheron-rs can't read or write it: it expects other string types.
-const CHAT_EVENT: u32 = 1;
-const CHAT_REQUEST: u32 = 3;
-const CHAT_RESPONSE: u32 = 5;
-const CHAT_BY_ROOM_ID: u32 = 2;
-
 /// Parse a Communication_TurbineChat request to talk in a channel. Its other
 /// form, which names the channel, isn't something that the retail client sends.
 pub(crate) fn parse_channel_chat(payload: &[u8]) -> Option<ChannelChat> {
     safe_parse(|| {
-        let mut cursor = Cursor::new(payload);
-        let mut next = || read_u32(&mut cursor).ok();
-        let _size = next()?;
-        if (next()?, next()?) != (CHAT_REQUEST, CHAT_BY_ROOM_ID) {
+        let message = c2s::CommunicationTurbineChat::read(&mut Cursor::new(payload)).ok()?;
+        let c2s::CommunicationTurbineChat::Type3(request) = message else {
             return None;
-        }
-        for _ in 0..6 {
-            next()?; // Target, transport, cookie and size
-        }
-        let context = next()?;
-        let (_response_id, _method_id) = (next()?, next()?);
-        let channel = next()?;
-        let text = read_wstring(&mut cursor).ok()?;
-        for _ in 0..4 {
-            // The size of the rest, the speaker, a result and the chat type.
-            // The server knows better who the speaker is.
-            read_u32(&mut cursor).ok()?;
-        }
+        };
+        // The server knows better who the speaker is.
+        let ChatRequest::Type2(chat) = request.blob_dispatch_type;
         Some(ChannelChat {
-            context,
-            channel,
-            text,
+            context: chat.context_id,
+            channel: chat.room_id,
+            text: chat.text.0,
         })
     })
 }
 
-/// A line that `speaker` said in a chat channel, as ACE encodes it. `chat_type`
-/// is the same as the channel for those that everyone can join.
-#[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
+/// IDs that ACE sends for the target and the transport, also in a reply.
+const CHAT_TARGET_TYPE: i32 = 1;
+const CHAT_TARGET_ID: i32 = 0xB_00B5;
+
+/// The size of a Communication_TurbineChat's header, which has two sizes: of
+/// everything after the first, and of everything after the header.
+const CHAT_HEADER_SIZE: usize = 36;
+
+/// Encode a Communication_TurbineChat. `message` makes it with its two sizes.
+fn encode_turbine_chat(message: impl Fn(u32, u32) -> s2c::CommunicationTurbineChat) -> Vec<u8> {
+    let size = encode_message(&message(0, 0)).len();
+    encode_message(&message(size as u32 - 4, (size - CHAT_HEADER_SIZE) as u32))
+}
+
+/// A line that `speaker` said in a chat channel, as ACE encodes it.
 pub(crate) fn encode_channel_chat(
     channel: u32,
-    chat_type: u32,
+    chat_type: ChatType,
     speaker_id: u32,
     speaker: &str,
     text: &str,
 ) -> Vec<u8> {
-    let mut body = Cursor::new(channel.to_le_bytes().to_vec());
-    body.set_position(4);
-    write_wstring(&mut body, speaker).expect("writing to a Vec cannot fail");
-    write_wstring(&mut body, text).expect("writing to a Vec cannot fail");
-    let mut body = body.into_inner();
-    // The size of the rest, the speaker, a result and the chat type.
-    body.extend(
-        [12, speaker_id, 0, chat_type]
-            .map(u32::to_le_bytes)
-            .concat(),
-    );
-    encode_turbine_chat(CHAT_EVENT, &body)
+    encode_turbine_chat(|message_size, payload_size| {
+        s2c::CommunicationTurbineChat::Type1(s2c::CommunicationTurbineChatType1 {
+            message_size,
+            target_type: CHAT_TARGET_TYPE,
+            target_id: CHAT_TARGET_ID,
+            transport_type: CHAT_TARGET_TYPE,
+            transport_id: CHAT_TARGET_ID,
+            cookie: 0,
+            payload_size,
+            blob_dispatch_type: ChatEvent::Type1(ChatLine {
+                room_id: channel,
+                display_name: WString(speaker.to_string()),
+                text: WString(text.to_string()),
+                extra_data_size: 12, // The rest of the fields
+                speaker_id: ObjectId(speaker_id),
+                h_result: 0,
+                chat_type: chat_type.clone(),
+            }),
+        })
+    })
 }
+
+/// The kind of request that `parse_channel_chat` accepts, which the answer repeats.
+const CHAT_BY_ROOM_ID: u32 = 2;
 
 /// The answer to the `ChannelChat` with this context.
 pub(crate) fn encode_channel_chat_done(context: u32) -> Vec<u8> {
-    let body = [context, CHAT_BY_ROOM_ID, CHAT_BY_ROOM_ID, 0].map(u32::to_le_bytes);
-    encode_turbine_chat(CHAT_RESPONSE, &body.concat())
-}
-
-fn encode_turbine_chat(blob_type: u32, body: &[u8]) -> Vec<u8> {
-    let size = body.len() as u32;
-    // The dispatch type, and IDs for the target and the transport. All of
-    // these are what ACE sends, also in a response.
-    let header = [size + 32, blob_type, 1, 1, 0xB_00B5, 1, 0xB_00B5, 0, size];
-    [&header.map(u32::to_le_bytes).concat(), body].concat()
+    encode_turbine_chat(|message_size, payload_size| {
+        s2c::CommunicationTurbineChat::Type5(s2c::CommunicationTurbineChatType5 {
+            message_size,
+            target_type: CHAT_TARGET_TYPE,
+            target_id: CHAT_TARGET_ID,
+            transport_type: CHAT_TARGET_TYPE,
+            transport_id: CHAT_TARGET_ID,
+            cookie: 0,
+            payload_size,
+            blob_dispatch_type: ChatReply::Type1(ChatDone {
+                context_id: context,
+                response_id: CHAT_BY_ROOM_ID,
+                method_id: CHAT_BY_ROOM_ID,
+                h_result: 0,
+            }),
+        })
+    })
 }
 
 /// Parsed `Character_SendCharGenResult` (0xF656) — account, character name and
@@ -1417,7 +1493,10 @@ mod tests {
         let mut event = header(28, 1);
         event.extend_from_slice(b"\x02\0\0\0\x01B\0\x02H\0i\0");
         event.extend_from_slice(b"\x0C\0\0\0\x09\0\0\0\0\0\0\0\x02\0\0\0");
-        assert_eq!(encode_channel_chat(2, 2, 9, "B", "Hi"), event[..]);
+        assert_eq!(
+            encode_channel_chat(2, ChatType::General, 9, "B", "Hi"),
+            event[..]
+        );
 
         let mut done = header(16, 5);
         done.extend_from_slice(b"\x07\0\0\0\x02\0\0\0\x02\0\0\0\0\0\0\0");
