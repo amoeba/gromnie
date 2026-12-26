@@ -411,6 +411,42 @@ async fn others_are_only_told_when_a_player_hides_or_shows() {
     assert_eq!(effects(&watcher.pushed()), []);
 }
 
+/// Clients ignore numbers that are much higher too, as they could be old ones.
+/// A player who gets there by recalling could stay invisible.
+#[tokio::test]
+async fn recalls_that_others_do_not_see_leave_no_gap_in_the_numbers() {
+    let server = Server::new();
+    let (mut player, id, mut watcher) = two(&server).await;
+    act(&mut player, RECALL, &[]).await;
+    assert_eq!(state_numbers(&watcher.pushed()), [2]);
+    // The player's own client is told each time.
+    for number in 3..100 {
+        let received = act(&mut player, RECALL, &[]).await;
+        assert_eq!(state_numbers(&received), [number]);
+    }
+    let received = act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(state_numbers(&received), [100]);
+    assert_eq!(state_numbers(&watcher.pushed()), [3]);
+
+    // Nor do those after the player was hidden too often.
+    wait(&server, 100);
+    watcher.pushed();
+    let mut told = Vec::new();
+    for _ in 0..100 {
+        act(&mut player, RECALL, &[]).await;
+        told.extend(state_numbers(&watcher.pushed()));
+        act(&mut player, LOGIN_COMPLETE, &[]).await;
+        told.extend(state_numbers(&watcher.pushed()));
+    }
+    wait(&server, 10);
+    act(&mut player, RECALL, &[]).await;
+    let received = watcher.pushed();
+    assert_eq!(effects(&received), [State(id, HIDDEN)]);
+    told.extend(state_numbers(&received));
+    let expected: Vec<u16> = (4..).take(told.len()).collect();
+    assert_eq!(told, expected);
+}
+
 #[tokio::test]
 async fn a_flood_of_recalls_only_shows_a_few() {
     let server = Server::new();

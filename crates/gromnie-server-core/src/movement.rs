@@ -575,6 +575,9 @@ pub(crate) struct Body {
     /// The number of the last position that its own client was told. Others
     /// aren't told as often, so theirs are numbered separately.
     own_position: u16,
+    /// The same for whether it's hidden, which its own client is told each time
+    /// it's teleported.
+    own_visibility: u16,
     answers: Budget,
     /// The position that others know about, or will.
     told: Position,
@@ -612,6 +615,7 @@ impl Body {
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             own_position: 0,
+            own_visibility: 0,
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
             told: Position::SPAWN,
             jumped_at: f64::NEG_INFINITY,
@@ -798,6 +802,7 @@ impl Body {
         if std::mem::take(&mut self.has_loaded) && self.flashes.spend(now, 1.0) {
             self.state.hidden = true;
             bump(&mut self.state.hides);
+            bump(&mut self.state.sequences.state);
         }
         // Teleporting again doesn't give anyone more time to be hidden.
         if !std::mem::replace(&mut self.loading, true) {
@@ -811,11 +816,19 @@ impl Body {
     /// Tell the client that it was teleported. It needs a new number for the
     /// state each time, or it would ignore that.
     fn teleported(&mut self) -> Correction {
-        bump(&mut self.state.sequences.state);
+        let mut state = self.own_state();
+        state.sequences.state = self.next_visibility();
         Correction::Teleport {
-            state: self.own_state(),
+            state,
             loaded: !self.loading,
         }
+    }
+
+    /// The number of the next thing that the client is told about whether its
+    /// character is hidden.
+    fn next_visibility(&mut self) -> u16 {
+        bump(&mut self.own_visibility);
+        self.own_visibility
     }
 
     /// The client has loaded the place where its character is. Returns what to
@@ -840,10 +853,13 @@ impl Body {
     /// Stop hiding the character from everyone.
     fn show(&mut self) {
         self.loading = false;
-        self.state.hidden = false;
-        bump(&mut self.state.sequences.state);
-        self.has_news = true;
         self.owes_visibility = true;
+        // Others may not have seen it hide. Their numbers mustn't go up for
+        // that: clients take one that's much higher than the last for old.
+        if std::mem::take(&mut self.state.hidden) {
+            bump(&mut self.state.sequences.state);
+            self.has_news = true;
+        }
     }
 
     /// Whether the client has to be told that its character isn't hidden
@@ -855,7 +871,11 @@ impl Body {
     /// The state to tell the client, if it has to be told that its character
     /// isn't hidden anymore. After this, it doesn't.
     pub(crate) fn take_visibility(&mut self) -> Option<Snapshot> {
-        std::mem::take(&mut self.owes_visibility).then_some(self.state)
+        std::mem::take(&mut self.owes_visibility).then(|| {
+            let mut state = self.state;
+            state.sequences.state = self.next_visibility();
+            state
+        })
     }
 
     /// Whether others should be told about the character now. If so, whoever
