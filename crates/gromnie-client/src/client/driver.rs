@@ -441,10 +441,11 @@ async fn run(
             }
         }
 
-        // Publish a scene snapshot for observers. `send_replace` is
-        // synchronous and non-blocking, so this adds no await while the client
-        // lock is held.
-        scene_tx.send_replace(client.read().await.scene.clone());
+        // Publish the state for observers. `send_replace` is synchronous and
+        // non-blocking, so this adds no await while the client lock is held.
+        let guard = client.read().await;
+        scene_tx.send_replace(guard.scene.clone());
+        guard.publish_snapshot();
     };
 
     {
@@ -463,7 +464,11 @@ async fn run(
     // Publish the scene the client actually stopped in. Without this, a loop
     // that breaks out of `check_state_timeout` would leave observers watching a
     // stale scene, because the publication above is skipped on every `break`.
-    scene_tx.send_replace(client.read().await.scene.clone());
+    {
+        let guard = client.read().await;
+        scene_tx.send_replace(guard.scene.clone());
+        guard.publish_snapshot();
+    }
     // Recorded last, so anything that observes an exit reason is guaranteed to
     // be able to read the final scene as well.
     set_exit(&exit, reason.clone());

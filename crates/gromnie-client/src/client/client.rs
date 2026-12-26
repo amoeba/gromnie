@@ -4,13 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ContainerProperties, GameEvent as GameEventType, GameMessageGroup, MessageQueue,
-    PacketHeaderFlags, S2CMessage, TradeSide,
+    GameEvent as GameEventType, GameMessageGroup, MessageQueue, PacketHeaderFlags, S2CMessage,
 };
 
-use asheron_rs::gameactions::{
-    CharacterLoginCompleteNotification, TradeAcceptTrade as TradeAcceptTradeAction,
-};
+use asheron_rs::gameactions::CharacterLoginCompleteNotification;
 use asheron_rs::gameevents::{
     MagicRemoveEnchantment, MagicUpdateEnchantment, TradeAcceptTrade as TradeAcceptTradeEvent,
     TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade as TradeDeclineTradeEvent, TradeOpenTrade,
@@ -24,7 +21,7 @@ use asheron_rs::messages::s2c::{
     CommunicationTurbineChatType1BlobDispatchTypeVariant as TurbineChatEvent,
     CommunicationTurbineChatType1BlobDispatchTypeVariantType1 as TurbineChatLine,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::client::event_queue::EventSender;
 
@@ -45,17 +42,21 @@ use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{
-    BlobFragments, ConnectRequestHeader, ContentProfile, ObjectId, PackableList, Trade,
-};
+use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
 use asheron_rs::writers::{ACWritable, write_string, write_u32};
 use tracing::{debug, error, info, warn};
 
 use crate::client::constants::*;
+use crate::client::protocol_conversions::{
+    trade_add_to_trade_to_game_event_msg, trade_close_trade_to_game_event_msg,
+    trade_failure_to_game_event_msg, trade_register_trade_to_game_event_msg,
+    trade_remove_from_trade_to_game_event_msg, trade_reset_trade_event_to_game_event_msg,
+};
 use crate::client::protocol_coverage::{
     GameEventCoverage, S2cCoverage, game_event_coverage, s2c_coverage,
 };
-use crate::client::{ClientEvent, ClientSystemEvent};
+use crate::client::trade::{PendingTradeState, is_outdated};
+use crate::client::{ClientEvent, ClientLink, ClientSnapshot, ClientSystemEvent};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::NativeUdpTransport;
 use crate::transport::{ClientTransport, TransportChannel};
@@ -92,7 +93,10 @@ pub struct Client {
     pending_fragments: HashMap<u32, PendingMessage>,    // Track incomplete fragment sequences
     message_queue: VecDeque<RawMessage>,                // Queue of parsed messages to process
     pub(crate) outgoing_message_queue: VecDeque<OutgoingMessage>, // Queue of messages to send with optional delays
-    pub(crate) raw_event_tx: EventSender,                         // Raw event sender to runner
+    /// Raw event sender to runner. Use `emit`, which publishes the state first.
+    pub(crate) raw_event_tx: EventSender,
+    /// The state for code that can't wait for the client's lock
+    snapshot_tx: watch::Sender<ClientSnapshot>,
     action_rx: mpsc::UnboundedReceiver<gromnie_events::SimpleClientAction>, // Receive actions from handlers
     pub game_action_tx: mpsc::UnboundedSender<GameActionMessage>, // Direct game action sender for scripting
     game_action_rx: mpsc::UnboundedReceiver<GameActionMessage>,   // Receive direct game actions
@@ -124,62 +128,6 @@ pub struct Client {
     /// Set by `ClientCommand::Disconnect`: send a Disconnect packet when the loop exits.
     pub(crate) send_disconnect_on_exit: bool,
 }
-
-/// Cached state from a server TradeRegisterTrade event, needed to accept the trade
-#[derive(Debug, Clone)]
-pub struct PendingTradeState {
-    pub initiator_id: u32,
-    pub partner_id: u32,
-    /// When it started, in seconds on the server's clock
-    pub stamp: f64,
-    /// The items that the player offers
-    pub items: Vec<u32>,
-    /// The items that the partner offers
-    pub partner_items: Vec<u32>,
-}
-
-impl PendingTradeState {
-    fn items_of(&mut self, side: &TradeSide) -> &mut Vec<u32> {
-        match side {
-            TradeSide::Self_ => &mut self.items,
-            TradeSide::Partner => &mut self.partner_items,
-        }
-    }
-
-    /// What the retail client sends to accept the trade as it is now
-    pub fn accept(&self) -> TradeAcceptTradeAction {
-        let list = |ids: &[u32]| PackableList {
-            count: ids.len() as u32,
-            list: ids
-                .iter()
-                .map(|id| ContentProfile {
-                    object_id: ObjectId(*id),
-                    container_type: ContainerProperties::None,
-                })
-                .collect(),
-        };
-        // The partner gets the initiator's ID twice. The retail client sends whether
-        // the player is the initiator, not an ID.
-        let is_initiator = self.initiator_id != self.partner_id;
-        TradeAcceptTradeAction {
-            contents: Trade {
-                partner_id: ObjectId(self.partner_id),
-                stamp: self.stamp,
-                status: OPEN_TRADE,
-                initiator_id: ObjectId(is_initiator.into()),
-                accepted: true,
-                partner_accepted: false,
-                items: list(&self.items),
-                partner_items: list(&self.partner_items),
-            },
-        }
-    }
-}
-
-/// The status of a trade that has started, from the retail client's
-/// `Trade::Register`. All accepts in retail captures have it, except for those
-/// without a trade.
-const OPEN_TRADE: u32 = 2;
 
 /// The fragment group for a message's queue in protocol.xml.
 fn group_for_queue(queue: MessageQueue) -> GameMessageGroup {
@@ -312,6 +260,13 @@ impl Client {
 
         const DEFAULT_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+        let session = ClientSession::new(SessionState::AuthLoginRequest);
+        let scene = Scene::Connecting(ConnectingScene::new());
+        let snapshot_tx = watch::Sender::new(ClientSnapshot {
+            session: session.state.clone(),
+            scene: scene.clone(),
+        });
+
         let client = Client {
             id,
             server: ServerInfo::new(host, login_port),
@@ -319,8 +274,8 @@ impl Client {
             transport,
 
             // Initialize session-based architecture
-            session: ClientSession::new(SessionState::AuthLoginRequest),
-            scene: Scene::Connecting(ConnectingScene::new()),
+            session,
+            scene,
 
             send_count: 0,
             recv_count: 0,
@@ -333,6 +288,7 @@ impl Client {
             message_queue: VecDeque::new(),
             outgoing_message_queue: VecDeque::new(),
             raw_event_tx, // Raw event sender to runner
+            snapshot_tx,
             action_rx,
             game_action_tx,
             game_action_rx,
@@ -568,7 +524,7 @@ impl Client {
         }
 
         // Notify observers that we are entering the world (auto-login path included)
-        self.raw_event_tx.send(ClientEvent::State(
+        self.emit(ClientEvent::State(
             crate::client::ClientStateEvent::EnteringWorld,
         ));
 
@@ -576,12 +532,34 @@ impl Client {
         Ok(())
     }
 
+    /// Queue an event. What reads it can get the state it's about from a [`ClientLink`],
+    /// so change the state first.
+    pub(crate) fn emit(&self, event: ClientEvent) {
+        self.publish_snapshot();
+        self.raw_event_tx.send(event);
+    }
+
+    /// Publish the state, for changes that have no event.
+    pub(crate) fn publish_snapshot(&self) {
+        self.snapshot_tx.send_replace(ClientSnapshot {
+            session: self.session.state.clone(),
+            scene: self.scene.clone(),
+        });
+    }
+
+    /// A way to use this client without its lock.
+    pub fn link(&self) -> ClientLink {
+        ClientLink {
+            snapshot: self.snapshot_tx.subscribe(),
+            game_actions: self.game_action_tx.clone(),
+        }
+    }
+
     /// Emit a strongly-typed protocol event on the raw event channel.
     ///
     /// Dropped silently once nothing is reading events.
     pub(crate) fn emit_protocol(&self, event: gromnie_events::S2CEvent) {
-        self.raw_event_tx
-            .send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
+        self.emit(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
     }
 
     /// Emit a successfully parsed message that has no dedicated typed event.
@@ -595,8 +573,7 @@ impl Client {
             "Parsed message opcode=0x{:08X} type={} seq={}",
             parsed.opcode, parsed.message_type, parsed.sequence
         );
-        self.raw_event_tx
-            .send(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
+        self.emit(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
     }
 
     /// Surface a wire message that has no typed handler (or failed to parse).
@@ -617,13 +594,12 @@ impl Client {
             data: message.data.clone(),
             reason,
         };
-        self.raw_event_tx
-            .send(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
+        self.emit(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
     }
 
     /// Emit a client lifecycle event (progress reporting and friends).
     pub(crate) fn emit_progress(&self, event: ClientSystemEvent) {
-        self.raw_event_tx.send(ClientEvent::System(event));
+        self.emit(ClientEvent::System(event));
     }
 
     /// Send LoginComplete notification to server after receiving initial world state
@@ -656,20 +632,19 @@ impl Client {
         let character_id = entering.character_id;
         let character_name = entering.character_name.clone();
 
-        // Emit LoginSucceeded event to update UI
-        self.raw_event_tx
-            .send(ClientEvent::System(ClientSystemEvent::LoginSucceeded {
-                character_id,
-                character_name: character_name.clone(),
-            }));
-
         // Mark login as complete in scene
         if let Some(char_select) = self.scene.as_character_select_mut() {
             char_select.mark_login_complete();
         }
 
         // Transition to InWorld scene now that login is complete
-        self.scene = Scene::InWorld(InWorldScene::new(character_id, character_name));
+        self.scene = Scene::InWorld(InWorldScene::new(character_id, character_name.clone()));
+
+        // Emit LoginSucceeded event to update UI
+        self.emit(ClientEvent::System(ClientSystemEvent::LoginSucceeded {
+            character_id,
+            character_name,
+        }));
         self.emit_scene_changed();
         info!(target: "net", "Scene transition: CharacterSelect -> InWorld");
     }
@@ -720,12 +695,15 @@ impl Client {
     /// Nobody offers anything anymore, but the trade stays open.
     pub(crate) fn clear_trade_items(&mut self) {
         if let Some(trade) = &mut self.pending_trade {
-            trade.items.clear();
-            trade.partner_items.clear();
+            trade.clear();
         }
     }
 
-    /// Get a reference to cached pending trade data (needed by scripting host to build AcceptTrade)
+    fn follow_trade(&mut self, event: gromnie_events::GameEventMsg) {
+        PendingTradeState::follow_game_event(&mut self.pending_trade, &event);
+    }
+
+    /// The open trade, as the server last described it
     pub fn pending_trade(&self) -> Option<&PendingTradeState> {
         self.pending_trade.as_ref()
     }
@@ -740,6 +718,13 @@ impl Client {
     /// Drain the direct game action channel and queue each message for sending
     pub fn process_game_actions(&mut self) {
         while let Ok(action) = self.game_action_rx.try_recv() {
+            // What was queued may be about a trade that has changed since.
+            if let GameActionMessage::TradeAcceptTrade(accept) = &action
+                && is_outdated(accept, self.pending_trade.as_ref())
+            {
+                warn!(target: "net", "Not accepting the trade: it has changed or ended");
+                continue;
+            }
             self.queue_game_action(action);
         }
     }
@@ -914,7 +899,7 @@ impl Client {
                 self.transition_to_error(error, false);
 
                 // Emit authentication failed system event
-                self.raw_event_tx.send(ClientEvent::System(
+                self.emit(ClientEvent::System(
                     ClientSystemEvent::AuthenticationFailed {
                         reason: "Connection timeout - server not responding".to_string(),
                     },
@@ -1026,14 +1011,6 @@ impl Client {
             self.reconnect_attempt_count, delay
         );
 
-        // Emit reconnection event
-        let delay_secs: u64 = delay.as_secs();
-        self.raw_event_tx
-            .send(ClientEvent::System(ClientSystemEvent::Reconnecting {
-                attempt: self.reconnect_attempt_count,
-                delay_secs,
-            }));
-
         // Transition back to Connecting scene for reconnection attempt
         self.scene = Scene::Connecting(ConnectingScene::new());
 
@@ -1044,6 +1021,13 @@ impl Client {
         if let Some(connecting) = self.scene.as_connecting_mut() {
             connecting.last_retry_at = crate::instant::Instant::now() + delay; // Don't retry until after the backoff delay
         }
+
+        // Emit reconnection event
+        let delay_secs: u64 = delay.as_secs();
+        self.emit(ClientEvent::System(ClientSystemEvent::Reconnecting {
+            attempt: self.reconnect_attempt_count,
+            delay_secs,
+        }));
 
         true
     }
@@ -1072,12 +1056,11 @@ impl Client {
         self.forget_session();
 
         // Emit disconnected event
-        self.raw_event_tx
-            .send(ClientEvent::System(ClientSystemEvent::Disconnected {
-                will_reconnect: self.reconnect_config.enabled,
-                reconnect_attempt: self.reconnect_attempt_count,
-                delay_secs: delay.as_secs(),
-            }));
+        self.emit(ClientEvent::System(ClientSystemEvent::Disconnected {
+            will_reconnect: self.reconnect_config.enabled,
+            reconnect_attempt: self.reconnect_attempt_count,
+            delay_secs: delay.as_secs(),
+        }));
     }
 
     /// Get cached DDD response for retries
@@ -1453,6 +1436,8 @@ impl Client {
             return;
         }
 
+        // These events go to the queue without `emit`.
+        self.publish_snapshot();
         let event_tx = self.raw_event_tx.clone();
         match game_event_coverage(event_type) {
             GameEventCoverage::Typed(handler) | GameEventCoverage::Parsed(handler) => {
@@ -1663,7 +1648,7 @@ impl Client {
                 .transition_to(SessionState::AuthConnectResponse);
 
             // Emit authentication success system event
-            self.raw_event_tx.send(ClientEvent::System(
+            self.emit(ClientEvent::System(
                 ClientSystemEvent::AuthenticationSucceeded,
             ));
 
@@ -1693,7 +1678,7 @@ impl Client {
             }
 
             // Emit Connected event to notify UI/scripts that connection is established
-            self.raw_event_tx.send(ClientEvent::State(
+            self.emit(ClientEvent::State(
                 crate::client::ClientStateEvent::Connected,
             ));
             info!(target: "net", "Emitted Connected event - connection handshake complete");
@@ -2016,18 +2001,17 @@ impl Client {
         // Emit appropriate event based on new scene
         match &self.scene {
             Scene::Connecting(_) => {
-                self.raw_event_tx.send(ClientEvent::State(
+                self.emit(ClientEvent::State(
                     crate::client::ClientStateEvent::Connecting,
                 ));
             }
             Scene::CharacterSelect(_) => {
-                self.raw_event_tx.send(ClientEvent::State(
+                self.emit(ClientEvent::State(
                     crate::client::ClientStateEvent::CharacterSelect,
                 ));
             }
             Scene::InWorld(_) => {
-                self.raw_event_tx
-                    .send(ClientEvent::State(crate::client::ClientStateEvent::InWorld));
+                self.emit(ClientEvent::State(crate::client::ClientStateEvent::InWorld));
             }
             Scene::Error(error) => {
                 use crate::client::ClientStateEvent;
@@ -2045,7 +2029,7 @@ impl Client {
                         }
                     }
                 };
-                self.raw_event_tx.send(ClientEvent::State(event));
+                self.emit(ClientEvent::State(event));
             }
             Scene::CharacterCreate(_) => {
                 // No specific event for character create yet
@@ -2093,13 +2077,7 @@ impl GameEventHandler<TradeRegisterTrade> for Client {
     fn handle(&mut self, event: TradeRegisterTrade) {
         info!(target: "net", "Trade registered: initiator=0x{:08X}, partner=0x{:08X}, stamp={}",
             event.initiator_id.0, event.partner_id.0, event.stamp);
-        self.pending_trade = Some(PendingTradeState {
-            initiator_id: event.initiator_id.0,
-            partner_id: event.partner_id.0,
-            stamp: event.stamp,
-            items: Vec::new(),
-            partner_items: Vec::new(),
-        });
+        self.follow_trade(trade_register_trade_to_game_event_msg(event));
     }
 }
 
@@ -2110,32 +2088,23 @@ impl GameEventHandler<TradeOpenTrade> for Client {
 }
 
 impl GameEventHandler<TradeCloseTrade> for Client {
-    fn handle(&mut self, _event: TradeCloseTrade) {
+    fn handle(&mut self, event: TradeCloseTrade) {
         info!(target: "net", "Trade closed");
-        self.pending_trade = None;
+        self.follow_trade(trade_close_trade_to_game_event_msg(event));
     }
 }
 
 impl GameEventHandler<TradeAddToTrade> for Client {
     fn handle(&mut self, event: TradeAddToTrade) {
         info!(target: "net", "Item added to trade: item_id=0x{:08X}", event.object_id.0);
-        if let Some(trade) = &mut self.pending_trade {
-            let items = trade.items_of(&event.side);
-            if !items.contains(&event.object_id.0) {
-                items.push(event.object_id.0);
-            }
-        }
+        self.follow_trade(trade_add_to_trade_to_game_event_msg(event));
     }
 }
 
 impl GameEventHandler<TradeRemoveFromTrade> for Client {
     fn handle(&mut self, event: TradeRemoveFromTrade) {
         info!(target: "net", "Item removed from trade: item_id=0x{:08X}", event.object_id.0);
-        if let Some(trade) = &mut self.pending_trade {
-            trade
-                .items_of(&event.side)
-                .retain(|id| *id != event.object_id.0);
-        }
+        self.follow_trade(trade_remove_from_trade_to_game_event_msg(event));
     }
 }
 
@@ -2152,18 +2121,16 @@ impl GameEventHandler<TradeDeclineTradeEvent> for Client {
 }
 
 impl GameEventHandler<TradeResetTradeEvent> for Client {
-    fn handle(&mut self, _event: TradeResetTradeEvent) {
+    fn handle(&mut self, event: TradeResetTradeEvent) {
         info!(target: "net", "Trade reset");
-        self.clear_trade_items();
+        self.follow_trade(trade_reset_trade_event_to_game_event_msg(event));
     }
 }
 
 impl GameEventHandler<TradeTradeFailure> for Client {
     fn handle(&mut self, event: TradeTradeFailure) {
         info!(target: "net", "Trade failure: {:?}", event);
-        if let Some(trade) = &mut self.pending_trade {
-            trade.items.retain(|id| *id != event.object_id.0);
-        }
+        self.follow_trade(trade_failure_to_game_event_msg(event));
     }
 }
 
@@ -2202,9 +2169,11 @@ mod tests {
     use crate::client::event_queue::{EventReceiver, event_queue};
     use crate::client::message_handlers::parse_boot_reason;
     use crate::transport::TransportFuture;
+    use asheron_rs::enums::TradeSide;
+    use asheron_rs::gameactions::TradeAcceptTrade as TradeAcceptTradeAction;
     use asheron_rs::gameevents::TradeClearTradeAcceptance;
     use asheron_rs::message::GameEventMessage;
-    use asheron_rs::types::ObjectId;
+    use asheron_rs::types::{ContentProfile, ObjectId, PackableList};
 
     /// A transport that never talks to the network.
     struct NoopTransport;
@@ -2221,32 +2190,6 @@ mod tests {
 
         fn recv<'a>(&'a mut self, _buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
             Box::pin(async { Ok((0, "127.0.0.1:1".parse().unwrap())) })
-        }
-    }
-
-    /// The server tells the partner the initiator's ID twice.
-    #[test]
-    fn the_partner_of_a_trade_says_that_they_did_not_start_it() {
-        let (own, partner) = (0x5000_0001, 0x5000_0002);
-        for (initiator_id, is_initiator) in [(partner, 0), (own, 1)] {
-            let trade = PendingTradeState {
-                initiator_id,
-                partner_id: partner,
-                stamp: 42.5,
-                items: vec![0x8000_0001],
-                partner_items: vec![0x8000_0002, 0x8000_0003],
-            };
-            let accepted = trade.accept().contents;
-            assert_eq!(accepted.initiator_id, ObjectId(is_initiator));
-            assert_eq!(accepted.partner_id, ObjectId(partner));
-            assert_eq!(accepted.stamp, 42.5);
-            let ids = |items: PackableList<ContentProfile>| {
-                assert_eq!(items.count as usize, items.list.len());
-                let ids = items.list.iter().map(|item| item.object_id.0);
-                ids.collect::<Vec<_>>()
-            };
-            assert_eq!(ids(accepted.items), trade.items);
-            assert_eq!(ids(accepted.partner_items), trade.partner_items);
         }
     }
 
@@ -3075,6 +3018,162 @@ mod tests {
                 other => panic!("reason {reason:#x}: expected TradeClosed, got {other:?}"),
             }
         }
+    }
+
+    /// Scripts follow the trade by its events, and agree to what those told them.
+    #[tokio::test]
+    async fn the_events_of_a_trade_tell_what_the_client_knows() {
+        let added = |id, side| {
+            let added = TradeAddToTrade {
+                object_id: ObjectId(id),
+                side,
+                slot: 0,
+            };
+            (
+                GameEventMessage::TradeAddToTrade(added),
+                GameEventType::TradeAddToTrade,
+            )
+        };
+        let removed = TradeRemoveFromTrade {
+            object_id: ObjectId(0x8000_0003),
+            side: TradeSide::Partner,
+        };
+        let failure = TradeTradeFailure {
+            object_id: ObjectId(0x8000_0001),
+            reason: 0,
+        };
+        let (mut client, mut event_rx) = trading_client().await;
+        let mut followed = None;
+        let mut check = |client: &Client, items: Option<(usize, usize)>| {
+            while let Ok(event) = event_rx.try_recv() {
+                PendingTradeState::follow(&mut followed, &event);
+            }
+            assert_eq!(followed.as_ref(), client.pending_trade());
+            let counts = followed
+                .as_ref()
+                .map(|trade| (trade.items.len(), trade.partner_items.len()));
+            assert_eq!(counts, items);
+        };
+        check(&client, Some((0, 0)));
+        for ((event, event_type), items) in [
+            (added(0x8000_0001, TradeSide::Self_), (1, 0)),
+            (added(0x8000_0002, TradeSide::Partner), (1, 1)),
+            (added(0x8000_0003, TradeSide::Partner), (1, 2)),
+            (
+                (
+                    GameEventMessage::TradeRemoveFromTrade(removed),
+                    GameEventType::TradeRemoveFromTrade,
+                ),
+                (1, 1),
+            ),
+            (
+                (
+                    GameEventMessage::TradeTradeFailure(failure),
+                    GameEventType::TradeTradeFailure,
+                ),
+                (0, 1),
+            ),
+            (
+                (
+                    GameEventMessage::TradeClearTradeAcceptance(TradeClearTradeAcceptance {}),
+                    GameEventType::TradeClearTradeAcceptance,
+                ),
+                (0, 0),
+            ),
+            (added(0x8000_0001, TradeSide::Self_), (1, 0)),
+            (
+                (
+                    GameEventMessage::TradeResetTrade(TradeResetTradeEvent {
+                        object_id: ObjectId(0),
+                    }),
+                    GameEventType::TradeResetTrade,
+                ),
+                (0, 0),
+            ),
+        ] {
+            client.handle_message(game_event_wire_message(event, event_type));
+            check(&client, Some(items));
+        }
+        client.enter_disconnected();
+        check(&client, None);
+
+        let start = |client: &mut Client| {
+            client.handle_message(game_event_wire_message(
+                GameEventMessage::TradeRegisterTrade(TradeRegisterTrade {
+                    initiator_id: ObjectId(0x5000_0001),
+                    partner_id: ObjectId(0x5000_0002),
+                    stamp: 43.5,
+                }),
+                GameEventType::TradeRegisterTrade,
+            ));
+        };
+        start(&mut client);
+        check(&client, Some((0, 0)));
+        client.handle_message(raw_message(
+            S2CMessage::LoginLogOffCharacter as u32,
+            (S2CMessage::LoginLogOffCharacter as u32)
+                .to_le_bytes()
+                .to_vec(),
+        ));
+        check(&client, None);
+        start(&mut client);
+        check(&client, Some((0, 0)));
+        client.handle_message(game_event_wire_message(
+            GameEventMessage::TradeCloseTrade(TradeCloseTrade {
+                reason: asheron_rs::enums::EndTradeReason::Normal,
+            }),
+            GameEventType::TradeCloseTrade,
+        ));
+        check(&client, None);
+    }
+
+    /// ACE ignores what an accept lists and agrees to whatever is offered by then.
+    #[tokio::test]
+    async fn an_accept_of_what_was_offered_before_is_not_sent() {
+        let (mut client, _event_rx) = trading_client().await;
+        let accept = |client: &Client| client.pending_trade().unwrap().accept();
+        let sends = |client: &mut Client, accept: TradeAcceptTradeAction| {
+            let before = client.outgoing_message_queue.len();
+            client
+                .game_action_tx
+                .send(GameActionMessage::TradeAcceptTrade(accept))
+                .unwrap();
+            client.process_game_actions();
+            client.outgoing_message_queue.len() > before
+        };
+        let empty = accept(&client);
+        assert!(sends(&mut client, empty.clone()));
+
+        for id in [0x8000_0001, 0x8000_0002] {
+            client.handle_message(game_event_wire_message(
+                GameEventMessage::TradeAddToTrade(TradeAddToTrade {
+                    object_id: ObjectId(id),
+                    side: TradeSide::Partner,
+                    slot: 0,
+                }),
+                GameEventType::TradeAddToTrade,
+            ));
+        }
+        assert!(!sends(&mut client, empty.clone()), "items were added");
+        let mut current = accept(&client);
+        assert!(sends(&mut client, current.clone()));
+        current.contents.partner_items.list.reverse();
+        assert!(sends(&mut client, current.clone()), "the order is the same");
+
+        let mut other = current.clone();
+        other.contents.stamp += 1.0;
+        assert!(!sends(&mut client, other), "it's for another trade");
+        let mut other = current.clone();
+        other.contents.partner_id = ObjectId(0x5000_0003);
+        assert!(!sends(&mut client, other), "it's for another player");
+
+        // Scripts can send this as JSON, without the details, which is enough for ACE.
+        let mut blank = empty;
+        blank.contents.partner_id = ObjectId(0);
+        assert!(sends(&mut client, blank));
+
+        client.enter_disconnected();
+        assert!(!sends(&mut client, current), "the trade is over");
     }
 
     /// The server doesn't send a close to a player who leaves.

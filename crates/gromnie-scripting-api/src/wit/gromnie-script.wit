@@ -694,7 +694,7 @@ interface host {
     /// Add an item to the trade window at the given slot index
     add-to-trade: func(item-id: u32, slot: u32);
 
-    /// Accept the current trade (uses trade data received from server)
+    /// Accept the trade as the events up to now described it. Not sent if it has changed since.
     accept-trade: func();
 
     /// Decline the current trade

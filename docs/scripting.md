@@ -88,7 +88,8 @@ fn on_event(&mut self, event: gromnie::ScriptEvent) {
 
 ### Client Snapshots
 
-Use `host::get_client_state()` to query current client state at any time:
+Use `host::get_client_state()` to query current client state at any time. During an
+event, it's the state after that event or a later one:
 
 ```rs
 // Get current state snapshot
@@ -122,16 +123,16 @@ match &state.scene {
         for char in &select.characters {
             host::log(&format!(
                 "  - {} (ID: 0x{:08X})",
-                char.name, char.id
+                char.name, char.character_id
             ));
         }
 
         // Auto-login with specific character
         if let Some(char) = select.characters.iter().find(|c| c.name == "MyCharacter") {
             host::login_character(
-                select.account_name.clone(),
-                char.id,
-                char.name.clone()
+                &select.account_name,
+                char.character_id,
+                &char.name,
             );
         }
     }
@@ -154,59 +155,50 @@ match &state.scene {
 
 ### Example: Complete Script Structure
 
-Here's a complete example showing how to put it all together:
+Here's a complete example showing how to put it all together. It's also in
+[`tests/scripting/examples`](../tests/scripting/examples/complete_script.rs), where the
+tests run it:
 
 ```rs
-use gromnie_scripting_api as gromnie;
+use gromnie::events::EVENT_ALL;
 use gromnie::host;
+use gromnie_scripting_api as gromnie;
 
-wit_bindgen::generate!({
-    path: "../../crates/gromnie-scripting-api/src/wit",
-    world: "script",
-});
-
-use exports::gromnie::scripting::guest::Guest;
-
-#[derive(Default)]
-pub struct MyScript;
-
-impl MyScript {
-    pub fn new() -> Self {
-        Self::default()
-    }
+struct MyScript {
+    in_world_millis: u64,
 }
 
-impl Guest for MyScript {
-    fn init() {
+impl gromnie::Script for MyScript {
+    fn new() -> Self {
         host::log("Script initialized");
+        Self { in_world_millis: 0 }
     }
 
-    fn get_id() -> String {
-        "my_script".to_string()
+    fn id(&self) -> &str {
+        "my_script"
     }
 
-    fn get_name() -> String {
-        "My Script".to_string()
+    fn name(&self) -> &str {
+        "My Script"
     }
 
-    fn get_description() -> String {
-        "A simple example script".to_string()
+    fn description(&self) -> &str {
+        "A simple example script"
     }
 
-    fn on_load() {
+    fn on_load(&mut self) {
         host::log("Script loaded!");
     }
 
-    fn on_unload() {
+    fn on_unload(&mut self) {
         host::log("Script unloading...");
     }
 
-    fn subscribed_events() -> Vec<u32> {
-        // Subscribe to all events
-        vec![0xFFFFFFFF]
+    fn subscribed_events(&self) -> Vec<u32> {
+        vec![EVENT_ALL]
     }
 
-    fn on_event(event: gromnie::ScriptEvent) {
+    fn on_event(&mut self, event: gromnie::ScriptEvent) {
         match event {
             gromnie::ScriptEvent::Protocol(protocol_event) => {
                 handle_protocol_event(protocol_event);
@@ -220,13 +212,15 @@ impl Guest for MyScript {
         }
     }
 
-    fn on_tick(delta_millis: u64) {
+    fn on_tick(&mut self, delta_millis: u64) {
         // Check current state periodically
         let state = host::get_client_state();
 
         if let host::Scene::InWorld(_) = &state.scene {
-            // Do periodic in-world tasks
-            if delta_millis > 1000 {
+            // Do something once a minute
+            self.in_world_millis += delta_millis;
+            if self.in_world_millis >= 60_000 {
+                self.in_world_millis = 0;
                 host::log("Still in world");
             }
         }
@@ -262,7 +256,10 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
             host::log(&format!("Server: {}", msg.message));
         }
         host::ProtocolEvent::S2c(host::S2cEvent::TurbineChat(msg)) => {
-            host::log(&format!("[{}] {}: {}", msg.chat_type, msg.sender_name, msg.message));
+            host::log(&format!(
+                "[{}] {}: {}",
+                msg.chat_type, msg.sender_name, msg.message
+            ));
         }
         host::ProtocolEvent::GameEvent(game) => {
             match game.event {
@@ -278,7 +275,10 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
                     host::log(&format!("Server popup: {}", msg.message));
                 }
                 host::GameEventMsg::TradeItemAdded(msg) => {
-                    host::log(&format!("Trade item 0x{:08X} on side {}", msg.item_id, msg.side));
+                    host::log(&format!(
+                        "Trade item 0x{:08X} on side {}",
+                        msg.item_id, msg.side
+                    ));
                 }
                 _ => {}
             }
@@ -314,8 +314,19 @@ fn handle_system_event(system_event: host::SystemEvent) {
     }
 }
 
-export!(MyScript);
+gromnie::register_script!(MyScript);
 ```
+
+### Subscribing to events
+
+`subscribed_events` returns IDs from `gromnie_scripting_api::events`. `EVENT_ALL`, which
+is `0`, is for all events. An ID that doesn't exist, such as `0xFFFFFFFF`, gets no
+events, and is logged as a warning when the script loads.
+
+### When a script fails
+
+A script that panics is stopped until it's reloaded, and other scripts go on. The log
+has an error with the script's name and the reason.
 
 ### Typed receive fields
 
@@ -370,3 +381,10 @@ host::send_game_action(r#"{"CommunicationTalk": {"Message": "hello"}}"#);
 ```
 
 It returns `false` if the JSON doesn't match a game action.
+
+### Accepting a trade
+
+`host::accept_trade()` accepts the trade as the events up to now described it. If the
+other player has changed it since, the client doesn't send this and logs a warning. The
+script then gets an event about the change, and can decide again. Events also count if
+the script doesn't subscribe to them.
