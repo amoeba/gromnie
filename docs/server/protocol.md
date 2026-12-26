@@ -81,6 +81,9 @@ Emote animations have no messages of their own. Their text is in Local chat, and
 their poses and gestures are part of `MovementMoveToState` and
 `MovementSetObjectMovement`.
 
+Neither has the logout animation. `LoginLogOffCharacter` in Character select
+starts it, and it's one command in `MovementSetObjectMovement`.
+
 ## In scope, not supported yet
 
 | Mechanic | Kind | Messages |
