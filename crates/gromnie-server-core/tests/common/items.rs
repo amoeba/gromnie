@@ -18,7 +18,8 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::items::{GiveItem, Stack};
-use gromnie_server_core::store::Store;
+use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::store::{MemoryStore, Store};
 
 use super::*;
 
@@ -36,7 +37,14 @@ pub struct Test {
 
 impl Test {
     pub async fn new() -> Self {
-        let store = Arc::new(FlakyStore::default());
+        Self::with_npcs(Vec::new()).await
+    }
+
+    pub async fn with_npcs(npcs: Vec<NpcRecord>) -> Self {
+        let store = Arc::new(FlakyStore {
+            inner: MemoryStore::new().with_npcs(npcs),
+            ..Default::default()
+        });
         let server = Server::with_store(store.clone());
         let ari = server.add("alice", "Ari").await;
         Self { server, store, ari }

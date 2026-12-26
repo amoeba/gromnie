@@ -43,6 +43,7 @@ use crate::protocol::{
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
     name_of_game_action_opcode,
 };
+use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_SELL};
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::skills::Skills;
 use crate::squelch::{Kinds, Person, Squelches};
@@ -751,6 +752,10 @@ impl Connection {
                     outputs.extend(answer.await);
                 }
                 GAME_ACTION_APPRAISE => outputs.extend(self.handle_examine(&action.action_data)),
+                opcode @ (GAME_ACTION_BUY | GAME_ACTION_SELL) => {
+                    let answer = self.handle_deal(opcode, &action.action_data);
+                    outputs.extend(answer.await);
+                }
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }

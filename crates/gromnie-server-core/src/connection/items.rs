@@ -29,7 +29,7 @@ use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
-use crate::world::gifts::Gift;
+use crate::world::gifts::{Gift, Gifts};
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::{Presence, World};
 
@@ -155,7 +155,7 @@ impl Load {
 }
 
 /// Where an item is, as the client is told.
-enum Place {
+pub(super) enum Place {
     /// In this container.
     In(u32),
     /// On the ground, and the number of the message that says so.
@@ -166,7 +166,7 @@ enum Place {
 /// servers sent. `contents` is the burden of what's in it.
 /// The value of that doesn't count: retail's packs that weighed up to 13481
 /// still had a value of 65, the same as empty ones.
-fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateObject {
+pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateObject {
     let stack = &item.stack;
     let definition = &*stack.definition;
     // A pack can weigh more than the message has room for.
@@ -428,7 +428,7 @@ impl Connection {
         self.build_ordered_game_event(character_id, event, &list)
     }
 
-    fn build_objects(
+    pub(super) fn build_objects(
         &mut self,
         character_id: u32,
         inventory: &Inventory,
@@ -564,7 +564,7 @@ impl Connection {
                 let (planned, left, mut new) = planned.map_err(reason)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
                 let (mut outputs, moved) = changed.await?;
-                new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
+                new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 outputs.extend(self.build_stack_size(&left));
                 outputs.extend(self.build_ground_item(&new, spot.position));
                 Ok(outputs)
@@ -605,12 +605,7 @@ impl Connection {
                 } else if from_ground {
                     outputs.extend(self.build_ground_item_gone(from.id));
                 } else {
-                    self.flow.item_sequences.remove(&from.id);
-                    let gone = protocol::encode_message(&ItemServerSaysRemove {
-                        object_id: ObjectId(from.id),
-                    });
-                    let opcode = S2CMessage::ItemServerSaysRemove as u32;
-                    outputs.extend(self.build_ui_message(opcode, &gone));
+                    outputs.extend(self.build_item_gone(from.id));
                 }
                 Ok(outputs)
             }
@@ -621,7 +616,7 @@ impl Connection {
                 let (planned, left, mut new, position) = planned.map_err(reason)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
                 let (mut outputs, moved) = changed.await?;
-                new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
+                new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 let is_in = split.container_id.0;
                 let kind = container_type(&new);
                 outputs.extend(self.build_stack_size(&left));
@@ -686,7 +681,7 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let before = carried(inventory.items());
         // The ID doesn't matter yet.
-        let after = carried(&inventory.after(planned, Some(0)));
+        let after = carried(&inventory.after(planned, &[0]));
         if max_burden.is_some_and(|max| total_burden(after.iter()) > max) {
             return Err(WeenieError::YouAreTooEncumbered);
         }
@@ -709,25 +704,11 @@ impl Connection {
                 .iter()
                 .map(|item| item.id)
                 .collect();
-            let new = lying(&inventory.after(planned, moved.new_id));
+            let new = lying(&inventory.after(planned, &moved.new_ids));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
-        let mut outputs = Vec::new();
-        for id in received.left_ground {
-            outputs.extend(self.build_ground_item_gone(id));
-        }
-        self.flow.load = Load::new(&before);
-        let mut load = Load::new(&carried(&inventory.after(planned, moved.new_id)));
-        for Gift { item, .. } in &received.gifts {
-            // Otherwise the move knew about it, and may have changed it.
-            if !self.flow.load.remove(item.id) {
-                load.add(item);
-            }
-        }
-        for gift in received.gifts {
-            outputs.extend(self.build_gift(gift));
-        }
-        let old = std::mem::replace(&mut self.flow.load, load);
+        let after = carried(&inventory.after(planned, &moved.new_ids));
+        let (mut outputs, old) = self.build_received(received, &before, &after);
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -738,9 +719,37 @@ impl Connection {
         Ok((outputs, moved))
     }
 
+    /// Tell the client about gifts that came before it hears about a change to what
+    /// the player carries. That was `before` and is now `after`. The client's
+    /// totals are in `flow.load` then. Returns those it had until the change, too.
+    pub(super) fn build_received(
+        &mut self,
+        received: Gifts,
+        before: &[Item],
+        after: &[Item],
+    ) -> (Vec<Vec<u8>>, Load) {
+        let mut outputs = Vec::new();
+        for id in received.left_ground {
+            outputs.extend(self.build_ground_item_gone(id));
+        }
+        self.flow.load = Load::new(before);
+        let mut load = Load::new(after);
+        for Gift { item, .. } in &received.gifts {
+            // Otherwise the change knew about it, and may have changed it.
+            if !self.flow.load.remove(item.id) {
+                load.add(item);
+            }
+        }
+        for gift in received.gifts {
+            outputs.extend(self.build_gift(gift));
+        }
+        let old = std::mem::replace(&mut self.flow.load, load);
+        (outputs, old)
+    }
+
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
         if planned.changed.is_empty() {
-            return Ok(Moved { new_id: None });
+            return Ok(Moved::default());
         }
         match self.store.move_items(character_id, planned).await {
             Ok(Some(moved)) => Ok(moved),
@@ -848,6 +857,15 @@ impl Connection {
         });
         let event = GameEvent::ItemServerSaysContainId as u32;
         self.build_ordered_game_event(character_id, event, &payload)
+    }
+
+    /// The player doesn't have this item anymore.
+    pub(super) fn build_item_gone(&mut self, id: u32) -> Vec<Vec<u8>> {
+        self.flow.item_sequences.remove(&id);
+        let payload = protocol::encode_message(&ItemServerSaysRemove {
+            object_id: ObjectId(id),
+        });
+        self.build_ui_message(S2CMessage::ItemServerSaysRemove as u32, &payload)
     }
 
     pub(super) fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {
