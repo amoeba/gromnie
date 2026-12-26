@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::client::Client;
 use crate::client::ClientEvent;
 use crate::client::game_event_handler::dispatch_game_event;
-use crate::client::message_handler::{MessageHandler, dispatch_message};
+use crate::client::message_handler::dispatch_message;
 use crate::client::protocol_conversions::{
     communication_pop_up_string_to_game_event_msg, hear_direct_speech_to_game_event_msg,
     magic_remove_enchantment_to_game_event_msg, magic_update_enchantment_to_game_event_msg,
@@ -240,17 +240,11 @@ fn login_login_character_set_handler(client: &mut Client, message: RawMessage) {
 }
 
 fn movement_position_and_movement_event_handler(client: &mut Client, message: RawMessage) {
-    match gromnie_events::wire::parse_movement_position_and_movement_event(&message.data) {
-        Ok(parsed) => client.handle(parsed),
-        Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {e}")),
-    }
+    dispatch_s2c::<asheron_rs::messages::s2c::MovementPositionAndMovementEvent>(client, message);
 }
 
 fn movement_position_event_handler(client: &mut Client, message: RawMessage) {
-    match gromnie_events::wire::parse_movement_position_event(&message.data) {
-        Ok(parsed) => client.handle(parsed),
-        Err(e) => emit_parse_failure(client, &message, format!("S2C parse error: {e}")),
-    }
+    dispatch_s2c::<asheron_rs::messages::s2c::MovementPositionEvent>(client, message);
 }
 
 fn movement_set_object_movement_handler(client: &mut Client, message: RawMessage) {
