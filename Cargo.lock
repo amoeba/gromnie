@@ -1624,7 +1624,6 @@ name = "gromnie-server-test-client"
 version = "0.1.0"
 dependencies = [
  "asheron-rs",
- "gromnie-events",
  "gromnie-server-core",
  "tokio",
  "tracing-subscriber",

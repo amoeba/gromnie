@@ -1,5 +1,5 @@
 //! Shared decoders for some of the server's events. Used by gromnie-client and
-//! gromnie-server-test-client so both decode the same server packets identically.
+//! gromnie-scripting-host so both decode the same server packets identically.
 
 use std::io::Cursor;
 
