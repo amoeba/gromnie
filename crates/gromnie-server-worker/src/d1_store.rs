@@ -24,6 +24,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
@@ -182,6 +183,11 @@ struct NpcRow {
 #[derive(serde::Deserialize)]
 struct MonsterRow {
     monster: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PortalRow {
+    portal: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1156,6 +1162,21 @@ impl Store for D1Store {
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.monster).ok())
+                .collect())
+        })
+    }
+
+    fn portals(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(portals::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<PortalRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            Ok(rows
+                .iter()
+                .filter_map(|row| serde_json::from_str(&row.portal).ok())
                 .collect())
         })
     }

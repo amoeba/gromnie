@@ -1,0 +1,128 @@
+//! What portals are to players: which ones they see, and going through them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+use asheron_rs::enums::WeenieError;
+use tokio::sync::OnceCell;
+
+use super::{Presence, Sighting, State, World};
+use crate::movement::{Correction, Position};
+use crate::portals::{Portal, Way};
+use crate::store::{Store, StoreError};
+
+/// How long portals refuse someone who went through one, in seconds. In the
+/// retail captures, they did for up to 9.76 seconds, and the next time that it
+/// worked was after 10.17 or more. ACE has 3.5 (`Portal.cs`).
+const WAIT: f64 = 10.0;
+
+/// All portals, by ID. They're loaded once, and don't change after that.
+///
+/// A panic can't leave this half set, so it's fine to use after one.
+#[derive(Default)]
+pub(super) struct Portals(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Portal>>>>);
+
+/// What came of going into a portal: where the client's character is now, or why
+/// it isn't somewhere else.
+pub(crate) type Passage = Result<Correction, WeenieError>;
+
+impl Portals {
+    fn all(&self) -> impl Iterator<Item = &Arc<Portal>> {
+        self.0.get().into_iter().flat_map(BTreeMap::values)
+    }
+
+    /// What changed in what someone at `here` sees, who saw `seen` before.
+    pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
+        let mut sightings = Vec::new();
+        for portal in self.all() {
+            let already = seen.contains(&portal.id);
+            match (already, here.can_see(&portal.position, already)) {
+                (true, false) => {
+                    seen.remove(&portal.id);
+                    sightings.push(Sighting::Left(portal.id));
+                }
+                (false, true) => {
+                    seen.insert(portal.id);
+                    sightings.push(Sighting::PortalAppeared(portal.clone()));
+                }
+                _ => {}
+            }
+        }
+        sightings
+    }
+
+    /// The first one that someone who went this way got into.
+    pub(super) fn entered_on(&self, way: &Way) -> Option<&Arc<Portal>> {
+        self.all().find(|portal| portal.is_entered_on(way))
+    }
+}
+
+impl World {
+    /// Load the portals unless the world has them already. Without the NPCs and
+    /// monsters, this does nothing, as it isn't clear which IDs are free then.
+    /// Returns what's wrong with those that are left out, as lines for the log.
+    pub(crate) async fn load_portals(&self, store: &dyn Store) -> Result<Vec<String>, StoreError> {
+        let mut problems = Vec::new();
+        if !*self.monsters_known.lock().await {
+            return Ok(problems);
+        }
+        let mut is_new = false;
+        let load = async {
+            let mut portals = BTreeMap::new();
+            for record in store.portals().await? {
+                let id = record.id;
+                let is_free = self.npcs.get(id).is_none() && !self.lock().monsters.has(id);
+                match record.portal().filter(|_| is_free) {
+                    Some(portal) => {
+                        portals.insert(id, Arc::new(portal));
+                    }
+                    None => problems.push(format!("UNUSABLE_PORTAL 0x{id:08X}")),
+                }
+            }
+            is_new = true;
+            Ok(portals)
+        };
+        self.portals.0.get_or_try_init(|| load).await?;
+        if is_new {
+            // If this failed before, there can be players already.
+            for session in self.lock().sessions.values_mut() {
+                session.tell_about_players();
+            }
+        }
+        Ok(problems)
+    }
+}
+
+impl State {
+    /// Take a character through a portal, unless it's not for them. `None` if
+    /// they aren't here.
+    pub(super) fn pass(&mut self, now: f64, character: u32, portal: &Portal) -> Option<Passage> {
+        let session = self.sessions.get_mut(&character)?;
+        let waits = |at: f64| (0.0..WAIT).contains(&(now - at));
+        if session.passed_portal_at.is_some_and(waits) {
+            return Some(Err(WeenieError::YouHaveBeenTeleportedTooRecently));
+        }
+        if let Some(reason) = portal.refuses(session.member.level) {
+            return Some(Err(reason));
+        }
+        session.passed_portal_at = Some(now);
+        self.teleport(now, character, portal.destination).map(Ok)
+    }
+}
+
+impl Presence {
+    /// Take the player through a portal, unless it's not for them. Returns `None`
+    /// if another connection plays the character now.
+    pub(crate) fn pass(&self, now: f64, portal: &Portal) -> Option<Passage> {
+        self.world()?.pass(now, self.character, portal)
+    }
+
+    /// The portal with this ID, if the client was told about it and it's in sight
+    /// of someone at `here`.
+    pub(super) fn portal_in_sight(&self, here: &Position, id: u32) -> Option<Arc<Portal>> {
+        let portal = self.world.portals.0.get()?.get(&id)?;
+        let sees = self.seen_portals.contains(&id) && here.can_see(&portal.position, true);
+        sees.then(|| portal.clone())
+    }
+}

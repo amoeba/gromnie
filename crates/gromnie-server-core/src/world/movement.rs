@@ -2,8 +2,10 @@
 
 use asheron_rs::types::PackedMotionCommand;
 
-use super::{Presence, Session, State, VANISHING_TIME};
+use super::{Passage, Presence, Session, State, VANISHING_TIME};
+use crate::appearance::body_for;
 use crate::movement::{Correction, Motion, Position, Report, Sequences, Snapshot, Visibility};
+use crate::portals::Way;
 
 /// What to tell a client about a character that it sees already.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +101,14 @@ impl Changes {
     }
 }
 
+/// What came of following what a client says.
+#[derive(Debug)]
+pub(crate) struct Followed {
+    pub(crate) correction: Option<Correction>,
+    /// If the character got into a portal.
+    pub(crate) passage: Option<Passage>,
+}
+
 impl State {
     /// Tell others about whoever moved too often for it to be told at once.
     /// Also stop hiding those who have been hidden for too long, and remove
@@ -144,6 +154,32 @@ impl State {
             self.tell_near(places, None);
         }
     }
+
+    /// Move a character, whatever it does. Returns what to tell its client.
+    pub(super) fn teleport(
+        &mut self,
+        now: f64,
+        character: u32,
+        to: Position,
+    ) -> Option<Correction> {
+        let session = self.sessions.get_mut(&character)?;
+        let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
+        let correction = session.body.teleport(now, to);
+        let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
+        // The player has to see who's there, even if others are only told
+        // later. It's no more than the client asked for.
+        session.tell_about_players();
+        if is_hidden && !was_hidden {
+            for other in self.sessions.values_mut() {
+                let here = *other.body.position();
+                if here.can_see(&from, true) && !here.can_see(&to, true) {
+                    other.left_behind_by.insert(character);
+                }
+            }
+        }
+        self.announce(character, now);
+        Some(correction)
+    }
 }
 
 impl Session {
@@ -162,16 +198,32 @@ impl Presence {
         }
     }
 
-    /// Do what the client says that its character does, if it's plausible.
-    pub(crate) fn follow(&self, now: f64, report: &Report) -> Option<Correction> {
+    /// Do what the client says that its character does, if it's plausible. That can
+    /// take it into a portal.
+    pub(crate) fn follow(&self, now: f64, report: &Report) -> Option<Followed> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
+        let (from, jump) = (*session.body.position(), session.body.state().jump);
+        let setup = session.avatar.appearance.setup;
         let correction = session.body.follow(now, report);
+        let to = *session.body.position();
         if session.body.owes_visibility() {
             session.tell_about_players();
         }
         state.announce(self.character, now);
-        correction
+        let body = body_for(setup.heritage_group, setup.gender);
+        let way = Way {
+            body,
+            from,
+            to,
+            jump,
+        };
+        let portal = self.world.portals.entered_on(&way);
+        let passage = portal.and_then(|portal| state.pass(now, self.character, portal));
+        Some(Followed {
+            correction,
+            passage,
+        })
     }
 
     /// The client has loaded the place where its character is. Returns what to
@@ -188,22 +240,7 @@ impl Presence {
     /// client, unless another connection plays the character now.
     pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
         let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
-        let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
-        let correction = session.body.teleport(now, session.body.home);
-        let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
-        // The player has to see who's there, even if others are only told
-        // later. It's no more than the client asked for.
-        session.tell_about_players();
-        if is_hidden && !was_hidden {
-            for other in state.sessions.values_mut() {
-                let here = *other.body.position();
-                if here.can_see(&from, true) && !here.can_see(&to, true) {
-                    other.left_behind_by.insert(self.character);
-                }
-            }
-        }
-        state.announce(self.character, now);
-        Some(correction)
+        let home = state.sessions.get(&self.character)?.body.home;
+        state.teleport(now, self.character, home)
     }
 }

@@ -28,6 +28,7 @@ use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
+use crate::portals::Portal;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
@@ -40,6 +41,7 @@ pub(crate) mod ground;
 mod monsters;
 mod npcs;
 mod oaths;
+mod portals;
 mod staff;
 pub(crate) mod trades;
 
@@ -47,6 +49,7 @@ pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
+pub(crate) use portals::Passage;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -98,6 +101,7 @@ pub struct World {
     npcs: npcs::Npcs,
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    portals: portals::Portals,
 }
 
 /// What others see of a character.
@@ -230,6 +234,7 @@ pub(crate) enum Sighting {
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
     MonsterAppeared(Arc<Monster>),
+    PortalAppeared(Arc<Portal>),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -352,6 +357,8 @@ struct Session {
     /// When the character is gone, if it's logging off. Its connection may be
     /// gone already.
     leaves_at: Option<f64>,
+    /// When the character last went through a portal.
+    passed_portal_at: Option<f64>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -391,6 +398,7 @@ impl Default for World {
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            portals: portals::Portals::default(),
         }
     }
 }
@@ -587,6 +595,7 @@ impl World {
                 ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,
                 leaves_at: None,
+                passed_portal_at: None,
                 behind: false,
             },
         );
@@ -604,6 +613,7 @@ impl World {
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeSet::new(),
             seen_monsters: BTreeSet::new(),
+            seen_portals: BTreeSet::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -733,6 +743,8 @@ pub(crate) struct Presence {
     seen_npcs: BTreeSet<u32>,
     /// The same for monsters.
     seen_monsters: BTreeSet<u32>,
+    /// The same for portals.
+    seen_portals: BTreeSet<u32>,
     attempts: examine::Attempts,
 }
 
@@ -1100,6 +1112,7 @@ impl Presence {
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings.extend(state.monsters.look(&here, &mut self.seen_monsters));
+        sightings.extend(self.world.portals.look(&here, &mut self.seen_portals));
         sightings
     }
 
@@ -1237,6 +1250,7 @@ mod tests {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
+            Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),

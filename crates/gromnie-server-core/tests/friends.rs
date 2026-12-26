@@ -27,6 +27,7 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
+use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -341,6 +342,10 @@ impl Store for TestStore {
 
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         self.inner.monsters()
+    }
+
+    fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {
+        self.inner.portals()
     }
 
     fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {
@@ -699,7 +704,9 @@ impl Player {
 
     /// What the server sends without being asked. Polls once and gives up.
     fn pushed(&mut self) -> Vec<Seen> {
-        let next = pin!(self.conn.next_push());
+        // Otherwise tokio makes tests that never wait do that at some point.
+        let next = tokio::task::unconstrained(self.conn.next_push());
+        let next = pin!(next);
         match next.poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(datagrams) => self.inbox.read(datagrams),
             Poll::Pending => Vec::new(),
