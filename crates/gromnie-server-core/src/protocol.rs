@@ -124,6 +124,8 @@ macro_rules! action_opcode {
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
+pub const GAME_ACTION_BUY: u32 = action_opcode!(VendorBuy);
+pub const GAME_ACTION_SELL: u32 = action_opcode!(VendorSell);
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
