@@ -305,14 +305,15 @@ impl D1Store {
     }
 
     /// Run all of `statements` in the auth database, or none.
-    async fn run(&self, statements: Vec<Statement<'_>>) -> Result<(), StoreError> {
+    /// Returns whether the first statement changed something.
+    async fn run(&self, statements: Vec<Statement<'_>>) -> Result<bool, StoreError> {
         let mut batch = Vec::new();
         for (sql, values) in statements {
             let values: Vec<JsValue> = values.into_iter().map(parameter).collect();
             batch.push(self.auth.prepare(sql).bind(&values).map_err(err)?);
         }
         let results = SendFuture::new(self.auth.batch(batch)).await.map_err(err)?;
-        for result in results {
+        for result in &results {
             if !result.success() {
                 let error = result.error();
                 return Err(StoreError::new(
@@ -320,7 +321,12 @@ impl D1Store {
                 ));
             }
         }
-        Ok(())
+        let first = results
+            .first()
+            .ok_or_else(|| StoreError::new("a batch returned nothing"))?;
+        let changes = first.meta().map_err(err)?.and_then(|meta| meta.changes);
+        let changes = changes.ok_or_else(|| StoreError::new("D1 didn't count the changes"))?;
+        Ok(changes > 0)
     }
 
     /// Run a statement that returns the ID of the character it changed, if any.
@@ -1264,10 +1270,11 @@ impl Store for D1Store {
 
     fn moderate<'a>(
         &'a self,
+        role: Role,
         record: &'a Record,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            SendFuture::new(self.run(moderation_store::moderate(None, record))).await
+            SendFuture::new(self.run(moderation_store::moderate(None, role, record))).await
         })
     }
 
@@ -1276,7 +1283,8 @@ impl Store for D1Store {
         report: &'a Report,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            SendFuture::new(self.run(moderation_store::add_report(None, report))).await
+            SendFuture::new(self.run(moderation_store::add_report(None, report))).await?;
+            Ok(())
         })
     }
 

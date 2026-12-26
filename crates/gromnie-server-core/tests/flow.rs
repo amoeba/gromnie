@@ -1527,8 +1527,8 @@ impl Store for FlakyStore {
         self.inner.get_sanctions(account)
     }
 
-    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
-        self.inner.moderate(record)
+    fn moderate<'a>(&'a self, role: Role, record: &'a Record) -> StoreFuture<'a, bool> {
+        self.inner.moderate(role, record)
     }
 
     fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
@@ -1566,7 +1566,12 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
     squelch.extend_from_slice(&1u32.to_le_bytes());
     let payload = ordered_game_action_payload(0x58, squelch);
     let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
-    assert_eq!(t.codes(&replies), vec![0xF7E0]);
+    let replies = messages(&replies);
+    let [(0xF7E0, body)] = &replies[..] else {
+        panic!("not one line of text: {replies:x?}");
+    };
+    let answer = string_bytes("Couldn't look up that player. Try again.");
+    assert!(body.starts_with(&answer), "{body:x?}");
     assert_eq!(store.inner.get_stats(FIRST_ID).await.unwrap(), saved);
 
     // Entering the world.

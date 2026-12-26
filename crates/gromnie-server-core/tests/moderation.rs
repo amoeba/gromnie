@@ -670,31 +670,83 @@ async fn messages_outside_of_the_world_do_nothing() {
     assert!(staff.store.recent_reports().await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn a_command_stops_if_the_moderator_loses_the_right_to_it() {
+/// Everything that takes away the right to use commands, and what the moderator
+/// is told if they use one meanwhile.
+const LOSSES: [(&str, &str); 4] = [
+    ("", UNKNOWN),
+    (
+        "@gag Mo, 1h",
+        "Your chat privileges are suspended for 60 minutes.",
+    ),
+    ("@boot Mo", UNKNOWN),
+    ("@ban Mo, 1h", UNKNOWN),
+];
+
+/// Have Mo use a command that waits after it used the store `uses` times, and
+/// take away their right to it as Ada types, or as the operator does if that's
+/// empty. Returns what Mo is told, and what's in the log apart from that.
+async fn lose_right(uses: usize, text: &str, loss: &str) -> (Vec<String>, usize) {
     let (mut staff, bob) = staff().await;
-    let _player = staff.server.enter("bob", bob).await;
+    let mut player = staff.server.enter("bob", bob).await;
+    player.send(report("Max", "Rude")).await;
     let ada = staff.store.find("Ada").await;
     let mut admin = staff.server.enter("ada", ada).await;
     settle(&mut staff.moderator);
-    let command_of_mo = talk("@boot Bob, rude");
 
-    // The command has checked the moderator, and now waits for Bob's role.
-    let boot = staff.moderator.send(command_of_mo.clone());
-    let boot = staff.store.start_after(1, boot);
-    command(&mut admin, "@gag Mo, 1h").await;
-    let notice = "Your chat privileges are suspended for 60 minutes.";
-    assert!(lines(&boot.await).contains(&notice.to_string()));
-    command(&mut admin, "@ungag Mo").await;
+    let waiting = staff.moderator.send(talk(text));
+    let waiting = staff.store.start_after(uses, waiting);
+    if loss.is_empty() {
+        staff.store.inner.set_role("mo", Role::Player).unwrap();
+    } else {
+        command(&mut admin, loss).await;
+    }
+    let told = lines(&waiting.await);
+    let by_mo = staff.log().into_iter().filter(|entry| entry.1 == "mo");
+    let by_mo = by_mo.count();
+    let sanctions = staff.store.get_sanctions("bob").await.unwrap();
+    assert_eq!(sanctions.gag.is_some(), by_mo > 0, "{text}, {loss}");
+    (told, by_mo)
+}
+
+#[tokio::test]
+async fn a_command_stops_if_the_moderator_loses_the_right_to_it() {
+    // It waits for Bob's role, and then to be stored.
+    for uses in [1, 2] {
+        for (loss, answer) in LOSSES {
+            let (told, by_mo) = lose_right(uses, "@gag Bob, 1h", loss).await;
+            // Only the store knows about it then, and a boot isn't in there. It
+            // ends the connection, but the moderator still had the right.
+            if (uses, loss) == (2, "@boot Mo") {
+                continue;
+            }
+            assert!(
+                told.contains(&answer.to_string()),
+                "{uses}, {loss}: {told:?}"
+            );
+            assert_eq!(by_mo, 0, "{uses}, {loss}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn nobody_reads_reports_after_losing_the_right_to_it() {
+    for (loss, answer) in LOSSES {
+        let (told, _) = lose_right(1, "@reports", loss).await;
+        assert!(told.contains(&answer.to_string()), "{loss}: {told:?}");
+        assert!(!told.iter().any(|line| line.contains("Rude")), "{told:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_command_stops_if_its_target_becomes_an_equal() {
+    let (mut staff, bob) = staff().await;
+    let _player = staff.server.enter("bob", bob).await;
     settle(&mut staff.moderator);
-
-    let boot = staff.moderator.send(command_of_mo);
-    let boot = staff.store.start_after(1, boot);
-    staff.store.inner.set_role("mo", Role::Player).unwrap();
-    assert_eq!(lines(&boot.await), [UNKNOWN]);
-
-    let actions: Vec<_> = staff.log().into_iter().map(|entry| entry.0).collect();
-    assert_eq!(actions, [Action::Gag, Action::Ungag]);
+    let ban = staff.moderator.send(talk("@ban Bob, 1h"));
+    let ban = staff.store.start_after(2, ban);
+    staff.store.inner.set_role("bob", Role::Moderator).unwrap();
+    assert_eq!(lines(&ban.await), ["You can't do that to Bob."]);
+    assert_eq!(staff.log(), []);
 }
 
 /// Only accounts that exist can have a role, so nobody can register one first.
