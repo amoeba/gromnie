@@ -236,6 +236,15 @@ impl Delivery {
             Self::Trade(_) => None,
         }
     }
+
+    /// What the player doesn't have anymore, and what they have now.
+    pub(crate) fn changes(&self) -> (&[Item], &[Item]) {
+        match self {
+            Self::Gift(gift) => (&[], std::slice::from_ref(&gift.item)),
+            Self::Trade(trades::Event::Swapped(swapped)) => (&swapped.gave, &swapped.got),
+            Self::Trade(_) => (&[], &[]),
+        }
+    }
 }
 
 struct State {

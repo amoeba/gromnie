@@ -21,8 +21,10 @@ The server handles or sends these today, as far as the mechanic needs them.
 Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `QualitiesPrivateUpdateInt`, `ItemCreateObject`, `ItemDeleteObject`,
 `CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
-listed under World entry, Seeing players and System messages. Player trade also
-uses the messages about items, and `CommunicationWeenieError`. NPCs also use
+listed under World entry, Seeing players and System messages. The options to accept
+gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
+`CharacterCharacterOptionsEvent`, which are listed under Chat channels. Player trade
+also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.

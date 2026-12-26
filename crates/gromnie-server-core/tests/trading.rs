@@ -637,8 +637,9 @@ async fn two_players_swap_their_items() {
     bob.send(accept(stamp, &[], &[bread])).await;
     assert_eq!(test.has().await, [(sack, 1, 0)]);
     assert_eq!(test.has_items(bo).await.len(), 3);
+    let told = hears(&mut alice);
+    assert_eq!(last_burden(&told), Some(&Told::Burden(sack_burden)));
     // What they got is theirs to move.
-    alice.pushed();
     let told = tell(&mut bob, put(bread, bo, 0)).await;
     assert!(!matches!(told[0], Told::Refused(..)), "{told:?}");
 }
@@ -916,6 +917,73 @@ async fn nothing_changes_during_the_swap() {
     assert!(told.contains(&Told::TradeIsDone), "{told:?}");
     assert_eq!(test.has().await, [(bread, 4, 0)]);
     assert_eq!(test.has_items(bo).await, [(apples, 5, 0), (coin, 1, 0)]);
+}
+
+/// How often the store is used until a swap is stored.
+const USES: usize = 6;
+
+fn last_burden(told: &[Told]) -> Option<&Told> {
+    let mut burdens = told.iter().filter(|told| matches!(told, Told::Burden(_)));
+    burdens.next_back()
+}
+
+/// Bo is about to give 4 loaves of bread for Ari's 5 apples, and has another one.
+/// Bo agreed, and this is what Ari needs to say.
+async fn about_to_swap() -> (Test, Player, Player, u32, [u32; 3], Vec<u8>) {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let more = test.give_to("Bo", BREAD, 1).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.offer(&mut alice, &mut bob, [apples, bread]).await;
+    bob.send(accept(stamp, &[bread], &[apples])).await;
+    bob.pushed();
+    let agree = accept(stamp, &[apples], &[bread]);
+    (test, alice, bob, bo, [apples, bread, more], agree)
+}
+
+/// The store has the swap, but Bo gets and drops something before they hear about
+/// it.
+#[tokio::test]
+async fn totals_are_right_if_a_swap_arrives_late() {
+    let (test, mut alice, mut bob, bo, [apples, _, more], agree) = about_to_swap().await;
+    let cy = test.server.add("cat", "Cy").await;
+    let gift = test.give_to("Cy", BREAD, 2).await;
+    let mut cat = test.server.enter("cat", cy).await;
+    let agreeing = test.store.start_after(USES, tell(&mut alice, agree));
+    assert_eq!(test.has_items(bo).await[0], (apples, 5, 0), "stored");
+    assert_eq!(tell(&mut cat, give(bo, gift, 2)).await.len(), 3);
+    hears(&mut bob);
+    // Bo doesn't know yet that they have the apples.
+    let refused = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
+    assert_eq!(tell(&mut bob, drop_item(apples)).await, [refused]);
+    let told = tell(&mut bob, drop_item(more)).await;
+    let total = Told::Burden(250 + 2 * 35);
+    assert_eq!(last_burden(&told), Some(&total));
+    agreeing.await;
+    assert_eq!(last_burden(&hears(&mut bob)), Some(&total));
+}
+
+/// Bo hears at once about their own move, a swap that was stored later, and the
+/// gift of what they just gave away.
+#[tokio::test]
+async fn totals_are_right_if_a_swap_is_stored_after_a_move() {
+    for comes_back in [false, true] {
+        let (test, mut alice, mut bob, bo, [_, bread, more], agree) = about_to_swap().await;
+        let dropping = test.store.start_after(3, tell(&mut bob, drop_item(more)));
+        let told = tell(&mut alice, agree).await;
+        assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+        let mut total = 250;
+        if comes_back {
+            assert_eq!(tell(&mut alice, give(bo, bread, 4)).await.len(), 3);
+            total += 4 * 35;
+        }
+        assert_eq!(last_burden(&dropping.await), Some(&Told::Burden(total)));
+        assert_eq!(hears(&mut bob), []);
+        // The next move starts from what the store has.
+        let has = test.has_items(bo).await;
+        assert_eq!(has.len(), 1 + usize::from(comes_back));
+    }
 }
 
 /// Someone who left hears nothing, but still gets what was stored.

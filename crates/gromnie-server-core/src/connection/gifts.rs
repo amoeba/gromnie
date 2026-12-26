@@ -1,10 +1,10 @@
 //! Giving items to other players.
 
-use asheron_rs::enums::{CharacterOptions1, PropertyInt, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{CharacterOptions1, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
 
 use super::Connection;
-use super::items::{container_id, container_type, parse, reason, total_burden, total_coins};
+use super::items::{container_id, container_type, parse, reason, total_burden};
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING, encode_weenie_error_with_string,
 };
@@ -123,7 +123,6 @@ impl Connection {
         let had = theirs.items();
         let has = [had, std::slice::from_ref(&new)].concat();
         let burdens = [had, &has].map(|items| total_burden(items.iter()));
-        let coins = [had, &has].map(total_coins);
         if burdens[1] > burdens[0] && burdens[1] > self.max_burden(to.id).await? {
             return Err(too_much());
         }
@@ -146,35 +145,19 @@ impl Connection {
             }
         }
         outputs.extend(self.build_textbox_string(&format!("You give {} {label}.", to.name)));
-        let changed = |[before, after]: [i32; 2]| (before != after).then_some(after);
         if let Some(presence) = &self.presence {
-            let gift = Gift {
-                from: name,
-                item: new,
-                burden: changed(burdens),
-                coins: changed(coins),
-            };
-            presence.hand_over((self.now_fn)(), to.id, gift);
+            let (from, item) = (name, new);
+            presence.hand_over((self.now_fn)(), to.id, Gift { from, item });
         }
         Ok(outputs)
     }
 
     /// Another player gave this one something.
     pub(super) fn build_gift(&mut self, gift: Gift) -> Vec<Vec<u8>> {
-        let Gift {
-            from,
-            item,
-            burden,
-            coins,
-        } = gift;
+        let Gift { from, item } = gift;
         let (character_id, _) = self.actor_identity();
         let mut outputs = Vec::new();
-        if let Some(burden) = burden {
-            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
-        }
-        if let Some(coins) = coins {
-            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
-        }
+        outputs.extend(self.build_new_totals(&[], std::slice::from_ref(&item)));
         let text = format!("{from} gives you {}.", item.stack.label());
         outputs.extend(self.build_textbox_string(&text));
         let container = container_id(item.container, character_id);

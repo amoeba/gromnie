@@ -412,7 +412,7 @@ async fn an_item_leaves_the_ground_before_it_is_given_during_a_move() {
         told[..4],
         [
             Told::Vanishes(apples),
-            Told::Burden(250),
+            Told::Burden(250 + 4 * 35),
             text("Ari gives you 5 Apples."),
             Told::New(apples, bo, 5),
         ]
@@ -439,6 +439,82 @@ async fn a_gift_can_be_dropped_at_once() {
     );
     assert_eq!(hears(&mut bob), []);
     assert_eq!(hears(&mut alice), [Told::Appears(apples, 5, SPAWN)]);
+}
+
+/// How often the store is used until a gift that weighs something is stored.
+const USES: usize = 6;
+
+/// The last total of its kind that someone was told.
+fn last_burden(told: &[Told]) -> Option<&Told> {
+    let mut burdens = told.iter().filter(|told| matches!(told, Told::Burden(_)));
+    burdens.next_back()
+}
+
+/// Bo hears about the second gift before the first one.
+#[tokio::test]
+async fn totals_are_right_if_gifts_arrive_in_another_order() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let cy = test.server.add("carol", "Cy").await;
+    let apples = test.give(APPLE, 5).await;
+    let coins = test.give(PYREAL, 100).await;
+    let bread = test.give_to("Cy", BREAD, 4).await;
+    let more = test.give_to("Cy", PYREAL, 50).await;
+    let mut carol = test.server.enter("carol", cy).await;
+    // Coins weigh nothing, so nobody asks how much Bo can carry.
+    for (uses, first, second, total) in [
+        (
+            USES,
+            give(bo, apples, 5),
+            give(bo, bread, 4),
+            Told::Burden(390),
+        ),
+        (
+            USES - 1,
+            give(bo, coins, 100),
+            give(bo, more, 50),
+            Told::Coins(150),
+        ),
+    ] {
+        let giving = test.store.start_after(uses, tell(&mut alice, first));
+        assert_eq!(tell(&mut carol, second).await.len(), 3);
+        let mut told = hears(&mut bob);
+        assert_eq!(giving.await.len(), 3);
+        told.extend(hears(&mut bob));
+        let is_total = |told: &&Told| match total {
+            Told::Burden(_) => matches!(told, Told::Burden(_)),
+            _ => matches!(told, Told::Coins(_)),
+        };
+        assert_eq!(told.iter().rfind(is_total), Some(&total));
+    }
+}
+
+/// The store has the gift, but Bo moves something before they hear about it.
+#[tokio::test]
+async fn totals_are_right_if_a_gift_arrives_after_a_move() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let giving = test
+        .store
+        .start_after(USES, tell(&mut alice, give(bo, apples, 5)));
+    let told = tell(&mut bob, drop_item(bread)).await;
+    assert_eq!(last_burden(&told), Some(&Told::Burden(250)));
+    assert_eq!(giving.await.len(), 3);
+    assert_eq!(last_burden(&hears(&mut bob)), Some(&Told::Burden(250)));
+}
+
+/// Someone gives Bo something after Bo's move is stored, but they hear about both
+/// at once.
+#[tokio::test]
+async fn totals_are_right_if_a_gift_is_stored_after_a_move() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let dropping = test.store.start_after(3, tell(&mut bob, drop_item(bread)));
+    assert_eq!(test.has_items(bo).await, []);
+    assert_eq!(tell(&mut alice, give(bo, apples, 5)).await.len(), 3);
+    assert_eq!(last_burden(&dropping.await), Some(&Told::Burden(250)));
+    assert_eq!(hears(&mut bob), []);
 }
 
 #[tokio::test]

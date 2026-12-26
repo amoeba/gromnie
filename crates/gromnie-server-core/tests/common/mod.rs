@@ -402,6 +402,11 @@ impl Store for FlakyStore {
             }
             let moved = self.unless_failing(self.inner.move_items(id, planned));
             let moved = moved.await?;
+            // It can also get stuck right after the move.
+            while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0
+            {
+                tokio::task::yield_now().await;
+            }
             if self.lost_moves.load(Ordering::Relaxed) {
                 return Err(StoreError::new("connection lost"));
             }

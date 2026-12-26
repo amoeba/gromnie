@@ -44,10 +44,6 @@ pub(crate) struct Swapped {
     pub(crate) gave: Vec<Item>,
     /// As they are now.
     pub(crate) got: Vec<Item>,
-    /// How much the player carries then, if that changed.
-    pub(crate) burden: Option<i32>,
-    /// The same for how much money they have.
-    pub(crate) coins: Option<i32>,
 }
 
 /// Something that happened in a trade, for one of the two.
@@ -324,8 +320,16 @@ impl Presence {
     /// Whether the player offers this item in a trade, so that nothing else can
     /// happen to it.
     pub(crate) fn offers(&self, item: u32) -> bool {
-        let state = self.world();
-        state.is_some_and(|state| state.trades.offers_of(self.character).contains(&item))
+        let Some(state) = self.world() else {
+            return false;
+        };
+        // Nobody can do something with what they're about to get, or they'd hear
+        // of that first.
+        let mut swaps = state.trades.open.iter().filter(|trade| trade.swapping);
+        let swap = swaps.find(|trade| trade.has(self.character));
+        let mut swapped = swap.into_iter().flat_map(|trade| &trade.sides);
+        swapped.any(|side| side.items.iter().any(|offered| offered.id == item))
+            || state.trades.offers_of(self.character).contains(&item)
     }
 
     /// Offer an item of the player to the other one. Both are told, unless it's

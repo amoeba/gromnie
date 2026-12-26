@@ -1,9 +1,7 @@
 //! Trading with another player. The client's window shows what the server says
 //! is in the trade.
 
-use asheron_rs::enums::{
-    CharacterOptions1, EndTradeReason, GameEvent, PropertyInt, TradeSide, WeenieError,
-};
+use asheron_rs::enums::{CharacterOptions1, EndTradeReason, GameEvent, TradeSide, WeenieError};
 use asheron_rs::gameactions::{TradeAcceptTrade, TradeAddToTrade, TradeOpenTradeNegotiations};
 use asheron_rs::gameevents;
 use asheron_rs::gameevents::{
@@ -14,7 +12,7 @@ use asheron_rs::types::{ContentProfile, ObjectId, PackableList};
 use asheron_rs::writers::ACWritable;
 
 use super::Connection;
-use super::items::{container_id, container_type, parse, total_burden, total_coins};
+use super::items::{container_id, container_type, parse, total_burden};
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Refusal};
 use crate::items::{Item, Move};
@@ -270,7 +268,6 @@ impl Connection {
             Refusal::TheirsFull => NoSwap::TooFull(partner),
             _ => NoSwap::Unconfirmed,
         })?;
-        let changed = |[before, after]: [i32; 2]| (before != after).then_some(after);
         let sides = [
             (character_id, partner, &own, own_after, &swap.gives, gets),
             (
@@ -284,8 +281,7 @@ impl Connection {
         ];
         let mut swapped = Vec::new();
         for (id, partner, before, after, gave, got) in sides {
-            let both = [before.items(), after.items()];
-            let burdens = both.map(|items| total_burden(items.iter()));
+            let burdens = [before, &after].map(|has| total_burden(has.items().iter()));
             if burdens[1] > burdens[0] {
                 let max = self.max_burden(id).await;
                 if burdens[1] > max.map_err(|_| NoSwap::Unconfirmed)? {
@@ -300,8 +296,6 @@ impl Connection {
                 partner,
                 gave: gave.clone(),
                 got,
-                burden: changed(burdens),
-                coins: changed(both.map(total_coins)),
             });
         }
         let swapped = <[Swapped; 2]>::try_from(swapped).map_err(|_| NoSwap::Unconfirmed)?;
@@ -424,12 +418,7 @@ impl Connection {
     fn build_swap(&mut self, swapped: Swapped) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let mut outputs = self.build_status("The items are being traded...");
-        if let Some(burden) = swapped.burden {
-            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
-        }
-        if let Some(coins) = swapped.coins {
-            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
-        }
+        outputs.extend(self.build_new_totals(&swapped.gave, &swapped.got));
         for item in swapped.gave {
             let kind = container_type(&item);
             outputs.extend(self.build_item_position(item.id, swapped.partner, 0, kind));

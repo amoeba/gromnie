@@ -28,15 +28,11 @@ pub(crate) enum NoRecipient {
     TooFar(String),
 }
 
-/// What someone got, and what they have with it.
+/// What someone got.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gift {
     pub(crate) from: String,
     pub(crate) item: Item,
-    /// How much they carry then, if that changed.
-    pub(crate) burden: Option<i32>,
-    /// The same for how much money they have.
-    pub(crate) coins: Option<i32>,
 }
 
 /// What a client has to be told about what others did.
