@@ -11,6 +11,7 @@
 pub mod books;
 pub mod deals;
 pub mod definitions;
+pub mod inscriptions;
 pub mod moves;
 pub mod store;
 
@@ -27,6 +28,11 @@ pub use crate::movement::Position;
 /// `DynamicMax`). An ID is never used again, not even after the item is gone.
 pub const FIRST_ITEM_ID: u32 = 0x8000_0000;
 pub const LAST_ITEM_ID: u32 = 0xFFFF_FFFE;
+
+/// Whether an item can have this ID, so that it's worth looking for.
+pub(crate) fn is_item_id(id: u32) -> bool {
+    (FIRST_ITEM_ID..=LAST_ITEM_ID).contains(&id)
+}
 
 /// How many items fit in a character's main pack, besides packs. The client is
 /// told this about every player.

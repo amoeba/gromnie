@@ -23,6 +23,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::Page;
 use gromnie_server_core::items::deals::Deal;
+use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -149,6 +150,8 @@ pub struct FlakyStore {
     pub failing_books: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
+    /// Only for inscriptions.
+    pub failing_inscriptions: AtomicBool,
     /// What a character does right before the next move.
     pub earlier_move: Mutex<Option<(u32, Move)>>,
     /// What everyone has besides their own items.
@@ -398,6 +401,20 @@ impl Store for FlakyStore {
 
     fn remove_ground_items<'a>(&'a self, ids: &'a [u32]) -> StoreFuture<'a, ()> {
         self.unless_failing(self.inner.remove_ground_items(ids))
+    }
+
+    fn inscription(&self, item: u32) -> StoreFuture<'_, Option<Inscription>> {
+        if self.failing_inscriptions.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.inscription(item))
+    }
+
+    fn inscribe<'a>(&'a self, item: u32, inscription: &'a Inscription) -> StoreFuture<'a, bool> {
+        if self.failing_inscriptions.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.inscribe(item, inscription))
     }
 
     fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {

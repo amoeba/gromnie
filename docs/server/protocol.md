@@ -29,6 +29,8 @@ from Tells, and the messages of Examining players.
 Books are opened with `InventoryUseEvent` and `ItemUseDone` too, which are listed
 under NPCs. Vendors use those two as well, `EffectsSoundEvent`, and the messages of
 Carrying items and Examining players.
+Inscriptions also use `ItemAppraise` and `ItemSetAppraiseInfo`, which are listed
+under Examining players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -47,7 +49,7 @@ Carrying items and Examining players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
-| Books and inscriptions | Action | `WritingBookPageData` |
+| Books and inscriptions | Action | `WritingBookPageData`, `WritingSetInscription` |
 | Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
@@ -120,7 +122,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
-| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage`, `WritingSetInscription` |
+| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage` |
 | Books and inscriptions | Event | `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `ItemGetInscriptionResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |

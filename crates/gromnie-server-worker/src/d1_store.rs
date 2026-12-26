@@ -14,6 +14,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{self, Page};
 use gromnie_server_core::items::deals::Deal;
+use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -206,6 +207,14 @@ fn err<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::new(e.to_string())
 }
 
+fn parameter(value: Value) -> JsValue {
+    match value {
+        Value::Null => JsValue::NULL,
+        Value::Number(number) => JsValue::from_f64(number),
+        Value::Text(text) => JsValue::from_str(text),
+    }
+}
+
 /// Run a query that selects `count`.
 async fn count(database: &D1Database, sql: String) -> Result<u32, StoreError> {
     let found: Option<u32> = SendFuture::new(database.prepare(sql).first(Some("count")))
@@ -268,14 +277,7 @@ impl D1Store {
     async fn run(&self, statements: Vec<Statement<'_>>) -> Result<(), StoreError> {
         let mut batch = Vec::new();
         for (sql, values) in statements {
-            let values: Vec<JsValue> = values
-                .into_iter()
-                .map(|value| match value {
-                    Value::Null => JsValue::NULL,
-                    Value::Number(number) => JsValue::from_f64(number),
-                    Value::Text(text) => JsValue::from_str(text),
-                })
-                .collect();
+            let values: Vec<JsValue> = values.into_iter().map(parameter).collect();
             batch.push(self.auth.prepare(sql).bind(&values).map_err(err)?);
         }
         let results = SendFuture::new(self.auth.batch(batch)).await.map_err(err)?;
@@ -706,6 +708,37 @@ impl Store for D1Store {
             let ids = serde_json::to_string(ids).map_err(err)?;
             let sql = item_store::remove_ground_items(None);
             SendFuture::new(self.run_on_shard(&sql, &[ids.into()])).await
+        })
+    }
+
+    fn inscription(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Inscription>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .shard
+                .prepare(inscriptions::get(None))
+                .bind(&[JsValue::from_f64(item.into())])
+                .map_err(err)?;
+            let found: Option<String> = SendFuture::new(stmt.first(Some("inscription")))
+                .await
+                .map_err(err)?;
+            found
+                .map(|inscription| serde_json::from_str(&inscription).map_err(err))
+                .transpose()
+        })
+    }
+
+    fn inscribe<'a>(
+        &'a self,
+        item: u32,
+        inscription: &'a Inscription,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (sql, values) = inscriptions::set(None, item, inscription);
+            let values: Vec<_> = values.into_iter().map(parameter).collect();
+            SendFuture::new(self.change_character(sql, &values)).await
         })
     }
 
