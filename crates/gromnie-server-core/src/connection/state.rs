@@ -198,8 +198,8 @@ pub(crate) struct FlowState {
     /// Whether others still see the character without its latest `clothes`,
     /// because the store failed.
     pub(crate) look_is_outdated: bool,
-    /// Whether a swap took some of the `clothes`, and the next push should show that.
-    pub(crate) has_shed_clothes: bool,
+    /// When the next push should show that a swap took some of the `clothes`, if one did.
+    pub(crate) show_shed_clothes_at: Option<f64>,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -258,7 +258,7 @@ impl FlowState {
             load: Load::default(),
             clothes: Vec::new(),
             look_is_outdated: false,
-            has_shed_clothes: false,
+            show_shed_clothes_at: None,
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }

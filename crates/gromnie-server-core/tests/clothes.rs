@@ -326,3 +326,54 @@ async fn nobody_sees_clothes_that_a_swap_just_took() {
         assert_eq!(looks(&test.watcher.pushed()), 1);
     }
 }
+
+/// A store that fails right after the swap only delays that they come off. Nobody
+/// sees a look without the other clothes meanwhile.
+#[tokio::test]
+async fn swapped_clothes_come_off_once_the_store_works_again() {
+    for part in ["stats", "looks", "clothing"] {
+        let mut test = Dressing::new(DRESSED).await;
+        let cap = test.give(CAP).await;
+        test.change(wear(cap, EquipMask::HEAD)).await;
+        let agree = test.offer(cap).await;
+        test.keep(agree).await;
+        let store = test.store.clone();
+        let failing = match part {
+            "stats" => &store.failing,
+            "looks" => &store.failing_looks,
+            _ => &store.failing_clothing,
+        };
+        failing.store(true, Ordering::Relaxed);
+        for _ in 0..2 {
+            assert_eq!(looks(&test.player.pushed()), 0, "{part}");
+            assert_eq!(looks(&test.watcher.pushed()), 0, "{part}");
+            test.server.wait(10);
+        }
+        failing.store(false, Ordering::Relaxed);
+        let received = test.player.pushed();
+        assert_eq!(looks(&received), 1, "{part}");
+        let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+        assert_eq!(shown(&changed(&received).1).0, chosen, "{part}");
+        assert_eq!(looks(&test.watcher.pushed()), 1, "{part}");
+        test.server.wait(10);
+        assert_eq!(looks(&test.player.pushed()), 0, "{part}");
+    }
+}
+
+/// Whatever the client sends meanwhile, the store isn't asked again and again.
+#[tokio::test]
+async fn a_failing_store_is_not_asked_for_a_look_all_the_time() {
+    let mut test = Dressing::new(CHOICE).await;
+    let cap = test.give(CAP).await;
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    let agree = test.offer(cap).await;
+    test.keep(agree).await;
+    test.store.failing_looks.store(true, Ordering::Relaxed);
+    for _ in 0..5 {
+        test.player.pushed();
+    }
+    assert_eq!(
+        test.player.log().matches("STORE_ERROR look_table").count(),
+        1
+    );
+}
