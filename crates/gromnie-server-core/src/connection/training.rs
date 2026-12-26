@@ -244,7 +244,7 @@ impl Connection {
         ));
         if let Some(presence) = &self.presence {
             let (_, name) = self.actor_identity();
-            presence.update(Fellow::new(character_id, &name, &stats));
+            presence.update((self.now_fn)(), Fellow::new(character_id, &name, &stats));
         }
         // If this failed, the client is wrong about something, and this puts it
         // right. Retail did that too, without saying anything.
@@ -282,7 +282,7 @@ impl Connection {
         ));
         if let Some(presence) = &self.presence {
             let (_, name) = self.actor_identity();
-            presence.update(Fellow::new(character_id, &name, &stats));
+            presence.update((self.now_fn)(), Fellow::new(character_id, &name, &stats));
         }
         // If this failed, the client is wrong about something, and this puts it
         // right. Retail did that too, without saying anything.

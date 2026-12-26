@@ -1257,7 +1257,7 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::FellowshipDisband => GameEventCoverage::Typed(wire_decoded_game_handler),
 
-        GameEvent::FellowshipUpdateFellow => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::FellowshipUpdateFellow => GameEventCoverage::Typed(wire_decoded_game_handler),
 
         GameEvent::MagicUpdateSpell => GameEventCoverage::Parsed(parse_game_event_message),
 
@@ -1459,7 +1459,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!((game_typed, game_parsed, game_ignored), (23, 77, 0));
+        assert_eq!((game_typed, game_parsed, game_ignored), (24, 76, 0));
 
         let c2s_typed = ALL_C2S_OPCODES
             .iter()

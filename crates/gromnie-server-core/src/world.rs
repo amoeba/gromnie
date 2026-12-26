@@ -265,8 +265,8 @@ impl World {
     }
 
     /// Drop invitations and offers that nobody answered in time, and tell the
-    /// players. Also tell them about friends who came or went, and about
-    /// movement that was held back. All of these also happen when players do
+    /// players. Also tell them about friends who came or went, and about vitals
+    /// and movement that were held back. All of these also happen when players do
     /// something, so a host only has to call this a few times per second.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
@@ -740,7 +740,7 @@ impl Presence {
     }
 
     /// Change what others see of this character.
-    pub(crate) fn update(&self, fellow: Fellow) {
+    pub(crate) fn update(&self, now: f64, fellow: Fellow) {
         if let Some(mut state) = self.world() {
             if let Some(session) = state.sessions.get_mut(&self.character) {
                 session.member.level = fellow.level;
@@ -748,7 +748,8 @@ impl Presence {
             state
                 .allegiances
                 .update(fellow.id, &fellow.name, fellow.level);
-            state.fellowships.enter(fellow);
+            let outbox = state.fellowships.change(now, fellow);
+            state.deliver(outbox);
         }
     }
 

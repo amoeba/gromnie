@@ -969,6 +969,18 @@ impl App {
                     }
                 }
             }
+            GameEventMsg::FellowshipMemberUpdated { member, .. } => {
+                if let Some(fellowship) = &mut self.fellowship {
+                    let members = &mut fellowship.members;
+                    match members.binary_search_by_key(&member.id, |m| m.id) {
+                        Ok(index) => members[index] = member.clone(),
+                        Err(index) => {
+                            members.insert(index, member.clone());
+                            self.push(format!("{} joined the fellowship.", member.name));
+                        }
+                    }
+                }
+            }
             GameEventMsg::FellowshipMemberQuit { member_id } => {
                 self.member_gone(*member_id, own_id, "left");
             }
@@ -2060,6 +2072,17 @@ mod tests {
         }
     }
 
+    fn joined(id: u32, name: &str) -> GameEventMsg {
+        GameEventMsg::FellowshipMemberUpdated {
+            member: gromnie_events::FellowInfo {
+                id,
+                name: name.into(),
+                ..Default::default()
+            },
+            update_type: 1,
+        }
+    }
+
     fn invitation(context_id: u32) -> GameEventMsg {
         GameEventMsg::ConfirmationRequested {
             confirmation_type: CONFIRMATION_TYPE_FELLOWSHIP,
@@ -2203,6 +2226,9 @@ mod tests {
             update(&[(1, "Ari"), (2, "Bob")]),
             update(&[(1, "Ari"), (2, "Bob")]),
             update(&[(1, "Ari"), (2, "Bob"), (3, "Cy"), (4, "Dee")]),
+            joined(5, "Eve"),
+            joined(5, "Eve"), // Changed
+            GameEventMsg::FellowshipMemberQuit { member_id: 5 },
             GameEventMsg::FellowshipMemberQuit { member_id: 2 },
             GameEventMsg::FellowshipMemberDismissed { member_id: 3 },
             update(&[(1, "Ari"), (4, "Dee")]),
@@ -2230,6 +2256,8 @@ mod tests {
                 "You are in the fellowship Roadhouse. Use /fellow to see its members.",
                 "Cy joined the fellowship.",
                 "Dee joined the fellowship.",
+                "Eve joined the fellowship.",
+                "Eve left the fellowship.",
                 "Bob left the fellowship.",
                 "Cy was removed from the fellowship.",
                 "Dee left the fellowship.",

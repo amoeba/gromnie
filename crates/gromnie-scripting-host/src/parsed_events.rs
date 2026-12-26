@@ -8,10 +8,11 @@
 //! - Types and codes that asheron-rs doesn't know are numbers.
 
 use asheron_rs::enums::{
-    Channel, ConfirmationType, S2CMessage, WeenieError, WeenieErrorWithString,
+    Channel, ConfirmationType, FellowUpdateType, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use gromnie_events::{
-    FellowshipInfo, GameEventMsg, OrderedGameEvent, ParsedGameEventContext, ParsedProtocolMessage,
+    FellowInfo, FellowshipInfo, GameEventMsg, OrderedGameEvent, ParsedGameEventContext,
+    ParsedProtocolMessage,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -23,6 +24,17 @@ pub(crate) fn game_event_as_parsed(event: &OrderedGameEvent) -> Option<ParsedPro
         GameEventMsg::FellowshipUpdated { fellowship } => (
             "FellowshipFullUpdate",
             json!({"Fellowship": fellowship_json(fellowship)}),
+        ),
+        GameEventMsg::FellowshipMemberUpdated {
+            member,
+            update_type,
+        } => (
+            "FellowshipUpdateFellow",
+            json!({
+                "ObjectId": member.id,
+                "Fellow": fellow_json(member),
+                "UpdateType": enum_json::<FellowUpdateType>(*update_type),
+            }),
         ),
         GameEventMsg::FellowshipMemberQuit { member_id } => {
             ("FellowshipQuit", json!({"ObjectId": member_id}))
@@ -95,23 +107,27 @@ fn enum_json<T: TryFrom<u32> + Serialize>(value: u32) -> Value {
         .unwrap_or_else(|| value.into())
 }
 
+fn fellow_json(fellow: &FellowInfo) -> Value {
+    json!({
+        "XPCached": fellow.xp_cached,
+        "LumCached": fellow.lum_cached,
+        "Level": fellow.level,
+        "MaxHealth": fellow.max_health,
+        "MaxStamina": fellow.max_stamina,
+        "MaxMana": fellow.max_mana,
+        "CurrentHealth": fellow.current_health,
+        "CurrentStamina": fellow.current_stamina,
+        "CurrentMana": fellow.current_mana,
+        "ShareLoot": fellow.share_loot,
+        "Name": fellow.name,
+    })
+}
+
 fn fellowship_json(fellowship: &FellowshipInfo) -> Value {
-    let members = fellowship.members.iter().map(|fellow| {
-        let fields = json!({
-            "XPCached": fellow.xp_cached,
-            "LumCached": fellow.lum_cached,
-            "Level": fellow.level,
-            "MaxHealth": fellow.max_health,
-            "MaxStamina": fellow.max_stamina,
-            "MaxMana": fellow.max_mana,
-            "CurrentHealth": fellow.current_health,
-            "CurrentStamina": fellow.current_stamina,
-            "CurrentMana": fellow.current_mana,
-            "ShareLoot": fellow.share_loot,
-            "Name": fellow.name,
-        });
-        (fellow.id.to_string(), fields)
-    });
+    let members = fellowship
+        .members
+        .iter()
+        .map(|fellow| (fellow.id.to_string(), fellow_json(fellow)));
     let departed = fellowship.recently_departed.iter();
     let locks = fellowship.locks.iter();
     json!({
@@ -183,6 +199,36 @@ mod tests {
                 "FellowshipDismiss",
                 GameEventMessage::FellowshipDismiss(gameevents::FellowshipDismiss {
                     object_id: ObjectId(id),
+                }),
+            ),
+            (
+                GameEventMsg::FellowshipMemberUpdated {
+                    member: FellowInfo {
+                        id,
+                        name: "Bob".to_string(),
+                        level: 80,
+                        max_health: 5,
+                        ..Default::default()
+                    },
+                    update_type: 3,
+                },
+                "FellowshipUpdateFellow",
+                GameEventMessage::FellowshipUpdateFellow(gameevents::FellowshipUpdateFellow {
+                    object_id: ObjectId(id),
+                    fellow: Fellow {
+                        xp_cached: 0,
+                        lum_cached: 0,
+                        level: 80,
+                        max_health: 5,
+                        max_stamina: 0,
+                        max_mana: 0,
+                        current_health: 0,
+                        current_stamina: 0,
+                        current_mana: 0,
+                        share_loot: false,
+                        name: "Bob".to_string(),
+                    },
+                    update_type: FellowUpdateType::UpdateVitals,
                 }),
             ),
             (
