@@ -542,6 +542,12 @@ impl State {
             self.leave_allegiance(character, &session.avatar.name);
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, None);
+            // Someone who saw them vanish can be anywhere.
+            for other in self.sessions.values_mut() {
+                if other.look_again_at.is_some() {
+                    other.tell_about_players();
+                }
+            }
         }
     }
 }

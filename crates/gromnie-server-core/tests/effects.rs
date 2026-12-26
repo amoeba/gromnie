@@ -313,17 +313,20 @@ async fn a_player_who_vanished_can_come_back() {
 
 #[tokio::test]
 async fn a_player_who_leaves_after_vanishing_is_gone_at_once() {
-    let server = Server::new();
-    let (mut player, id, mut watcher) = two(&server).await;
-    go_east(&server, &mut watcher, 50, 250, 0).await;
-    go_east(&server, &mut player, 50, 250, 0).await;
-    watcher.pushed();
-    act(&mut player, RECALL, &[]).await;
-    watcher.pushed();
-    player.log_off().await;
-    assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
-    wait(&server, 10);
-    assert_eq!(watcher.pushed(), []);
+    // The second place is too far from the lifestone to hear what happens there.
+    for meters in [250, 750] {
+        let server = Server::new();
+        let (mut player, id, mut watcher) = two(&server).await;
+        go_east(&server, &mut watcher, 50, meters, 0).await;
+        go_east(&server, &mut player, 50, meters, 0).await;
+        watcher.pushed();
+        act(&mut player, RECALL, &[]).await;
+        assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+        player.log_off().await;
+        assert_eq!(effects(&watcher.pushed()), [Gone(id)], "{meters} m");
+        wait(&server, 10);
+        assert_eq!(watcher.pushed(), []);
+    }
 }
 
 #[tokio::test]
