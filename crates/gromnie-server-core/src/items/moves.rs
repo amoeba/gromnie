@@ -350,11 +350,21 @@ impl Inventory {
         if !fits(&item.stack, slots) {
             return Err(Refusal::WrongSlots);
         }
+        let covers = |item: &Item| item.stack.definition.coverage.filter(|bits| *bits != 0);
         // Also what nobody sees now
         let mut worn = self.records.iter();
         let is_used = worn.any(|other| {
-            let there = EquipMask::from_bits_retain(other.place);
-            other.container == WORN && other.id != id && there.intersects(slots)
+            if other.container != WORN || other.id == id {
+                return false;
+            }
+            // Shirts and trousers both take the abdomen's slot, but can be worn
+            // together. In retail captures, what players wore together never
+            // covered the same.
+            let known = self.items.iter().find(|item| item.id == other.id);
+            match (covers(&item), known.and_then(covers)) {
+                (Some(new), Some(there)) => new & there != 0,
+                _ => EquipMask::from_bits_retain(other.place).intersects(slots),
+            }
         });
         if is_used {
             return Err(Refusal::SlotsInUse);

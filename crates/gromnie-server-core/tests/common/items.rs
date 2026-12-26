@@ -34,6 +34,7 @@ pub const DAGGER: u32 = 314;
 pub const BUCKLER: u32 = 44;
 pub const CAP: u32 = 118;
 pub const SHIRT: u32 = 130;
+pub const PANTS: u32 = 127;
 
 pub struct Test {
     pub server: Server,

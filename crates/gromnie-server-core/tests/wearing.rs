@@ -112,6 +112,29 @@ async fn only_one_thing_fits_in_a_slot() {
     assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
 }
 
+/// Both take the abdomen's slot, but only one covers it. Many players in retail
+/// captures wore such pairs, and none wore two that cover the same.
+#[tokio::test]
+async fn clothes_only_conflict_if_they_cover_the_same() {
+    let test = Test::new().await;
+    let [one, other] = [test.give(SHIRT, 1).await, test.give(SHIRT, 1).await];
+    let pants = test.give(PANTS, 1).await;
+    let trousers = EquipMask::ABDOMEN_UNDERWEAR
+        | EquipMask::UPPER_LEGS_UNDERWEAR
+        | EquipMask::LOWER_LEGS_UNDERWEAR;
+    let mut ari = test.play().await;
+    for (item, slots) in [(one, shirt()), (pants, trousers)] {
+        let told = tell(&mut ari, wear(item, slots)).await;
+        assert_eq!(told, worn(item, test.ari, slots, None));
+    }
+    let refused = tell(&mut ari, wear(other, shirt())).await;
+    let reason = WeenieError::ConflictingInventoryLocation;
+    assert_eq!(refused, [Told::Refused(other, reason)]);
+    drop(ari);
+    let (_ari, _, list) = enter_again(&test).await;
+    assert_eq!(list, [(one, shirt().bits()), (pants, trousers.bits())]);
+}
+
 #[tokio::test]
 async fn items_only_go_where_they_belong() {
     let test = Test::new().await;
