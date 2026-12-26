@@ -844,10 +844,11 @@ async fn a_monarch_without_vassals_can_still_end_bans_and_locks() {
 #[tokio::test]
 async fn an_old_name_leaves_no_allegiance_behind() {
     let server = Server::new();
-    let (mut players, ids) = court(&server, 2).await;
-    let [monarch, b] = &mut players[..] else {
+    let (mut players, ids) = crowd(&server, 3).await;
+    let [monarch, b, c] = &mut players[..] else {
         unreachable!()
     };
+    sworn(b, monarch, ids[0]).await;
     monarch.order(&server, SET_NAME, &named("Us")).await;
     b.break_from(ids[0]).await;
     monarch.pushed();
@@ -855,6 +856,10 @@ async fn an_old_name_leaves_no_allegiance_behind() {
         let told = monarch.order(&server, LOCK, &words(&[order])).await;
         assert_eq!(told, ["You aren't in an allegiance."]);
     }
+    // Another allegiance can have the name.
+    sworn(b, c, ids[2]).await;
+    let told = c.order(&server, SET_NAME, &named("Us")).await;
+    assert_eq!(told, ["Your allegiance is called Us now."]);
 }
 
 #[tokio::test]
