@@ -9,6 +9,7 @@ description = "Shared AC server logic (native binary + Cloudflare Worker)"
 crate-type = ["rlib"]
 
 [dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 asheron-rs.workspace = true
 getrandom = "0.3.4"
 serde.workspace = true

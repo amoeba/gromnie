@@ -520,3 +520,26 @@ async fn hostile_looks_leave_the_character_and_account_usable() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[tokio::test]
+async fn passwords_are_neither_in_the_files_nor_in_the_log() {
+    const PASSWORD: &str = "correct horse battery staple";
+    let (store, dir) = make_store("passwords", true);
+    for (password, let_in) in [(PASSWORD, true), (PASSWORD, true), ("wrong-pw", false)] {
+        let mut t = TestConn::new(store.clone());
+        let replies = t.handle(&login_request_datagram("alice", password)).await;
+        assert_eq!(!replies.is_empty(), let_in);
+        for secret in [password, "$argon2id$"] {
+            assert!(!t.log_contains(secret));
+        }
+    }
+    let contains = |text: &str| {
+        std::fs::read_dir(&dir).unwrap().any(|file| {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        })
+    };
+    assert!(contains("$argon2id$"));
+    assert!(!contains(PASSWORD));
+    let _ = std::fs::remove_dir_all(dir);
+}

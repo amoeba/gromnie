@@ -19,6 +19,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -50,6 +51,12 @@ const NOTICE_INTERVAL: u64 = 10;
 const BURST: usize = 20;
 
 // ---------- a store that counts and fails ----------
+
+/// Add an account with the password that logins here use.
+async fn register(store: &dyn Store, account: &str) {
+    let hash = Passwords::inline().hash("pw").await.unwrap();
+    store.create_account(account, &hash, 0.0).await.unwrap();
+}
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
@@ -99,10 +106,10 @@ impl Store for TestStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         created_at: f64,
     ) -> StoreFuture<'a, bool> {
-        self.inner.create_account(name, password, created_at)
+        self.inner.create_account(name, hash, created_at)
     }
 
     fn create_character<'a>(
@@ -474,7 +481,7 @@ impl Server {
 
     /// Add a character that isn't in the world.
     async fn create(&self, account: &str, name: &str) -> u32 {
-        self.store.create_account(account, "pw", 0.0).await.unwrap();
+        register(&*self.store, account).await;
         let setup = CharacterSetup::default();
         let added = self.store.add_character(account, name, setup, 0.0).await;
         let Ok(AddCharacter::Added(id)) = added else {
