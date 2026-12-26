@@ -8,22 +8,62 @@ use gromnie_server_core::experience::{
 };
 use gromnie_server_core::skills::RaiseError;
 
+/// Levels and total experience from retail's data file. Retail servers sent the
+/// same in January 2017.
 #[test]
-fn level_for_zero_experience_is_level_one() {
+fn levels_take_as_much_experience_as_in_retail() {
     assert_eq!(level_for(0), 1);
-    assert_eq!(level_for(999), 1);
-    assert_eq!(level_for(1000), 2);
-    assert_eq!(level_for(1999), 2);
-    // Level 3 needs 1000 + 2000 = 3000 total.
-    assert_eq!(level_for(3000), 3);
+    for (level, experience) in [
+        (2, 1000),
+        (3, 2777),
+        (4, 5697),
+        (10, 83_511),
+        (100, 1_418_089_761),
+        (126, 4_286_609_098),
+        (127, 4_452_737_184),
+        (200, 40_227_846_705),
+        (274, 187_835_858_847),
+        (275, HIGHEST),
+    ] {
+        assert_eq!(level_for(experience - 1), level - 1);
+        assert_eq!(level_for(experience), level);
+    }
+    assert_eq!(level_for(u64::MAX), MAX_LEVEL);
+    assert_eq!(MAX_LEVEL, 275);
 }
 
+/// What the highest level takes.
+const HIGHEST: u64 = 191_226_310_247;
+
 #[test]
-fn level_for_caps_at_max_level() {
-    // 1..100 requires 1000 * (1 + 2 + ... + 99) = 1000 * 4950.
-    let max_total = 1000 * 4950;
-    assert_eq!(level_for(max_total), MAX_LEVEL);
-    assert_eq!(level_for(max_total + 1_000_000), MAX_LEVEL);
+fn nobody_gains_experience_past_the_highest_level() {
+    let mut stats = with_experience(HIGHEST - 1);
+    assert_eq!(stats.level, 274);
+    stats.available_experience = 5;
+    assert!(stats.gain_experience(1000));
+    assert_eq!(stats.level, 275);
+    assert_eq!(stats.total_experience, HIGHEST);
+    assert_eq!(stats.available_experience, 6);
+    let highest = stats.clone();
+    assert!(!stats.gain_experience(u64::MAX));
+    assert_eq!(stats, highest);
+}
+
+/// Level 100 used to take 4,950,000 experience, which is level 28 in retail.
+#[test]
+fn nobody_loses_a_level_that_was_cheaper() {
+    let mut stats = with_experience(4_950_000);
+    assert_eq!(stats.level, 28);
+    stats.level = 100;
+    let credits = stats.available_skill_credits(1);
+    assert!(!stats.gain_experience(1000));
+    assert_eq!(stats.level, 100);
+    assert_eq!(stats.available_skill_credits(1), credits);
+    // Until retail's level is higher
+    assert!(!stats.gain_experience(1_486_916_444 - stats.total_experience));
+    assert_eq!(stats.level, 100);
+    assert!(stats.gain_experience(1));
+    assert_eq!(stats.level, 101);
 }
 
 #[test]

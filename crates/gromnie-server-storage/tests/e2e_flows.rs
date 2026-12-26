@@ -24,7 +24,7 @@ fn login_request_datagram(account: &str, password: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&string_bytes("1.0"));
     payload.extend_from_slice(&100u32.to_le_bytes()); // length
-    payload.extend_from_slice(&1u32.to_le_bytes()); // login_type
+    payload.extend_from_slice(&2u32.to_le_bytes()); // NetAuthType::AccountPassword
     payload.extend_from_slice(&0u32.to_le_bytes()); // unknown
     payload.extend_from_slice(&0i32.to_le_bytes()); // timestamp
     payload.extend_from_slice(&string_bytes(account));

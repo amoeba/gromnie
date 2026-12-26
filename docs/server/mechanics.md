@@ -35,7 +35,7 @@ A mechanic that isn't listed is **undecided**.
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | Choosing skills at creation, training them with credits and spending experience on them | |
 | Character info | `/age` and `/birth`, about the player's own character | |
-| Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log | Advocates, admin channels |
+| Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 
 ## Out
 

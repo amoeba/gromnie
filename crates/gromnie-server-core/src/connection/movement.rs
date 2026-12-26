@@ -5,6 +5,7 @@ use asheron_rs::types::{ObjectId, Vector3};
 
 use super::Connection;
 use super::world_entry::{align4, push_u16, write_u32s};
+use crate::appearance::CharacterSetup;
 use crate::movement::{
     Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
     Snapshot,
@@ -215,7 +216,7 @@ impl Connection {
         &mut self,
         id: u32,
         name: &str,
-        setup_id: u32,
+        setup: CharacterSetup,
         mut state: Snapshot,
     ) -> Vec<Vec<u8>> {
         let movement = state.sequences.movement;
@@ -238,7 +239,7 @@ impl Connection {
         if changes.jump || changes.motion {
             state.sequences.movement = first.wrapping_sub(1);
         }
-        let mut outputs = self.build_player_create_object(id, name, setup_id, &state);
+        let mut outputs = self.build_player_create_object(id, name, setup, &state);
         outputs.extend(self.build_changes(id, changes));
         outputs
     }

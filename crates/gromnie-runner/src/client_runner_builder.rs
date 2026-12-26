@@ -7,7 +7,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::client_runner::TransportFactory;
 use crate::event_consumer::EventConsumer;
-use gromnie_events::SimpleClientAction;
+use gromnie_client::client::event_queue;
+use gromnie_events::{SimpleClientAction, SystemEvent};
 
 // Re-export types
 pub use gromnie_client::config::ClientConfig;
@@ -21,8 +22,6 @@ pub enum ClientMode {
         configs: Vec<ClientConfig>,
         /// Delay between spawning each client (milliseconds)
         spawn_interval_ms: u64,
-        /// If true, all clients share a single event bus
-        shared_event_bus: bool,
     },
     /// Run multiple clients with dynamic configuration generation
     Dynamic {
@@ -32,8 +31,6 @@ pub enum ClientMode {
         server_address: String,
         /// Delay between spawning each client (milliseconds)
         spawn_interval_ms: u64,
-        /// If true, all clients share a single event bus
-        shared_event_bus: bool,
         /// Function to generate client config for each client ID
         generator: Box<dyn Fn(u32) -> ClientConfig + Send + Sync>,
     },
@@ -71,7 +68,6 @@ pub struct ClientRunnerBuilder {
     consumers: Vec<Box<dyn ConsumerFactory>>,
     action_channel: Option<mpsc::UnboundedSender<mpsc::UnboundedSender<SimpleClientAction>>>,
     shutdown_rx: Option<watch::Receiver<bool>>,
-    event_bus_capacity: usize,
     app_config: Option<gromnie_client::config::GromnieConfig>,
     transport_factory: Option<TransportFactory>,
 }
@@ -84,7 +80,6 @@ impl ClientRunnerBuilder {
             consumers: Vec::new(),
             action_channel: None,
             shutdown_rx: None,
-            event_bus_capacity: 100,
             app_config: None,
             transport_factory: None,
         }
@@ -120,7 +115,6 @@ impl ClientRunnerBuilder {
         self.mode = Some(ClientMode::Static {
             configs,
             spawn_interval_ms,
-            shared_event_bus: false,
         });
         self
     }
@@ -161,7 +155,6 @@ impl ClientRunnerBuilder {
             num_clients,
             server_address,
             spawn_interval_ms: 1000,
-            shared_event_bus: false,
             generator: Box::new(generator),
         });
         self
@@ -177,24 +170,6 @@ impl ClientRunnerBuilder {
                 spawn_interval_ms, ..
             }) => {
                 *spawn_interval_ms = interval_ms;
-            }
-            _ => {
-                // Ignore if mode not set yet
-            }
-        }
-        self
-    }
-
-    /// Set whether to use a shared event bus in multi-client mode
-    pub fn shared_event_bus(mut self, shared: bool) -> Self {
-        match &mut self.mode {
-            Some(ClientMode::Static {
-                shared_event_bus, ..
-            })
-            | Some(ClientMode::Dynamic {
-                shared_event_bus, ..
-            }) => {
-                *shared_event_bus = shared;
             }
             _ => {
                 // Ignore if mode not set yet
@@ -221,12 +196,6 @@ impl ClientRunnerBuilder {
     /// Provide a shutdown receiver
     pub fn with_shutdown(mut self, rx: watch::Receiver<bool>) -> Self {
         self.shutdown_rx = Some(rx);
-        self
-    }
-
-    /// Set the event bus capacity (default: 100)
-    pub fn event_bus_capacity(mut self, capacity: usize) -> Self {
-        self.event_bus_capacity = capacity;
         self
     }
 
@@ -315,7 +284,6 @@ impl ClientRunnerBuilder {
             consumers: self.consumers,
             action_channel: self.action_channel,
             shutdown_rx: self.shutdown_rx,
-            event_bus_capacity: self.event_bus_capacity,
             app_config: Some(config),
             transport_factory: self.transport_factory,
         })
@@ -335,7 +303,6 @@ pub struct ClientRunner {
     pub(crate) action_channel:
         Option<mpsc::UnboundedSender<mpsc::UnboundedSender<SimpleClientAction>>>,
     pub(crate) shutdown_rx: Option<watch::Receiver<bool>>,
-    pub(crate) event_bus_capacity: usize,
     pub(crate) app_config: Option<gromnie_client::config::GromnieConfig>,
     pub(crate) transport_factory: Option<TransportFactory>,
 }
@@ -362,7 +329,6 @@ impl ClientRunner {
             ClientMode::Static {
                 configs: vec![],
                 spawn_interval_ms: 0,
-                shared_event_bus: false,
             },
         );
 
@@ -370,80 +336,50 @@ impl ClientRunner {
             ClientMode::Static {
                 configs,
                 spawn_interval_ms,
-                shared_event_bus,
             } => {
                 if configs.len() == 1 {
                     // Single client - optimize by not using multi-client machinery
                     self.run_single(configs.into_iter().next().unwrap()).await
                 } else {
                     // Multiple static clients
-                    self.run_static(configs, spawn_interval_ms, shared_event_bus)
-                        .await
+                    self.run_static(configs, spawn_interval_ms).await
                 }
             }
             ClientMode::Dynamic {
                 num_clients,
                 server_address,
                 spawn_interval_ms,
-                shared_event_bus,
                 generator,
             } => {
-                self.run_dynamic(
-                    num_clients,
-                    server_address,
-                    spawn_interval_ms,
-                    shared_event_bus,
-                    generator,
-                )
-                .await
+                self.run_dynamic(num_clients, server_address, spawn_interval_ms, generator)
+                    .await
             }
         }
     }
 
     /// Run a single client (internal)
     async fn run_single(self, config: ClientConfig) -> RunResult {
-        use crate::EventBusManager;
-        use crate::event_wrapper::EventWrapper;
-        use gromnie_events::{EventEnvelope, EventSource, SystemEvent};
-
-        // Create event bus
-        let event_bus_manager = Arc::new(EventBusManager::new(self.event_bus_capacity));
+        // Requests to reload scripts go to the consumer along with the client's events
+        let (request_tx, requests) = mpsc::unbounded_channel();
 
         // Setup SIGUSR2 handler if scripting is enabled
         if let Some(ref app_config) = self.app_config
             && app_config.scripting.enabled
         {
-            let event_sender = event_bus_manager.create_sender(config.id);
             let script_dir = app_config.scripting.script_dir();
             gromnie_scripting_host::setup_reload_signal_handler(move || {
-                let reload_event = EventEnvelope::system_event(
-                    SystemEvent::ReloadScripts {
-                        script_dir: script_dir.clone(),
-                    },
-                    0, // client_id (use 0 for system-wide events)
-                    0, // sequence
-                    EventSource::System,
-                );
-                event_sender.publish(reload_event);
+                let _ = request_tx.send(SystemEvent::ReloadScripts {
+                    script_dir: script_dir.clone(),
+                });
             });
         }
 
-        // Create raw event channel
-        let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
-
-        // Spawn EventWrapper to bridge client events to event bus
-        let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
-        tokio::spawn(async move {
-            event_wrapper.run(raw_event_rx).await;
-        });
-
-        // Subscribe to the event bus
-        let event_rx = event_bus_manager.subscribe();
+        let (event_tx, events) = event_queue();
 
         // Create the client
         let (client, action_tx) = crate::client_runner::create_client_from_config(
             &config,
-            raw_event_tx,
+            event_tx,
             self.transport_factory.as_ref(),
         )
         .await;
@@ -493,8 +429,10 @@ impl ClientRunner {
 
         // Run the client
         crate::client_runner::run_client_internal(
+            config.id,
             client,
-            event_rx,
+            events,
+            requests,
             event_consumer,
             self.shutdown_rx,
         )
@@ -509,7 +447,6 @@ impl ClientRunner {
         num_clients: u32,
         server_address: String,
         spawn_interval_ms: u64,
-        shared_event_bus: bool,
         generator: Box<dyn Fn(u32) -> ClientConfig + Send + Sync>,
     ) -> RunResult {
         use crate::client_runner::{MultiClientConfig, MultiClientConsumerFactory};
@@ -518,7 +455,6 @@ impl ClientRunner {
             server_address,
             num_clients,
             spawn_interval_ms,
-            shared_event_bus,
         };
 
         // Create a factory adapter
@@ -571,12 +507,7 @@ impl ClientRunner {
     }
 
     /// Run multiple clients with static configs (internal)
-    async fn run_static(
-        self,
-        configs: Vec<ClientConfig>,
-        spawn_interval_ms: u64,
-        shared_event_bus: bool,
-    ) -> RunResult {
+    async fn run_static(self, configs: Vec<ClientConfig>, spawn_interval_ms: u64) -> RunResult {
         let num_clients = configs.len() as u32;
         let server_address = configs
             .first()
@@ -601,7 +532,6 @@ impl ClientRunner {
             num_clients,
             server_address,
             spawn_interval_ms,
-            shared_event_bus,
             Box::new(generator),
         )
         .await
