@@ -941,7 +941,7 @@ async fn older_characters_get_the_free_skills_and_all_credits() {
     // Level 6, and what it gets for having no skills stored. The tests of the
     // SQLite store check that it does.
     let mut old = CharacterStats::new();
-    old.gain_experience(15_000);
+    old.gain_experience(17_031);
     store.save_stats(1, &old).await.unwrap();
 
     let seen = player.enter().await;
@@ -962,6 +962,37 @@ async fn older_characters_get_the_free_skills_and_all_credits() {
     let seen = again.enter().await;
     let (total, left, _) = description(&seen);
     assert_eq!((total, left), (57, 53));
+}
+
+/// Level 20 used to take 190,000 experience, which is level 12 in retail.
+#[tokio::test]
+async fn characters_from_before_retail_levels_keep_them_and_their_credits() {
+    let (player, _) = Player::with_skills(&[(LIFE_MAGIC, SPECIALIZED)]).await;
+    let mut old = player.store.stats().await;
+    old.total_experience = 190_000;
+    old.available_experience = 0;
+    old.level = 20;
+    player.store.save_stats(1, &old).await.unwrap();
+
+    let mut again = Player::connect(&player.store, &Arc::default()).await;
+    let seen = again.enter().await;
+    let (total, left, _) = description(&seen);
+    assert_eq!((total, left), (52 + 14, 52 + 14 - 20));
+    assert_eq!(player.store.stats().await, old);
+}
+
+#[tokio::test]
+async fn the_highest_level_has_all_credits_and_experience() {
+    let (player, _) = Player::with_skills(&[]).await;
+    let mut stats = player.store.stats().await;
+    stats.gain_experience(u64::MAX - 1000);
+    player.store.save_stats(1, &stats).await.unwrap();
+
+    let mut again = Player::connect(&player.store, &Arc::default()).await;
+    let seen = again.enter().await;
+    let (total, left, _) = description(&seen);
+    assert_eq!((total, left), (52 + 46, 52 + 46));
+    assert!(seen.contains(&Seen::Experience(191_226_310_247)));
 }
 
 /// Every rank used to cost 100 more than the last, whatever it was for.

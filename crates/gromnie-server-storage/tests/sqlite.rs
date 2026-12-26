@@ -318,7 +318,9 @@ async fn stats_are_only_replaced_if_nobody_else_wrote() {
     ] {
         let first = CharacterStats::new();
         let mut second = first.clone();
-        second.gain_experience(5000);
+        // More than 32 bits
+        second.gain_experience(u64::MAX);
+        assert_eq!(second.total_experience, 191_226_310_247);
         assert!(!store.replace_stats(1, Some(&first), &second).await.unwrap());
         assert_eq!(store.get_stats(1).await.unwrap(), None);
         assert!(store.replace_stats(1, None, &first).await.unwrap());
