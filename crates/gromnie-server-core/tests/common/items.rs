@@ -4,22 +4,22 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, EndTradeReason, GameAction, GameEvent,
-    PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, TradeSide, WeenieError,
-    WeenieErrorWithString,
+    ChatFragmentType, ContainerProperties, EndTradeReason, EquipMask, GameAction, GameEvent,
+    ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, TradeSide,
+    WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
     CommunicationHearDirectSpeech, CommunicationTransientString, CommunicationWeenieError,
     CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
-    ItemServerSaysMoveItem, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade,
-    TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
+    ItemServerSaysMoveItem, ItemWearItem, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
+    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
-    ItemCreateObject, ItemDeleteObject, ItemServerSaysRemove, ItemUpdateStackSize,
+    ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
     MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64,
-    QualitiesUpdateInstanceId,
+    QualitiesUpdateInstanceId, QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
@@ -35,11 +35,28 @@ pub const SACK: u32 = 166;
 pub const APPLE: u32 = 258;
 pub const BREAD: u32 = 259;
 pub const PYREAL: u32 = 273;
+pub const DAGGER: u32 = 314;
+pub const BUCKLER: u32 = 44;
+pub const CAP: u32 = 118;
+pub const SHIRT: u32 = 130;
+pub const PANTS: u32 = 127;
 
 pub struct Test {
     pub server: Server,
     pub store: Arc<FlakyStore>,
     pub ari: u32,
+}
+
+impl FlakyStore {
+    /// Returns the item's ID.
+    pub async fn give(&self, name: &str, class: u32, amount: u32) -> u32 {
+        let mut found = self.inner.item_definitions(&[class]).await.unwrap();
+        let item = Stack::new(found.remove(0), amount).unwrap();
+        match self.inner.give_item(name, item).unwrap() {
+            GiveItem::Given(id) => id,
+            other => panic!("couldn't give it: {other:?}"),
+        }
+    }
 }
 
 impl Test {
@@ -58,12 +75,7 @@ impl Test {
     }
 
     pub async fn give_to(&self, name: &str, class: u32, amount: u32) -> u32 {
-        let mut found = self.store.inner.item_definitions(&[class]).await.unwrap();
-        let item = Stack::new(found.remove(0), amount).unwrap();
-        match self.store.inner.give_item(name, item).unwrap() {
-            GiveItem::Given(id) => id,
-            other => panic!("couldn't give it: {other:?}"),
-        }
+        self.store.give(name, class, amount).await
     }
 
     pub async fn give(&self, class: u32, amount: u32) -> u32 {
@@ -97,6 +109,16 @@ pub fn read<T: ACDataType>(payload: &[u8]) -> T {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Told {
     ContainerIs(u32, u32),
+    /// Item, and who wears or holds it. 0 is nobody.
+    WielderIs(u32, u32),
+    /// Item, and the `EquipMask` of the slots that it's in.
+    SlotsAre(u32, u32),
+    /// The same, but this ends the client's wait.
+    Wears(u32, u32),
+    /// An item is in someone's hand now.
+    Held(u32, u32, ParentLocation),
+    /// Item, who wears or holds it, its slots, and in which hand if it's in one.
+    Worn(u32, u32, u32, Option<ParentLocation>),
     /// Item, container and place.
     Contains(u32, u32, u32),
     /// The same for a pack, which has its place among the other packs.
@@ -163,8 +185,21 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         let is = |message: S2CMessage| *opcode == message as u32;
         if is(S2CMessage::QualitiesUpdateInstanceId) {
             let update: QualitiesUpdateInstanceId = read(payload);
-            assert_eq!(update.key, PropertyInstanceId::Container);
-            return Told::ContainerIs(update.object_id.0, update.value.0);
+            let is = match update.key {
+                PropertyInstanceId::Container => Told::ContainerIs,
+                PropertyInstanceId::Wielder => Told::WielderIs,
+                other => panic!("{other:?}"),
+            };
+            return is(update.object_id.0, update.value.0);
+        }
+        if is(S2CMessage::QualitiesUpdateInt) {
+            let update: QualitiesUpdateInt = read(payload);
+            assert_eq!(update.key, PropertyInt::CurrentWieldedLocation);
+            return Told::SlotsAre(update.object_id.0, update.value as u32);
+        }
+        if is(S2CMessage::ItemParentEvent) {
+            let held: ItemParentEvent = read(payload);
+            return Told::Held(held.child_id.0, held.parent_id.0, held.location);
         }
         if is(S2CMessage::ItemUpdateStackSize) {
             let update: ItemUpdateStackSize = read(payload);
@@ -178,6 +213,13 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let id = item.object_id.0;
             let about = item.weenie_description;
             let amount = about.stack_size.unwrap_or(1);
+            if let Some(ObjectId(wielder)) = about.wielder_id {
+                assert_eq!(about.container_id, None);
+                let physics = item.physics_description;
+                let hand = physics.parent_location;
+                assert_eq!(physics.parent_id, hand.as_ref().map(|_| ObjectId(wielder)));
+                return Told::Worn(id, wielder, about.slot.unwrap().bits(), hand);
+            }
             return match (about.container_id, item.physics_description.position) {
                 (Some(container), None) => Told::New(id, container.0, amount),
                 (None, Some(position)) => {
@@ -240,6 +282,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 contain.container_id.0,
                 contain.slot_index,
             );
+        }
+        if event == GameEvent::ItemWearItem as u32 {
+            let worn: ItemWearItem = read(&payload[12..]);
+            return Told::Wears(worn.object_id.0, worn.slot.bits());
         }
         if event == GameEvent::ItemServerSaysMoveItem as u32 {
             return Told::Dropped(read::<ItemServerSaysMoveItem>(&payload[12..]).object_id.0);
@@ -316,6 +362,19 @@ pub fn put(item: u32, container: u32, place: u32) -> Vec<u8> {
     )
 }
 
+/// Wear or hold an item in these slots.
+pub fn wear(item: u32, slots: EquipMask) -> Vec<u8> {
+    action(GameAction::InventoryGetAndWieldItem, &[item, slots.bits()])
+}
+
+/// The slots that a shirt takes.
+pub fn shirt() -> EquipMask {
+    EquipMask::CHEST_UNDERWEAR
+        | EquipMask::ABDOMEN_UNDERWEAR
+        | EquipMask::UPPER_ARMS_UNDERWEAR
+        | EquipMask::LOWER_ARMS_UNDERWEAR
+}
+
 pub fn merge(from: u32, to: u32, amount: u32) -> Vec<u8> {
     action(GameAction::InventoryStackableMerge, &[from, to, amount])
 }
@@ -379,4 +438,33 @@ pub fn inscribe(item: u32, text: &str) -> Vec<u8> {
         GameAction::WritingSetInscription as u32,
         &encode_message(&set),
     )
+}
+
+pub const HAND: EquipMask = EquipMask::MELEE_WEAPON;
+pub const SHIELD: EquipMask = EquipMask::SHIELD;
+
+/// What the client is told when a player puts something on that they carried.
+pub fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) -> Vec<Told> {
+    let slots = slots.bits();
+    let mut told = vec![
+        Told::Wears(item, slots),
+        Told::ContainerIs(item, 0),
+        Told::WielderIs(item, by),
+        Told::SlotsAre(item, slots),
+    ];
+    told.extend(hand.map(|hand| Told::Held(item, by, hand)));
+    told
+}
+
+/// What it's told before it hears where the item goes.
+pub fn taken_off(item: u32, is_held: bool) -> Vec<Told> {
+    let mut told = vec![Told::WielderIs(item, 0), Told::SlotsAre(item, 0)];
+    told.extend(is_held.then_some(Told::Taken(item)));
+    told
+}
+
+/// What others are told when it leaves a hand. Without the first one, their client
+/// says that someone else wields it when they get it later.
+pub fn put_away(item: u32) -> [Told; 2] {
+    [Told::WielderIs(item, 0), Told::Taken(item)]
 }

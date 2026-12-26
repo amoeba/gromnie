@@ -4,14 +4,18 @@
 //! anyone has.
 //!
 //! The columns are for what retail servers sent about nearly every kind of
-//! item, or about many, when somebody carried it. What retail only sent for
-//! what can be worn or wielded isn't here yet. What was different
+//! item, or about many, when somebody carried it. What was different
 //! for each item, such as its workmanship, doesn't belong here.
+//!
+//! TODO: what someone needs to wear or hold it, such as a skill, and what it does
+//! for them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{ItemType, ObjectDescriptionFlag, Usable};
+use asheron_rs::enums::{
+    CombatUse, CoverageMask, EquipMask, ItemType, ObjectDescriptionFlag, Usable,
+};
 use serde::Deserialize;
 
 use super::store::table;
@@ -54,10 +58,23 @@ pub struct Definition {
     pub items_capacity: Option<u8>,
     /// How many pages it can have, if it's a book. What's on them is in `books`.
     pub max_pages: Option<u8>,
+    /// `EquipMask`: where it's worn or held, if it can be.
+    pub slots: Option<u32>,
+    /// `CoverageMask`: what it covers, if it's clothing.
+    pub coverage: Option<u32>,
+    /// `CombatUse`
+    pub combat_use: Option<u8>,
+    /// The file that says how it looks when it's worn, by body and color. Its ID
+    /// starts with 0x10.
+    pub clothing_id: Option<u32>,
+    /// Which of the colors in that file it has.
+    pub palette_template: Option<u32>,
+    /// Which shade of that color, from 0 to 1.
+    pub shade: Option<f32>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 20] = [
+const COLUMNS: [(&str, Column); 26] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -78,6 +95,12 @@ const COLUMNS: [(&str, Column); 20] = [
     ("max_stack", Column::Amount),
     ("items_capacity", Column::OptionalCapacity),
     ("max_pages", Column::OptionalCapacity),
+    ("slots", Column::OptionalNumber),
+    ("coverage", Column::OptionalNumber),
+    ("combat_use", Column::OptionalCapacity),
+    ("clothing_id", Column::OptionalNumber),
+    ("palette_template", Column::OptionalNumber),
+    ("shade", Column::OptionalShade),
 ];
 
 #[derive(Clone, Copy)]
@@ -88,6 +111,7 @@ enum Column {
     Number,
     OptionalNumber,
     OptionalLength,
+    OptionalShade,
     Amount,
     OptionalCapacity,
 }
@@ -97,6 +121,11 @@ impl Column {
     fn sql(self, name: &str) -> String {
         let number =
             |max: u32| format!("typeof({name}) = 'integer' AND {name} BETWEEN 0 AND {max}");
+        let real = |max: u32| {
+            format!(
+                "{name} REAL CHECK ({name} IS NULL OR typeof({name}) = 'real' AND {name} BETWEEN 0 AND {max})"
+            )
+        };
         let any = number(u32::MAX);
         let text = format!("typeof({name}) = 'text' AND {name} <> ''");
         match self {
@@ -105,9 +134,8 @@ impl Column {
             Self::OptionalText => format!("{name} TEXT CHECK ({name} IS NULL OR {text})"),
             Self::Number => format!("{name} INTEGER NOT NULL CHECK ({any})"),
             Self::OptionalNumber => format!("{name} INTEGER CHECK ({name} IS NULL OR {any})"),
-            Self::OptionalLength => format!(
-                "{name} REAL CHECK ({name} IS NULL OR typeof({name}) = 'real' AND {name} BETWEEN 0 AND 1000)"
-            ),
+            Self::OptionalLength => real(1000),
+            Self::OptionalShade => real(1),
             Self::Amount => format!(
                 "{name} INTEGER NOT NULL CHECK ({} AND {name} > 0)",
                 number(u16::MAX.into())
@@ -127,7 +155,8 @@ fn column_names(prefix: &str) -> String {
 }
 
 impl Definition {
-    /// What more than one are called.
+    /// What more than one are called. Without a plural of their own, retail's server
+    /// only added an s, also to "The Story of the Lost Sisters". ACE adds "es" there.
     pub(crate) fn plural(&self) -> String {
         let plural = self.plural.clone();
         plural.unwrap_or_else(|| format!("{}s", self.name))
@@ -159,6 +188,12 @@ impl Definition {
             self.max_stack.to_string(),
             number(self.items_capacity.map(Into::into)),
             number(self.max_pages.map(Into::into)),
+            number(self.slots),
+            number(self.coverage),
+            number(self.combat_use.map(Into::into)),
+            number(self.clothing_id),
+            number(self.palette_template),
+            length(self.shade),
         ];
         values.join(", ")
     }
@@ -166,7 +201,7 @@ impl Definition {
 
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017.
-pub(crate) fn temporary() -> [Definition; 7] {
+pub(crate) fn temporary() -> [Definition; 13] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -188,7 +223,33 @@ pub(crate) fn temporary() -> [Definition; 7] {
         max_stack: 100,
         items_capacity: None,
         max_pages: None,
+        slots: None,
+        coverage: None,
+        combat_use: None,
+        clothing_id: None,
+        palette_template: None,
+        shade: None,
     };
+    // The file is the one that character creation has for this class, in the
+    // client's data. Retail's items had many colors and shades: each has one that
+    // goes with its icon, and that somebody's item had.
+    // TODO: an item should have its own.
+    let clothing = |clothing_id, palette_template, shade, definition| Definition {
+        clothing_id: Some(clothing_id),
+        palette_template: Some(palette_template),
+        shade: Some(shade),
+        ..definition
+    };
+    let wearable =
+        |class, name: &str, kind: ItemType, slots: EquipMask, icon, setup_id| Definition {
+            kind: kind.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+            max_stack: 1,
+            slots: Some(slots.bits()),
+            ..food(class, name, None, icon, setup_id)
+        };
     let book = |class, name: &str, icon, setup_id, max_pages| Definition {
         kind: ItemType::WRITABLE.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE
@@ -255,6 +316,123 @@ pub(crate) fn temporary() -> [Definition; 7] {
             burden: 25,
             ..book(365, "Parchment", 0x1310, 0x0200_0155, 1)
         },
+        // TODO: retail's also had palettes and textures, which matter when they're
+        // held or lie on the ground.
+        Definition {
+            value: 40,
+            burden: 135,
+            combat_use: Some(CombatUse::Melee as u8),
+            ..wearable(
+                314,
+                "Dagger",
+                ItemType::MELEE_WEAPON,
+                EquipMask::MELEE_WEAPON,
+                0x15CC,
+                0x0200_012F,
+            )
+        },
+        Definition {
+            scale: Some(0.5),
+            value: 1100,
+            burden: 420,
+            combat_use: Some(CombatUse::Shield as u8),
+            ..wearable(
+                44,
+                "Buckler",
+                ItemType::ARMOR,
+                EquipMask::SHIELD,
+                0x1426,
+                0x0200_0162,
+            )
+        },
+        clothing(
+            0x1000_0009,
+            18,
+            0.4,
+            Definition {
+                value: 1010,
+                burden: 23,
+                coverage: Some(CoverageMask::HEAD.bits()),
+                ..wearable(
+                    118,
+                    "Cloth Cap",
+                    ItemType::CLOTHING,
+                    EquipMask::HEAD,
+                    0x1357,
+                    0x0200_00D3,
+                )
+            },
+        ),
+        clothing(
+            0x1000_0001,
+            8,
+            0.2,
+            Definition {
+                value: 15,
+                burden: 75,
+                // Retail's didn't cover the abdomen, although it's worn there.
+                coverage: Some(
+                    (CoverageMask::CHEST_UNDERWEAR
+                        | CoverageMask::UPPER_ARMS_UNDERWEAR
+                        | CoverageMask::LOWER_ARMS_UNDERWEAR)
+                        .bits(),
+                ),
+                ..wearable(
+                    130,
+                    "Shirt",
+                    ItemType::CLOTHING,
+                    EquipMask::CHEST_UNDERWEAR
+                        | EquipMask::ABDOMEN_UNDERWEAR
+                        | EquipMask::UPPER_ARMS_UNDERWEAR
+                        | EquipMask::LOWER_ARMS_UNDERWEAR,
+                    0x0FF0,
+                    0x0200_00D4,
+                )
+            },
+        ),
+        clothing(
+            0x1000_0002,
+            11,
+            0.275,
+            Definition {
+                value: 30,
+                burden: 135,
+                coverage: Some(
+                    (CoverageMask::ABDOMEN_UNDERWEAR
+                        | CoverageMask::UPPER_LEGS_UNDERWEAR
+                        | CoverageMask::LOWER_LEGS_UNDERWEAR)
+                        .bits(),
+                ),
+                ..wearable(
+                    127,
+                    "Pants",
+                    ItemType::CLOTHING,
+                    EquipMask::ABDOMEN_UNDERWEAR
+                        | EquipMask::UPPER_LEGS_UNDERWEAR
+                        | EquipMask::LOWER_LEGS_UNDERWEAR,
+                    0x0FEA,
+                    0x0200_00DD,
+                )
+            },
+        ),
+        clothing(
+            0x1000_001F,
+            4,
+            0.6,
+            Definition {
+                value: 1040,
+                burden: 90,
+                coverage: Some(CoverageMask::FEET.bits()),
+                ..wearable(
+                    132,
+                    "Shoes",
+                    ItemType::CLOTHING,
+                    EquipMask::FEET,
+                    0x0FBD,
+                    0x0200_00DE,
+                )
+            },
+        ),
     ]
 }
 
@@ -337,4 +515,21 @@ pub fn find(prefix: Option<&str>) -> String {
 pub fn names(prefix: Option<&str>) -> String {
     let definitions = table(prefix, "item_definitions");
     format!("SELECT name FROM {definitions} ORDER BY class LIMIT ?1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plurals_are_as_in_retail() {
+        let definitions = temporary().into_iter();
+        let mut shoes = definitions.clone().find(|kind| kind.name == "Shoes");
+        let shoes = shoes.as_mut().unwrap();
+        assert_eq!(shoes.plural(), "Shoess");
+        shoes.name = "The Story of the Lost Sisters".into();
+        assert_eq!(shoes.plural(), "The Story of the Lost Sisterss");
+        let bread = definitions.into_iter().find(|kind| kind.name == "Bread");
+        assert_eq!(bread.unwrap().plural(), "Loaves of Bread");
+    }
 }

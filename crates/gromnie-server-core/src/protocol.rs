@@ -166,6 +166,7 @@ pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
 pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
     action_opcode!(TrainTrainSkillAdvancementClass);
 
+pub const GAME_ACTION_WEAR_ITEM: u32 = action_opcode!(InventoryGetAndWieldItem);
 pub const GAME_ACTION_DROP_ITEM: u32 = action_opcode!(InventoryDropItem);
 pub const GAME_ACTION_OPEN_TRADE: u32 = action_opcode!(TradeOpenTradeNegotiations);
 pub const GAME_ACTION_CLOSE_TRADE: u32 = action_opcode!(TradeCloseTradeNegotiations);

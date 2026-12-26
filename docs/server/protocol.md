@@ -32,7 +32,9 @@ Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests have no messages of their own: they use
 those of Carrying items, `CommunicationHearDirectSpeech` from Tells, and
-`QualitiesPrivateUpdateInt64` from Attribute training. Items also use `ItemAppraise`
+`QualitiesPrivateUpdateInt64` from Attribute training. Wearing
+and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
+`ItemObjDescEvent`, and the messages of Carrying items. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players.
 
 | Mechanic | Kind | Messages |
@@ -52,6 +54,9 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
+| Wearing and holding items | Action | `InventoryGetAndWieldItem` |
+| Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
+| Wearing and holding items | Event | `ItemWearItem` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance`, `CommunicationTransientString` |
 | Books and inscriptions | Action | `WritingBookPageData`, `WritingBookData`, `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookDeletePage`, `WritingSetInscription` |
@@ -151,9 +156,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Crafting | Event | `InventorySalvageOperationsResultData` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest` (to anyone but players and NPCs), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
-| Items and inventory | S2C | `ItemParentEvent` |
-| Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Action | `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest` (to anyone but players and NPCs), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
+| Items and inventory | Event | `ItemStopViewingObjectContents`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Contracts | Action | `SocialAbandonContract` |
 | Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
 | Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission`, `HouseListAvailableHouses` |
@@ -170,7 +174,7 @@ a mechanic that's in scope needs it, and move it to that mechanic's row above.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
 
 ## Packet flags
 

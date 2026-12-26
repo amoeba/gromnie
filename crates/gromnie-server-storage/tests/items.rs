@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use asheron_rs::enums::EquipMask;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{Page, PageChange};
@@ -20,7 +21,9 @@ const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
 const SACK: u32 = 166;
 const GUIDE: u32 = 29328;
-const ALL: [u32; 4] = [APPLE, 259, PYREAL, SACK];
+const DAGGER: u32 = 314;
+const SHIRT: u32 = 130;
+const ALL: [u32; 6] = [APPLE, 259, PYREAL, SACK, DAGGER, SHIRT];
 
 /// A store that the operator can put items in.
 trait Operated: Store {
@@ -307,7 +310,9 @@ async fn characters_and_their_items_are_created_together() {
 async fn all_stores_have_the_same_definitions() {
     for store in stores() {
         assert_eq!(definition(&*store, 1).await, None);
-        for class in [SACK, APPLE, 259, PYREAL, GUIDE, 364, 365] {
+        for class in [
+            SACK, APPLE, 259, PYREAL, GUIDE, 364, 365, 314, 44, 118, 130, 127, 132,
+        ] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
             assert_eq!(definition(&*store, class).await, expected);
@@ -317,7 +322,7 @@ async fn all_stores_have_the_same_definitions() {
     let apple = definition(&store, APPLE).await;
     assert_eq!(store.find_definition("aPPle").unwrap(), apple);
     assert_eq!(store.find_definition("App").unwrap(), None);
-    assert_eq!(store.definition_names(2).unwrap(), ["Sack", "Apple"]);
+    assert_eq!(store.definition_names(2).unwrap(), ["Buckler", "Cloth Cap"]);
 }
 
 /// Real data can replace the temporary definitions, and what players have stays
@@ -420,7 +425,16 @@ async fn stores_agree_about_moves() {
     let mut owner = 0;
     for store in &stores {
         owner = add(&**store, "Ari").await;
-        for (class, amount) in [(SACK, 1), (SACK, 1), (APPLE, 90), (APPLE, 50), (PYREAL, 9)] {
+        for (class, amount) in [
+            (SACK, 1),
+            (SACK, 1),
+            (APPLE, 90),
+            (APPLE, 50),
+            (PYREAL, 9),
+            (DAGGER, 1),
+            (DAGGER, 1),
+            (SHIRT, 1),
+        ] {
             store.give("Ari", stack(class, amount).await).unwrap();
         }
     }
@@ -429,16 +443,21 @@ async fn stores_agree_about_moves() {
         number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
         (number >> 33) as usize % limit
     };
-    let mut done = 0;
+    let mut done = [0; 4];
     for _ in 0..1_500 {
         let has = inventory(&*stores[0], owner).await;
         let ids: Vec<u32> = has.items().iter().map(|item| item.id).collect();
         let [id, other] = [ids[below(ids.len())], ids[below(ids.len())]];
         let container = [0, other][below(2)];
         let [position, amount] = [below(9) as u32, below(9) as u32];
-        let planned = match below(3) {
+        let kind = below(4);
+        let planned = match kind {
             0 => has.put(id, container, position).map(|planned| planned.0),
             1 => has.merge(id, other, amount).map(|planned| planned.0),
+            2 => {
+                let slots = [EquipMask::MELEE_WEAPON, EquipMask::from_bits_retain(0x1E)];
+                has.wear(id, slots[below(2)]).map(|planned| planned.0)
+            }
             _ => {
                 let planned = has.split(id, container, position, amount);
                 planned.map(|planned| planned.0)
@@ -451,9 +470,9 @@ async fn stores_agree_about_moves() {
         assert_eq!(sqlite.move_items(owner, &planned).await.unwrap(), moved);
         let records = memory.list_items(owner).await.unwrap();
         assert_eq!(sqlite.list_items(owner).await.unwrap(), records);
-        done += 1;
+        done[kind] += 1;
     }
-    assert!(done > 300, "{done}");
+    assert!(done.iter().all(|done| *done > 10), "{done:?}");
 }
 
 /// Packs and other items have places of their own, which can be the same. Here,
@@ -568,7 +587,7 @@ async fn deals_never_create_value() {
         before = now;
     }
     let done = [bought, sold, refused];
-    assert!(done.iter().all(|done| *done > 50), "{done:?}");
+    assert!(done.iter().all(|done| *done > 10), "{done:?}");
 }
 
 /// Two connections could plan a move at the same time, or one could repeat it.

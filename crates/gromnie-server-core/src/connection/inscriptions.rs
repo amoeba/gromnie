@@ -64,8 +64,6 @@ impl Connection {
     /// An item that the player may examine, and its burden with everything that's
     /// in it. `None` if they neither see nor carry it, so nobody can find out that
     /// it exists. Everything that shows items to players has to be in here.
-    ///
-    /// TODO: What the partner offers in a trade, and what others wield.
     async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
         let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
         if let Some(stack) = in_sight {
@@ -169,7 +167,11 @@ mod tests {
         let all = temporary().into_iter();
         let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
-        assert_eq!(names, ["Sack", "Book", "Parchment"]);
+        let wearable = ["Dagger", "Buckler", "Cloth Cap", "Shirt", "Pants", "Shoes"];
+        assert_eq!(
+            names,
+            [&["Sack", "Book", "Parchment"][..], &wearable].concat()
+        );
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));
     }

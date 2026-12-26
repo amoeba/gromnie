@@ -315,7 +315,8 @@ impl Connection {
             sum(&exchange.given),
             sum(&exchange.taken),
         ));
-        self.build_received(received.unwrap_or_default(), inventory.items(), &after)
+        let received = received.unwrap_or_default();
+        self.build_received(received, inventory.items(), &after)
     }
 
     /// Tell the client about new items, each in front of the one before it.

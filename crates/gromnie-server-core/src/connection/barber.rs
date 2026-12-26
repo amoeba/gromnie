@@ -84,6 +84,15 @@ impl Connection {
         let Some(table) = table else {
             return self.say_at_barber(NO_BARBER);
         };
+        let looks = self.flow.wardrobe.looks.as_ref();
+        if let Some(looks) = table.valid_looks(looks, setup) {
+            // The barber changes no clothes, so these are also those of the new look.
+            let clothes = self.flow.wardrobe.clothes.clone();
+            let loaded = self.load_clothing(&looks, &table, &clothes);
+            if loaded.await.is_err() {
+                return self.say_at_barber(NOT_SAVED);
+            }
+        }
         // `train` doesn't change anything for someone who's replaced meanwhile. As
         // with everything that it stores, someone who's replaced right while it
         // does shows what was there before until they enter the world again.
@@ -103,7 +112,9 @@ impl Connection {
         };
         self.log(&format!("New look of {name} ({id})"));
 
-        let Some(look) = self.look_from(&table, setup, &new).await else {
+        let wardrobe = &mut self.flow.wardrobe;
+        (wardrobe.looks, wardrobe.table) = (Some(new), Some(table));
+        let Some(look) = wardrobe.look(setup) else {
             return self.say_at_barber(NOT_SHOWN);
         };
         let now = (self.now_fn)();
@@ -112,10 +123,14 @@ impl Connection {
         let look = Some(look);
         let appearance = Appearance { setup, look };
         let Some(number) = restyled else {
-            return Vec::new();
+            // If a swap took clothes, the look comes with the news of that.
+            return match self.has_character() {
+                true => self.build_motion_table(&appearance),
+                false => Vec::new(),
+            };
         };
-        // The client may have another one than what was stored, if the look
-        // couldn't be loaded when the character entered.
+        // The client may have another one than what was stored, if the operator
+        // imported the looks after the character entered.
         let mut outputs = self.build_motion_table(&appearance);
         outputs.extend(self.build_look(id, &appearance, number));
         outputs

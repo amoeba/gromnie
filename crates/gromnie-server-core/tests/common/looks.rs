@@ -3,7 +3,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use asheron_rs::messages::s2c::ItemCreateObject;
+use asheron_rs::messages::s2c::{ItemCreateObject, ItemObjDescEvent};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjDesc;
 use gromnie_server_core::looks::clothing::{Clothing, Dye};
@@ -15,6 +15,8 @@ pub const CHAR_GEN: u32 = 0xF656;
 pub const CHAR_GEN_RESPONSE: u32 = 0xF643;
 /// What the client is told about a character that the server can't add.
 pub const CORRUPT: u32 = 5;
+
+pub const OBJ_DESC_EVENT: u32 = 0xF625;
 
 pub const HEAD: u8 = 16;
 pub const UNDEAD: u32 = 11;
@@ -136,7 +138,7 @@ pub fn table() -> LookTable {
             texture(0x0500_0040, 0x0500_0701),
         ],
         hats: vec![HAT],
-        shirts: vec![0x1000_0001, SHIRT],
+        shirts: vec![0x1000_0099, SHIRT],
         trousers: vec![TROUSERS],
         shoes: vec![SHOES],
         clothing_colors: vec![2, 93],
@@ -149,6 +151,10 @@ pub const HAT: u32 = 0x1000_0002;
 pub const SHIRT: u32 = 0x1000_0003;
 pub const TROUSERS: u32 = 0x1000_0004;
 pub const SHOES: u32 = 0x1000_0005;
+
+/// The models of what the temporary items look like when they're worn.
+pub const CAP_MODEL: u32 = 0x901;
+pub const SHIRT_MODEL: u32 = 0x902;
 
 /// Replaces a part, and a texture on it. It has two shades of each color.
 pub fn garment(setup_id: u32, part: u8, model: u32, range: (u8, u8)) -> Clothing {
@@ -167,6 +173,9 @@ pub fn garment(setup_id: u32, part: u8, model: u32, range: (u8, u8)) -> Clothing
         colors: [
             (2, dye(0x0400_0000 | (model & 0xFFFF) << 4)),
             (93, dye(0x0400_0008 | (model & 0xFFFF) << 4)),
+            // The temporary shirt and cap
+            (8, dye(0x0400_0002 | (model & 0xFFFF) << 4)),
+            (18, dye(0x0400_0004 | (model & 0xFFFF) << 4)),
         ]
         .into(),
     }
@@ -181,6 +190,15 @@ pub fn tables() -> Tables {
             (SHIRT, garment(UNDEAD_SETUP, CHEST, 0x0100_0802, (40, 24))),
             (TROUSERS, garment(UNDEAD_SETUP, LEG, 0x0100_0803, (64, 8))),
             (SHOES, garment(UNDEAD_SETUP, LEG, 0x0100_0804, (80, 12))),
+            // The tables of the temporary items
+            (
+                0x1000_0009,
+                garment(UNDEAD_SETUP, HEAD, 0x0100_0901, (72, 8)),
+            ),
+            (
+                0x1000_0001,
+                garment(UNDEAD_SETUP, CHEST, 0x0100_0902, (40, 24)),
+            ),
         ]
         .into(),
     }
@@ -251,4 +269,15 @@ pub fn shown(look: &ObjDesc) -> Shown {
             .map(|t| (t.part_index, t.old_tex_id.0, t.new_tex_id.0))
             .collect(),
     )
+}
+
+/// Whose look changed and how, and the number of the change.
+pub fn changed(received: &[Received]) -> (u32, ObjDesc, u16) {
+    let payload = only(received, OBJ_DESC_EVENT);
+    let mut reader = Cursor::new(payload);
+    let event = ItemObjDescEvent::read(&mut reader).unwrap();
+    assert!(payload.len() as u64 - reader.position() < 4, "only padding");
+    assert_eq!(event.instance_sequence, 1, "the instance of the character");
+    let number = event.visual_desc_sequence;
+    (event.object_id.0, event.object_description, number)
 }

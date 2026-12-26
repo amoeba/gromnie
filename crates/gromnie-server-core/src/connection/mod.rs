@@ -632,6 +632,14 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        let looks = stats.looks.clone();
+                        let Ok(look) = self.load_look(looks, items.items()).await else {
+                            outputs.extend(
+                                self.build_character_error(CharacterErrorType::EnterGameGeneric),
+                            );
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         self.flow.load = Load::new(items.items());
                         // The client isn't told about the other items, but they
                         // can come back.
@@ -652,7 +660,6 @@ impl Connection {
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
-                        let look = self.load_look(setup, stats.looks.as_ref()).await;
                         // If this changes before the player is in the world,
                         // the first standing says so.
                         let knows_oaths = self.load_oaths().await;
@@ -689,6 +696,7 @@ impl Connection {
                         let friends = presence.meet_friends(now, friends);
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
+                        presence.hold(items.items());
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));

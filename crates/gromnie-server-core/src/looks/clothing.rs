@@ -1,17 +1,19 @@
 //! What clothes look like on whoever wears them.
 //!
-//! This doesn't depend on where the clothes come from. For now, everybody wears
-//! what they chose at creation (`LookTable::outfit`).
-//! TODO: once characters have items, `Worn` is what they wear instead. An item
-//! has all of its fields: its clothing table, palette template and shade.
+//! They're items that the character wears. Where those cover nothing, it's what
+//! the player chose at creation (`LookTable::outfit`).
+//! TODO: make those items too, that new characters start with. Then a character
+//! without clothes has none on.
 
 use std::collections::BTreeMap;
 
 use asheron_rs::dat::{ClothingTable, PaletteSet};
+use asheron_rs::enums::CoverageMask;
 use serde::{Deserialize, Serialize};
 
 use super::Hue;
 use super::tables::{Changes, Description};
+use crate::items::Item;
 
 /// Clothing by ID, which starts with 0x10.
 pub type ClothingTables = BTreeMap<u32, Clothing>;
@@ -37,9 +39,46 @@ pub struct Dye {
 /// A garment that someone wears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Worn {
+    /// What it covers. This is also its layer: what has the higher number is over
+    /// what has the lower one. It's `ClothingPriority` in ACE, which sorts by it
+    /// (`Creature.CalculateObjDesc`).
+    /// TODO: ACE sorts armor in another way.
+    pub(crate) coverage: CoverageMask,
     pub(crate) clothing_id: u32,
     pub(crate) palette_template: u32,
     pub(crate) hue: Hue,
+}
+
+/// The clothes among a character's items that it wears, in the same order
+/// whatever order the items are in.
+pub(crate) fn worn_clothes(items: &[Item]) -> Vec<Worn> {
+    let worn = items.iter().filter(|item| item.worn_in().is_some());
+    let clothes = worn.filter_map(|item| {
+        let definition = &item.stack.definition;
+        let shade = f64::from(definition.shade.unwrap_or(0.0));
+        Some(Worn {
+            coverage: CoverageMask::from_bits_retain(definition.coverage?),
+            clothing_id: definition.clothing_id?,
+            palette_template: definition.palette_template.unwrap_or(0),
+            hue: Hue::from_bits(shade.to_bits())?,
+        })
+    });
+    let mut clothes: Vec<_> = clothes.collect();
+    clothes.sort_by_key(|worn| (worn.coverage.bits(), worn.clothing_id));
+    clothes
+}
+
+/// Put `clothes` on instead of the parts of an `outfit` that are in the same
+/// place. The lowest layer comes first.
+pub(crate) fn dress(outfit: Vec<Worn>, clothes: &[Worn]) -> Vec<Worn> {
+    let is_free = |garment: &Worn| {
+        let mut clothes = clothes.iter();
+        !clothes.any(|worn| worn.coverage.intersects(garment.coverage))
+    };
+    let mut worn: Vec<_> = outfit.into_iter().filter(is_free).collect();
+    worn.extend(clothes);
+    worn.sort_by_key(|worn| worn.coverage.bits());
+    worn
 }
 
 impl Clothing {
@@ -117,6 +156,28 @@ mod tests {
     use asheron_rs::dat::{
         CloObjectEffect, CloSubPalEffect, CloSubPalette, CloSubPaletteRange, CloTextureEffect,
     };
+
+    #[test]
+    fn clothes_replace_what_is_in_their_place_and_go_under_higher_layers() {
+        let worn = |coverage, clothing_id| Worn {
+            coverage,
+            clothing_id,
+            palette_template: 0,
+            hue: Hue::of_place(0, 1),
+        };
+        let trousers = CoverageMask::ABDOMEN_UNDERWEAR | CoverageMask::LOWER_LEGS_UNDERWEAR;
+        let outfit = vec![worn(trousers, 1), worn(CoverageMask::FEET, 2)];
+        let layers = |clothes: &[Worn]| -> Vec<u32> {
+            let worn = dress(outfit.clone(), clothes);
+            worn.iter().map(|worn| worn.clothing_id).collect()
+        };
+        assert_eq!(layers(&[]), [1, 2]);
+        // Other trousers are still under the shoes, and leggings over trousers.
+        assert_eq!(layers(&[worn(trousers, 3)]), [3, 2]);
+        let leggings = worn(CoverageMask::LOWER_LEGS, 4);
+        assert_eq!(layers(&[leggings]), [1, 4, 2]);
+        assert_eq!(layers(&[worn(CoverageMask::FEET, 5), leggings]), [1, 4, 5]);
+    }
 
     fn table(offset: u32, num_colors: u32) -> ClothingTable {
         let part = CloObjectEffect {

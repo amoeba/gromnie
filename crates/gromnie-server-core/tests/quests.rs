@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{WeenieError, WeenieErrorWithString};
 use common::items::*;
+use common::trading::{offer, open};
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::quests::{Progress, QuestRecord};
@@ -459,4 +460,76 @@ fn the_temporary_quests_belong_to_who_can_complete_them() {
     let [orla, tomas] = temporary();
     assert!(orla.shop.is_some() && orla.quests.is_empty());
     assert!(tomas.shop.is_none() && tomas.quests.len() == 2);
+}
+
+/// The container that the store has for what's worn or held.
+const WORN: u32 = 2;
+
+/// It comes off like when a player gets it, and stays on if the NPC doesn't take it.
+#[tokio::test]
+async fn an_npc_can_take_a_worn_item() {
+    let npc = with(|quest| {
+        quest.wants = DAGGER;
+        quest.wait = 0;
+    });
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let dagger = test.give(DAGGER, 1).await;
+    let mut ari = test.play().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    tell(&mut ari, wear(dagger, HAND)).await;
+    bob.pushed();
+    let held = [(dagger, 1, WORN)];
+    assert_eq!(test.has().await, held);
+    let hand_in = || give(npc.id, dagger, 1);
+
+    test.store.failing_quests.store(true, Ordering::Relaxed);
+    let failed = [Told::Refused(dagger, WeenieError::ActionCancelled)];
+    assert_eq!(tell(&mut ari, hand_in()).await, failed);
+    test.store.failing_quests.store(false, Ordering::Relaxed);
+    assert_eq!(test.has().await, held);
+    assert!(bob.pushed().is_empty());
+    assert_eq!(tell(&mut ari, wear(dagger, HAND)).await.len(), 5);
+
+    let told = tell(&mut ari, hand_in()).await;
+    let off = taken_off(dagger, true);
+    assert_eq!(told[..off.len()], off);
+    assert_eq!(told.last(), Some(&Told::Gone(dagger)));
+    let has = test.has().await;
+    assert!(has.iter().all(|item| item.0 != dagger), "{has:?}");
+    assert_eq!(told_about(dagger, bob.pushed()), put_away(dagger));
+
+    // The hand is free now.
+    let other = test.give(DAGGER, 1).await;
+    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
+    let told = tell(&mut ari, give(npc.id, other, 1)).await;
+    assert!(told.contains(&Told::Refused(other, WeenieError::TradeAiRefuseEmote)));
+    assert!(test.has().await.contains(&(other, 1, WORN)));
+}
+
+/// Otherwise the partner would agree to something that's gone.
+#[tokio::test]
+async fn an_npc_does_not_take_a_worn_item_during_a_trade() {
+    let npc = with(|quest| quest.wants = DAGGER);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let dagger = test.give(DAGGER, 1).await;
+    let mut ari = test.play().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    bob.pushed();
+    tell(&mut ari, wear(dagger, HAND)).await;
+    tell(&mut ari, open(bo)).await;
+    tell(&mut ari, offer(dagger)).await;
+    let refused = [Told::Refused(dagger, WeenieError::TradeItemBeingTraded)];
+    assert_eq!(tell(&mut ari, give(npc.id, dagger, 1)).await, refused);
+    assert_eq!(test.has().await, [(dagger, 1, WORN)]);
+}
+
+/// What someone else hears about an item that they see.
+fn told_about(item: u32, received: Vec<Received>) -> Vec<Told> {
+    let id = item.to_le_bytes();
+    let is_about = |(_, payload): &Received| payload.windows(4).any(|part| part == id);
+    told(&received.into_iter().filter(is_about).collect::<Vec<_>>())
 }

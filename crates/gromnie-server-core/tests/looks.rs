@@ -6,12 +6,15 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use asheron_rs::enums::CharacterErrorType;
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use common::looks::*;
 use common::*;
 use gromnie_server_core::looks::tables::{Changes, LookTable, Tables};
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
+
+const ENTER_GAME_GENERIC: [u8; 4] = (CharacterErrorType::EnterGameGeneric as u32).to_le_bytes();
 
 #[tokio::test]
 async fn players_look_the_way_they_chose_to_themselves_and_others() {
@@ -97,23 +100,23 @@ async fn players_wear_the_clothes_that_they_chose() {
     let (own, setup) = look(&player.enter(id).await, id);
     assert_eq!(setup, SKELETON_SETUP);
 
-    // As on the creation screen: hair, hat, trousers, shirt, shoes and face.
-    // What's put on later replaces the same part and the same texture: the hat
-    // covers the hair, and the shoes the legs.
+    // Hair, trousers, shirt, hat, shoes and face. What's put on later replaces
+    // the same part and the same texture: the hat covers the hair, and the shoes
+    // the legs.
     let expected = (
-        vec![(HEAD, 0x801), (CHEST, 0x802), (LEG, 0x804)],
+        vec![(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)],
         vec![
-            (0x8010, 72, 8),
             (0x8030, 64, 8),
             (0x8029, 40, 24),
+            (0x8010, 72, 8),
             (0x8048, 80, 12),
             (0x101, 0, 24),
             (0x211, 24, 8),
             (0x301, 32, 8),
         ],
         vec![
-            (HEAD, 0x10, 0x801),
             (CHEST, 0x10, 0x802),
+            (HEAD, 0x10, 0x801),
             (LEG, 0x10, 0x804),
             (HEAD, 0x20, 0x501),
             (HEAD, 0x30, 0x600),
@@ -148,15 +151,28 @@ async fn clothes_that_nobody_can_choose_arent_shown() {
     }
 }
 
+/// As if the store couldn't load the character itself.
 #[tokio::test]
-async fn characters_enter_without_clothes_that_cant_be_loaded() {
+async fn nobody_enters_with_a_look_that_fails_to_load() {
     let (server, store) = server();
     let id = create(&server, "Bones", DRESSED).await;
-    store.failing_clothing.store(true, Ordering::Relaxed);
-    let mut player = server.log_in("Bones").await;
-    let (look, _) = look(&player.enter(id).await, id);
-    assert_eq!(shown(&look).0, [(HEAD, 0x401)]);
-    assert!(player.log().contains("STORE_ERROR clothing"));
+    for (failing, line) in [
+        (&store.failing_clothing, "STORE_ERROR clothing"),
+        (&store.failing_looks, "STORE_ERROR look_table"),
+    ] {
+        failing.store(true, Ordering::Relaxed);
+        let mut player = server.log_in("Bones").await;
+        let received = player.enter(id).await;
+        assert!(!entered(&received));
+        assert_eq!(only(&received, CHARACTER_ERROR), ENTER_GAME_GENERIC);
+        assert!(player.log().contains(line));
+        failing.store(false, Ordering::Relaxed);
+        // The same client can try again.
+        let (look, _) = look(&player.enter(id).await, id);
+        assert_eq!(shown(&look).0.len(), 3);
+        player.log_off().await;
+        server.wait(60);
+    }
 }
 
 #[tokio::test]
@@ -173,7 +189,7 @@ async fn the_same_clothes_can_be_worn_in_two_places() {
     };
     let (look, _) = own_look(&server, "Bones", choice).await;
     let (_, palettes, _) = shown(&look);
-    assert_eq!(palettes[0], (0x8018, 72, 8), "the color of the later one");
+    assert_eq!(palettes[0], (0x8010, 72, 8), "the color of the later one");
 }
 
 #[tokio::test]
@@ -253,12 +269,6 @@ async fn characters_without_looks_or_a_table_enter_as_before() {
     assert_eq!(look(&received, old).0.model_count, 0);
 
     let id = create(&server, "Bones", CHOICE).await;
-    store.failing_looks.store(true, Ordering::Relaxed);
-    let mut player = server.log_in("Bones").await;
-    assert!(is_plain(&look(&player.enter(id).await, id)));
-    assert!(player.log().contains("STORE_ERROR look_table"));
-
-    store.failing_looks.store(false, Ordering::Relaxed);
     store.inner.set_look_tables(Tables::default()).unwrap();
     let received = server.log_in("Bones").await.enter(id).await;
     assert!(is_plain(&look(&received, id)));

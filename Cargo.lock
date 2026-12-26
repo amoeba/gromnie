@@ -1688,6 +1688,7 @@ dependencies = [
 name = "gromnie-server-storage"
 version = "0.1.0"
 dependencies = [
+ "asheron-rs",
  "gromnie-server-core",
  "rusqlite",
  "serde_json",
