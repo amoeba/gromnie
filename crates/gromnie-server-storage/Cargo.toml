@@ -11,4 +11,5 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json.workspace = true
 
 [dev-dependencies]
+asheron-rs.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

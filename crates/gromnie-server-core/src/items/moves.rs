@@ -714,6 +714,7 @@ mod tests {
             }
             let mut slots: Vec<u32> = after.contents(WORN).map(|item| item.place).collect();
             let count = slots.len();
+            slots.sort();
             slots.dedup();
             assert_eq!(slots.len(), count, "two in the same slots");
         }

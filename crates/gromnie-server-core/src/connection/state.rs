@@ -187,6 +187,9 @@ pub(crate) struct FlowState {
     /// The clothes that the character's look has, apart from those that the
     /// player chose at creation.
     pub(crate) clothes: Vec<Worn>,
+    /// Whether others still see the character without its latest `clothes`,
+    /// because the store failed.
+    pub(crate) look_is_outdated: bool,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -243,6 +246,7 @@ impl FlowState {
             item_sequences: HashMap::new(),
             load: Load::default(),
             clothes: Vec::new(),
+            look_is_outdated: false,
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }

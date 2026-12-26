@@ -160,6 +160,9 @@ async fn clothes_can_be_worn_without_the_tables() {
     test.store.failing_looks.store(true, Ordering::Relaxed);
     test.keep(put(cap, me, 0)).await;
     test.store.failing_looks.store(false, Ordering::Relaxed);
+    // The next change to any item tries again.
+    assert_eq!(test.change(put(cap, me, 1)).await.0, [HAIR]);
+    test.keep(put(cap, me, 0)).await;
     assert_eq!(
         test.change(wear(cap, EquipMask::HEAD)).await.0,
         [(HEAD, CAP_MODEL)]

@@ -14,20 +14,30 @@ impl Connection {
     /// clothes, show that to everyone near. Returns what the client is told.
     pub(super) async fn change_clothes(&mut self, items: &[Item]) -> Vec<Vec<u8>> {
         let clothes = clothing::worn_clothes(items);
-        if clothes == self.flow.clothes {
+        if clothes == self.flow.clothes && !self.flow.look_is_outdated {
             return Vec::new();
         }
         self.flow.clothes = clothes;
+        // If the store fails, the next change to what the player has tries again.
+        self.flow.look_is_outdated = true;
         let (id, _) = self.actor_identity();
         let looks = match self.store.get_stats(id).await {
             Ok(stats) => stats.and_then(|stats| stats.looks),
             Err(err) => {
                 self.log(&format!("STORE_ERROR get_stats({id}): {err}"));
-                None
+                return Vec::new();
             }
         };
         let setup = self.flow.character_setup;
-        let Some(look) = self.load_look(setup, looks.as_ref()).await else {
+        let Ok(table) = self.load_look_table(setup).await else {
+            return Vec::new();
+        };
+        self.flow.look_is_outdated = false;
+        let look = match (table, looks) {
+            (Some(table), Some(looks)) => self.look_from(&table, setup, &looks).await,
+            _ => None,
+        };
+        let Some(look) = look else {
             return Vec::new();
         };
         let now = (self.now_fn)();
