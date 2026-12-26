@@ -1,14 +1,19 @@
 //! What items there are, and what characters carry.
 //!
-//! A template describes a kind of item, such as an apple. The store has the
+//! A definition describes a kind of item, such as an apple. The store has the
 //! items themselves, one row each, so an item can only be in one place.
 //!
-//! Nothing that a client sends can create an item: `Store` has no way to do it.
-//! Only the operator can, outside of the game.
+//! New characters start with a few. Apart from that, nothing that a client sends
+//! can create an item: `Store` has no way to do it. Only the operator can,
+//! outside of the game.
 
+pub mod definitions;
 pub mod store;
 
-use asheron_rs::enums::{ItemType, ObjectDescriptionFlag, Usable};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub use definitions::Definition;
 
 /// The IDs that items can have, which is ACE's range for everything that isn't
 /// a player or part of the landscape (`ObjectGuid.cs`, `DynamicMin` and
@@ -20,126 +25,73 @@ pub const LAST_ITEM_ID: u32 = 0xFFFF_FFFE;
 /// every player.
 pub const MAX_PACK_ITEMS: u8 = 102;
 
-/// A kind of item. All of this is from what retail servers sent about them in
-/// January 2017.
-#[derive(Debug, PartialEq)]
-pub struct Template {
-    /// Retail's number for it, the weenie class ID.
+/// An item to create, by its class.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NewItem {
     pub class: u32,
-    pub name: &'static str,
-    /// If it isn't the name with an "s".
-    pub(crate) plural: Option<&'static str>,
-    pub(crate) kind: ItemType,
-    pub(crate) behavior: ObjectDescriptionFlag,
-    pub(crate) usable: Usable,
-    /// Without the 0x06000000 that such IDs start with.
-    pub(crate) icon: u32,
-    pub(crate) setup_id: u32,
-    /// Its sounds and effects, if it has any.
-    pub(crate) sounds_and_effects: Option<(u32, u32)>,
-    /// Of one.
-    pub(crate) value: u32,
-    /// Of one.
-    pub(crate) burden: u32,
-    /// How many can be one item.
-    pub max_stack: u16,
+    pub amount: u16,
 }
 
-/// What most small items have.
-const COMMON_SOUNDS_AND_EFFECTS: Option<(u32, u32)> = Some((0x2000_0014, 0x3400_002B));
-
-pub static TEMPLATES: [Template; 3] = [
-    Template {
-        class: 258,
-        name: "Apple",
-        plural: None,
-        kind: ItemType::FOOD,
-        behavior: ObjectDescriptionFlag::ATTACKABLE.union(ObjectDescriptionFlag::FOOD),
-        usable: Usable::SOURCE_CONTAINED,
-        icon: 0x1049,
-        setup_id: 0x0200_00EB,
-        sounds_and_effects: COMMON_SOUNDS_AND_EFFECTS,
-        value: 7,
-        burden: 50,
-        max_stack: 100,
+/// What every new character has.
+///
+/// TODO: Retail gave each profession its own starting items.
+pub const STARTING_ITEMS: [NewItem; 3] = [
+    NewItem {
+        class: 258, // Apple
+        amount: 5,
     },
-    Template {
-        class: 259,
-        name: "Bread",
-        plural: Some("Loaves of Bread"),
-        kind: ItemType::FOOD,
-        behavior: ObjectDescriptionFlag::ATTACKABLE.union(ObjectDescriptionFlag::FOOD),
-        usable: Usable::SOURCE_CONTAINED,
-        icon: 0x103F,
-        setup_id: 0x0200_0176,
-        sounds_and_effects: COMMON_SOUNDS_AND_EFFECTS,
-        value: 5,
-        burden: 35,
-        max_stack: 100,
+    NewItem {
+        class: 259, // Bread
+        amount: 5,
     },
-    Template {
-        class: 273,
-        name: "Pyreal",
-        plural: None,
-        kind: ItemType::MONEY,
-        behavior: ObjectDescriptionFlag::ATTACKABLE,
-        usable: Usable::SOURCE_UNUSABLE,
-        icon: 0x229F,
-        setup_id: 0x0200_0B77,
-        sounds_and_effects: None,
-        value: 1,
-        burden: 0,
-        max_stack: 25_000,
+    NewItem {
+        class: 273, // Pyreal
+        amount: 100,
     },
 ];
 
 /// An item, or a stack of the same.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
-    pub(crate) template: &'static Template,
+    pub(crate) definition: Arc<Definition>,
     pub(crate) amount: u16,
 }
 
 impl Stack {
-    /// `None` if there's no such item, or if that many don't fit in a stack.
-    pub fn new(class: u32, amount: u32) -> Option<Self> {
-        let template = TEMPLATES.iter().find(|template| template.class == class)?;
+    /// A new one. `None` if that many don't fit in a stack.
+    pub fn new(definition: Definition, amount: u32) -> Option<Self> {
         let amount = u16::try_from(amount).ok()?;
-        (1..=template.max_stack)
-            .contains(&amount)
-            .then_some(Self { template, amount })
+        (1..=definition.max_stack).contains(&amount).then(|| Self {
+            definition: Arc::new(definition),
+            amount,
+        })
     }
 
-    pub fn class(self) -> u32 {
-        self.template.class
+    pub fn class(&self) -> u32 {
+        self.definition.class
     }
 
-    pub fn name(self) -> &'static str {
-        self.template.name
-    }
-
-    pub fn amount(self) -> u16 {
+    pub fn amount(&self) -> u16 {
         self.amount
     }
 
-    pub(crate) fn value(self) -> u32 {
-        self.template.value * u32::from(self.amount)
+    pub(crate) fn value(&self) -> u32 {
+        self.definition.value.saturating_mul(self.amount.into())
     }
 
-    pub(crate) fn burden(self) -> u32 {
-        self.template.burden * u32::from(self.amount)
+    pub(crate) fn burden(&self) -> u32 {
+        self.definition.burden.saturating_mul(self.amount.into())
     }
 }
 
 /// An item that a character has.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: u32,
     pub stack: Stack,
 }
 
-/// An item as it's stored. The operator can write to the database, so it may be
-/// one that doesn't exist.
+/// An item as it's stored. There may be no definition of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemRecord {
     pub id: u32,
@@ -148,8 +100,14 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
-    pub(crate) fn item(self) -> Option<Item> {
-        let stack = Stack::new(self.class, self.amount)?;
+    /// `None` if there's no definition of it, or more than a client can be told.
+    /// More than `max_stack` are fine: definitions can change, and nobody may
+    /// lose an item because of that.
+    pub(crate) fn item(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Item> {
+        let stack = Stack {
+            definition: definitions.get(&self.class)?.clone(),
+            amount: u16::try_from(self.amount).ok()?,
+        };
         Some(Item { id: self.id, stack })
     }
 }
@@ -166,36 +124,45 @@ pub enum GiveItem {
 
 #[cfg(test)]
 mod tests {
+    use super::definitions::temporary;
     use super::*;
 
     #[test]
     fn stacks_have_at_least_one_and_at_most_as_many_as_fit() {
-        for (class, amount, valid) in [
-            (258, 0, false),
-            (258, 1, true),
-            (258, 100, true),
-            (258, 101, false),
-            (258, 0x1_0001, false),
-            (273, 25_000, true),
-            (273, 25_001, false),
-            (1, 1, false),
+        let [apple, _, pyreal] = temporary();
+        for (definition, amount, valid) in [
+            (&apple, 0, false),
+            (&apple, 1, true),
+            (&apple, 100, true),
+            (&apple, 101, false),
+            (&apple, 0x1_0001, false),
+            (&pyreal, 25_000, true),
+            (&pyreal, 25_001, false),
         ] {
-            assert_eq!(
-                Stack::new(class, amount).is_some(),
-                valid,
-                "{class} {amount}"
-            );
+            let stack = Stack::new(definition.clone(), amount);
+            assert_eq!(stack.is_some(), valid, "{} {amount}", definition.name);
         }
     }
 
-    /// The client gets the burden of a stack in 16 bits.
+    /// Definitions can be anything, and adding up must not fail.
     #[test]
-    fn templates_have_their_own_class_and_a_burden_that_fits() {
-        for (index, template) in TEMPLATES.iter().enumerate() {
-            let same =
-                |other: &Template| other.class == template.class || other.name == template.name;
-            assert!(!TEMPLATES[..index].iter().any(same), "{}", template.name);
-            assert!(template.burden * u32::from(template.max_stack) <= u16::MAX.into());
+    fn the_value_and_burden_of_a_stack_have_a_limit() {
+        let [apple, ..] = temporary();
+        let heavy = Definition {
+            value: u32::MAX,
+            burden: u32::MAX,
+            ..apple
+        };
+        let stack = Stack::new(heavy, 2).unwrap();
+        assert_eq!([stack.value(), stack.burden()], [u32::MAX; 2]);
+    }
+
+    #[test]
+    fn characters_start_with_stacks_that_fit() {
+        for item in STARTING_ITEMS {
+            let definition = temporary().into_iter().find(|d| d.class == item.class);
+            let stack = Stack::new(definition.unwrap(), item.amount.into());
+            assert!(stack.is_some(), "{item:?}");
         }
     }
 }

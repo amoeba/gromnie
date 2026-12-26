@@ -14,6 +14,7 @@ use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ObjectId, PackedDWORD};
 use common::*;
 use gromnie_server_core::items::{GiveItem, ItemRecord, MAX_PACK_ITEMS, Stack};
+use gromnie_server_core::store::Store;
 
 /// The first item ID, which is where ACE's range for them starts.
 const FIRST_ITEM: u32 = 0x8000_0000;
@@ -30,8 +31,9 @@ fn server() -> (Server, Arc<FlakyStore>) {
     (Server::with_store(store.clone()), store)
 }
 
-fn give(store: &FlakyStore, character: &str, class: u32, amount: u32) -> u32 {
-    let item = Stack::new(class, amount).unwrap();
+async fn give(store: &FlakyStore, character: &str, class: u32, amount: u32) -> u32 {
+    let mut found = store.inner.item_definitions(&[class]).await.unwrap();
+    let item = Stack::new(found.remove(0), amount).unwrap();
     match store.inner.give_item(character, item).unwrap() {
         GiveItem::Given(id) => id,
         other => panic!("couldn't give it: {other:?}"),
@@ -95,9 +97,9 @@ fn objects(received: &[Received]) -> Vec<ItemCreateObject> {
 async fn a_player_sees_their_items_when_they_enter_the_world() {
     let (server, store) = server();
     let ari = server.add("alice", "Ari").await;
-    let apples = give(&store, "Ari", APPLE, 3);
-    let pyreals = give(&store, "ari", PYREAL, 25_000);
-    let more = give(&store, "Ari", PYREAL, 5);
+    let apples = give(&store, "Ari", APPLE, 3).await;
+    let pyreals = give(&store, "ari", PYREAL, 25_000).await;
+    let more = give(&store, "Ari", PYREAL, 5).await;
     let all = [apples, pyreals, more];
     assert_eq!(all, [FIRST_ITEM, FIRST_ITEM + 1, FIRST_ITEM + 2]);
 
@@ -129,7 +131,7 @@ async fn nobody_else_sees_what_a_player_carries() {
     let (server, store) = server();
     let ari = server.add("alice", "Ari").await;
     let bo = server.add("bob", "Bo").await;
-    give(&store, "Ari", APPLE, 1);
+    give(&store, "Ari", APPLE, 1).await;
     let mut alice = server.log_in("alice").await;
     alice.enter(ari).await;
 
@@ -146,9 +148,10 @@ async fn nobody_else_sees_what_a_player_carries() {
 async fn a_full_pack_arrives_completely() {
     let (server, store) = server();
     let ari = server.add("alice", "Ari").await;
-    let given: Vec<u32> = (0..MAX_PACK_ITEMS)
-        .map(|_| give(&store, "Ari", BREAD, 1))
-        .collect();
+    let mut given = Vec::new();
+    for _ in 0..MAX_PACK_ITEMS {
+        given.push(give(&store, "Ari", BREAD, 1).await);
+    }
     let received = enter(&server, "alice", ari).await;
     assert_eq!(listed(&description(&received)), given);
     assert_eq!(objects(&received).len(), given.len());
@@ -158,7 +161,7 @@ async fn a_full_pack_arrives_completely() {
 async fn nobody_enters_without_their_items() {
     let (server, store) = server();
     let ari = server.add("alice", "Ari").await;
-    give(&store, "Ari", APPLE, 1);
+    give(&store, "Ari", APPLE, 1).await;
     let mut alice = server.log_in("alice").await;
     store.failing_items.store(true, Ordering::Relaxed);
     let received = alice.enter(ari).await;
@@ -169,22 +172,46 @@ async fn nobody_enters_without_their_items() {
     assert_eq!(objects(&alice.enter(ari).await).len(), 1);
 }
 
-/// The operator can write to the database, and make mistakes there.
+/// Players keep what the server can't describe, and see it again once it can.
 #[tokio::test]
-async fn items_that_do_not_exist_are_left_out() {
+async fn an_item_without_a_definition_is_left_out_but_not_lost() {
     let (server, store) = server();
     let ari = server.add("alice", "Ari").await;
-    let apple = give(&store, "Ari", APPLE, 1);
-    let stray = |class, amount| ItemRecord {
-        id: apple + 1,
-        class,
-        amount,
-    };
-    *store.stray_items.lock().unwrap() = vec![stray(1, 1), stray(APPLE, 101)];
+    let apple = give(&store, "Ari", APPLE, 1).await;
+    let bread = give(&store, "Ari", BREAD, 1).await;
+    store.missing_definitions.lock().unwrap().push(APPLE);
 
     let mut player = server.log_in("alice").await;
     let received = player.enter(ari).await;
-    assert_eq!(listed(&description(&received)), [apple]);
+    assert_eq!(listed(&description(&received)), [bread]);
+    assert_eq!(burden(&description(&received)), 35);
     assert_eq!(objects(&received).len(), 1);
-    assert_eq!(player.log().matches("UNKNOWN_ITEM").count(), 2);
+    assert_eq!(player.log().matches("UNKNOWN_ITEM").count(), 1);
+    drop(player);
+
+    store.missing_definitions.lock().unwrap().clear();
+    server.wait(60);
+    let received = enter(&server, "alice", ari).await;
+    assert_eq!(listed(&description(&received)), [apple, bread]);
+}
+
+/// Definitions can change, and the operator can write to the database.
+#[tokio::test]
+async fn stacks_that_are_too_large_are_shown_if_the_client_can_be_told() {
+    let (server, store) = server();
+    let ari = server.add("alice", "Ari").await;
+    let stray = |id, amount| ItemRecord {
+        id: FIRST_ITEM + id,
+        class: APPLE,
+        amount,
+    };
+    *store.stray_items.lock().unwrap() = vec![stray(0, 60_000), stray(1, 0x1_0000)];
+
+    let mut player = server.log_in("alice").await;
+    let received = player.enter(ari).await;
+    assert_eq!(listed(&description(&received)), [FIRST_ITEM]);
+    let apples = &objects(&received)[0].weenie_description;
+    assert_eq!(apples.stack_size, Some(60_000));
+    assert_eq!(apples.burden, Some(u16::MAX), "it has no room for more");
+    assert_eq!(player.log().matches("UNKNOWN_ITEM").count(), 1);
 }
