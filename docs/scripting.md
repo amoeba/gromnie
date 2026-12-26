@@ -327,6 +327,13 @@ Typed WIT records mirror the fields carried by their Rust events. For example,
 include `secret-flags` / `side`. Scripts compiled against older WIT shapes need
 to be recompiled.
 
+The movement records leave out the animation data (`MovementData`) on purpose, to
+keep events small.
+
+`item-on-view-contents` and `player-containers-received` are defined, but the
+client never sends them. Container contents arrive as a parsed event instead (see
+below), with the `message_type` `ItemOnViewContents`.
+
 ### Parsed protocol events
 
 Messages without a dedicated typed WIT variant are delivered as
@@ -350,3 +357,16 @@ Fellowship, channel chat, confirmation, and `WeenieError` events also arrive thi
 way. In `CommunicationChannelBroadcast`, `SenderName` is who spoke and `Message`
 is what they said. `SenderName` is empty for your own messages. (Before gromnie
 had `SenderName`, `Message` was the sender's name.)
+
+Messages that the client can't parse aren't delivered to scripts, only logged.
+
+## Sending Game Actions
+
+`host::send_game_action` sends any game action, including those without a helper
+of their own. It takes a `GameActionMessage` from asheron-rs as JSON:
+
+```rust,ignore
+host::send_game_action(r#"{"CommunicationTalk": {"Message": "hello"}}"#);
+```
+
+It returns `false` if the JSON doesn't match a game action.
