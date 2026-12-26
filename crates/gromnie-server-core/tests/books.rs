@@ -213,11 +213,14 @@ async fn a_book_stays_closed_while_the_database_fails() {
     let test = Test::new().await;
     let book = test.give("Ari", GUIDE).await;
     let mut ari = test.play().await;
-    test.store.failing_items.store(true, Ordering::Relaxed);
-    let failed = [Told::Done(WeenieError::ActionCancelled)];
-    assert_eq!(told(&ari.send(use_item(book)).await), failed);
-    assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
+    for failing in [&test.store.failing_items, &test.store.failing_books] {
+        failing.store(true, Ordering::Relaxed);
+        let failed = [Told::Done(WeenieError::ActionCancelled)];
+        assert_eq!(told(&ari.send(use_item(book)).await), failed);
+        assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
 
-    test.store.failing_items.store(false, Ordering::Relaxed);
-    assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
+        failing.store(false, Ordering::Relaxed);
+        assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
+    }
+    assert!(ari.log().contains("STORE_ERROR book_pages"));
 }

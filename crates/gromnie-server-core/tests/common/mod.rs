@@ -130,6 +130,8 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
+    /// Only for what's in books.
+    pub failing_books: AtomicBool,
     /// What another connection does right before the next move.
     pub earlier_move: Mutex<Option<Move>>,
     /// What everyone has besides their own items.
@@ -357,6 +359,9 @@ impl Store for FlakyStore {
     }
 
     fn book_pages(&self, class: u32) -> StoreFuture<'_, Vec<Page>> {
+        if self.failing_books.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
         self.unless_failing(self.inner.book_pages(class))
     }
 
