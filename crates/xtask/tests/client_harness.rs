@@ -101,10 +101,13 @@ fn two_players_can_be_driven_at_once() {
     assert!(log.contains("Talk from Bob (1342177282): still here"));
 }
 
-/// Stand-ins for the programs that `start` needs. The build of the driver fails.
+/// Stand-ins for the programs that `start` needs. This cargo has its target
+/// folder elsewhere, and can't build what's in `$FAILS`.
 #[cfg(target_os = "macos")]
-const PROGRAMS: [(&str, &str); 4] = [
+const PROGRAMS: [(&str, &str); 5] = [
     ("alembic", "exit 0"),
+    // So that it stops before it launches a client.
+    ("cp", "exit 1"),
     ("x86_64-w64-mingw32-gcc", "exit 0"),
     (
         "rustup",
@@ -115,26 +118,30 @@ esac"#,
     ),
     (
         "cargo",
-        r#"case "$*" in *gromnie-client-driver*) exit 1 ;; esac
-server="$PROJECT/target/debug/gromnie-server"
-mkdir -p "$PROJECT/target/debug"
+        r#"case "$*" in *"$FAILS"*) exit 1 ;; esac
+server="$PROJECT/elsewhere/gromnie-server"
+mkdir -p "$PROJECT/elsewhere"
 cat > "$server" <<'END'
 #!/bin/sh
 echo $$ > "$PROJECT/server.pid"
 echo "listening on"
 while :; do sleep 1; done
 END
-chmod +x "$server""#,
+chmod +x "$server"
+echo "{\"executable\":\"$server\"}""#,
     ),
 ];
 
+/// Runs `client start` with the stand-ins, in a project of its own. Returns
+/// whether the server started and is still running, whether there's a session,
+/// and what `start` said.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_failed_build_leaves_no_server_running() {
+fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
+    use std::env;
+    use std::net::UdpSocket;
     use std::os::unix::fs::PermissionsExt;
-    use std::{env, fs, net::UdpSocket, process::Command};
 
-    let name = format!("gromnie-failed-build-{}", std::process::id());
+    let name = format!("gromnie-harness-{tag}-{}", std::process::id());
     let project = env::temp_dir().join(name);
     let _ = fs::remove_dir_all(&project);
     for dir in ["bin", "crates/xtask", "prefix"] {
@@ -148,25 +155,60 @@ fn a_failed_build_leaves_no_server_running() {
     let port = UdpSocket::bind(("127.0.0.1", 0)).unwrap().local_addr();
     let port = port.unwrap().port().min(u16::MAX - 1);
     let path = format!("{}/bin:{}", project.display(), env::var("PATH").unwrap());
-    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .args(["client", "start", "--port", &port.to_string()])
-        .arg("--wine-prefix")
-        .arg(project.join("prefix"))
-        .env("CARGO_MANIFEST_DIR", project.join("crates/xtask"))
-        .env("PROJECT", &project)
-        .env("PATH", path)
-        .output()
-        .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg("client")
+            .args(args)
+            .env("CARGO_MANIFEST_DIR", project.join("crates/xtask"))
+            .env("PROJECT", &project)
+            .env("FAILS", fails)
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let prefix = project.join("prefix");
+    let port = port.to_string();
+    let output = run(&[
+        "start",
+        "--port",
+        &port,
+        "--wine",
+        "true",
+        "--wine-prefix",
+        prefix.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
 
-    let was_started = fs::read_to_string(project.join("server.pid"));
-    let is_running = was_started.is_ok_and(|pid| {
+    let pid = fs::read_to_string(project.join("server.pid"));
+    let was_started = pid.is_ok();
+    let is_running = pid.is_ok_and(|pid| {
         let kill = Command::new("kill").arg(pid.trim()).output();
         kill.unwrap().status.success()
     });
     let has_session = project.join("target/client-harness/session.json").exists();
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(error.contains("gromnie-client-driver"), "{error}");
+    fs::remove_dir_all(&project).unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    (was_started, is_running, has_session, said)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_build_leaves_no_server_running() {
+    let (was_started, is_running, has_session, said) =
+        start_with_stand_ins("failed-build", "gromnie-client-driver");
+    assert!(said.contains("gromnie-client-driver"), "{said}");
+    assert_eq!(
+        (was_started, is_running, has_session),
+        (false, false, false)
+    );
+}
+
+/// `CARGO_TARGET_DIR` and cargo's settings can change where programs go.
+#[cfg(target_os = "macos")]
+#[test]
+fn programs_are_found_wherever_cargo_puts_them() {
+    let (was_started, is_running, has_session, said) = start_with_stand_ins("elsewhere", "nothing");
+    assert!(was_started, "{said}");
+    assert!(said.contains("couldn't clone the Wine prefix"), "{said}");
     assert_eq!((is_running, has_session), (false, false));
-    fs::remove_dir_all(project).unwrap();
 }
