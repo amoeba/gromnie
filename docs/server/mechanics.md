@@ -26,7 +26,7 @@ A mechanic that isn't listed is **undecided**.
 | AFK | AFK mode and message | |
 | Fellowships | Create, recruit, dismiss, quit, leader, openness, chat; members who join and vitals that are raised show up for the others | |
 | Attribute training | Spend experience on attributes and vitals | |
-| Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. Others see everyone run as fast as their Run skill allows | |
+| Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. It tells clients which of their positions it accepted, up to 5 times a second, or they'd hold their character back after 50 m. Others see everyone run as fast as their Run skill allows | |
 | Recall commands | All of them go to the spawn point | |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
