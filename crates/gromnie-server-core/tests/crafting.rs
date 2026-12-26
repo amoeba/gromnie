@@ -271,7 +271,12 @@ async fn the_result_needs_room_and_what_is_used_up_makes_some() {
         test.give(BREAD, 1).await;
     }
     let mut ari = test.play().await;
-    assert_eq!(craft(&mut ari, flour, water).await, failed(test.ari, 1));
+    let full = [
+        Claps(test.ari, 1),
+        Item(Told::Text("Unable to create result!".into())),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(craft(&mut ari, flour, water).await, full);
     assert_eq!(test.has().await[..2], [(flour, 2, 0), (water, 2, 0)]);
     // One loaf less, and there's room.
     let bread = test.has().await[2].0;

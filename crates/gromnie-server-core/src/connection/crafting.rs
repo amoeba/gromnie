@@ -14,6 +14,7 @@ use asheron_rs::gameevents::CommunicationWeenieError;
 use super::Connection;
 use super::items::{parse, total_burden};
 use crate::items::Item;
+use crate::items::deals::NoDeal;
 use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::recipes::Recipe;
@@ -47,9 +48,9 @@ struct Attempt {
 enum Failure {
     NoRecipe,
     TooHeavy,
-    /// There's no room for the result, or something went wrong that's in the log.
-    ///
-    /// TODO: undecided: what retail said without room. It isn't in the captures.
+    /// For the result.
+    NoRoom,
+    /// Something went wrong, which is in the log if it's the server's fault.
     Failed,
 }
 
@@ -130,6 +131,13 @@ impl Connection {
                 outputs.extend(self.build_error(WeenieError::YouAreTooEncumbered));
                 WeenieError::CraftGeneralErrorUiMsg
             }
+            // Retail's answer isn't in the captures. GDLE says this and keeps the items
+            // (`CPlayerWeenie::UseEx`), while ACE uses them up for nothing.
+            Failure::NoRoom => {
+                outputs.extend(self.build_textbox_string("Unable to create result!"));
+                outputs.extend(self.build_use_done(WeenieError::None));
+                return outputs;
+            }
             Failure::Failed => WeenieError::CraftGeneralErrorUiMsg,
         };
         outputs.extend(self.build_error(reason.clone()));
@@ -190,7 +198,10 @@ impl Connection {
         let inventory = &attempt.inventory;
         let (character_id, _) = self.actor_identity();
         let crafted = inventory.craft(attempt.source.id, attempt.target.id, &recipe);
-        let mut exchange = crafted.map_err(|_| Failure::Failed)?;
+        let mut exchange = crafted.map_err(|reason| match reason {
+            NoDeal::NoRoom => Failure::NoRoom,
+            _ => Failure::Failed,
+        })?;
         let after = exchange.after(inventory, &vec![0; exchange.given.len()]);
         let burdens = [inventory.items(), &after].map(|items| total_burden(items.iter()));
         if burdens[1] > burdens[0] {
