@@ -555,6 +555,7 @@ impl Connection {
             let stats = CharacterStats {
                 skills,
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
+                looks: parsed.looks,
                 ..CharacterStats::new()
             };
             let now = (self.now_fn)();
