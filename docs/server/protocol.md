@@ -27,7 +27,8 @@ which are listed under Chat channels. NPCs
 also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
 from Tells, and the messages of Examining players.
 Books are opened with `InventoryUseEvent` and `ItemUseDone` too, which are listed
-under NPCs.
+under NPCs. Vendors use those two as well, `CharacterServerSaysAttemptFailed` from
+Carrying items, and the messages of Examining players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
