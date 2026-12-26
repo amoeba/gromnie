@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
 use crate::moderation::Role;
@@ -157,6 +158,8 @@ pub(crate) struct FlowState {
     pub(crate) book_reads: Throttle,
     /// What the client was told about each item that changed.
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
+    /// What the player carries, as far as the client knows.
+    pub(crate) load: Load,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -208,6 +211,7 @@ impl FlowState {
             item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
             book_reads: Throttle::new(BOOK_READS.0, BOOK_READS.1),
             item_sequences: HashMap::new(),
+            load: Load::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }
@@ -232,6 +236,7 @@ impl FlowState {
         self.at_barber = false;
         self.motion_table_sequence = 0;
         self.item_sequences.clear();
+        self.load = Load::default();
         self.item_totals.clear();
     }
 }

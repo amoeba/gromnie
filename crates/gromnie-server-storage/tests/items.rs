@@ -574,7 +574,7 @@ async fn reaching(store: &dyn Store, owner: u32, row: &GroundRow) -> Inventory {
     has
 }
 
-/// Two characters drop, take, split and merge whatever they want.
+/// Two characters drop, take, split, merge and give each other whatever they want.
 #[tokio::test]
 async fn stores_agree_about_the_ground() {
     let stores = stores();
@@ -592,10 +592,11 @@ async fn stores_agree_about_the_ground() {
         number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
         (number >> 33) as usize % limit
     };
-    let mut done = [0; 5];
-    for _ in 0..4_000 {
+    let mut done = [0; 6];
+    for _ in 0..6_000 {
         let [memory, sqlite] = &stores;
-        let owner = owners[below(2)];
+        let which = below(2);
+        let [owner, friend] = [owners[which], owners[1 - which]];
         let on_ground = memory.ground_items().await.unwrap();
         let has = inventory(&**memory, owner).await;
         let carried: Vec<u32> = has.items().iter().map(|item| item.id).collect();
@@ -606,7 +607,7 @@ async fn stores_agree_about_the_ground() {
         };
         let container = [0, other][below(2)];
         let [position, amount] = [below(9) as u32, below(20) as u32];
-        let kind = below(5);
+        let kind = below(6);
         let planned = match kind {
             0 => has.put(id, container, position).map(|planned| planned.0),
             1 => has.merge(id, other, amount).map(|planned| planned.0),
@@ -615,8 +616,16 @@ async fn stores_agree_about_the_ground() {
                 planned.map(|planned| planned.0)
             }
             3 => has.drop(id, spot(amount as f32)).map(|planned| planned.0),
-            _ => {
+            4 => {
                 let planned = has.split_to_ground(id, amount, spot(amount as f32));
+                planned.map(|planned| planned.0)
+            }
+            _ => {
+                let theirs = inventory(&**memory, friend).await;
+                // Often all of it
+                let all = has.items().iter().find(|item| item.id == id);
+                let all = all.map_or(1, |item| item.stack.amount().into());
+                let planned = has.give(id, [amount, all][below(2)], friend, &theirs);
                 planned.map(|planned| planned.0)
             }
         };
@@ -641,7 +650,7 @@ async fn stores_agree_about_the_ground() {
         assert_eq!(totals, BTreeMap::from(expected));
         done[kind] += 1;
     }
-    assert!(done.iter().all(|done| *done > 50), "{done:?}");
+    assert!(done.iter().all(|done| *done > 40), "{done:?}");
 }
 
 /// Both plan it while it's still there.
@@ -697,6 +706,64 @@ async fn only_one_can_take_an_item() {
         }
         store.remove_ground_items(&[id, id + 1]).await.unwrap();
         assert_eq!(store.ground_items().await.unwrap(), []);
+    }
+}
+
+/// Whoever of the two did something else in the meantime, nobody gives or gets
+/// anything.
+#[tokio::test]
+async fn an_outdated_gift_changes_nothing() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        let cy = add(&*store, "Cy").await;
+        store.give("Ari", stack(APPLE, 7).await).unwrap();
+        store.give("Bo", stack(APPLE, 3).await).unwrap();
+        let id = FIRST_ITEM_ID;
+        let plan = async |amount, to| {
+            let has = inventory(&*store, ari).await;
+            let theirs = inventory(&*store, to).await;
+            has.give(id, amount, to, &theirs).unwrap().0
+        };
+        let has = async || {
+            let mut all = Vec::new();
+            for owner in [ari, bo, cy] {
+                all.push(store.list_items(owner).await.unwrap());
+            }
+            all
+        };
+        let outdated = [plan(7, bo).await, plan(2, bo).await];
+        // Only Bo has something else now.
+        let bos = inventory(&*store, bo).await;
+        let split = bos.split(id + 1, 0, 0, 1).unwrap().0;
+        assert!(store.move_items(bo, &split).await.unwrap().is_some());
+        let before = has().await;
+        for planned in &outdated {
+            assert_eq!(store.move_items(ari, planned).await.unwrap(), None);
+        }
+        // Someone else can't make the move, not even the one who gets it.
+        for other in [bo, cy] {
+            let planned = plan(7, bo).await;
+            assert_eq!(store.move_items(other, &planned).await.unwrap(), None);
+        }
+        assert_eq!(has().await, before);
+
+        // Bo has one more item, and everything else as before.
+        let planned = plan(7, bo).await;
+        store.give("Bo", stack(PYREAL, 1).await).unwrap();
+        let before = has().await;
+        assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+        assert_eq!(has().await, before);
+
+        // Only one of two gets it, and only once.
+        let [to_bo, to_cy, some] = [plan(7, bo).await, plan(7, cy).await, plan(2, bo).await];
+        assert!(store.move_items(ari, &to_cy).await.unwrap().is_some());
+        let after = has().await;
+        assert_eq!((after[0].len(), after[2][0].id), (0, id));
+        for planned in [&to_bo, &to_cy, &some] {
+            assert_eq!(store.move_items(ari, planned).await.unwrap(), None);
+        }
+        assert_eq!(has().await, after);
     }
 }
 

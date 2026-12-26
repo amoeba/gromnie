@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::moves::ChangedItem;
+use super::moves::{ChangedItem, Recipient};
 use super::{
     FIRST_ITEM_ID, GROUND, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
     MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, definitions,
@@ -118,9 +118,9 @@ pub fn remove_ground_items(prefix: Option<&str>) -> String {
 }
 
 /// Statements that have to run in one transaction, in this order. Parameters of
-/// the first: the character's ID and what `move_parameters` returns. It changes
+/// the first: what `move_parameters` returns. It changes
 /// everything or nothing, and returns the `id` of each item that changed. It
-/// does nothing if the character doesn't have exactly what they had before, or
+/// does nothing if someone who takes part doesn't have exactly what they had before, or
 /// if an item isn't where it was on the ground.
 ///
 /// An item that's gone gets nobody as its owner. The second statement removes
@@ -129,20 +129,19 @@ pub fn remove_ground_items(prefix: Option<&str>) -> String {
 pub fn move_items(prefix: Option<&str>) -> [String; 2] {
     let items = table(prefix, "items");
     let field = |index| format!("json_extract(value, '$[{index}]')");
-    let [id, class, amount, container, place, location, since, gone] =
+    let [id, class, amount, container, place, location, since, owner] =
         [0, 1, 2, 3, 4, 5, 6, 7].map(field);
-    let owner = format!("CASE WHEN {location} IS NULL THEN ?1 ELSE {GROUND} END");
     [
         format!(
-            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, CASE WHEN {gone} THEN 0 ELSE {owner} END FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner = ?1) = (SELECT COUNT(*) FROM json_each(?2) WHERE {location} IS NULL) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id"
+            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id"
         ),
         format!("DELETE FROM {items} WHERE owner = 0"),
     ]
 }
 
-/// What there was before and what changes, as JSON. It's all numbers, except for
-/// the locations.
-pub fn move_parameters(planned: &Move) -> [String; 2] {
+/// Who takes part, what there was before and what changes, as JSON. It's all
+/// numbers, except for the locations.
+pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
     // The location, and since when it's there.
     let spot = planned.spot;
     let spot = spot.map(|spot| format!("\"{}\",{}", spot.position.to_text(), spot.since));
@@ -150,31 +149,54 @@ pub fn move_parameters(planned: &Move) -> [String; 2] {
         (ON_GROUND, Some(spot)) => spot.clone(),
         _ => "null,null".into(),
     };
-    let before = planned.before.iter().map(|item| {
-        let ItemRecord {
-            id,
-            class,
-            amount,
-            container,
-            place,
-        } = item;
-        let location = location(*container);
-        format!("[{id},{class},{amount},{container},{place},{location}]")
-    });
+    let row = |id: Option<u32>, class, amount, container, place, owner| {
+        let id = id.map_or("null".into(), |id: u32| id.to_string());
+        let location = location(container);
+        format!("[{id},{class},{amount},{container},{place},{location},{owner}]")
+    };
+    let had = |item: &ItemRecord, owner| {
+        let owner = owner_of(item.container, owner);
+        row(
+            Some(item.id),
+            item.class,
+            item.amount,
+            item.container,
+            item.place,
+            owner,
+        )
+    };
+    let before = planned.before.iter().map(|item| had(item, character_id));
+    let to = planned.to.iter();
+    let theirs = to.flat_map(|to| to.before.iter().map(|item| had(item, to.id)));
     let changed = planned.changed.iter().map(|item| {
-        let id = item.id.map_or("null".into(), |id| id.to_string());
+        let ChangedItem {
+            id, class, place, ..
+        } = *item;
         // The table has no items with an amount of 0, not even for a moment, and
         // nobody has a location.
-        let amount = item.amount.max(1);
-        let is_gone = item.amount == 0;
-        let gone = u32::from(is_gone);
-        let ChangedItem { class, place, .. } = item;
-        let container = if is_gone { 0 } else { item.container };
-        let location = location(container);
-        format!("[{id},{class},{amount},{container},{place},{location},{gone}]")
+        if item.amount == 0 {
+            return row(id, class, 1, 0, place, 0);
+        }
+        let owner = owner_of(item.container, planned.owner(character_id, item));
+        row(id, class, item.amount, item.container, place, owner)
     });
     let json = |rows: Vec<String>| format!("[{}]", rows.join(","));
-    [json(before.collect()), json(changed.collect())]
+    let to = planned.to.iter().map(|to| to.id);
+    let owners = std::iter::once(character_id).chain(to);
+    [
+        json(owners.map(|id| id.to_string()).collect()),
+        json(before.chain(theirs).collect()),
+        json(changed.collect()),
+    ]
+}
+
+/// Who has an item in this container of `character`.
+fn owner_of(container: u32, character: u32) -> u32 {
+    if container == ON_GROUND {
+        GROUND
+    } else {
+        character
+    }
 }
 
 /// What came of a move, from the IDs that the first statement of `move_items`
@@ -301,20 +323,29 @@ impl Items {
             self.items.get(&item.id) == Some(&(GROUND, *item))
                 && self.locations.get(&item.id).map(|at| &at.0) == spot.as_ref().map(|at| &at.0)
         };
-        if self.list(owner) != carried || !lying.iter().all(is_there) {
+        let has_all = |to: &Recipient| {
+            let mut before = to.before.clone();
+            before.sort_by_key(|item| item.id);
+            to.id != owner && self.list(to.id) == before
+        };
+        if self.list(owner) != carried
+            || !lying.iter().all(is_there)
+            || !planned.to.iter().all(has_all)
+        {
             return Ok(None);
         }
         // First, as it's the only thing that can fail.
         let has_new = planned.changed.iter().any(|item| item.id.is_none());
         let new_id = has_new.then(|| self.next_id()).transpose()?;
-        for &ChangedItem {
-            id,
-            class,
-            amount,
-            container,
-            place,
-        } in &planned.changed
-        {
+        for change in &planned.changed {
+            let ChangedItem {
+                id,
+                class,
+                amount,
+                container,
+                place,
+                ..
+            } = *change;
             let Some(id) = id.or(new_id) else {
                 continue;
             };
@@ -323,11 +354,7 @@ impl Items {
                 self.items.remove(&id);
                 continue;
             }
-            let owner = if container == ON_GROUND {
-                GROUND
-            } else {
-                owner
-            };
+            let owner = owner_of(container, planned.owner(owner, change));
             if let Some(spot) = spot.clone().filter(|_| owner == GROUND) {
                 self.locations.insert(id, spot);
             }

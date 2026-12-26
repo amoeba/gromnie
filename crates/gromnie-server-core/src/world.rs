@@ -34,6 +34,7 @@ use crate::time_played::Clock;
 
 mod examine;
 mod friends;
+pub(crate) mod gifts;
 pub(crate) mod ground;
 mod npcs;
 mod oaths;
@@ -116,6 +117,11 @@ pub(crate) enum News {
     Assessed(String),
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
+    /// Someone tried to give this player something, but they don't want gifts.
+    Offered {
+        from: String,
+        gift: String,
+    },
 }
 
 /// Chat that everyone near, or in a channel, gets.
@@ -205,6 +211,8 @@ pub(crate) enum Sighting {
     Left(u32),
     ItemAppeared(Item, Position),
     ItemLeft(u32),
+    /// Another player gave this one something.
+    Received(gifts::Gift),
 }
 
 struct State {
@@ -277,6 +285,9 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
+    /// What others gave the player since the last look.
+    gifts: Vec<gifts::Gift>,
+    refuses_gifts: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -506,6 +517,8 @@ impl World {
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
+                gifts: Vec::new(),
+                refuses_gifts: stats.refuses_gifts,
                 has_allegiance_news: false,
                 leaves_at: None,
                 behind: false,
@@ -930,6 +943,7 @@ impl Presence {
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
+        let gifts = std::mem::take(&mut session.gifts);
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -1002,6 +1016,8 @@ impl Presence {
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
+        // A gift may have been on the ground, and has to leave that first.
+        sightings.extend(gifts.into_iter().map(Sighting::Received));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings
     }
@@ -1146,6 +1162,7 @@ mod tests {
             Sighting::Left(id) => format!("-{id}"),
             Sighting::ItemAppeared(item, _) => format!("+{:x}", item.id),
             Sighting::ItemLeft(id) => format!("-{id:x}"),
+            Sighting::Received(gift) => format!("{} from {}", gift.item.id, gift.from),
         };
         sightings.iter().map(name).collect()
     }

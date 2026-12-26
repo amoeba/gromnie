@@ -1269,6 +1269,27 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         );
         become_stacks(&[(new, 5)]).await;
 
+        // Someone gets all of it, and gives it back.
+        let friend = owner + 1;
+        let has_new = async |owner| {
+            let has = inventory(&file, owner).await;
+            has.items().iter().any(|item| item.id == new)
+        };
+        let to_friend = inventory(&file, owner).await;
+        let to_friend = to_friend.give(new, 5, friend, &Inventory::default());
+        let to_friend = statements(owner, &to_friend.unwrap().0);
+        assert_eq!(run_on_d1(&persist, &to_friend).len(), 1);
+        assert!(run_on_d1(&persist, &to_friend).is_empty(), "only once");
+        become_stacks(&[(new, 5)]).await;
+        assert!(!has_new(owner).await && has_new(friend).await);
+        let back = inventory(&file, friend).await;
+        let back = back.give(new, 5, owner, &inventory(&file, owner).await);
+        let back = statements(friend, &back.unwrap().0);
+        assert_eq!(run_on_d1(&persist, &back).len(), 1);
+        assert!(run_on_d1(&persist, &back).is_empty(), "only once");
+        become_stacks(&[(new, 5)]).await;
+        assert!(has_new(owner).await && !has_new(friend).await);
+
         // Items that are too old disappear, but not if someone has them again.
         let old = format!("'[{new}]'");
         let remove = item_store::remove_ground_items(None).replace("?1", &old);
@@ -1395,9 +1416,9 @@ async fn inventory(file: &Path, owner: u32) -> Inventory {
 
 /// What the store runs for a move, with the parameters in it.
 fn statements(owner: u32, planned: &Move) -> String {
-    let [before, changed] = item_store::move_parameters(planned);
+    let [owners, before, changed] = item_store::move_parameters(owner, planned);
     let sql = item_store::move_items(None).join("; ");
-    sql.replace("?1", &owner.to_string())
+    sql.replace("?1", &format!("'{owners}'"))
         .replace("?2", &format!("'{before}'"))
         .replace("?3", &format!("'{changed}'"))
 }

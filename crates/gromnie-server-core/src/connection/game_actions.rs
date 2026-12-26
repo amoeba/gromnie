@@ -28,7 +28,7 @@ use crate::protocol::{
     GAME_ACTION_DROP_ITEM, GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
     GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS, GAME_ACTION_FELLOWSHIP_CREATE,
     GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT, GAME_ACTION_FELLOWSHIP_RECRUIT,
-    GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_FINISH_BARBER,
+    GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE,
     GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MERGE_STACKS,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
     GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
@@ -320,7 +320,7 @@ impl Connection {
         self.update_stats(id, change).await.is_some()
     }
 
-    /// Change one option. Only those for chat channels, allegiances, being
+    /// Change one option. Only those for chat channels, allegiances, gifts, being
     /// examined and appearing offline do something. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
@@ -335,7 +335,9 @@ impl Connection {
         if let Some(outputs) = self.handle_allegiance_option(action_data).await {
             return outputs;
         }
-        if self.handle_disclosure_option(action_data).await {
+        if self.handle_disclosure_option(action_data).await
+            || self.handle_gift_option(option, on).await
+        {
             return Vec::new();
         }
         let index = option.checked_sub(LISTEN_TO_GENERAL);
@@ -378,6 +380,7 @@ impl Connection {
         };
         self.set_allegiance_options(first).await;
         self.set_disclosure_options(first, options).await;
+        self.set_gift_option(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -723,6 +726,9 @@ impl Connection {
                 | GAME_ACTION_DROP_ITEM
                 | GAME_ACTION_SPLIT_TO_GROUND) => {
                     outputs.extend(self.handle_item_move(opcode, &action.action_data).await);
+                }
+                GAME_ACTION_GIVE => {
+                    outputs.extend(self.handle_gift(&action.action_data).await);
                 }
                 GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),
                 GAME_ACTION_BOOK_PAGE => {
