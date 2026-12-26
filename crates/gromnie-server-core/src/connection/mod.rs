@@ -53,6 +53,7 @@ use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
+use crate::passwords::Passwords;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
@@ -78,6 +79,7 @@ pub struct Connection {
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
     world: Arc<World>,
+    passwords: Arc<Passwords>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
     /// The account's place among those that are logged in.
@@ -102,6 +104,7 @@ impl Connection {
             log_fn: Arc::new(log),
             now_fn: Arc::new(now),
             world: Arc::default(),
+            passwords: Arc::new(Passwords::inline()),
             presence: None,
             login: None,
             trusts_sender: false,
@@ -126,6 +129,13 @@ impl Connection {
     /// a world to itself.
     pub fn with_world(mut self, world: Arc<World>) -> Self {
         self.world = world;
+        self
+    }
+
+    /// Hash passwords with `passwords`, which all connections should share.
+    /// Without this, everything on this thread waits until that's done.
+    pub fn with_passwords(mut self, passwords: Arc<Passwords>) -> Self {
+        self.passwords = passwords;
         self
     }
 
@@ -166,16 +176,20 @@ impl Connection {
     /// An existing account with a non-matching password is rejected — the
     /// login proceeds without a reply, which leaves the client hanging.
     async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
-        let mut existing = self.store.get_account(name).await?;
-        if existing.is_none() {
+        let mut account = self.store.get_account(name).await?;
+        if account.is_none() {
+            let hash = self.passwords.hash(password).await?;
             let now = (self.now_fn)();
-            if self.store.create_account(name, password, now).await? {
+            if self.store.create_account(name, &hash, now).await? {
                 return Ok(true);
             }
             // Another connection just registered the name.
-            existing = self.store.get_account(name).await?;
+            account = self.store.get_account(name).await?;
         }
-        Ok(existing.is_some_and(|account| account.password == password))
+        match account {
+            Some(account) => self.passwords.verify(password, account.password_hash).await,
+            None => Ok(false),
+        }
     }
 
     /// List the characters of an account (empty if the account is unknown).
@@ -336,9 +350,15 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = ParsedLoginRequest::parse(datagram) {
-                    let Some(password) = req.password else {
+                    let Some(password) = req.password.clone() else {
                         return self.refuse_without_password(&req.account);
                     };
+                    // Clients repeat their login while the first one is still
+                    // being checked. It was refused, and checking it again
+                    // would only take a lot of CPU time.
+                    if self.is_logged_in_as(&req) {
+                        return outputs;
+                    }
                     let authenticated = match self.ensure_account(&req.account, &password).await {
                         Ok(ok) => ok,
                         Err(err) => {
@@ -351,6 +371,11 @@ impl Connection {
                     };
                     if !authenticated {
                         self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
+                        self.flow.credentials = Some(Credentials {
+                            account: req.account,
+                            password,
+                            reply: Vec::new(),
+                        });
                         return outputs;
                     }
                     match self.log_in(&req.account).await {
