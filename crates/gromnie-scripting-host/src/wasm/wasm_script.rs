@@ -936,7 +936,9 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
         } => WitGameEventMsg::TradeRegistered(TradeRegisteredMsg {
             initiator_id: *initiator_id,
             partner_id: *partner_id,
-            stamp: *stamp,
+            // Scripts have always got its bits. A new type would break those that
+            // are built already.
+            stamp: stamp.to_bits() as i64,
         }),
         GameEventMsg::TradeOpened { object_id } => WitGameEventMsg::TradeOpened(TradeOpenedMsg {
             object_id: *object_id,

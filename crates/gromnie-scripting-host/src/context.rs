@@ -161,8 +161,6 @@ impl ScriptContext {
     }
 
     pub fn accept_trade(&self) {
-        use asheron_rs::gameactions::TradeAcceptTrade;
-        use asheron_rs::types::{ObjectId, Trade};
         let client = self
             .client
             .try_read()
@@ -173,16 +171,7 @@ impl ScriptContext {
         };
         let _ = self
             .game_action_tx
-            .send(GameActionMessage::TradeAcceptTrade(TradeAcceptTrade {
-                contents: Trade {
-                    partner_id: ObjectId(trade.partner_id),
-                    sequence: trade.stamp as u64,
-                    status: 0,
-                    initiator_id: ObjectId(trade.initiator_id),
-                    accepted: true,
-                    partner_accepted: false,
-                },
-            }));
+            .send(GameActionMessage::TradeAcceptTrade(trade.accept()));
     }
 
     pub fn decline_trade(&self) {
