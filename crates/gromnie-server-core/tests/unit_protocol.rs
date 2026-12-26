@@ -5,13 +5,13 @@
 use gromnie_server_core::protocol;
 
 #[test]
-fn parse_login_request_rejects_garbage_and_empty() {
+fn parsed_login_request_rejects_garbage_and_empty() {
     assert!(protocol::ParsedLoginRequest::parse(&[]).is_none());
     assert!(protocol::ParsedLoginRequest::parse(&[0xFF; 32]).is_none());
 }
 
 #[test]
-fn is_login_request_agrees_with_parse_login_request() {
+fn parse_login_request_rejects_garbage_and_empty() {
     assert!(protocol::parse_login_request(&[]).is_none());
     assert!(protocol::parse_login_request(&[0xFF; 32]).is_none());
 }
