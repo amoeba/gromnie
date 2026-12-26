@@ -54,8 +54,8 @@ under Examining players.
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
-| Books and inscriptions | Action | `WritingBookPageData`, `WritingSetInscription` |
-| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse` |
+| Books and inscriptions | Action | `WritingBookPageData`, `WritingBookData`, `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookDeletePage`, `WritingSetInscription` |
+| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse`, `WritingBookAddPageResponse`, `WritingBookModifyPageResponse`, `WritingBookDeletePageResponse` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
 | Tells | Action | `CommunicationTalkDirectByName`, `CommunicationTalkDirect` |
@@ -127,8 +127,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
-| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage` |
-| Books and inscriptions | Event | `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `ItemGetInscriptionResponse` |
+| Books and inscriptions | Event | `ItemGetInscriptionResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |

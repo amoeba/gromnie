@@ -4,6 +4,8 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use asheron_rs::enums::{GameAction, PropertyInt, PropertyString};
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::types::ObjectId;
@@ -11,11 +13,15 @@ use common::examining::*;
 use common::items::*;
 use common::vendors::{customer, vendor};
 use common::*;
+use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::protocol::encode_message;
+use gromnie_server_core::store::Store;
 
 /// The class ID of Guide to Chat.
 const GUIDE: u32 = 29328;
+/// The class ID of a Book, which players can write in.
+const BOOK: u32 = 364;
 
 /// The first of the IDs that the vendors' goods get, in the order of the
 /// vendors.
@@ -23,6 +29,17 @@ const GOODS: u32 = 0x7F00_0000;
 
 fn seen(value: i32, burden: i32) -> Seen {
     Seen::new(&[(VALUE, value), (BURDEN, burden)], &[])
+}
+
+/// A Book in which players wrote this many pages.
+fn book(pages: i32) -> Seen {
+    let known = [
+        (VALUE, 450),
+        (BURDEN, 460),
+        (PropertyInt::AppraisalPages, pages),
+        (PropertyInt::AppraisalMaxPages, 50),
+    ];
+    Seen::new(&known, &[])
 }
 
 /// What clients are told about an ID that nothing has.
@@ -102,6 +119,31 @@ async fn everyone_in_sight_examines_what_lies_on_the_ground() {
     assert_eq!(examine(&mut alice, apples).await, nothing());
     alice.pushed();
     assert_eq!(examine(&mut alice, apples).await, nothing());
+}
+
+#[tokio::test]
+async fn everyone_in_sight_sees_how_many_pages_a_book_has() {
+    let test = Test::new().await;
+    let item = test.give(BOOK, 1).await;
+    let page = PageChange::Add { author: "Ari" };
+    let added = test.store.inner.change_page(test.ari, item, 0, page).await;
+    assert!(added.unwrap());
+    let mut alice = test.play().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    tell(&mut alice, drop_item(item)).await;
+    bob.pushed();
+    assert_eq!(examine(&mut bob, item).await, book(1));
+}
+
+/// What vendors sell isn't an item yet, so nobody wrote in it.
+#[tokio::test]
+async fn books_for_sale_are_empty() {
+    let test = customer(vec![sells(vendor(), &[BOOK])]).await;
+    let mut ari = test.play().await;
+    ari.pushed();
+    test.store.failing_item_pages.store(true, Ordering::Relaxed);
+    assert_eq!(examine(&mut ari, GOODS).await, book(0));
 }
 
 #[tokio::test]

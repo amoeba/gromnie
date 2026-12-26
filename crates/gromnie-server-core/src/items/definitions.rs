@@ -194,7 +194,7 @@ impl Definition {
 
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017.
-pub(crate) fn temporary() -> [Definition; 11] {
+pub(crate) fn temporary() -> [Definition; 13] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -243,6 +243,17 @@ pub(crate) fn temporary() -> [Definition; 11] {
             slots: Some(slots.bits()),
             ..food(class, name, None, icon, setup_id)
         };
+    let book = |class, name: &str, icon, setup_id, max_pages| Definition {
+        kind: ItemType::WRITABLE.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::BOOK)
+            .bits(),
+        use_radius: Some(1.0),
+        max_stack: 1,
+        max_pages: Some(max_pages),
+        ..food(class, name, None, icon, setup_id)
+    };
     [
         food(258, "Apple", None, 0x1049, 0x0200_00EB),
         Definition {
@@ -280,21 +291,23 @@ pub(crate) fn temporary() -> [Definition; 11] {
         },
         // Retail's had 12 pages.
         Definition {
-            kind: ItemType::WRITABLE.bits(),
+            plural: Some("Guides to Chat".into()),
             behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::BOOK).bits(),
             use_radius: Some(0.3),
             scale: Some(1.22),
             value: 0,
             burden: 5,
-            max_stack: 1,
-            max_pages: Some(12),
-            ..food(
-                29328,
-                "Guide to Chat",
-                Some("Guides to Chat"),
-                0x12D5,
-                0x0200_0153,
-            )
+            ..book(29328, "Guide to Chat", 0x12D5, 0x0200_0153, 12)
+        },
+        Definition {
+            value: 450,
+            burden: 460,
+            ..book(364, "Book", 0x12D5, 0x0200_0153, 50)
+        },
+        Definition {
+            value: 10,
+            burden: 25,
+            ..book(365, "Parchment", 0x1310, 0x0200_0155, 1)
         },
         // TODO: retail's also had palettes and textures, which matter when they're
         // held or lie on the ground.

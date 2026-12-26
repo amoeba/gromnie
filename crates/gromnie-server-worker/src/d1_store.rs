@@ -12,7 +12,7 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::books::{self, Page};
+use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
@@ -213,6 +213,17 @@ fn parameter(value: Value) -> JsValue {
         Value::Number(number) => JsValue::from_f64(number),
         Value::Text(text) => JsValue::from_str(text),
     }
+}
+
+/// Run a query that takes a number and selects pages.
+async fn list_pages(database: &D1Database, sql: String, of: u32) -> Result<Vec<Page>, StoreError> {
+    let stmt = database.prepare(sql).bind(&[JsValue::from_f64(of.into())]);
+    let stmt = stmt.map_err(err)?;
+    let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+    let rows: Vec<PageRow> = result.results().map_err(err)?;
+    rows.iter()
+        .map(|row| serde_json::from_str(&row.page).map_err(err))
+        .collect()
 }
 
 /// Run a query that selects `count`.
@@ -676,18 +687,7 @@ impl Store for D1Store {
         &self,
         class: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
-        Box::pin(async move {
-            let stmt = self
-                .world
-                .prepare(books::list(None))
-                .bind(&[JsValue::from_f64(class.into())])
-                .map_err(err)?;
-            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
-            let rows: Vec<PageRow> = result.results().map_err(err)?;
-            rows.iter()
-                .map(|row| serde_json::from_str(&row.page).map_err(err))
-                .collect()
-        })
+        Box::pin(async move { list_pages(&self.world, books::list(None), class).await })
     }
 
     fn ground_items(
@@ -737,6 +737,27 @@ impl Store for D1Store {
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let (sql, values) = inscriptions::set(None, item, inscription);
+            let values: Vec<_> = values.into_iter().map(parameter).collect();
+            SendFuture::new(self.change_character(sql, &values)).await
+        })
+    }
+
+    fn item_pages(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(async move { list_pages(&self.shard, books::item_pages(None), item).await })
+    }
+
+    fn change_page<'a>(
+        &'a self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (sql, values) = books::change_page(None, owner, item, page, change);
             let values: Vec<_> = values.into_iter().map(parameter).collect();
             SendFuture::new(self.change_character(sql, &values)).await
         })
