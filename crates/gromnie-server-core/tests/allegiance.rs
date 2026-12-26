@@ -719,9 +719,8 @@ async fn only_leaders_can_look_up_members() {
     sworn(d, e, ids[4]).await;
     a.log_off().await;
     c.pushed();
-    let info = events(&c.info("char A").await, INFO).remove(0);
-    assert_eq!(word(&info, 0), ids[0]);
-    let found = members_from(0, &info[4..]);
+    let (about, found) = info(&events(&c.info("char A").await, INFO)[0]);
+    assert_eq!(about, ids[0]);
     assert_eq!(found.names(), ["Char c", "Char b", "Char a"]);
     assert_eq!((found.members, found.followers), (3, 0));
 

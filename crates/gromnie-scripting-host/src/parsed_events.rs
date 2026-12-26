@@ -4,10 +4,6 @@
 //! them itself, and still do. The JSON is what asheron-rs's types serialize to,
 //! with these differences:
 //!
-//! - Channel chat has a `SenderName`. asheron-rs's type lacks the sender, so
-//!   its `Message` was the sender's name.
-//! - `FellowshipQuit` has the `ObjectId` of the member who quit. asheron-rs
-//!   reads it as a boolean.
 //! - A fellowship's tables have no `MaxSize`.
 //! - Types and codes that asheron-rs doesn't know are numbers.
 
@@ -162,7 +158,6 @@ mod tests {
 
     #[test]
     fn channel_chat_has_its_sender() {
-        // asheron-rs's own type for this lacks the sender.
         let parsed = parsed(GameEventMsg::ChannelBroadcast {
             channel: 0x800,
             sender_name: "Bob".to_string(),
@@ -314,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn events_that_asheron_rs_rejects_are_delivered_too() {
+    fn quitters_and_unknown_codes_are_delivered_too() {
         assert_eq!(
             parsed(GameEventMsg::FellowshipMemberQuit { member_id: 1 }).fields,
             json!({"FellowshipQuit": {"ObjectId": 1}})

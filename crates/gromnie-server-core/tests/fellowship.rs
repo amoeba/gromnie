@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::gameevents::{FellowshipFullUpdate, LoginPlayerDescription};
+use asheron_rs::enums::Channel;
+use asheron_rs::gameevents::{
+    CommunicationChannelBroadcast, FellowshipFullUpdate, LoginPlayerDescription,
+};
 use asheron_rs::readers::{ACDataType, read_string, read_u32, read_wstring};
 use asheron_rs::types::{Fellowship, ObjectId};
 use asheron_rs::writers::write_wstring;
@@ -321,9 +324,9 @@ impl Inbox {
                 }
             }
             CHANNEL_BROADCAST => {
-                assert_eq!(read_u32(&mut reader).unwrap(), FELLOW_CHANNEL);
-                let sender = read_string(&mut reader).unwrap();
-                Seen::Chat(sender, read_string(&mut reader).unwrap())
+                let chat = CommunicationChannelBroadcast::read(&mut reader).unwrap();
+                assert_eq!(chat.channel, Channel::FELLOW);
+                Seen::Chat(chat.sender_name, chat.message)
             }
             0x2BD => {
                 let text = read_string(&mut reader).unwrap();

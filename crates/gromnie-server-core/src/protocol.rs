@@ -9,7 +9,7 @@ use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
     GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
-use asheron_rs::gameactions::CommunicationTalkDirect;
+use asheron_rs::gameactions::{CommunicationChannelBroadcast, CommunicationTalkDirect};
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -158,7 +158,6 @@ pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
 
-pub(crate) const CHANNEL_FELLOW: u32 = Channel::FELLOW.bits();
 pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 pub fn name_of_c2s_opcode(opcode: u32) -> String {
@@ -1224,8 +1223,9 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
                 accept: read_bool(&mut cursor).ok()?,
             }
         }
-        GAME_ACTION_CHANNEL_BROADCAST if read_u32(&mut cursor).ok()? == CHANNEL_FELLOW => {
-            Action::Say(read_short_string(&mut cursor)?)
+        GAME_ACTION_CHANNEL_BROADCAST => {
+            let chat = CommunicationChannelBroadcast::read(&mut cursor).ok()?;
+            (chat.channel == Channel::FELLOW).then_some(Action::Say(chat.message))?
         }
         _ => return None,
     })
