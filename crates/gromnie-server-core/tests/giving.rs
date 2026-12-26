@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{GameAction, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{CharacterOptions1, GameAction, WeenieError, WeenieErrorWithString};
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -271,6 +271,27 @@ async fn nobody_gets_what_they_do_not_want() {
 
     bob.send(accept(1)).await;
     assert_eq!(tell(&mut alice, give(bo, apples, 5)).await.len(), 3);
+}
+
+/// Clients also send all options at once.
+#[tokio::test]
+async fn gifts_can_be_turned_off_with_all_options() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    bob.send(action(loaded, &[])).await;
+    let all = |first: CharacterOptions1| {
+        // Flags for the second set of options, the first set, no spells, and the
+        // second set
+        let options = [0x40, first.bits(), 0, 0];
+        action(GameAction::CharacterCharacterOptionsEvent, &options)
+    };
+    bob.send(all(CharacterOptions1::empty())).await;
+    let told = tell(&mut alice, give(bo, apples, 5)).await;
+    assert_eq!(told, not_accepted(apples));
+    bob.send(all(CharacterOptions1::ALLOW_GIVE)).await;
+    assert_eq!(tell(&mut alice, give(bo, apples, 5)).await.len(), 3);
+    assert_eq!(test.has_items(bo).await, [(apples, 5, 0)]);
 }
 
 #[tokio::test]
