@@ -96,11 +96,8 @@ pub(crate) fn encode_login_player_description(
         (PropertyInt::Gender as u32, setup.gender as i32),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
-        (
-            PropertyInt::EncumbranceVal as u32,
-            total_burden(items) as i32,
-        ),
-        (PropertyInt::CoinValue as u32, total_coins(items) as i32),
+        (PropertyInt::EncumbranceVal as u32, total_burden(items)),
+        (PropertyInt::CoinValue as u32, total_coins(items)),
     ];
     let int64_props: [(u32, i64); 2] = [
         (
