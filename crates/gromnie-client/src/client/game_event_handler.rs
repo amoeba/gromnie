@@ -1,5 +1,5 @@
+use crate::client::event_queue::EventSender;
 use asheron_rs::readers::{ACDataType, ACReader};
-use tokio::sync::mpsc;
 use tracing::error;
 
 use gromnie_events::{OrderedGameEvent, ProtocolEvent};
@@ -53,7 +53,7 @@ pub trait GameEventHandler<T: ACDataType> {
 pub fn dispatch_game_event<T, H, F>(
     handler: &mut H,
     cursor: &mut dyn ACReader,
-    event_tx: &mpsc::Sender<ClientEvent>,
+    event_tx: &EventSender,
     object_id: u32,
     sequence: u32,
     message_sequence: u32,
@@ -80,7 +80,7 @@ where
         message_sequence,
         event: to_game_event_msg(parsed.clone()),
     });
-    let _ = event_tx.try_send(ClientEvent::Protocol(protocol_event));
+    event_tx.send(ClientEvent::Protocol(protocol_event));
 
     handler.handle(parsed);
 

@@ -17,6 +17,9 @@ use crate::throttle::Throttle;
 const COMMANDS: (u32, f64) = (20, 3.0);
 /// The same for an account that reports others.
 const REPORTS: (u32, f64) = (3, 300.0);
+/// The same for an account that uses the channels for staff. Each use reads the
+/// role of everyone who listens.
+const STAFF_CHANNELS: (u32, f64) = (20, 3.0);
 
 pub(crate) struct Accounts {
     state: Mutex<State>,
@@ -28,6 +31,7 @@ struct State {
     last_token: u64,
     commands: Throttle,
     reports: Throttle,
+    staff_channels: Throttle,
 }
 
 struct Entry {
@@ -57,6 +61,7 @@ impl Default for Accounts {
                 last_token: 0,
                 commands: Throttle::new(COMMANDS.0, COMMANDS.1),
                 reports: Throttle::new(REPORTS.0, REPORTS.1),
+                staff_channels: Throttle::new(STAFF_CHANNELS.0, STAFF_CHANNELS.1),
             }),
         }
     }
@@ -125,6 +130,10 @@ impl Accounts {
 
     pub(crate) fn may_report(&self, now: f64, account: &str) -> bool {
         self.lock().reports.allow(now, account)
+    }
+
+    pub(crate) fn may_use_staff_channel(&self, now: f64, account: &str) -> bool {
+        self.lock().staff_channels.allow(now, account)
     }
 }
 

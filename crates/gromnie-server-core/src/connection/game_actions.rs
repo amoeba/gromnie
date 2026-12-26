@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use super::Connection;
 use super::allegiance::parse_action;
 use super::friends::APPEAR_OFFLINE;
+use super::staff;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
@@ -45,7 +46,8 @@ use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
-    CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyBool,
+    Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup,
+    PropertyBool,
 };
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{
@@ -191,6 +193,13 @@ impl Connection {
             SpeechKind::Allegiance(room) => return turbine_chat(room, ALLEGIANCE_CHAT),
             SpeechKind::Kin(kin) => {
                 return self.build_kin_chat(kin, speech.speaker_id, &sender_name, &text);
+            }
+            SpeechKind::Staff(channel) => {
+                let (id, _) = self.actor_identity();
+                let is_own = speech.speaker_id == id;
+                let speaker = if is_own { "" } else { &sender_name };
+                let channel = Channel::from_bits_retain(channel);
+                return self.build_channel_broadcast(channel, speaker, &text);
             }
             SpeechKind::Talk => (
                 OPCODE_COMMUNICATION_HEAR_SPEECH,
@@ -618,6 +627,10 @@ impl Connection {
         if let Some(action) = ParsedOrderedGameAction::parse(payload) {
             if let Some(action) = parse_action(action.action_opcode, &action.action_data) {
                 outputs.extend(self.handle_allegiance_action(action).await);
+                return;
+            }
+            if let Some(action) = staff::parse_action(action.action_opcode, &action.action_data) {
+                outputs.extend(self.handle_staff_action(action).await);
                 return;
             }
             match action.action_opcode {

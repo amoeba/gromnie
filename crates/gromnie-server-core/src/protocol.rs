@@ -7,9 +7,9 @@ use std::io::Cursor;
 
 use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
-    GameMessageGroup, PacketHeaderFlags, S2CMessage,
+    GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
-use asheron_rs::gameactions::CommunicationTalkDirect;
+use asheron_rs::gameactions::{CommunicationChannelBroadcast, CommunicationTalkDirect};
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -27,10 +27,8 @@ pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
-/// Parse untrusted input without panicking. asheron-rs's generated readers
-/// trust length prefixes on the wire; a malformed or hostile payload could
-/// otherwise ask the allocation layer for gigabytes. Any failure — including
-/// a panic inside a generated reader — is reported as `None`.
+/// Parse untrusted input without panicking. Any failure — including a panic
+/// inside one of asheron-rs's generated readers — is reported as `None`.
 fn safe_parse<T, F>(f: F) -> Option<T>
 where
     F: FnOnce() -> Option<T>,
@@ -157,8 +155,11 @@ pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
     action_opcode!(AllegianceAllegianceInfoRequest);
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
+pub const GAME_ACTION_ADD_TO_CHANNEL: u32 = action_opcode!(CommunicationAddToChannel);
+pub const GAME_ACTION_REMOVE_FROM_CHANNEL: u32 = action_opcode!(CommunicationRemoveFromChannel);
+pub const GAME_ACTION_CHANNEL_LIST: u32 = action_opcode!(CommunicationChannelList);
+pub const GAME_ACTION_CHANNEL_INDEX: u32 = action_opcode!(CommunicationChannelIndex);
 
-pub(crate) const CHANNEL_FELLOW: u32 = Channel::FELLOW.bits();
 pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 pub fn name_of_c2s_opcode(opcode: u32) -> String {
@@ -672,7 +673,8 @@ pub struct ParsedLoginRequest {
     pub login_type: u32,
     pub timestamp: i32,
     pub account: String,
-    pub password: String,
+    /// `None` for the types of login that don't use one.
+    pub password: Option<String>,
 }
 
 impl ParsedLoginRequest {
@@ -682,56 +684,19 @@ impl ParsedLoginRequest {
     ///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
     ///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
     ///   AccountToLoginAs (string) | Password (string32l, WString)
+    ///
+    /// asheron-rs can only read the types that end with a password or a
+    /// ticket, so this doesn't use its `LoginRequestHeader`.
     pub fn parse(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-        safe_parse(|| Self::from_packet(datagram))
+        safe_parse(|| Self::from_datagram(datagram))
     }
 
-    fn from_packet(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-        let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+    fn from_datagram(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        let mut cursor = Cursor::new(datagram);
+        let header = PacketHeader::read(&mut cursor).ok()?;
         if !header.flags.contains(PacketHeaderFlags::LOGIN_REQUEST) {
             return None;
         }
-        // asheron-rs models AccountPassword and GLS tickets, but older ACE clients
-        // sent the account-only auth variant (type 1) that the generated enum
-        // rejects. Preserve that established server behavior with the smallest
-        // possible local fallback for this otherwise covered packet envelope.
-        let packet = match C2SPacket::read(&mut Cursor::new(datagram)) {
-            Ok(packet) => packet,
-            Err(_) => return Self::from_legacy(datagram),
-        };
-        let login = packet.login_request?;
-        let (client_version, length, login_type, timestamp, account, password) = match login {
-            asheron_rs::types::LoginRequestHeader::Type2(login) => (
-                login.client_version,
-                login.length,
-                asheron_rs::enums::NetAuthType::AccountPassword as u32,
-                login.sequence as i32,
-                login.account,
-                login.password.0,
-            ),
-            asheron_rs::types::LoginRequestHeader::Type40000002(login) => (
-                login.client_version,
-                login.length,
-                asheron_rs::enums::NetAuthType::GlsTicket as u32,
-                login.sequence as i32,
-                login.account,
-                login.gls_ticket,
-            ),
-        };
-
-        Some(ParsedLoginRequest {
-            client_version,
-            length,
-            login_type,
-            timestamp,
-            account,
-            password,
-        })
-    }
-
-    fn from_legacy(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-        let payload = datagram.get(PacketHeader::BASE_SIZE..)?;
-        let mut cursor = Cursor::new(payload);
         let client_version = read_string(&mut cursor).ok()?;
         let length = read_u32(&mut cursor).ok()?;
         let login_type = read_u32(&mut cursor).ok()?;
@@ -739,7 +704,11 @@ impl ParsedLoginRequest {
         let timestamp = read_i32(&mut cursor).ok()?;
         let account = read_string(&mut cursor).ok()?;
         let _account_to_login_as = read_string(&mut cursor).ok()?;
-        let password = read_string32l(&mut cursor, false).ok()?;
+        let password = if login_type == NetAuthType::AccountPassword as u32 {
+            Some(read_string32l(&mut cursor, false).ok()?)
+        } else {
+            None
+        };
         Some(ParsedLoginRequest {
             client_version,
             length,
@@ -892,7 +861,7 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
 /// Extract (message, target's ID) from a Communication_TalkDirect payload.
 pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(String, u32)> {
     safe_parse(|| {
-        // asheron-rs would trust any length, so check it first.
+        // asheron-rs also reads strings with a 32-bit length, so check it first.
         read_short_string(&mut Cursor::new(action_data))?;
         let tell = CommunicationTalkDirect::read(&mut Cursor::new(action_data)).ok()?;
         Some((tell.message, tell.target_id.0))
@@ -900,7 +869,7 @@ pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(Str
 }
 
 /// Both sets of options in Character_CharacterOptionsEvent. That's enough
-/// for now, and asheron-rs would trust the lengths of the lists before it.
+/// for now, and the lists before it are skipped without reading them.
 pub(crate) fn parse_character_options(
     action_data: &[u8],
 ) -> Option<(CharacterOptions1, CharacterOptions2)> {
@@ -1224,15 +1193,16 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
                 accept: read_bool(&mut cursor).ok()?,
             }
         }
-        GAME_ACTION_CHANNEL_BROADCAST if read_u32(&mut cursor).ok()? == CHANNEL_FELLOW => {
-            Action::Say(read_short_string(&mut cursor)?)
+        GAME_ACTION_CHANNEL_BROADCAST => {
+            let chat = CommunicationChannelBroadcast::read(&mut cursor).ok()?;
+            (chat.channel == Channel::FELLOW).then_some(Action::Say(chat.message))?
         }
         _ => return None,
     })
 }
 
-/// `read_string`, but safe for untrusted input: it trusts the string's length,
-/// which can be 32-bit and negative, when it allocates.
+/// `read_string`, but only for strings with a 16-bit length. Nothing that a
+/// client sends has to be longer.
 pub(crate) fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
     let rest = cursor.get_ref().get(cursor.position() as usize..)?;
     let (length, text) = rest.split_first_chunk()?;

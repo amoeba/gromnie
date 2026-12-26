@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use gromnie_client::client::{Client, ClientEvent, Pump, PumpError, Step};
+use gromnie_client::client::{Client, ClientEvent, Pump, PumpError, Step, event_queue};
 use gromnie_client::transport::{ClientTransport, NativeUdpTransport};
 use gromnie_events::{ClientSystemEvent, ProtocolEvent, S2CEvent, SimpleClientAction};
 use tokio::sync::mpsc::{Receiver as CommandReceiver, Sender as CommandSender};
@@ -13,11 +13,6 @@ use tokio::sync::mpsc::{Receiver as CommandReceiver, Sender as CommandSender};
 use crate::event::{BridgeEvent, BridgeEventKind, Character};
 const COMMAND_CAPACITY: usize = 1_024;
 const EVENT_CAPACITY: usize = 4_096;
-/// `gromnie-client` publishes raw events with `try_send`, so this buffer is the
-/// only protection against drops before the actor forwards them. It matches the
-/// bridge event queue; a burst larger than this between two actor iterations
-/// (50 ms) can still drop raw events, which is acceptable for a chat-only v1.
-const RAW_EVENT_CAPACITY: usize = 4_096;
 /// The client does not retransmit `CharacterEnterWorldRequest`, so give up if
 /// the character login is not acknowledged within this window.
 const ENTER_WORLD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -151,7 +146,7 @@ async fn run_client(
 ) {
     emitter.emit(BridgeEventKind::Connecting);
 
-    let (event_sender, mut raw_events) = tokio::sync::mpsc::channel(RAW_EVENT_CAPACITY);
+    let (event_sender, mut raw_events) = event_queue();
     let address = format!("{host}:{port}");
     let transport: Box<dyn ClientTransport> = match transport {
         Some(transport) => transport,
@@ -369,7 +364,7 @@ fn forward_event(
             if let Some(chat) = protocol.as_chat_message() {
                 emitter.emit(BridgeEventKind::Chat {
                     message: chat.text,
-                    message_type: chat.message_type,
+                    message_type: chat.message_type.code(),
                 });
             }
         }

@@ -284,6 +284,8 @@ impl State {
                     && (speaker == listener || self.allegiances.is_kin(speaker, kin, listener))
             }
             SpeechKind::Channel(_) => true,
+            // This needs their roles. See `Presence::tell_staff`.
+            SpeechKind::Staff(_) => false,
             SpeechKind::Talk | SpeechKind::Emote | SpeechKind::SoulEmote => {
                 match (self.sessions.get(&speaker), self.sessions.get(&listener)) {
                     (Some(speaker), Some(listener)) => listener.is_near(speaker),

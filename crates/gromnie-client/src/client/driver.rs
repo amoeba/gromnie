@@ -105,17 +105,23 @@ pub struct ClientHandle {
 }
 
 impl ClientHandle {
-    /// A handle without a loop, and the game actions sent through it.
+    /// A handle with a loop that only waits to shut down, and the game actions
+    /// sent through it.
     #[cfg(test)]
     pub(crate) fn detached() -> (Self, mpsc::UnboundedReceiver<GameActionMessage>) {
         let (game_actions, sent) = mpsc::unbounded_channel();
+        let (exit_tx, exit) = watch::channel(None);
+        let (shutdown, mut shutdown_rx) = watch::channel(false);
         let handle = Self {
             commands: mpsc::unbounded_channel().0,
             game_actions,
             scene: watch::channel(Scene::Connecting(crate::client::ConnectingScene::new())).1,
-            exit: watch::channel(None).1,
-            shutdown: watch::channel(false).0,
-            join: tokio::spawn(async {}),
+            exit,
+            shutdown,
+            join: tokio::spawn(async move {
+                let _ = shutdown_rx.changed().await;
+                exit_tx.send_replace(Some(LoopExit::Shutdown));
+            }),
         };
         (handle, sent)
     }
@@ -493,7 +499,7 @@ mod tests {
     }
 
     async fn spawn_test_handle() -> ClientHandle {
-        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (raw_event_tx, _raw_event_rx) = crate::client::event_queue();
         let (client, _action_tx) = Client::new_with_transport(
             0,
             "127.0.0.1:9000".to_string(),
@@ -512,7 +518,7 @@ mod tests {
     /// The TUI logs in and chats through this channel.
     #[tokio::test]
     async fn handles_actions_while_the_server_is_quiet() {
-        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (raw_event_tx, _raw_event_rx) = crate::client::event_queue();
         let (mut client, action_tx) = Client::new_with_transport(
             0,
             "127.0.0.1:9000".to_string(),
