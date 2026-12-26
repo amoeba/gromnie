@@ -21,6 +21,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::Page;
+use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -411,6 +412,19 @@ impl Store for FlakyStore {
                 return Err(StoreError::new("connection lost"));
             }
             Ok(moved)
+        })
+    }
+
+    fn make_deal<'a>(&'a self, id: u32, deal: &'a Deal) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_moves.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        let earlier = self.earlier_move.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some((owner, earlier)) = earlier {
+                assert!(self.inner.move_items(owner, &earlier).await?.is_some());
+            }
+            self.unless_failing(self.inner.make_deal(id, deal)).await
         })
     }
 

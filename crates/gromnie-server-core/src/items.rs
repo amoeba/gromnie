@@ -8,6 +8,7 @@
 //! somewhere else, such as on the ground. Only the operator can, outside of the game.
 
 pub mod books;
+pub mod deals;
 pub mod definitions;
 pub mod moves;
 pub mod store;

@@ -85,9 +85,9 @@ pub type Position = usize;
 /// What a character carries.
 #[derive(Clone, Debug, Default)]
 pub struct Inventory {
-    records: Vec<ItemRecord>,
+    pub(super) records: Vec<ItemRecord>,
     /// The records that make sense, by place.
-    items: Vec<Item>,
+    pub(super) items: Vec<Item>,
     /// Where on the ground something can come from or go to.
     spot: Option<Spot>,
 }
@@ -149,26 +149,38 @@ impl Inventory {
         self.carried(id).is_ok()
     }
 
-    /// Everything there is after a move, also on the ground. `new_id` is the ID
-    /// of the item that's new.
-    pub(crate) fn after(&self, planned: &Move, new_id: Option<u32>) -> Vec<Item> {
+    /// Everything there is after a move, also on the ground. `new_ids` are the
+    /// IDs of the items that are new, in their order.
+    pub(crate) fn after(&self, planned: &Move, new_ids: &[u32]) -> Vec<Item> {
+        self.after_with(planned, new_ids, &[])
+    }
+
+    /// The same, if some of them are of kinds that there weren't before, but that
+    /// `others` have.
+    pub(super) fn after_with(&self, planned: &Move, new_ids: &[u32], others: &[Item]) -> Vec<Item> {
         let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
         let mut items: Vec<Item> = self.items.iter().filter(is_same).cloned().collect();
-        let changed = planned.changed.iter();
-        let changed = changed.filter(|new| new.amount > 0 && !new.theirs);
-        items.extend(changed.filter_map(|new| {
-            let mut same_class = self.items.iter();
-            let same_class = same_class.find(|item| item.stack.class() == new.class)?;
-            Some(Item {
-                id: new.id.or(new_id)?,
+        let mut new_ids = new_ids.iter().copied();
+        for new in &planned.changed {
+            let mut known = self.items.iter().chain(others);
+            let known = known.find(|item| item.stack.class() == new.class);
+            let id = new.id.or_else(|| new_ids.next());
+            let (Some(known), Some(id), false) = (known, id, new.theirs) else {
+                continue;
+            };
+            let Some(amount) = u16::try_from(new.amount).ok().filter(|n| *n > 0) else {
+                continue;
+            };
+            items.push(Item {
+                id,
                 stack: Stack {
-                    definition: same_class.stack.definition.clone(),
-                    amount: u16::try_from(new.amount).ok()?,
+                    definition: known.stack.definition.clone(),
+                    amount,
                 },
                 container: new.container,
                 place: new.place,
-            })
-        }));
+            });
+        }
         items
     }
 
@@ -195,7 +207,7 @@ impl Inventory {
         is_carried.then_some(item).ok_or(Refusal::NotCarried)
     }
 
-    fn plan(&self, changed: Vec<ChangedItem>) -> Move {
+    pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
         Move {
             before: self.records.clone(),
             spot: self.spot,
@@ -421,11 +433,7 @@ impl Inventory {
         let was_there = moving
             .and_then(|id| self.get(id).ok())
             .is_some_and(|item| item.container == container);
-        // Those that nobody sees now could be back later, and need room then.
-        let hidden = self.records.iter().filter(|record| {
-            record.container == container && self.items.iter().all(|item| item.id != record.id)
-        });
-        if !was_there && others.len() + hidden.count() >= usize::from(capacity) {
+        if !was_there && others.len() + self.hidden(container) >= usize::from(capacity) {
             return Err(Refusal::BadContainer);
         }
         let position = others.len().min(position as usize);
@@ -445,6 +453,58 @@ impl Inventory {
             .filter(|(moved, item)| moved.place != item.place);
         let moved = moved.map(|(moved, _)| moved).collect();
         Ok((place(position), position, moved))
+    }
+
+    /// How many items in a pack nobody sees now. They could be back later, and
+    /// need room then.
+    fn hidden(&self, container: u32) -> usize {
+        let hidden = self.records.iter().filter(|record| {
+            record.container == container && self.items.iter().all(|item| item.id != record.id)
+        });
+        hidden.count()
+    }
+
+    /// Find places for new items or packs in front of all others in the main
+    /// pack, each in front of the one before it. That's where the client puts
+    /// those that it's told about. Also returns how others move to make room, or
+    /// `None` if there isn't enough.
+    pub(super) fn room_in_front(
+        &self,
+        count: usize,
+        is_pack: bool,
+    ) -> Option<(Vec<u32>, Vec<ChangedItem>)> {
+        if count == 0 {
+            return Some(Default::default());
+        }
+        let capacity = if is_pack {
+            MAX_SIDE_PACKS
+        } else {
+            MAX_PACK_ITEMS
+        };
+        let others: Vec<&Item> = self
+            .contents(0)
+            .filter(|item| item.stack.capacity().is_some() == is_pack)
+            .collect();
+        if others.len() + self.hidden(0) + count > usize::from(capacity) {
+            return None;
+        }
+        // At most 102 of each, so this can't be too large.
+        let count = count as u32;
+        let first = others.first().map(|item| item.place);
+        if let Some(first) = first.filter(|first| *first > count) {
+            let place = |index| u64::from(first) * u64::from(count - index) / u64::from(count + 1);
+            let places = (0..count).map(|index| place(index) as u32);
+            return Some((places.collect(), Vec::new()));
+        }
+        let places = (0..count).map(|index| (count - index) * PLACE_GAP);
+        let moved = others
+            .iter()
+            .zip(count + 1..)
+            .map(|(item, index)| ChangedItem {
+                place: index * PLACE_GAP,
+                ..(*item).into()
+            });
+        Some((places.collect(), moved.collect()))
     }
 }
 
@@ -601,7 +661,7 @@ mod tests {
                 _ => inventory.merge(on_ground.unwrap(), apples, 1).unwrap().0,
             };
             let moved = items.change(OWNER, &planned).unwrap().unwrap();
-            let after = inventory.after(&planned, moved.new_id);
+            let after = inventory.after(&planned, &moved.new_ids);
             let mut after: Vec<_> = after
                 .iter()
                 .map(|item| (item.id, u32::from(item.stack.amount), item.container))

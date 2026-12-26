@@ -19,6 +19,7 @@ const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
 const SACK: u32 = 166;
 const GUIDE: u32 = 29328;
+const ALL: [u32; 4] = [APPLE, 259, PYREAL, SACK];
 
 /// A store that the operator can put items in.
 trait Operated: Store {
@@ -386,8 +387,7 @@ async fn the_database_refuses_definitions_that_cannot_be() {
 }
 
 async fn inventory(store: &dyn Store, owner: u32) -> Inventory {
-    let classes = [SACK, APPLE, PYREAL];
-    let found = store.item_definitions(&classes).await.unwrap();
+    let found = store.item_definitions(&ALL).await.unwrap();
     let (inventory, wrong) =
         Inventory::new(store.list_items(owner).await.unwrap(), &by_class(found));
     assert_eq!(wrong, []);
@@ -452,6 +452,84 @@ async fn stores_agree_about_moves() {
         done += 1;
     }
     assert!(done > 300, "{done}");
+}
+
+/// Whatever someone buys and moves in between, the stores agree, and nobody ever
+/// has more value than before.
+#[tokio::test]
+async fn purchases_never_create_value() {
+    let stores = stores();
+    let definitions = by_class(MemoryStore::new().item_definitions(&ALL).await.unwrap());
+    let mut owner = 0;
+    for store in &stores {
+        owner = add(&**store, "Ari").await;
+        for (class, amount) in [(SACK, 1), (PYREAL, 25_000), (PYREAL, 25_000), (PYREAL, 9)] {
+            store.give("Ari", stack(class, amount).await).unwrap();
+        }
+    }
+    let worth = |records: &[ItemRecord]| -> u64 {
+        let values = records
+            .iter()
+            .map(|record| u64::from(definitions[&record.class].value) * u64::from(record.amount));
+        values.sum()
+    };
+    let mut number: u64 = 5;
+    let mut below = |limit: usize| {
+        number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
+        (number >> 33) as usize % limit
+    };
+    let [memory, sqlite] = &stores;
+    let mut before = worth(&memory.list_items(owner).await.unwrap());
+    let [mut bought, mut refused] = [0; 2];
+    for _ in 0..1_500 {
+        let has = inventory(&**memory, owner).await;
+        let ids: Vec<u32> = has.items().iter().map(|item| item.id).collect();
+        let [id, other] = [ids[below(ids.len())], ids[below(ids.len())]];
+        let amount = below(150) as u32;
+        let is_purchase = below(3) == 0;
+        let moved = if is_purchase {
+            let rate = [1.0, 1.1, 1.55][below(3)];
+            let wanted = (0..below(4)).map(|_| {
+                let class = ALL[below(ALL.len())];
+                (definitions[&class].clone(), below(150) as u32)
+            });
+            let Ok(purchase) = has.buy(rate, &wanted.collect::<Vec<_>>()) else {
+                refused += 1;
+                continue;
+            };
+            bought += 1;
+            let deal = &purchase.deal;
+            let moved = memory.make_deal(owner, deal).await.unwrap();
+            assert_eq!(sqlite.make_deal(owner, deal).await.unwrap(), moved);
+            // Not a second time
+            assert_eq!(memory.make_deal(owner, deal).await.unwrap(), None);
+            assert_eq!(sqlite.make_deal(owner, deal).await.unwrap(), None);
+            let new_ids = &moved.as_ref().unwrap().new_ids;
+            assert_eq!(new_ids.len(), purchase.bought.len());
+            moved
+        } else {
+            let container = [0, other][below(2)];
+            let planned = match below(3) {
+                0 => has.put(id, container, amount).map(|planned| planned.0),
+                1 => has.merge(id, other, amount).map(|planned| planned.0),
+                _ => {
+                    let planned = has.split(id, container, amount, amount);
+                    planned.map(|planned| planned.0)
+                }
+            };
+            let Ok(planned) = planned else { continue };
+            let moved = memory.move_items(owner, &planned).await.unwrap();
+            assert_eq!(sqlite.move_items(owner, &planned).await.unwrap(), moved);
+            moved
+        };
+        assert!(moved.is_some());
+        let records = memory.list_items(owner).await.unwrap();
+        assert_eq!(sqlite.list_items(owner).await.unwrap(), records);
+        let now = worth(&records);
+        assert!(now <= before && (is_purchase || now == before));
+        before = now;
+    }
+    assert!(bought > 50 && refused > 50, "{bought} {refused}");
 }
 
 /// Two connections could plan a move at the same time, or one could repeat it.

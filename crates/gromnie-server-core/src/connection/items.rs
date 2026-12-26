@@ -564,7 +564,7 @@ impl Connection {
                 let (planned, left, mut new) = planned.map_err(reason)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
                 let (mut outputs, moved) = changed.await?;
-                new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
+                new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 outputs.extend(self.build_stack_size(&left));
                 outputs.extend(self.build_ground_item(&new, spot.position));
                 Ok(outputs)
@@ -621,7 +621,7 @@ impl Connection {
                 let (planned, left, mut new, position) = planned.map_err(reason)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
                 let (mut outputs, moved) = changed.await?;
-                new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
+                new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 let is_in = split.container_id.0;
                 let kind = container_type(&new);
                 outputs.extend(self.build_stack_size(&left));
@@ -686,7 +686,7 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let before = carried(inventory.items());
         // The ID doesn't matter yet.
-        let after = carried(&inventory.after(planned, Some(0)));
+        let after = carried(&inventory.after(planned, &[0]));
         if max_burden.is_some_and(|max| total_burden(after.iter()) > max) {
             return Err(WeenieError::YouAreTooEncumbered);
         }
@@ -709,7 +709,7 @@ impl Connection {
                 .iter()
                 .map(|item| item.id)
                 .collect();
-            let new = lying(&inventory.after(planned, moved.new_id));
+            let new = lying(&inventory.after(planned, &moved.new_ids));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
         let mut outputs = Vec::new();
@@ -717,7 +717,7 @@ impl Connection {
             outputs.extend(self.build_ground_item_gone(id));
         }
         self.flow.load = Load::new(&before);
-        let mut load = Load::new(&carried(&inventory.after(planned, moved.new_id)));
+        let mut load = Load::new(&carried(&inventory.after(planned, &moved.new_ids)));
         for Gift { item, .. } in &received.gifts {
             // Otherwise the move knew about it, and may have changed it.
             if !self.flow.load.remove(item.id) {
@@ -740,7 +740,7 @@ impl Connection {
 
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
         if planned.changed.is_empty() {
-            return Ok(Moved { new_id: None });
+            return Ok(Moved::default());
         }
         match self.store.move_items(character_id, planned).await {
             Ok(Some(moved)) => Ok(moved),
