@@ -38,6 +38,8 @@ fn assert_refuses(data_dir: &Path, culprit: &Path) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{culprit:?}: {stdout}");
+    // It logs this first, as opening them can take a while.
+    assert!(stdout.contains("starting v"), "{stdout}");
     assert!(!stdout.contains("listening on"), "{stdout}");
     let culprit = culprit.to_str().unwrap();
     assert!(stderr.contains(culprit), "{culprit:?}: {stderr}");
