@@ -71,9 +71,10 @@ wrangler d1 execute gromnie-shard --remote --command \
   "INSERT INTO items (class, amount, owner) SELECT 258, 5, id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1"
 ```
 
-The items so far are Apple (258), Bread (259) and Pyreal (273). A stack has at
-most 100 apples or loaves, or 25,000 pyreals. A pack has room for 102 items.
-This command doesn't check any of that. For the native server, it's
+The items so far are Apple (258), Bread (259), Pyreal (273) and Sack (166). A
+stack has at most 100 apples or loaves, or 25,000 pyreals, and sacks don't
+stack. The main pack has room for 7 packs and 102 other items. This command
+doesn't check any of that. For the native server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
 
 What kinds of items there are is in the `item_definitions` table of the

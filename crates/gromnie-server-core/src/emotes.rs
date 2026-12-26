@@ -151,6 +151,21 @@ impl Gesture {
     }
 }
 
+/// The bit in a gesture's number that says that it's the player's doing.
+pub(crate) const BY_PLAYER: u16 = 0x8000;
+
+static LOG_OUT: Command = Command::LogOut;
+
+/// The animation for logging off. In the retail captures, it's never the
+/// player's doing.
+pub(crate) fn log_out_command(number: u16) -> PackedMotionCommand {
+    PackedMotionCommand {
+        command_id: LOG_OUT.clone(),
+        packed_sequence: number & !BY_PLAYER,
+        speed: 1.0,
+    }
+}
+
 /// The last gestures that a character made.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Gestures {
@@ -175,6 +190,14 @@ impl Gestures {
         self.count = self.count.wrapping_add(1);
     }
 
+    /// Log off. That's the server's doing, so no client can ask for it.
+    /// Nobody needs to see earlier gestures anymore.
+    pub(crate) fn log_out(&mut self) {
+        self.recent = [None; REMEMBERED];
+        self.recent[REMEMBERED - 1] = Some(&LOG_OUT);
+        self.count = self.count.wrapping_add(1);
+    }
+
     /// The same as `since`, but those up to the number `split` are apart from
     /// those after it.
     pub(crate) fn since_split_at(&self, told: u16, split: u16) -> [Vec<PackedMotionCommand>; 2] {
@@ -193,11 +216,14 @@ impl Gestures {
             .skip(REMEMBERED - new)
             .filter_map(|(command, later)| {
                 let number = self.count.wrapping_sub(later);
-                Some(PackedMotionCommand {
-                    command_id: (*command)?.clone(),
-                    // The highest bit means that it's the player's doing.
-                    packed_sequence: number | 0x8000,
-                    speed: 1.0,
+                let command = (*command)?;
+                Some(match *command == LOG_OUT {
+                    true => log_out_command(number),
+                    false => PackedMotionCommand {
+                        command_id: command.clone(),
+                        packed_sequence: number | BY_PLAYER,
+                        speed: 1.0,
+                    },
                 })
             })
             .collect()
@@ -242,6 +268,18 @@ mod tests {
         assert!(!wave(1).is_after(1) && !wave(1).is_after(2) && !wave(0x7FFF).is_after(0));
         assert_eq!(gesture(Command::SitState, 1), None);
         assert_eq!(gesture(Command::LogOut, 1), None);
+    }
+
+    #[test]
+    fn logging_off_is_not_the_players_doing_and_replaces_other_gestures() {
+        // From the captures. The client takes the number for the command.
+        assert_eq!(log_out_command(1).command_id as u16, 0x11E);
+        let mut gestures = Gestures::default();
+        gestures.add(&gesture(Command::Wave, 1).unwrap());
+        gestures.log_out();
+        assert_eq!(gestures.since(0), [log_out_command(2)]);
+        assert_eq!(gestures.since(0)[0].packed_sequence, 2);
+        assert!(gestures.since(2).is_empty());
     }
 
     #[test]

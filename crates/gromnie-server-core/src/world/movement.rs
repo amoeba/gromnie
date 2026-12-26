@@ -135,7 +135,7 @@ impl State {
 
     /// Tell those near a character what's new about it, unless that happens
     /// too often. The character's own player may see others now, too.
-    fn announce(&mut self, character: u32, now: f64) {
+    pub(super) fn announce(&mut self, character: u32, now: f64) {
         if let Some(session) = self.sessions.get_mut(&character)
             && session.body.has_news(now)
         {

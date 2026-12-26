@@ -1,19 +1,29 @@
-//! Telling the client about the items that its character has.
+//! Telling the client about the items that its character has, and moving them.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::io::Cursor;
 
 use asheron_rs::enums::{
-    ContainerProperties, GameMessageGroup, ItemType, ObjectDescriptionFlag, PhysicsState, Usable,
+    ContainerProperties, GameEvent, GameMessageGroup, ItemType, ObjectDescriptionFlag,
+    PhysicsState, PropertyInstanceId, S2CMessage, Usable, WeenieError,
 };
-use asheron_rs::messages::s2c::ItemCreateObject;
+use asheron_rs::gameactions::{
+    InventoryPutItemInContainer, InventoryStackableMerge, InventoryStackableSplitToContainer,
+};
+use asheron_rs::gameevents::{ItemOnViewContents, ItemServerSaysContainId};
+use asheron_rs::messages::s2c::{
+    CharacterServerSaysAttemptFailed, ItemCreateObject, ItemServerSaysRemove, ItemUpdateStackSize,
+    QualitiesUpdateInstanceId,
+};
+use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
     ContentProfile, DataId, ObjDesc, ObjectId, PackableList, PackedDWORD, PhysicsDesc,
     PublicWeenieDesc,
 };
 
 use super::Connection;
-use crate::items::{Definition, Item};
+use crate::items::moves::{Inventory, Position, Refusal};
+use crate::items::store::Moved;
+use crate::items::{Item, Move, definitions};
 use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
 
@@ -28,6 +38,7 @@ const ANIMATION_FRAME: u32 = 0x2_0000;
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
 // These are from ACProtocol's protocol.xml, and ACE's WeenieHeaderFlag has the same.
 const PLURAL_NAME: u32 = 0x1;
+const ITEMS_CAPACITY: u32 = 0x2;
 const VALUE: u32 = 0x8;
 const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
@@ -43,11 +54,21 @@ const ICON_UNDERLAY: u32 = 0x1;
 /// How an item that nobody holds lies: ACE's `Placement.Resting`.
 const RESTING: u32 = 101;
 
-/// The list of what a player has, as in Login_PlayerDescription.
-pub(super) fn content_profile(items: &[Item]) -> PackableList<ContentProfile> {
-    let items = items.iter().map(|item| ContentProfile {
+fn container_type(item: &Item) -> ContainerProperties {
+    match item.stack.capacity() {
+        Some(_) => ContainerProperties::Container,
+        None => ContainerProperties::None,
+    }
+}
+
+/// The list of what's in a player's main pack, as in Login_PlayerDescription.
+/// It's also what's in a pack, as in Item_OnViewContents.
+pub(super) fn content_profile<'a>(
+    items: impl Iterator<Item = &'a Item>,
+) -> PackableList<ContentProfile> {
+    let items = items.map(|item| ContentProfile {
         object_id: ObjectId(item.id),
-        container_type: ContainerProperties::None,
+        container_type: container_type(item),
     });
     let list: Vec<_> = items.collect();
     PackableList {
@@ -62,9 +83,13 @@ fn total(numbers: impl Iterator<Item = u32>) -> i32 {
     i32::try_from(total).unwrap_or(i32::MAX)
 }
 
+fn burdens<'a>(items: impl Iterator<Item = &'a Item>) -> impl Iterator<Item = u32> {
+    items.map(|item| item.stack.burden())
+}
+
 /// How much all of it weighs, in burden units.
-pub(super) fn total_burden(items: &[Item]) -> i32 {
-    total(items.iter().map(|item| item.stack.burden()))
+pub(super) fn total_burden<'a>(items: impl Iterator<Item = &'a Item>) -> i32 {
+    total(burdens(items))
 }
 
 /// How much all of the coins are worth. The client shows it next to a stack of
@@ -76,14 +101,17 @@ pub(super) fn total_coins(items: &[Item]) -> i32 {
     total(coins.map(|item| item.stack.value()))
 }
 
-/// What the client needs to know about an item in the pack of `owner`. The
-/// fields are those that retail servers sent.
-fn describe(item: &Item, owner: u32) -> ItemCreateObject {
+/// What the client needs to know about an item that `owner` has. The fields are
+/// those that retail servers sent. `contents` is the burden of what's in it.
+/// The value of that doesn't count: retail's packs that weighed up to 13481
+/// still had a value of 65, the same as empty ones.
+fn describe(item: &Item, owner: u32, contents: u32) -> ItemCreateObject {
     let stack = &item.stack;
     let definition = &*stack.definition;
-    // The message has no room for more.
-    let burden = u16::try_from(stack.burden()).unwrap_or(u16::MAX);
+    // A pack can weigh more than the message has room for.
+    let burden = u16::try_from(stack.burden().saturating_add(contents)).unwrap_or(u16::MAX);
     let burden = Some(burden).filter(|burden| *burden > 0);
+    let is_stack = definition.max_stack > 1 || stack.amount > 1;
 
     let when = |there: bool, flag: u32| if there { flag } else { 0 };
     let physics_flags = SETUP
@@ -92,9 +120,9 @@ fn describe(item: &Item, owner: u32) -> ItemCreateObject {
         | when(definition.effects.is_some(), EFFECT_TABLE)
         | when(definition.scale.is_some(), SCALE);
     let header = VALUE
-        | STACK_SIZE
-        | MAX_STACK_SIZE
         | CONTAINER
+        | when(is_stack, STACK_SIZE | MAX_STACK_SIZE)
+        | when(definition.items_capacity.is_some(), ITEMS_CAPACITY)
         | when(definition.plural.is_some(), PLURAL_NAME)
         | when(definition.usable.is_some(), USABLE)
         | when(definition.use_radius.is_some(), USE_RADIUS)
@@ -159,7 +187,7 @@ fn describe(item: &Item, owner: u32) -> ItemCreateObject {
             behavior,
             header2: has_header2.then_some(ICON_UNDERLAY),
             plural_name: definition.plural.clone(),
-            items_capacity: None,
+            items_capacity: definition.items_capacity,
             container_capacity: None,
             ammunition_type: None,
             value: Some(stack.value()),
@@ -170,9 +198,9 @@ fn describe(item: &Item, owner: u32) -> ItemCreateObject {
             combat_use: None,
             structure: None,
             max_structure: None,
-            stack_size: Some(stack.amount),
-            max_stack_size: Some(definition.max_stack),
-            container_id: Some(ObjectId(owner)),
+            stack_size: is_stack.then_some(stack.amount),
+            max_stack_size: is_stack.then_some(definition.max_stack),
+            container_id: Some(ObjectId(container_id(item.container, owner))),
             wielder_id: None,
             valid_slots: None,
             slot: None,
@@ -198,11 +226,52 @@ fn describe(item: &Item, owner: u32) -> ItemCreateObject {
     }
 }
 
+/// What a client can ask for.
+#[derive(Debug)]
+enum Request {
+    Put(InventoryPutItemInContainer),
+    Merge(InventoryStackableMerge),
+    Split(InventoryStackableSplitToContainer),
+}
+
+impl Request {
+    /// The item that the client waits for.
+    fn item(&self) -> u32 {
+        match self {
+            Self::Put(put) => put.object_id.0,
+            Self::Merge(merge) => merge.object_id.0,
+            Self::Split(split) => split.object_id.0,
+        }
+    }
+}
+
+/// How the client calls a pack. The main one has the character's ID.
+fn container_id(container: u32, owner: u32) -> u32 {
+    match container {
+        0 => owner,
+        container => container,
+    }
+}
+
+fn reason(refusal: Refusal) -> WeenieError {
+    match refusal {
+        Refusal::NotCarried => WeenieError::IllegalInventoryTransaction,
+        Refusal::BadContainer => WeenieError::BadContain,
+        Refusal::BadAmount => WeenieError::BadParam,
+        Refusal::DifferentStacks => WeenieError::YouCannotMergeDifferentStacks,
+    }
+}
+
+/// Read what a client sent, if it's complete.
+fn parse<T: ACDataType>(action_data: &[u8]) -> Option<T> {
+    T::read(&mut Cursor::new(action_data)).ok()
+}
+
 impl Connection {
     /// What a character has, or `None` if that can't be read. Leaves out items
     /// without a definition, so that they don't lock anyone out. They stay in
     /// the store, and come back with their definition.
-    pub(super) async fn load_items(&self, character_id: u32) -> Option<Vec<Item>> {
+    pub(super) async fn load_items(&self, character_id: u32) -> Option<Inventory> {
         let records = match self.store.list_items(character_id).await {
             Ok(records) => records,
             Err(err) => {
@@ -214,7 +283,7 @@ impl Connection {
         classes.sort_unstable();
         classes.dedup();
         let definitions = match self.store.item_definitions(&classes).await {
-            Ok(definitions) => definitions.into_iter(),
+            Ok(definitions) => definitions::by_class(definitions),
             Err(err) => {
                 self.log(&format!(
                     "STORE_ERROR item_definitions({character_id}): {err}"
@@ -222,24 +291,43 @@ impl Connection {
                 return None;
             }
         };
-        let definitions: HashMap<u32, Arc<Definition>> = definitions
-            .map(|definition| (definition.class, Arc::new(definition)))
-            .collect();
-        let items = records.into_iter().filter_map(|record| {
-            let item = record.item(&definitions);
-            if item.is_none() {
-                self.log(&format!("UNKNOWN_ITEM of {character_id}: {record:?}"));
-            }
-            item
-        });
-        Some(items.collect())
+        let (inventory, wrong) = Inventory::new(records, &definitions);
+        for record in wrong {
+            self.log(&format!("UNKNOWN_ITEM of {character_id}: {record:?}"));
+        }
+        Some(inventory)
     }
 
-    /// Tell the client about each item in the character's pack.
-    pub(super) fn build_items(&mut self, character_id: u32, items: &[Item]) -> Vec<Vec<u8>> {
+    /// Tell the client about everything that the character has: first the main
+    /// pack, and then what's in each of the others.
+    pub(super) fn build_items(&mut self, character_id: u32, inventory: &Inventory) -> Vec<Vec<u8>> {
+        let main: Vec<Item> = inventory.contents(0).cloned().collect();
+        let mut outputs = self.build_objects(character_id, inventory, &main);
+        for pack in main.iter().filter(|item| item.stack.capacity().is_some()) {
+            let contents: Vec<Item> = inventory.contents(pack.id).cloned().collect();
+            let list = protocol::encode_message(&ItemOnViewContents {
+                container_id: ObjectId(pack.id),
+                items: content_profile(contents.iter()),
+            });
+            let event = GameEvent::ItemOnViewContents as u32;
+            outputs.extend(self.build_ordered_game_event(character_id, event, &list));
+            outputs.extend(self.build_objects(character_id, inventory, &contents));
+        }
+        outputs
+    }
+
+    fn build_objects(
+        &mut self,
+        character_id: u32,
+        inventory: &Inventory,
+        items: &[Item],
+    ) -> Vec<Vec<u8>> {
         let payloads: Vec<Vec<u8>> = items
             .iter()
-            .map(|item| protocol::encode_message(&describe(item, character_id)))
+            .map(|item| {
+                let contents = burdens(inventory.contents(item.id)).fold(0, u32::saturating_add);
+                protocol::encode_message(&describe(item, character_id, contents))
+            })
             .collect();
         let messages: Vec<_> = payloads
             .iter()
@@ -251,6 +339,179 @@ impl Connection {
             .collect();
         self.build_s2c_messages(&messages)
     }
+
+    /// Put, merge or split items that the character has. Returns what the client
+    /// is told. It waits for an answer to each of these, so there has to be one
+    /// even if nothing happens.
+    pub(super) async fn handle_item_move(
+        &mut self,
+        opcode: u32,
+        action_data: &[u8],
+    ) -> Vec<Vec<u8>> {
+        let request = match opcode {
+            protocol::GAME_ACTION_PUT_ITEM_IN_CONTAINER => parse(action_data).map(Request::Put),
+            protocol::GAME_ACTION_MERGE_STACKS => parse(action_data).map(Request::Merge),
+            _ => parse(action_data).map(Request::Split),
+        };
+        let Some(request) = request else {
+            self.log(&format!(
+                "UNPARSEABLE_ITEM_MOVE opcode=0x{opcode:04x} size={}",
+                action_data.len()
+            ));
+            return Vec::new();
+        };
+        if !self.has_character() {
+            return Vec::new();
+        }
+        let id = request.item();
+        if !self.flow.item_moves.allow((self.now_fn)(), "") {
+            return self.build_item_refusal(id, WeenieError::YoureTooBusy);
+        }
+        let (character_id, name) = self.actor_identity();
+        self.log(&format!(
+            "Item move of {name} ({character_id}): {request:?}"
+        ));
+        match self.move_items(character_id, request).await {
+            Ok(outputs) => outputs,
+            Err(reason) => self.build_item_refusal(id, reason),
+        }
+    }
+
+    /// Returns what the client is told, which is what retail servers sent, or
+    /// why it isn't possible.
+    async fn move_items(
+        &mut self,
+        character_id: u32,
+        request: Request,
+    ) -> Result<Vec<Vec<u8>>, WeenieError> {
+        let inventory = self.load_items(character_id).await;
+        let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
+        // The main pack is 0 for the server, but not for the client.
+        let container = |ObjectId(id)| match id {
+            id if id == character_id => 0,
+            0 => character_id,
+            id => id,
+        };
+        match request {
+            Request::Put(put) => {
+                let ObjectId(id) = put.object_id;
+                let to = container(put.container_id);
+                let planned = inventory.put(id, to, put.slot_index);
+                let (planned, position) = planned.map_err(reason)?;
+                self.store_move(character_id, &planned).await?;
+                let item = inventory.items().iter().find(|item| item.id == id);
+                let is_in = put.container_id.0;
+                let mut outputs = self.build_item_container(id, is_in);
+                let kind = item.map_or(ContainerProperties::None, container_type);
+                outputs.extend(self.build_item_position(id, is_in, position, kind));
+                Ok(outputs)
+            }
+            Request::Merge(merge) => {
+                let planned = inventory.merge(merge.object_id.0, merge.target_id.0, merge.amount);
+                let (planned, [from, to]) = planned.map_err(reason)?;
+                self.store_move(character_id, &planned).await?;
+                let mut outputs = self.build_stack_size(&to);
+                if from.stack.amount > 0 {
+                    outputs.extend(self.build_stack_size(&from));
+                    return Ok(outputs);
+                }
+                self.flow.item_sequences.remove(&from.id);
+                let gone = protocol::encode_message(&ItemServerSaysRemove {
+                    object_id: ObjectId(from.id),
+                });
+                let opcode = S2CMessage::ItemServerSaysRemove as u32;
+                outputs.extend(self.build_ui_message(opcode, &gone));
+                Ok(outputs)
+            }
+            Request::Split(split) => {
+                let to = container(split.container_id);
+                let ObjectId(id) = split.object_id;
+                let planned = inventory.split(id, to, split.slot_index, split.amount);
+                let (planned, left, mut new, position) = planned.map_err(reason)?;
+                let moved = self.store_move(character_id, &planned).await?;
+                new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
+                let is_in = split.container_id.0;
+                let kind = container_type(&new);
+                let mut outputs = self.build_stack_size(&left);
+                outputs.extend(self.build_item_position(new.id, is_in, position, kind));
+                outputs.extend(self.build_objects(character_id, &inventory, &[new]));
+                Ok(outputs)
+            }
+        }
+    }
+
+    async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
+        if planned.changed.is_empty() {
+            return Ok(Moved { new_id: None });
+        }
+        match self.store.move_items(character_id, planned).await {
+            Ok(Some(moved)) => Ok(moved),
+            Ok(None) => {
+                self.log(&format!("OUTDATED_ITEM_MOVE of {character_id}"));
+                Err(WeenieError::ActionCancelled)
+            }
+            Err(err) => {
+                self.log(&format!("STORE_ERROR move_items({character_id}): {err}"));
+                Err(WeenieError::ActionCancelled)
+            }
+        }
+    }
+
+    fn build_item_refusal(&mut self, item: u32, reason: WeenieError) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&CharacterServerSaysAttemptFailed {
+            object_id: ObjectId(item),
+            reason,
+        });
+        // asheron-rs has it as a message of its own, but in all captures it's
+        // an event, and in ACE too.
+        let event = S2CMessage::CharacterServerSaysAttemptFailed as u32;
+        self.build_ordered_game_event(character_id, event, &payload)
+    }
+
+    /// Tell the client which pack an item is in.
+    fn build_item_container(&mut self, item: u32, container: u32) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.item_sequences.entry(item).or_default().container;
+        *sequence = sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&QualitiesUpdateInstanceId {
+            sequence: *sequence,
+            object_id: ObjectId(item),
+            key: PropertyInstanceId::Container,
+            value: ObjectId(container),
+        });
+        self.build_ui_message(S2CMessage::QualitiesUpdateInstanceId as u32, &payload)
+    }
+
+    /// Tell the client where in a pack to show an item.
+    fn build_item_position(
+        &mut self,
+        item: u32,
+        container: u32,
+        position: Position,
+        container_type: ContainerProperties,
+    ) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&ItemServerSaysContainId {
+            object_id: ObjectId(item),
+            container_id: ObjectId(container),
+            slot_index: position as u32,
+            container_type,
+        });
+        let event = GameEvent::ItemServerSaysContainId as u32;
+        self.build_ordered_game_event(character_id, event, &payload)
+    }
+
+    fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.item_sequences.entry(item.id).or_default().amount;
+        *sequence = sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&ItemUpdateStackSize {
+            sequence: *sequence,
+            object_id: ObjectId(item.id),
+            amount: item.stack.amount.into(),
+            new_value: item.stack.value(),
+        });
+        self.build_ui_message(S2CMessage::ItemUpdateStackSize as u32, &payload)
+    }
 }
 
 #[cfg(test)]
@@ -261,8 +522,8 @@ mod tests {
     use asheron_rs::readers::ACDataType;
 
     use super::*;
-    use crate::items::Stack;
     use crate::items::definitions::temporary;
+    use crate::items::{Definition, Stack};
 
     /// The client finds the fields by the flags in both headers.
     #[test]
@@ -274,14 +535,17 @@ mod tests {
             target_kind: Some(ItemType::FOOD.bits()),
             icon_overlay: Some(0x10),
             icon_underlay: Some(0x11),
+            items_capacity: Some(24),
             scale: Some(1.5),
             ..apple
         };
         let item = Item {
             id: 0x8000_0000,
             stack: Stack::new(definition.clone(), 2).unwrap(),
+            container: 0,
+            place: 0,
         };
-        let sent = protocol::encode_message(&describe(&item, 7));
+        let sent = protocol::encode_message(&describe(&item, 7, 50));
         let mut reader = Cursor::new(&sent);
         let read = ItemCreateObject::read(&mut reader).unwrap();
         assert_eq!(reader.position(), sent.len() as u64);
@@ -299,7 +563,9 @@ mod tests {
         assert_eq!(weenie.icon_overlay, Some(PackedDWORD(0x10)));
         assert_eq!(weenie.icon_underlay, Some(PackedDWORD(0x11)));
         assert_eq!(weenie.stack_size, Some(2));
-        assert_eq!(weenie.burden, Some(100));
+        assert_eq!(weenie.burden, Some(150));
+        assert_eq!(weenie.items_capacity, Some(24));
+        assert_eq!(weenie.container_id, Some(ObjectId(7)));
     }
 
     #[test]
