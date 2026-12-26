@@ -7,6 +7,7 @@
 mod common;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use asheron_rs::enums::{Command, GameAction, GameEvent, S2CMessage, WeenieError};
 use asheron_rs::gameevents::{CommunicationTransientString, CommunicationWeenieError, ItemUseDone};
@@ -67,8 +68,11 @@ fn use_on(source: u32, target: u32) -> Vec<u8> {
     action(GameAction::InventoryUseWithTargetEvent, &[source, target])
 }
 
+/// Craft, and wait until the clap is over.
 async fn craft(player: &mut Player, source: u32, target: u32) -> Vec<Answer> {
-    read_answers(&player.send(use_on(source, target)).await)
+    let mut received = player.send(use_on(source, target)).await;
+    received.extend(player.wake().await);
+    read_answers(&received)
 }
 
 /// What the client is told if there's no recipe.
@@ -334,7 +338,7 @@ async fn recipes_that_cannot_be_read_are_read_later() {
     let mut ari = test.play().await;
     let failing = &test.store.failing_recipes;
     failing.store(true, Ordering::Relaxed);
-    let done = [Done(WeenieError::ActionCancelled)];
+    let done = [Claps(test.ari, 1), Done(WeenieError::ActionCancelled)];
     assert_eq!(craft(&mut ari, flour, water).await, done);
     failing.store(false, Ordering::Relaxed);
     assert_eq!(craft(&mut ari, flour, water).await.len(), 7);
@@ -358,9 +362,9 @@ async fn recipes_that_make_no_sense_are_left_out() {
     assert!(ari.log().contains(&line));
 }
 
-/// The maintainer wants no limit on how fast players craft.
+/// The maintainer wants no other limit than the clap.
 #[tokio::test]
-async fn players_can_craft_as_fast_as_they_like() {
+async fn players_can_craft_all_the_time() {
     let test = Test::new().await;
     let flour = test.give(FLOUR, 90).await;
     let water = test.give(WATER, 90).await;
@@ -392,8 +396,10 @@ async fn others_see_the_clap() {
     test.server.wait(5);
     bob.pushed();
     ari.pushed();
-    craft(&mut ari, flour, water).await;
+    ari.send(use_on(flour, water)).await;
     assert_eq!(read_answers(&bob.pushed()), [Claps(test.ari, 1)]);
+    ari.wake().await;
+    assert_eq!(read_answers(&bob.pushed()), []);
     // The client that crafts isn't told twice.
     assert_eq!(read_answers(&ari.pushed()), []);
 }
@@ -420,4 +426,124 @@ async fn the_logout_animation_comes_after_the_claps() {
     });
     assert_eq!(numbers, [(1, 1, 0), (2, 2, 0)]);
     assert_eq!(craft(&mut ari, flour, flour).await, []);
+}
+
+/// A player with 3 flour and 3 water, who claps.
+async fn clapping() -> (Test, Player, [u32; 2]) {
+    let test = Test::new().await;
+    let items = [test.give(FLOUR, 3).await, test.give(WATER, 3).await];
+    let mut ari = test.play().await;
+    let received = ari.send(use_on(items[0], items[1])).await;
+    assert_eq!(read_answers(&received), [Claps(test.ari, 1)]);
+    (test, ari, items)
+}
+
+/// As in the client's data, where the animation has 30 frames for a second.
+#[tokio::test]
+async fn the_result_comes_when_the_clap_is_over() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    let before = [(flour, 3, 0), (water, 3, 0)];
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(1)));
+    // It's too early.
+    assert!(ari.conn.wake().await.is_empty());
+    assert!(ari.pushed().is_empty());
+    assert_eq!(test.has().await, before);
+
+    assert_eq!(read_answers(&ari.wake().await).len(), 6);
+    assert_eq!(test.has().await.len(), 3);
+    // Only once
+    assert_eq!(ari.conn.wakes_in(), None);
+    assert!(ari.wake().await.is_empty());
+    assert_eq!(test.has().await.len(), 3);
+}
+
+/// Hosts can set their clock back.
+#[tokio::test]
+async fn nobody_claps_for_longer_if_the_clock_is_wrong() {
+    let (test, mut ari, _) = clapping().await;
+    test.server.set_back(100);
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::ZERO));
+    assert_eq!(read_answers(&ari.wake().await).len(), 6);
+}
+
+/// That's what retail said to someone who was busy. It didn't do it later.
+#[tokio::test]
+async fn nobody_starts_another_craft_while_they_clap() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    for _ in 0..3 {
+        let refused = ari.send(use_on(flour, water)).await;
+        assert_eq!(read_answers(&refused), [Done(WeenieError::YoureTooBusy)]);
+    }
+    assert_eq!(read_answers(&ari.wake().await).len(), 6);
+    assert!(ari.wake().await.is_empty());
+    let dough = water + 1;
+    let after = [(flour, 2, 0), (water, 2, 0), (dough, 1, 0)];
+    assert_eq!(test.has().await, after);
+}
+
+#[tokio::test]
+async fn items_that_are_gone_after_the_clap_are_not_used() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    ari.send(drop_item(water)).await;
+    let received = ari.wake().await;
+    assert_eq!(read_answers(&received), [Done(WeenieError::None)]);
+    assert_eq!(test.has().await, [(flour, 3, 0)]);
+}
+
+#[tokio::test]
+async fn items_that_are_offered_while_clapping_are_not_used() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    bob.send(action(GameAction::TradeOpenTradeNegotiations, &[test.ari]))
+        .await;
+    ari.pushed();
+    ari.send(action(GameAction::TradeAddToTrade, &[flour, 0]))
+        .await;
+    let refusal = [Done(WeenieError::TradeItemBeingTraded)];
+    assert_eq!(read_answers(&ari.wake().await), refusal);
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+}
+
+/// Neither ends the clap early, and nothing is lost.
+#[tokio::test]
+async fn whoever_leaves_while_clapping_makes_nothing() {
+    let before = |[flour, water]: [u32; 2]| [(flour, 3, 0), (water, 3, 0)];
+    let (test, mut ari, items) = clapping().await;
+    ari.start_log_off().await;
+    assert_eq!(ari.conn.wakes_in(), None);
+    test.server.wait(1);
+    assert!(ari.wake().await.is_empty());
+    assert_eq!(test.has().await, before(items));
+
+    // Also not after coming back.
+    test.server.wait(4);
+    test.server.world.expire(test.server.now());
+    ari.pushed();
+    assert!(entered(&ari.enter(test.ari).await));
+    assert_eq!(ari.conn.wakes_in(), None);
+
+    let (test, mut ari, items) = clapping().await;
+    ari.conn.close().await;
+    test.server.wait(1);
+    assert!(ari.wake().await.is_empty());
+    assert_eq!(test.has().await, before(items));
+
+    // Another connection plays the character now.
+    let (test, mut ari, [flour, water]) = clapping().await;
+    let mut second = test.play().await;
+    assert!(ari.wake().await.is_empty());
+    assert_eq!(test.has().await, before([flour, water]));
+    assert_eq!(craft(&mut second, flour, water).await.len(), 7);
+}
+
+#[tokio::test]
+async fn items_that_cannot_be_read_after_the_clap_are_not_used() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    let failing = &test.store.failing_items;
+    failing.store(true, Ordering::Relaxed);
+    let done = [Done(WeenieError::ActionCancelled)];
+    assert_eq!(read_answers(&ari.wake().await), done);
+    failing.store(false, Ordering::Relaxed);
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
 }

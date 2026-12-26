@@ -1,13 +1,11 @@
 //! Crafting: using one carried item on another.
 //!
 //! All of this is what retail servers sent in January 2017, for the 100 crafts in
-//! the 14 captures with the most cooking. There, the rest came 1.1 seconds after the
-//! clap, when that was over.
-//!
-//! TODO: undecided: whether to wait for that too. Then nobody could craft more than
-//! once a second or so.
+//! the 14 captures with the most cooking. The character claps, and the rest comes
+//! when that's over.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use asheron_rs::enums::{GameEvent, PropertyInt, WeenieError};
 use asheron_rs::gameactions::InventoryUseWithTargetEvent;
@@ -20,12 +18,25 @@ use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::recipes::Recipe;
 
-/// What a player wants to use on what, and what that makes.
+/// How long someone claps, in seconds: the animation for `ClapHands` in the motion
+/// table of characters (0x09000001 in client_portal.dat) has 30 frames, and shows 30
+/// a second. In the captures, the rest came 1.05 seconds after the clap (the median
+/// of 277).
+const CLAP_TIME: f64 = 1.0;
+
+/// What a player uses on what, while their character claps.
+#[derive(Debug)]
+pub(super) struct Crafting {
+    source: u32,
+    target: u32,
+    ends_at: f64,
+}
+
+/// What a player wants to use on what, with everything else that they have.
 struct Attempt {
     inventory: Inventory,
     source: Item,
     target: Item,
-    recipe: Option<Arc<Recipe>>,
 }
 
 /// Why nothing came of it.
@@ -40,44 +51,89 @@ enum Failure {
 
 impl Connection {
     /// Use an item on another. The client waits until it's told that this is done,
-    /// so there's always an answer. The maintainer wants no limit on how often.
+    /// so there's always an answer. The maintainer wants no limit on how often,
+    /// apart from the clap.
     pub(super) async fn handle_use_on(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let request: Option<InventoryUseWithTargetEvent> = parse(action_data);
         let Some(request) = request else {
             self.log(&format!("UNPARSEABLE_USE_ON size={}", action_data.len()));
             return self.build_use_done(WeenieError::None);
         };
+        // Clients wait, but in the captures, retail said this to someone who was busy
+        // with something else, and forgot about the second item. ACE says it here too.
+        if self.crafting.is_some() {
+            return self.build_use_done(WeenieError::YoureTooBusy);
+        }
         let (source, target) = (request.object_id.0, request.target_id.0);
-        let attempt = match self.attempt(source, target).await {
-            Ok(attempt) => attempt,
+        if let Err(reason) = self.attempt(source, target).await {
+            return self.build_use_done(reason);
+        }
+        self.crafting = Some(Crafting {
+            source,
+            target,
+            ends_at: (self.now_fn)() + CLAP_TIME,
+        });
+        self.clap()
+    }
+
+    /// How long until the character is done with what it's doing. A host should call
+    /// `wake` then. This changes with every datagram.
+    pub fn wakes_in(&self) -> Option<Duration> {
+        let left = self.crafting.as_ref()?.ends_at - (self.now_fn)();
+        // If it's more, someone set the clock back.
+        let left = Some(left).filter(|left| (0.0..=CLAP_TIME).contains(left));
+        Some(Duration::from_secs_f64(left.unwrap_or(0.0)))
+    }
+
+    /// Finish what the character was doing, if it's time for that. Returns the
+    /// datagrams to send to the client. Unlike `next_push`, this must not be
+    /// cancelled, or the client doesn't find out what happened.
+    pub async fn wake(&mut self) -> Vec<Vec<u8>> {
+        if self.wakes_in() != Some(Duration::ZERO) {
+            return Vec::new();
+        }
+        match self.crafting.take() {
+            // Another connection may play the character now.
+            Some(crafting) if self.is_in_world() => self.finish_craft(&crafting).await,
+            _ => Vec::new(),
+        }
+    }
+
+    /// The clap is over. A lot can have happened to the items in the meantime.
+    async fn finish_craft(&mut self, crafting: &Crafting) -> Vec<Vec<u8>> {
+        let attempt = self.attempt(crafting.source, crafting.target).await;
+        let found = match attempt {
+            Ok(attempt) => self.find_recipe(&attempt).await.map(|it| (attempt, it)),
+            Err(reason) => Err(reason),
+        };
+        let (attempt, recipe) = match found {
+            Ok(found) => found,
             Err(reason) => return self.build_use_done(reason),
         };
-        // Retail characters also clapped if nothing came of it.
-        let mut outputs = self.clap();
-        let crafted = self.craft(&attempt).await;
-        outputs.extend(crafted.unwrap_or_else(|failure| {
-            let mut outputs = Vec::new();
-            let reason = match failure {
-                Failure::NoRecipe => {
-                    let [source, target] = [&attempt.source, &attempt.target].map(name);
-                    let text = format!("You cannot use {source} on {target}.");
-                    outputs.extend(self.build_status(&text));
-                    WeenieError::CraftGeneralErrorNoUiMsg
-                }
-                Failure::TooHeavy => {
-                    outputs.extend(self.build_error(WeenieError::YouAreTooEncumbered));
-                    WeenieError::CraftGeneralErrorUiMsg
-                }
-                Failure::Failed => WeenieError::CraftGeneralErrorUiMsg,
-            };
-            outputs.extend(self.build_error(reason.clone()));
-            outputs.extend(self.build_use_done(reason));
-            outputs
-        }));
+        let failure = match self.craft(&attempt, recipe).await {
+            Ok(outputs) => return outputs,
+            Err(failure) => failure,
+        };
+        let mut outputs = Vec::new();
+        let reason = match failure {
+            Failure::NoRecipe => {
+                let [source, target] = [&attempt.source, &attempt.target].map(name);
+                let text = format!("You cannot use {source} on {target}.");
+                outputs.extend(self.build_status(&text));
+                WeenieError::CraftGeneralErrorNoUiMsg
+            }
+            Failure::TooHeavy => {
+                outputs.extend(self.build_error(WeenieError::YouAreTooEncumbered));
+                WeenieError::CraftGeneralErrorUiMsg
+            }
+            Failure::Failed => WeenieError::CraftGeneralErrorUiMsg,
+        };
+        outputs.extend(self.build_error(reason.clone()));
+        outputs.extend(self.build_use_done(reason));
         outputs
     }
 
-    /// Look up both items and the recipe. If the character can't even try, this
+    /// Look up both items. If the character can't use them on each other, this
     /// returns what the client is told.
     async fn attempt(&self, source: u32, target: u32) -> Result<Attempt, WeenieError> {
         if !self.has_character() {
@@ -95,35 +151,41 @@ impl Connection {
         let (Ok(source), Ok(target)) = (carried(source), carried(target)) else {
             return Err(WeenieError::None);
         };
-        let recipe = if source.id == target.id {
-            None
-        } else {
-            let classes = (source.stack.class(), target.stack.class());
-            match self.world.recipe(&*self.store, classes).await {
-                Ok((recipe, problems)) => {
-                    problems.iter().for_each(|problem| self.log(problem));
-                    recipe
-                }
-                Err(err) => {
-                    self.log(&format!("STORE_ERROR recipes: {err}"));
-                    return Err(WeenieError::ActionCancelled);
-                }
-            }
-        };
         Ok(Attempt {
             inventory,
             source,
             target,
-            recipe,
         })
     }
 
+    async fn find_recipe(&self, attempt: &Attempt) -> Result<Option<Arc<Recipe>>, WeenieError> {
+        let Attempt { source, target, .. } = attempt;
+        if source.id == target.id {
+            return Ok(None);
+        }
+        let classes = (source.stack.class(), target.stack.class());
+        match self.world.recipe(&*self.store, classes).await {
+            Ok((recipe, problems)) => {
+                problems.iter().for_each(|problem| self.log(problem));
+                Ok(recipe)
+            }
+            Err(err) => {
+                self.log(&format!("STORE_ERROR recipes: {err}"));
+                Err(WeenieError::ActionCancelled)
+            }
+        }
+    }
+
     /// Returns what the client is told, in retail's order.
-    async fn craft(&mut self, attempt: &Attempt) -> Result<Vec<Vec<u8>>, Failure> {
-        let recipe = attempt.recipe.as_ref().ok_or(Failure::NoRecipe)?;
+    async fn craft(
+        &mut self,
+        attempt: &Attempt,
+        recipe: Option<Arc<Recipe>>,
+    ) -> Result<Vec<Vec<u8>>, Failure> {
+        let recipe = recipe.ok_or(Failure::NoRecipe)?;
         let inventory = &attempt.inventory;
         let (character_id, _) = self.actor_identity();
-        let crafted = inventory.craft(attempt.source.id, attempt.target.id, recipe);
+        let crafted = inventory.craft(attempt.source.id, attempt.target.id, &recipe);
         let mut exchange = crafted.map_err(|_| Failure::Failed)?;
         let after = exchange.after(inventory, &vec![0; exchange.given.len()]);
         let burdens = [inventory.items(), &after].map(|items| total_burden(items.iter()));
@@ -133,10 +195,8 @@ impl Connection {
                 return Err(Failure::TooHeavy);
             }
         }
-        // A lot can happen while the store is busy, such as another connection that
-        // plays the character now.
-        let presence = self.presence.as_ref();
-        if !presence.is_some_and(|presence| presence.is_current()) {
+        // Another connection may play the character since the store was busy.
+        if !self.is_in_world() {
             return Err(Failure::Failed);
         }
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {

@@ -719,6 +719,17 @@ impl Player {
         self.send(message(ENTER_WORLD, &data)).await
     }
 
+    /// What the server sends once it's time for what this character does, which a
+    /// host waits for. That's now if nothing takes any time.
+    pub async fn wake(&mut self) -> Vec<Received> {
+        if let Some(time) = self.conn.wakes_in() {
+            let seconds = time.as_secs_f64().ceil() as u64;
+            self.now.fetch_add(seconds, Ordering::Relaxed);
+        }
+        let pushes = self.conn.wake().await;
+        self.read(pushes)
+    }
+
     /// Ask to log off, and wait until that's done.
     pub async fn log_off(&mut self) -> Vec<Received> {
         let received = self.start_log_off().await;
