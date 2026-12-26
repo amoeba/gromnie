@@ -14,6 +14,7 @@ fn table(base_palette: u32) -> LookTable {
     };
     LookTable {
         base_palette,
+        body: changes.clone(),
         skins: vec![1, 2],
         hair_colors: vec![vec![3], vec![4, 5]],
         eye_colors: vec![6],
