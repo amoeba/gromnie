@@ -34,9 +34,9 @@ pub(crate) struct Gift {
 /// What a client has to be told about gifts.
 #[derive(Debug, Default)]
 pub(crate) struct Gifts {
-    /// Those that the client still shows on the ground. They have to leave that
-    /// first, or the client would lose them later.
-    pub(crate) left_ground: Vec<u32>,
+    /// Those that the client still shows on the ground or in someone's hand. They
+    /// have to leave that first, or the client would lose them later.
+    pub(crate) left_world: Vec<u32>,
     pub(crate) gifts: Vec<Gift>,
 }
 
@@ -84,10 +84,14 @@ impl Presence {
             .unwrap_or_default();
         drop(state);
         let ids = gifts.iter().map(|gift| gift.item.id);
-        let left_ground = ids
-            .filter(|id| self.seen_items.remove(id).is_some())
-            .collect();
-        Gifts { left_ground, gifts }
+        let mut left_world = Vec::new();
+        for id in ids {
+            let lay = self.seen_items.remove(&id).is_some();
+            let mut others = self.seen.values_mut();
+            let was_held = others.any(|seen| seen.held.remove(&id).is_some());
+            left_world.extend((lay || was_held).then_some(id));
+        }
+        Gifts { left_world, gifts }
     }
 
     /// Tell someone who doesn't want gifts that this player had one, unless they

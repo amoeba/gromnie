@@ -36,6 +36,7 @@ mod examine;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
+pub(crate) mod holding;
 mod npcs;
 mod oaths;
 mod staff;
@@ -211,6 +212,10 @@ pub(crate) enum Sighting {
     Left(u32),
     ItemAppeared(Item, Position),
     ItemLeft(u32),
+    /// Someone has an item in their hand.
+    Holds(holding::Held),
+    /// Someone doesn't have this item in their hand anymore.
+    PutAway(u32),
     /// Another player gave this one something.
     Received(gifts::Gift),
 }
@@ -288,6 +293,8 @@ struct Session {
     /// What others gave the player since the last look.
     gifts: Vec<gifts::Gift>,
     refuses_gifts: bool,
+    /// What the character has in its hands.
+    held: Vec<Item>,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -519,6 +526,7 @@ impl World {
                 has_friends_news: false,
                 gifts: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
+                held: Vec::new(),
                 has_allegiance_news: false,
                 leaves_at: None,
                 behind: false,
@@ -667,6 +675,7 @@ struct Seen {
     /// What it was told last.
     told: Sequences,
     visibility: Visibility,
+    held: holding::SeenHeld,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
 }
@@ -944,6 +953,8 @@ impl Presence {
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         let gifts = std::mem::take(&mut session.gifts);
+        // Only once an item left the place where it was, someone can hold it.
+        let mut held = Vec::new();
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -964,6 +975,11 @@ impl Presence {
                         seen.told = changes.told();
                         seen.visibility = changes.visibility.unwrap_or(seen.visibility);
                         sightings.push(Sighting::Moved(*id, changes));
+                    }
+                    if let Some(session) = session {
+                        let (gone, new) = holding::look(session, &mut seen.held);
+                        sightings.extend(gone.into_iter().map(Sighting::PutAway));
+                        held.extend(new);
                     }
                     true
                 }
@@ -1000,15 +1016,17 @@ impl Presence {
         arrivals.sort_by_key(|session| session.token);
         for session in arrivals {
             let body = *session.body.state();
-            let seen = Seen {
+            let mut seen = Seen {
                 token: session.token,
                 told: Changes::on_arrival(&body).told(),
                 visibility: Visibility {
                     hidden: body.hidden,
                     number: 0,
                 },
+                held: Default::default(),
                 gone_at: None,
             };
+            held.extend(holding::look(session, &mut seen.held).1);
             self.seen.insert(session.avatar.id, seen);
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
@@ -1016,6 +1034,7 @@ impl Presence {
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
+        sightings.extend(held);
         // A gift may have been on the ground, and has to leave that first.
         sightings.extend(gifts.into_iter().map(Sighting::Received));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
@@ -1162,6 +1181,8 @@ mod tests {
             Sighting::Left(id) => format!("-{id}"),
             Sighting::ItemAppeared(item, _) => format!("+{:x}", item.id),
             Sighting::ItemLeft(id) => format!("-{id:x}"),
+            Sighting::Holds(held) => format!("{} holds {}", held.by, held.item.id),
+            Sighting::PutAway(id) => format!("{id} is put away"),
             Sighting::Received(gift) => format!("{} from {}", gift.item.id, gift.from),
         };
         sightings.iter().map(name).collect()

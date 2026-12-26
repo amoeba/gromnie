@@ -89,7 +89,7 @@ pub fn read<T: ACDataType>(payload: &[u8]) -> T {
 }
 
 /// What the server told the client, in short.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Told {
     ContainerIs(u32, u32),
     /// Item, and who wears or holds it. 0 is nobody.

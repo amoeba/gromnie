@@ -18,7 +18,7 @@ pub mod store;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::EquipMask;
+use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 pub use definitions::Definition;
 pub use moves::Move;
 
@@ -54,6 +54,21 @@ pub(crate) const ON_GROUND: u32 = u32::MAX;
 /// is the `EquipMask` of the slots that it's in. This can't be the ID of an item
 /// either.
 pub(crate) const WORN: u32 = 2;
+
+/// Where a character holds what's in these slots, and how. `None` if it's worn,
+/// so that it only changes the character's looks. This is what retail servers
+/// sent.
+///
+/// TODO: bows are in the left hand, but thrown weapons aren't.
+pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
+    match slots {
+        EquipMask::MELEE_WEAPON | EquipMask::MISSILE_WEAPON | EquipMask::WAND => {
+            Some((ParentLocation::RightHand, Placement::RightHandCombat))
+        }
+        EquipMask::SHIELD => Some((ParentLocation::Shield, Placement::Shield)),
+        _ => None,
+    }
+}
 
 /// An item to create, by its class.
 #[derive(Clone, Copy, Debug, PartialEq)]

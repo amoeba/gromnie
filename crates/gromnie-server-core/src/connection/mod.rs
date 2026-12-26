@@ -685,6 +685,7 @@ impl Connection {
                         let friends = presence.meet_friends(now, friends);
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
+                        presence.hold(items.items());
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));

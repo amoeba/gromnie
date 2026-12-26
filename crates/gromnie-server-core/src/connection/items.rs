@@ -5,8 +5,8 @@ use std::io::Cursor;
 
 use asheron_rs::enums::{
     ContainerProperties, CoverageMask, EquipMask, GameEvent, GameMessageGroup, ItemType,
-    ObjectDescriptionFlag, ParentLocation, PhysicsState, Placement, PropertyInstanceId,
-    PropertyInt, S2CMessage, Usable, WeenieError,
+    ObjectDescriptionFlag, PhysicsState, Placement, PropertyInstanceId, PropertyInt, S2CMessage,
+    Usable, WeenieError,
 };
 use asheron_rs::gameactions::{
     InventoryDropItem, InventoryGetAndWieldItem, InventoryPutItemInContainer,
@@ -30,11 +30,12 @@ use super::Connection;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::store::Moved;
-use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions};
+use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::world::gifts::{Gift, Gifts};
 use crate::world::ground::{OutOfReach, Turn};
+use crate::world::holding::Held;
 use crate::world::{Presence, World};
 
 // Which fields a PhysicsDesc has. asheron-rs has no names for them. These are
@@ -67,21 +68,6 @@ const BURDEN: u32 = 0x20_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;
-
-/// Where a character holds what's in these slots, and how. `None` if it's worn,
-/// so that it only changes the character's looks. This is what retail servers
-/// sent.
-///
-/// TODO: bows are in the left hand, but thrown weapons aren't.
-pub(super) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
-    match slots {
-        EquipMask::MELEE_WEAPON | EquipMask::MISSILE_WEAPON | EquipMask::WAND => {
-            Some((ParentLocation::RightHand, Placement::RightHandCombat))
-        }
-        EquipMask::SHIELD => Some((ParentLocation::Shield, Placement::Shield)),
-        _ => None,
-    }
-}
 
 /// A character can carry this many burden units for each point of strength. Up to
 /// here, it doesn't slow them down. From ACE's `EncumbranceSystem`.
@@ -197,8 +183,8 @@ pub(super) enum Place {
     /// On the ground, and the number of the message that says so.
     At(movement::Position, u16),
     /// Worn or held by this character in these slots. If it's known where they
-    /// stand, that's with it.
-    On(u32, EquipMask, Option<movement::Position>),
+    /// stand, that's with it, and so is the number of the message.
+    On(u32, EquipMask, Option<movement::Position>, u16),
 }
 
 /// What the client needs to know about an item. The fields are those that retail
@@ -217,7 +203,8 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
     match place {
         Place::In(id) => container = Some(ObjectId(id)),
         Place::At(position, number) => (spot, sequence) = (Some(position), number),
-        Place::On(id, at, position) => {
+        Place::On(id, at, position, number) => {
+            sequence = number;
             (wielder, slots, held) = (Some(ObjectId(id)), Some(at), hand(at));
             spot = position.filter(|_| held.is_some());
         }
@@ -500,7 +487,7 @@ impl Connection {
             .map(|item| {
                 let contents = burdens(inventory.contents(item.id)).fold(0, u32::saturating_add);
                 let place = match item.worn_in() {
-                    Some(slots) => Place::On(character_id, slots, position),
+                    Some(slots) => Place::On(character_id, slots, position, 0),
                     None => Place::In(container_id(item.container, character_id)),
                 };
                 protocol::encode_message(&describe(item, place, contents))
@@ -775,6 +762,10 @@ impl Connection {
         // The move may put a gift on the ground, so gifts come first.
         let received = self.presence.as_mut().map(Presence::take_gifts);
         let received = received.unwrap_or_default();
+        let after = carried(&inventory.after(planned, &moved.new_ids));
+        if let Some(presence) = &self.presence {
+            presence.let_go(&after);
+        }
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())
                 .iter()
@@ -783,7 +774,6 @@ impl Connection {
             let new = lying(&inventory.after(planned, &moved.new_ids));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
-        let after = carried(&inventory.after(planned, &moved.new_ids));
         let (mut outputs, old) = self.build_received(received, &before, &after);
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {
@@ -805,7 +795,7 @@ impl Connection {
         after: &[Item],
     ) -> (Vec<Vec<u8>>, Load) {
         let mut outputs = Vec::new();
-        for id in received.left_ground {
+        for id in received.left_world {
             outputs.extend(self.build_ground_item_gone(id));
         }
         self.flow.load = Load::new(before);
@@ -825,6 +815,9 @@ impl Connection {
             if let Some(slots) = item.worn_in().filter(|_| !after.iter().any(stays)) {
                 outputs.extend(self.build_taken_off(item.id, slots));
             }
+        }
+        if let Some(presence) = &self.presence {
+            presence.hold(after);
         }
         (outputs, old)
     }
@@ -912,14 +905,23 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
+    /// Show the client an item that someone else has in their hand.
+    pub(super) fn build_held_item(&mut self, held: &Held) -> Vec<Vec<u8>> {
+        let sequence = self.next_item_spot(held.item.id);
+        let place = Place::On(held.by, held.slots, Some(held.position), sequence);
+        let payload = protocol::encode_message(&describe(&held.item, place, 0));
+        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+    }
+
     /// The client can't see it on the ground anymore.
     pub(super) fn build_ground_item_gone(&mut self, id: u32) -> Vec<Vec<u8>> {
         self.flow.item_sequences.remove(&id);
         self.build_player_delete_object(id)
     }
 
-    /// The player has an item now that the client saw on the ground.
-    fn build_item_taken(&mut self, id: u32) -> Vec<Vec<u8>> {
+    /// An item that the client saw on the ground or in a hand isn't there anymore,
+    /// but someone still has it.
+    pub(super) fn build_item_taken(&mut self, id: u32) -> Vec<Vec<u8>> {
         let payload = protocol::encode_message(&InventoryPickupEvent {
             object_id: ObjectId(id),
             object_instance_sequence: INSTANCE_SEQUENCE,

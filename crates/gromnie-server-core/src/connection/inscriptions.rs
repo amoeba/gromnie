@@ -65,7 +65,7 @@ impl Connection {
     /// in it. `None` if they neither see nor carry it, so nobody can find out that
     /// it exists. Everything that shows items to players has to be in here.
     ///
-    /// TODO: What the partner offers in a trade, and what others wield.
+    /// TODO: What the partner offers in a trade.
     async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
         let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
         if let Some(stack) = in_sight {

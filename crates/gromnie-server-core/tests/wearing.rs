@@ -6,6 +6,7 @@ mod common;
 
 use asheron_rs::enums::{EquipMask, GameEvent, ParentLocation, WeenieError};
 use asheron_rs::gameevents::LoginPlayerDescription;
+use common::examining::*;
 use common::items::*;
 use common::*;
 
@@ -197,4 +198,100 @@ async fn worn_items_can_be_dropped_and_given_away() {
         Some(ParentLocation::RightHand),
     ));
     assert_eq!(told, expected);
+}
+
+/// What a player is told without asking, about items.
+fn hears(player: &mut Player) -> Vec<Told> {
+    let about_item = |(opcode, payload): &Received| {
+        // The parent comes before the item in this one.
+        let id = if *opcode == 0xF749 { 7 } else { 3 };
+        (CREATE_OBJECT..=0xF74A).contains(opcode) && payload[id] & 0x80 != 0
+    };
+    let received = player.pushed().into_iter().filter(about_item);
+    told(&received.collect::<Vec<_>>())
+}
+
+#[tokio::test]
+async fn others_see_what_a_player_holds() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let [dagger, other] = [test.give(DAGGER, 1).await, test.give(DAGGER, 1).await];
+    let shirt_id = test.give(SHIRT, 1).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    hears(&mut bob);
+    let in_hand = |item| Told::Worn(item, me, HAND.bits(), Some(ParentLocation::RightHand));
+
+    tell(&mut ari, wear(dagger, HAND)).await;
+    assert_eq!(hears(&mut bob), [in_hand(dagger)]);
+    // Clothes are only a part of how someone looks.
+    tell(&mut ari, wear(shirt_id, shirt())).await;
+    assert_eq!(hears(&mut bob), []);
+    // Everyone who sees it can examine it, but it stays unknown in a pack.
+    let known = examine(&mut bob, dagger).await;
+    assert_eq!(known, Seen::new(&[(VALUE, 40), (BURDEN, 135)], &[]));
+    for hidden in [shirt_id, other] {
+        assert_eq!(examine(&mut bob, hidden).await, Seen::default());
+    }
+
+    tell(&mut ari, put(dagger, me, 0)).await;
+    tell(&mut ari, wear(other, HAND)).await;
+    assert_eq!(hears(&mut bob), [Told::Taken(dagger), in_hand(other)]);
+    assert_eq!(examine(&mut bob, dagger).await, Seen::default());
+
+    // Someone who comes later sees it too, and it leaves with whoever holds it.
+    let mut cy = {
+        let cy = test.server.add("carol", "Cy").await;
+        let mut carol = test.server.log_in("carol").await;
+        let received = carol.enter(cy).await;
+        let items = received
+            .into_iter()
+            .filter(|(opcode, payload)| *opcode == CREATE_OBJECT && payload[3] & 0x80 != 0);
+        let items: Vec<_> = items.collect();
+        assert_eq!(told(&items), [in_hand(other)]);
+        carol
+    };
+    ari.log_off().await;
+    test.server.wait(60);
+    for player in [&mut bob, &mut cy] {
+        assert_eq!(hears(player), []);
+        assert_eq!(examine(player, other).await, Seen::default());
+    }
+}
+
+/// The client can't have the same item twice.
+#[tokio::test]
+async fn an_item_goes_from_a_hand_to_the_ground_or_to_someone_else() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let dagger = test.give(DAGGER, 1).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    hears(&mut bob);
+    let in_hand = Told::Worn(dagger, me, HAND.bits(), Some(ParentLocation::RightHand));
+    tell(&mut ari, wear(dagger, HAND)).await;
+    tell(&mut ari, drop_item(dagger)).await;
+    let lies = Told::Appears(dagger, 1, SPAWN);
+    assert_eq!(hears(&mut bob), [lies]);
+    tell(&mut ari, wear(dagger, HAND)).await;
+    assert_eq!(hears(&mut bob), [Told::Vanishes(dagger), in_hand.clone()]);
+    tell(&mut ari, drop_item(dagger)).await;
+    let lies = Told::Appears(dagger, 1, SPAWN);
+    assert_eq!(hears(&mut bob), [Told::Taken(dagger), lies]);
+    tell(&mut ari, wear(dagger, HAND)).await;
+    hears(&mut bob);
+
+    // Bo hears of the gift before, or along with, that it left Ari's hand.
+    tell(&mut ari, give(bo, dagger, 1)).await;
+    let told = hears(&mut bob);
+    let gift = Told::New(dagger, bo, 1);
+    assert_eq!(told.last(), Some(&gift), "{told:?}");
+    assert_eq!(tell(&mut bob, wear(dagger, HAND)).await.len(), 5);
+    assert_eq!(hears(&mut bob), []);
+    let told = hears(&mut ari);
+    let theirs = Told::Worn(dagger, bo, HAND.bits(), Some(ParentLocation::RightHand));
+    assert_eq!(told.last(), Some(&theirs), "{told:?}");
 }
