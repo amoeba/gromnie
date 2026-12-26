@@ -113,14 +113,17 @@ are tested in `crates/gromnie-server-core/tests/crypto.rs`:
 
 gromnie-server checks this for everything that clients send:
 
-- LoginRequest and ConnectResponse have a plain checksum, as there are no keys
-  yet.
-- After that, only packets with the right key do anything, and each key works
-  once. Retail clients encrypted everything that carries a message or a ping.
+- The handshake is plain: LoginRequest, and also ConnectResponse, though the
+  client has the seeds by then.
+- Messages, pings and everything else that a session consists of need the right
+  key, and each key works once. Retail clients encrypted all of these.
 - Retail clients also sent some packets with a plain checksum: ACKs, requests to
   send packets again, and `DISCONNECT`. The server ignores them, except that a
   plain `DISCONNECT` ends the session if nothing encrypted follows within 30
   seconds.
+- A repeated LoginRequest gets the same answer again. Once the client has used
+  its keys, it starts a new session instead, but only with the same account and
+  password, and after 5 seconds without anything encrypted.
 
 `tests/crypto.rs` asserts that:
 - gromnie's single- and multi-fragment encrypted packets verify the way the
@@ -226,7 +229,7 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 ## Known gaps / not yet confirmed
 
 - Full reliability/retransmission behavior (NAKs/retransmit cache) is not
-  implemented; gromnie logs and ignores plain ACK pings and DISCONNECT.
+  implemented; gromnie ignores ACKs and requests to send packets again.
 - ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
   cadence, 20-second TimeSync cadence) is simplified to request-driven
   immediate sends.
