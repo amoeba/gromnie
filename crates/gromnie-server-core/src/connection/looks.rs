@@ -68,7 +68,13 @@ impl Connection {
             return Vec::new();
         };
         let look = Some(look);
-        self.build_look(id, &Appearance { setup, look }, number)
+        let appearance = Appearance { setup, look };
+        let mut outputs = Vec::new();
+        if std::mem::take(&mut self.flow.has_no_look) {
+            outputs = self.build_motion_table(&appearance);
+        }
+        outputs.extend(self.build_look(id, &appearance, number));
+        outputs
     }
 
     /// A swap took this. The next push shows the look without it, as nothing can wait
@@ -109,7 +115,13 @@ impl Connection {
         looks: Option<&Looks>,
     ) -> Option<Arc<Look>> {
         let looks = looks?;
-        let table = self.load_look_table(setup).await.ok()??;
+        let Ok(table) = self.load_look_table(setup).await else {
+            // A push shows it once the store works again.
+            self.flow.look_is_outdated = true;
+            self.flow.has_no_look = true;
+            return None;
+        };
+        let table = table?;
         self.look_from(&table, setup, looks).await
     }
 

@@ -148,13 +148,14 @@ impl Connection {
 
     /// Tell the client how its character moves now, if the heritage has more than
     /// one way.
-    fn build_motion_table(&mut self, appearance: &Appearance) -> Vec<Vec<u8>> {
+    pub(super) fn build_motion_table(&mut self, appearance: &Appearance) -> Vec<Vec<u8>> {
         let setup = appearance.setup;
         if setup.heritage_group != HeritageGroup::Empyrean as u32 {
             return Vec::new();
         }
         let usual = body_for(setup.heritage_group, setup.gender).motion_table_id;
         let look = appearance.look.as_ref();
+        self.flow.has_no_look = false;
         let motion_table_id = look.and_then(|look| look.motion_table_id).unwrap_or(usual);
         let sequence = self.flow.motion_table_sequence.wrapping_add(1);
         self.flow.motion_table_sequence = sequence;

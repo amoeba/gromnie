@@ -409,6 +409,27 @@ async fn clothes_that_failed_to_load_at_login_come_later() {
     assert_eq!(changed(&test.watcher.pushed()), own);
 }
 
+/// The same if the server can't even load what the player could choose from.
+#[tokio::test]
+async fn a_look_that_failed_to_load_at_login_comes_later() {
+    let mut test = Dressing::new(DRESSED).await;
+    test.player.log_off().await;
+    test.server.wait(60);
+    test.watcher.pushed();
+    test.store.failing_looks.store(true, Ordering::Relaxed);
+    let mut player = test.server.enter("Bones", test.id).await;
+    assert_eq!(looks(&player.pushed()), 0);
+    assert_eq!(shown(&look(&test.watcher.pushed(), test.id).0).0, []);
+    test.store.failing_looks.store(false, Ordering::Relaxed);
+    test.server.wait(10);
+    let own = changed(&player.pushed());
+    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+    assert_eq!(shown(&own.1).0, chosen);
+    assert_eq!(changed(&test.watcher.pushed()), own);
+    test.server.wait(10);
+    assert_eq!(looks(&player.pushed()), 0);
+}
+
 /// Whatever the client sends meanwhile, the store isn't asked again and again.
 #[tokio::test]
 async fn a_failing_store_is_not_asked_for_a_look_all_the_time() {
