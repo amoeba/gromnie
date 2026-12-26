@@ -37,6 +37,7 @@ pub const CHARACTER_ERROR: u32 = 0xF659;
 pub const WORLD_INFO: u32 = 0xF7E1;
 pub const GAME_EVENT: u32 = 0xF7B0;
 pub const HEAR_SPEECH: u32 = 0x2BB;
+pub const MOTION: u32 = 0xF74C;
 
 pub const TALK: u32 = 0x15;
 pub const TRAIN_ATTRIBUTE: u32 = 0x45;
@@ -426,6 +427,8 @@ impl Server {
             account: account.to_string(),
             partial: HashMap::new(),
             logs,
+            now: self.now.clone(),
+            world: self.world.clone(),
         }
     }
 
@@ -481,6 +484,8 @@ pub struct Player {
     pub account: String,
     partial: HashMap<u32, Vec<u8>>,
     logs: Arc<Mutex<Vec<String>>>,
+    now: Arc<AtomicU64>,
+    world: Arc<World>,
 }
 
 impl Player {
@@ -506,7 +511,19 @@ impl Player {
         self.send(message(ENTER_WORLD, &data)).await
     }
 
+    /// Ask to log off, and wait until that's done.
     pub async fn log_off(&mut self) -> Vec<Received> {
+        let received = self.start_log_off().await;
+        if !opcodes(&received).contains(&MOTION) {
+            return received; // It's no character, or not this player's.
+        }
+        let now = self.now.fetch_add(5, Ordering::Relaxed) + 5;
+        self.world.expire(now as f64);
+        self.pushed()
+    }
+
+    /// Ask to log off. The character stays for 5 seconds.
+    pub async fn start_log_off(&mut self) -> Vec<Received> {
         self.send(message(LOG_OFF, &[])).await
     }
 

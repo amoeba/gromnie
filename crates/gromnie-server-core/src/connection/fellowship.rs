@@ -137,6 +137,10 @@ impl Connection {
             outputs.extend(self.build_news(event));
         }
         if self.presence.as_ref().is_some_and(Presence::is_replaced) {
+            if let Some(roster) = self.awaits_log_off.take() {
+                outputs.extend(self.finish_log_off(roster));
+                return outputs;
+            }
             self.presence = None;
             self.log("Another connection plays this character now");
             let text = "Your character has entered the world from somewhere else.";

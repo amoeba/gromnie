@@ -461,7 +461,7 @@ async fn a_gagged_member_neither_speaks_nor_hears() {
     let id = server.store.list_characters("c").await.unwrap()[0].id;
     c.enter(id).await;
     assert!(heard(&c.say(room, "Hello?").await).is_empty());
-    server.wait(299 - 60);
+    server.wait(299 - 60 - 5); // Logging off takes 5.
     server.world.expire(server.now());
     assert!(heard(&c.say(room, "Hello?").await).is_empty());
     server.wait(1);

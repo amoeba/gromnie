@@ -75,6 +75,8 @@ pub struct Connection {
     world: Arc<World>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
+    /// While the character logs off, what the client gets at the end.
+    awaits_log_off: Option<log_off::Roster>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
 }
@@ -96,6 +98,7 @@ impl Connection {
             now_fn: Arc::new(now),
             world: Arc::default(),
             presence: None,
+            awaits_log_off: None,
             login: None,
         }
     }
@@ -146,7 +149,7 @@ impl Connection {
         outputs
     }
 
-    /// Take the character out of the world, if there is one, and store how long
+    /// Log the character off, if there is one, and store how long
     /// it was played. A host should call this before it drops a connection, or
     /// up to a few minutes of that are lost.
     pub async fn close(&mut self) {
@@ -283,6 +286,10 @@ impl Connection {
         parsed: Option<(u32, u32, Vec<u8>)>,
     ) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
+
+        if self.awaits_log_off.is_some() {
+            return self.handle_while_logging_off(parsed);
+        }
 
         // Character creation can arrive in any phase (user may create a
         // character on the character-select screen before entering the world).

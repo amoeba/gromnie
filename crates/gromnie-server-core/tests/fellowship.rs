@@ -1000,6 +1000,8 @@ async fn disconnecting_leaves_the_fellowship() {
     let context = friend.invited_by(&mut leader).await;
 
     assert_eq!(leader.send(packet(0x8000, &[])).await, []);
+    server.wait(5);
+    server.world.expire(server.now());
     let seen = second.pushed();
     assert_eq!(seen[0], Seen::Quit(leader.id));
     assert_eq!(only_update(&seen).leader_id, ObjectId(second.id));
@@ -1024,6 +1026,8 @@ async fn disconnecting_can_come_with_an_ack() {
     let server = Server::new();
     let [mut leader, mut second, _third] = fellowship_of_three(&server).await;
     leader.send(packet(0x8000 | 0x4000, &[0; 4])).await;
+    server.wait(5);
+    server.world.expire(server.now());
     assert_eq!(second.pushed().first(), Some(&Seen::Quit(leader.id)));
 }
 

@@ -191,10 +191,14 @@ async fn logging_off_to_character_select_stores_the_time() {
     let id = server.add("one", "Ari").await;
     let mut player = server.enter("one", id).await;
     server.wait(90);
-    player.send(message(LOG_OFF, &id.to_le_bytes())).await;
+    player.start_log_off().await;
     assert_eq!(stored(&server, id).await, 90);
 
-    // Time at character select doesn't count.
+    // Neither the animation nor time at character select counts.
+    server.wait(5);
+    server.world.expire(server.now());
+    assert_eq!(opcodes(&player.pushed())[0], LOG_OFF);
+    assert_eq!(stored(&server, id).await, 90);
     server.wait(200);
     player.enter(id).await;
     server.wait(5);
@@ -275,7 +279,7 @@ async fn time_that_could_not_be_stored_waits_for_the_character() {
 }
 
 #[tokio::test]
-async fn a_slow_store_does_not_keep_a_character_in_the_world() {
+async fn a_slow_store_does_not_delay_logging_off() {
     let store = Arc::new(FlakyStore::default());
     let server = Server::with_store(store.clone());
     let ari = server.add("one", "Ari").await;
@@ -291,6 +295,9 @@ async fn a_slow_store_does_not_keep_a_character_in_the_world() {
     let mut leaving = pin!(player.send(disconnect));
     let mut context = Context::from_waker(Waker::noop());
     assert!(leaving.as_mut().poll(&mut context).is_pending());
+    assert_eq!(opcodes(&watcher.pushed()).last(), Some(&MOTION));
+    server.wait(5);
+    server.world.expire(server.now());
     assert_eq!(opcodes(&watcher.pushed()), [DELETE_OBJECT]);
     store.hanging.store(false, Ordering::Relaxed);
     leaving.await;

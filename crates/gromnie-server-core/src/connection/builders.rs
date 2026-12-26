@@ -265,21 +265,36 @@ impl Connection {
         &mut self,
         account_name: &str,
     ) -> Result<Vec<Vec<u8>>, StoreError> {
+        let roster = self.encode_roster(account_name).await?;
+        Ok(self.build_roster(&roster))
+    }
+
+    /// The payloads of the character list and the world info.
+    pub(crate) async fn encode_roster(
+        &mut self,
+        account_name: &str,
+    ) -> Result<[Vec<u8>; 2], StoreError> {
         let roster_payload = self.encode_login_character_set(account_name).await?;
-        let world_payload = self.encode_world_info().await;
+        Ok([roster_payload, self.encode_world_info().await])
+    }
+
+    pub(crate) fn build_roster(
+        &mut self,
+        [roster_payload, world_payload]: &[Vec<u8>; 2],
+    ) -> Vec<Vec<u8>> {
         let messages = [
             protocol::OutgoingMessage {
                 opcode: OPCODE_LOGIN_LOGIN_CHARACTER_SET,
-                payload: &roster_payload,
+                payload: roster_payload,
                 group: GameMessageGroup::UIQueue,
             },
             protocol::OutgoingMessage {
                 opcode: OPCODE_LOGIN_WORLD_INFO,
-                payload: &world_payload,
+                payload: world_payload,
                 group: GameMessageGroup::UIQueue,
             },
         ];
-        Ok(self.build_s2c_messages(&messages))
+        self.build_s2c_messages(&messages)
     }
 
     pub(crate) fn build_login_enter_game_server_ready(&mut self) -> Vec<Vec<u8>> {
