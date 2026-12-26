@@ -9,6 +9,9 @@ use crate::looks::Looks;
 use crate::looks::clothing::{self, Clothing, Worn};
 use crate::looks::tables::{Look, LookTable};
 
+/// How long to wait before trying to show a look again, in seconds.
+const RETRY_DELAY: f64 = 10.0;
+
 impl Connection {
     /// What the character carries and wears is different now. If that changes its
     /// clothes, show that to everyone near. Returns what the client is told.
@@ -18,13 +21,21 @@ impl Connection {
             return Vec::new();
         }
         self.flow.clothes = clothes;
-        // If the store fails, the next change to what the player has tries again.
         self.flow.look_is_outdated = true;
         self.show_clothes().await
     }
 
-    /// Show everyone near the clothes that the character has on.
+    /// Show everyone near the clothes that the character has on. If the store fails,
+    /// they keep seeing the old look, and a push tries again.
     async fn show_clothes(&mut self) -> Vec<Vec<u8>> {
+        let outputs = self.try_to_show_clothes().await;
+        if self.flow.look_is_outdated {
+            self.show_look_later();
+        }
+        outputs
+    }
+
+    async fn try_to_show_clothes(&mut self) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let looks = match self.store.get_stats(id).await {
             Ok(stats) => stats.and_then(|stats| stats.looks),
@@ -47,6 +58,9 @@ impl Connection {
         let Some(look) = look else {
             return Vec::new();
         };
+        if self.flow.look_is_outdated {
+            return Vec::new();
+        }
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let Some(number) = presence.and_then(|p| p.restyle(now, look.clone())) else {
@@ -65,19 +79,25 @@ impl Connection {
         if let Some(index) = clothes.iter().position(|worn| shed.contains(worn)) {
             clothes.remove(index);
             self.flow.look_is_outdated = true;
-            self.flow.has_shed_clothes = true;
+            self.flow.next_look_at = 0.0;
         }
     }
 
-    /// Show the look after a swap took clothes, unless something else did that
-    /// already. If this is cancelled, the next call starts again.
-    pub(super) async fn show_shed_clothes(&mut self) -> Vec<Vec<u8>> {
-        let mut outputs = Vec::new();
-        if self.flow.has_shed_clothes && self.flow.look_is_outdated && self.is_in_world() {
-            outputs = self.show_clothes().await;
+    /// Show the look if others still see an outdated one, after a swap or because the
+    /// store failed. If this is cancelled, the next call starts again. If the store
+    /// fails, a later call does: there's one after anything that the client sends.
+    pub(super) async fn show_late_clothes(&mut self) -> Vec<Vec<u8>> {
+        let is_due = (self.now_fn)() >= self.flow.next_look_at;
+        if !(self.flow.look_is_outdated && is_due && self.is_in_world()) {
+            return Vec::new();
         }
-        self.flow.has_shed_clothes = false;
-        outputs
+        self.show_clothes().await
+    }
+
+    /// The look couldn't be shown now, so a push shows it later.
+    pub(super) fn show_look_later(&mut self) {
+        self.flow.look_is_outdated = true;
+        self.flow.next_look_at = (self.now_fn)() + RETRY_DELAY;
     }
 
     /// The look that the player chose, with the clothes. `None` if they didn't, if nobody can
