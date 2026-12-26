@@ -17,7 +17,7 @@ async fn create_mock_client() -> Arc<RwLock<Client>> {
         "test_user".to_string(),
         "test_pass".to_string(),
         None,
-        mpsc::channel(100).0,
+        gromnie_client::client::event_queue().0,
         false,
     )
     .await;

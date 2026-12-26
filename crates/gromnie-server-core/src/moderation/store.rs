@@ -24,41 +24,62 @@ fn table(prefix: Option<&str>, name: &str) -> String {
 
 /// A role belongs to an account that exists: it has to have the same creation
 /// time. Otherwise someone could register the name of a future admin first.
+///
+/// Advocates have a table of their own, since databases that already exist have
+/// a table for roles that doesn't allow them.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
-    let [roles, sanctions, log, reports] = [
+    let [roles, advocates, sanctions, log, reports] = [
         "account_roles",
+        "advocates",
         "sanctions",
         "moderation_log",
         "abuse_reports",
     ]
     .map(|name| table(prefix, name));
     format!(
-        "CREATE TABLE IF NOT EXISTS {roles} (account TEXT PRIMARY KEY, account_created_at REAL NOT NULL, role TEXT NOT NULL CHECK (role IN ('moderator', 'admin'))); CREATE TABLE IF NOT EXISTS {sanctions} (account TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ban', 'gag')), until REAL, reason TEXT NOT NULL, PRIMARY KEY (account, kind)); CREATE TABLE IF NOT EXISTS {log} (id INTEGER PRIMARY KEY, at REAL NOT NULL, moderator_account TEXT NOT NULL, moderator TEXT NOT NULL, action TEXT NOT NULL, account TEXT NOT NULL, character TEXT NOT NULL, until REAL, reason TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {reports} (id INTEGER PRIMARY KEY, at REAL NOT NULL, account TEXT NOT NULL, character TEXT NOT NULL, reported_account TEXT, reported TEXT NOT NULL, complaint TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {roles} (account TEXT PRIMARY KEY, account_created_at REAL NOT NULL, role TEXT NOT NULL CHECK (role IN ('moderator', 'admin'))); CREATE TABLE IF NOT EXISTS {advocates} (account TEXT PRIMARY KEY, account_created_at REAL NOT NULL); CREATE TABLE IF NOT EXISTS {sanctions} (account TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ban', 'gag')), until REAL, reason TEXT NOT NULL, PRIMARY KEY (account, kind)); CREATE TABLE IF NOT EXISTS {log} (id INTEGER PRIMARY KEY, at REAL NOT NULL, moderator_account TEXT NOT NULL, moderator TEXT NOT NULL, action TEXT NOT NULL, account TEXT NOT NULL, character TEXT NOT NULL, until REAL, reason TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {reports} (id INTEGER PRIMARY KEY, at REAL NOT NULL, account TEXT NOT NULL, character TEXT NOT NULL, reported_account TEXT, reported TEXT NOT NULL, complaint TEXT NOT NULL);"
     )
 }
 
-/// Parameter: account. Returns `role`, or nothing for a player.
+/// Parameter: account. Returns `role`, or nothing for a player. A higher role
+/// counts more than being an advocate.
 pub fn get_role(prefix: Option<&str>) -> String {
-    let roles = table(prefix, "account_roles");
-    let accounts = table(prefix, "accounts");
+    let [roles, advocates, accounts] =
+        ["account_roles", "advocates", "accounts"].map(|name| table(prefix, name));
+    let account = "a.name = r.account AND a.created_at = r.account_created_at";
     format!(
-        "SELECT r.role AS role FROM {roles} r JOIN {accounts} a ON a.name = r.account AND a.created_at = r.account_created_at WHERE r.account = ?1"
+        "SELECT r.role AS role, 1 AS rank FROM {roles} r JOIN {accounts} a ON {account} WHERE r.account = ?1 UNION ALL SELECT 'advocate', 2 FROM {advocates} r JOIN {accounts} a ON {account} WHERE r.account = ?1 ORDER BY rank LIMIT 1"
     )
 }
 
-/// Parameters: account and role. Does nothing if there's no such account.
-pub fn set_role(prefix: Option<&str>) -> String {
-    let roles = table(prefix, "account_roles");
-    let accounts = table(prefix, "accounts");
-    format!(
-        "INSERT OR REPLACE INTO {roles} (account, account_created_at, role) SELECT name, created_at, ?2 FROM {accounts} WHERE name = ?1"
-    )
-}
-
-/// Parameter: account.
-pub fn remove_role(prefix: Option<&str>) -> String {
-    let roles = table(prefix, "account_roles");
-    format!("DELETE FROM {roles} WHERE account = ?1")
+/// Give `account` this role instead of what it had. Does nothing if there's no
+/// such account. These have to run in one transaction, in this order.
+pub fn set_role<'a>(prefix: Option<&str>, account: &'a str, role: Role) -> Vec<Statement<'a>> {
+    let [roles, advocates, accounts] =
+        ["account_roles", "advocates", "accounts"].map(|name| table(prefix, name));
+    let account = Value::Text(account);
+    let mut statements: Vec<Statement> = [&roles, &advocates]
+        .map(|table| {
+            let sql = format!("DELETE FROM {table} WHERE account = ?1");
+            (sql, vec![account])
+        })
+        .into();
+    match role {
+        Role::Player => {}
+        Role::Advocate => statements.push((
+            format!(
+                "INSERT INTO {advocates} (account, account_created_at) SELECT name, created_at FROM {accounts} WHERE name = ?1"
+            ),
+            vec![account],
+        )),
+        Role::Moderator | Role::Admin => statements.push((
+            format!(
+                "INSERT INTO {roles} (account, account_created_at, role) SELECT name, created_at, ?2 FROM {accounts} WHERE name = ?1"
+            ),
+            vec![account, Value::Text(role.as_str())],
+        )),
+    }
+    statements
 }
 
 /// Parameter: account. Returns `kind`, `until` and `reason`.

@@ -21,5 +21,5 @@ fn parses_retail_login_request() {
     assert_eq!(req.length, 0x21);
     assert_eq!(req.login_type, 2, "NetAuthType.AccountPassword");
     assert_eq!(req.account, "root");
-    assert_eq!(req.password, "root");
+    assert_eq!(req.password.as_deref(), Some("root"));
 }

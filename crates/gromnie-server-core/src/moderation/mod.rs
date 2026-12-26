@@ -4,9 +4,11 @@
 //! Nothing that a client sends changes a role. See `store` for how that's kept.
 
 mod accounts;
+mod channels;
 pub mod store;
 
 pub(crate) use accounts::{Accounts, Login, Order};
+pub(crate) use channels::{AUDIT, Roles, StaffChannel};
 
 /// The longest that something can last, unless it's forever: 10 years.
 const MAX_SECONDS: u32 = 3650 * DAY;
@@ -26,6 +28,8 @@ const MAX_COMPLAINT: usize = 500;
 pub enum Role {
     #[default]
     Player,
+    /// Can use some of the channels for staff.
+    Advocate,
     /// Can act on players.
     Moderator,
     /// Can act on moderators too.
@@ -36,13 +40,14 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Player => "player",
+            Self::Advocate => "advocate",
             Self::Moderator => "moderator",
             Self::Admin => "admin",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        let roles = [Self::Player, Self::Moderator, Self::Admin];
+        let roles = [Self::Player, Self::Advocate, Self::Moderator, Self::Admin];
         roles.into_iter().find(|role| role.as_str() == name)
     }
 }
@@ -487,8 +492,9 @@ mod tests {
 
     #[test]
     fn roles_are_ordered_and_have_names() {
-        assert!(Role::Player < Role::Moderator && Role::Moderator < Role::Admin);
-        for role in [Role::Player, Role::Moderator, Role::Admin] {
+        let roles = [Role::Player, Role::Advocate, Role::Moderator, Role::Admin];
+        assert!(roles.is_sorted());
+        for role in roles {
             assert_eq!(Role::from_name(role.as_str()), Some(role));
         }
         assert_eq!(Role::from_name("Admin"), None);

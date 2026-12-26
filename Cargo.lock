@@ -138,9 +138,8 @@ dependencies = [
 
 [[package]]
 name = "asheron-rs"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c4b139c1b245e9e2e3a837930ea18a4931e4ec780606a92fdbe030f56f7e60e"
+version = "0.4.0"
+source = "git+https://github.com/amoeba/asheron-rs?branch=main#529d1bda4a0bebdb6ee6e4205d525e6e0baf8e52"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -1432,6 +1431,7 @@ dependencies = [
  "gromnie-events",
  "gromnie-runner",
  "gromnie-scripting-host",
+ "gromnie-server-core",
  "ratatui",
  "tempfile",
  "textwrap",

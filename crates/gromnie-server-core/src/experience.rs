@@ -221,6 +221,9 @@ pub struct CharacterStats {
     /// The chat channels that the player doesn't listen to, by number.
     #[serde(default)]
     pub muted_channels: BTreeSet<u32>,
+    /// The channels for staff that the player left, by number.
+    #[serde(default)]
+    pub left_staff_channels: BTreeSet<u32>,
     /// Older characters have none until they enter the world.
     #[serde(default)]
     pub titles: Titles,

@@ -65,6 +65,8 @@ pub use gromnie::scripting::host::{
     schedule_recurring,
     schedule_timer,
     send_chat,
+    // Any other action, as JSON
+    send_game_action,
     send_tell,
     stop_movement_command,
 };
@@ -306,5 +308,11 @@ mod tests {
         // It serves as a regression test to prevent accidental removal of the export.
         // If this fails to compile, it means Scene is no longer exported.
         let _: Option<Scene> = None;
+    }
+
+    #[test]
+    fn send_game_action_is_exported() {
+        // As above, this fails to compile if it's no longer exported.
+        let _: fn(&str) -> bool = crate::send_game_action;
     }
 }

@@ -52,25 +52,20 @@ use asheron_rs::gameactions::{
 };
 use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::{CharacterIdentity, ObjectId};
-use tokio::sync::{RwLock, broadcast, mpsc, watch};
+use tokio::sync::{RwLock, broadcast, watch};
 use tokio::task::JoinHandle;
 
 use gromnie_events::{ProtocolEvent, S2CEvent};
+use tracing::warn;
 
 use crate::client::ace_protocol::{AceCharGenConfig, AceCharGenResult};
 use crate::client::{
     Client, ClientCommand, ClientError, ClientEvent, ClientHandle, ClientStateEvent,
-    ClientSystemEvent, ErrorScene, InWorldScene, LoopExit, Scene, spawn_client_loop,
+    ClientSystemEvent, ErrorScene, EventReceiver, EventSender, InWorldScene, LoopExit, Scene,
+    event_queue, spawn_client_loop,
 };
 use crate::handlers::{ClientControls, Ctx, EventHandler, dispatch_loop};
 use crate::transport::ClientTransport;
-
-/// Capacity of the internal `ClientEvent` channel.
-///
-/// `Client::emit_protocol` uses `try_send`, which **silently drops** events when
-/// the channel is full. The runner always has `EventWrapper` draining it. This
-/// facade owns the receiver and republishes to a broadcast, so nothing is lost.
-const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
 const CREATE_CHARACTER_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -79,6 +74,10 @@ const NAME_BANNED: u32 = CharGenResponseType::NameBanned as u32;
 
 /// Capacity of the broadcast handed to [`GromnieClient::subscribe`] callers.
 const BROADCAST_CAPACITY: usize = 1024;
+
+/// How long [`GromnieClient::run`] waits at the end for handlers to finish the
+/// events that are waiting for them.
+const HANDLER_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default ceiling on how long `connect()` waits for character select.
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -317,7 +316,7 @@ impl GromnieClientBuilder {
         let account = self.account.clone().ok_or(ApiError::MissingAccount)?;
         let password = self.password.ok_or(ApiError::MissingPassword)?;
 
-        let (raw_event_tx, raw_event_rx) = mpsc::channel::<ClientEvent>(EVENT_CHANNEL_CAPACITY);
+        let (raw_event_tx, raw_event_rx) = event_queue();
 
         let (mut client, _legacy_actions) = match self.transport {
             Some(transport) => {
@@ -361,12 +360,14 @@ impl GromnieClientBuilder {
         let (terminal_tx, terminal_rx) = watch::channel(None);
         let characters: Arc<Mutex<Vec<CharacterIdentity>>> = Arc::new(Mutex::new(Vec::new()));
         let nearby = Arc::default();
+        let handler_events = HandlerEvents::default();
         let pump = tokio::spawn(pump_events(
             raw_event_rx,
             broadcast_tx.clone(),
             terminal_tx.clone(),
             Arc::clone(&characters),
             Arc::clone(&nearby),
+            Arc::clone(&handler_events),
         ));
 
         let mut client = GromnieClient {
@@ -380,6 +381,7 @@ impl GromnieClientBuilder {
             terminal_rx,
             pump: Some(pump),
             handlers: Vec::new(),
+            handler_events,
         };
 
         client.await_character_select(self.connect_timeout).await?;
@@ -426,7 +428,13 @@ pub struct GromnieClient {
     pump: Option<JoinHandle<()>>,
     /// User-registered event handlers.
     handlers: Vec<EventHandler>,
+    /// Where the pump sends events for the handlers, once they're running.
+    handler_events: HandlerEvents,
 }
+
+/// The handlers have a queue of their own because it has no limit, and
+/// [`GromnieClient::subscribe`]'s does.
+type HandlerEvents = Arc<Mutex<Option<EventSender>>>;
 
 impl GromnieClient {
     /// Start building a client.
@@ -464,9 +472,10 @@ impl GromnieClient {
     /// The handler captures its own state; pass it along the closure, e.g.
     /// `move |event, ctx| async move { ... }`.
     ///
-    /// The handler receives every event the client emits. Dispatch is
-    /// serial and errors are logged and swallowed; panics kill the dispatch
-    /// task (not the client).
+    /// The handler receives every event the client emits during
+    /// [`GromnieClient::run`]. Events wait for a slow handler, with a warning
+    /// in the log if there are very many. Dispatch is serial and errors are
+    /// logged and swallowed; panics kill the dispatch task (not the client).
     pub fn on_event<F, Fut>(&mut self, mut handler: F) -> &mut Self
     where
         F: FnMut(ClientEvent, Ctx) -> Fut + Send + Sync + 'static,
@@ -497,11 +506,16 @@ impl GromnieClient {
     /// a shutdown from [`ClientControls::shutdown`], or an unrecoverable
     /// error).
     ///
+    /// Handlers then get a few seconds to finish the events that are waiting for
+    /// them. After that, the rest are dropped, with a warning in the log.
+    ///
     /// Returns the loop's exit reason.
     pub async fn run(mut self) -> Result<LoopExit, ApiError> {
         let handlers = std::mem::take(&mut self.handlers);
-        let rx = self.subscribe();
-        let dispatch = tokio::spawn(dispatch_loop(
+        let (event_tx, rx) = event_queue();
+        *self.handler_events.lock().expect("handler events mutex") = Some(event_tx);
+        let waiting = rx.waiting();
+        let mut dispatch = tokio::spawn(dispatch_loop(
             handlers,
             rx,
             self.handle.game_action_tx(),
@@ -509,8 +523,27 @@ impl GromnieClient {
         ));
 
         let exit = self.handle.wait_for_exit().await;
-        dispatch.abort();
-        drop(self);
+
+        let finish = async {
+            // The pump stops once it has passed on the last event
+            if let Some(pump) = &mut self.pump {
+                let _ = pump.await;
+            }
+            self.pump = None;
+            // Closing the queue stops the dispatch task once it's empty
+            *self.handler_events.lock().expect("handler events mutex") = None;
+            let _ = (&mut dispatch).await;
+        };
+        if tokio::time::timeout(HANDLER_EXIT_TIMEOUT, finish)
+            .await
+            .is_err()
+        {
+            warn!(
+                "stopping an event handler that's still busy, with {} more events waiting",
+                waiting()
+            );
+            dispatch.abort();
+        }
         Ok(exit.unwrap_or(LoopExit::Shutdown))
     }
 
@@ -771,10 +804,7 @@ impl GromnieClient {
         self.send_fellowship_action(GameActionMessage::CommunicationChannelBroadcast(
             CommunicationChannelBroadcast {
                 channel: Channel::FELLOW,
-                // asheron-rs has this action's fields and the event's mixed up.
-                // Servers read one string, the message, and ignore the rest.
-                sender_name: message.into(),
-                message: String::new(),
+                message: message.into(),
             },
         ))
     }
@@ -1017,10 +1047,6 @@ fn find_character<'a>(
 
 /// Drain the client's event channel, republish it, and record terminal errors.
 ///
-/// Owning this receiver is what keeps `Client::emit_protocol`'s `try_send` from
-/// dropping events: with no reader attached the channel fills and events are
-/// discarded.
-///
 /// Only `Disconnected` is turned into a terminal error here. Login rejections
 /// are **not**: `ClientSystemEvent::AuthenticationFailed` is overloaded — the
 /// client emits it both for a real rejection (`message_handlers.rs:153`) and for
@@ -1028,11 +1054,12 @@ fn find_character<'a>(
 /// report as `Authentication("Connection timeout")`. Both paths set the scene
 /// to `Scene::Error`, so [`error_from_scene`] is authoritative and unambiguous.
 async fn pump_events(
-    mut rx: mpsc::Receiver<ClientEvent>,
+    mut rx: EventReceiver,
     broadcast_tx: broadcast::Sender<ClientEvent>,
     terminal_tx: watch::Sender<Option<ApiError>>,
     characters: Arc<Mutex<Vec<CharacterIdentity>>>,
     nearby: Arc<Mutex<Nearby>>,
+    handler_events: HandlerEvents,
 ) {
     while let Some(event) = rx.recv().await {
         if let ClientEvent::System(ClientSystemEvent::Disconnected {
@@ -1053,6 +1080,10 @@ async fn pump_events(
         }
 
         nearby.lock().expect("nearby mutex").update(&event);
+
+        if let Some(handlers) = &*handler_events.lock().expect("handler events mutex") {
+            handlers.send(event.clone());
+        }
 
         // No subscribers yet is normal and not an error.
         let _ = broadcast_tx.send(event);
@@ -1105,22 +1136,130 @@ mod tests {
         assert_send::<GromnieClientBuilder>();
     }
 
-    #[tokio::test]
-    async fn fellowship_methods_send_retail_actions() {
-        let (handle, mut sent) = ClientHandle::detached();
+    /// A client without a loop, what sends its events, and the game actions it sends.
+    fn detached_client() -> (
+        GromnieClient,
+        EventSender,
+        tokio::sync::mpsc::UnboundedReceiver<GameActionMessage>,
+    ) {
+        let (handle, sent) = ClientHandle::detached();
         let (terminal_tx, terminal_rx) = watch::channel(None);
+        let (event_tx, event_rx) = event_queue();
+        let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let handler_events = HandlerEvents::default();
+        let pump = tokio::spawn(pump_events(
+            event_rx,
+            broadcast_tx.clone(),
+            terminal_tx.clone(),
+            Arc::default(),
+            Arc::default(),
+            Arc::clone(&handler_events),
+        ));
         let client = GromnieClient {
             handle,
             account: String::new(),
             characters: Arc::default(),
             nearby: Arc::default(),
             enter_world_timeout: Duration::ZERO,
-            broadcast_tx: broadcast::channel(1).0,
+            broadcast_tx,
             _terminal_tx: terminal_tx,
             terminal_rx,
-            pump: None,
+            pump: Some(pump),
             handlers: Vec::new(),
+            handler_events,
         };
+        (client, event_tx, sent)
+    }
+
+    /// Handlers often wait for something, such as a database or a web request.
+    #[tokio::test]
+    async fn a_slow_handler_gets_every_event() {
+        const EVENTS: u32 = BROADCAST_CAPACITY as u32 * 2;
+        let (mut client, event_tx, _sent) = detached_client();
+        let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        client.on_event(move |event, _ctx| {
+            let seen_tx = seen_tx.clone();
+            async move {
+                tokio::task::yield_now().await;
+                if let ClientEvent::System(ClientSystemEvent::Reconnecting { attempt, .. }) = event
+                {
+                    // The first event is slow enough for all the others to arrive
+                    if attempt == 0 {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    let _ = seen_tx.send(attempt);
+                }
+                Ok(())
+            }
+        });
+        let run = tokio::spawn(client.run());
+        // Handlers only get what arrives once they're running
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for attempt in 0..EVENTS {
+            event_tx.send(ClientEvent::System(ClientSystemEvent::Reconnecting {
+                attempt,
+                delay_secs: 0,
+            }));
+        }
+
+        for expected in 0..EVENTS {
+            let attempt = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+                .await
+                .expect("an event is missing");
+            assert_eq!(attempt, Some(expected));
+        }
+        run.abort();
+    }
+
+    /// Sends five events to a handler that takes `delay` for each, shuts the client
+    /// down, and returns how many events the handler finished before `run` returned.
+    async fn events_handled_at_shutdown(delay: Duration) -> usize {
+        let (mut client, event_tx, _sent) = detached_client();
+        let handled = Arc::new(Mutex::new(0));
+        client.on_event({
+            let handled = Arc::clone(&handled);
+            move |_event, _ctx| {
+                let handled = Arc::clone(&handled);
+                async move {
+                    tokio::time::sleep(delay).await;
+                    *handled.lock().unwrap() += 1;
+                    Ok(())
+                }
+            }
+        });
+        let controls = client.handle();
+        let run = tokio::spawn(client.run());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        for _ in 0..5 {
+            event_tx.send(ClientEvent::State(ClientStateEvent::InWorld));
+        }
+        // The client goes away once its loop has stopped
+        drop(event_tx);
+        controls.shutdown();
+
+        let exit = tokio::time::timeout(HANDLER_EXIT_TIMEOUT * 2, run).await;
+        assert_eq!(
+            exit.expect("run didn't return").unwrap().unwrap(),
+            LoopExit::Shutdown
+        );
+        *handled.lock().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn handlers_finish_waiting_events_at_shutdown() {
+        let delay = HANDLER_EXIT_TIMEOUT / 10;
+        assert_eq!(events_handled_at_shutdown(delay).await, 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_handler_doesnt_stop_shutdown() {
+        let delay = HANDLER_EXIT_TIMEOUT * 100;
+        assert_eq!(events_handled_at_shutdown(delay).await, 0);
+    }
+
+    #[tokio::test]
+    async fn fellowship_methods_send_retail_actions() {
+        let (client, _event_tx, mut sent) = detached_client();
         let id = 0x5000_0002;
         client.create_fellowship("Road", true).await.unwrap();
         client.recruit_fellow(id).await.unwrap();
@@ -1146,7 +1285,7 @@ mod tests {
             &[0xA3, 1],
             &[0xA4, id],
             &[0x291, 1],
-            &[0x147, 0x800, name[0], name[1], 0],
+            &[0x147, 0x800, name[0], name[1]],
         ] {
             let mut bytes = Vec::new();
             sent.try_recv()

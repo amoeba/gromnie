@@ -6,8 +6,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info};
 
 use crate::client_runner::MultiClientStats;
-use crate::event_bus::{EventEnvelope, EventType, SystemEvent};
-use gromnie_events::{ProtocolEvent, S2CEvent, SimpleClientAction};
+use gromnie_events::{
+    ClientStateEvent, EventEnvelope, EventType, ProtocolEvent, S2CEvent, SimpleClientAction,
+    SystemEvent,
+};
 use serenity::http::Http;
 use serenity::model::id::ChannelId;
 
@@ -224,16 +226,43 @@ impl EventConsumer for LoggingConsumer {
     }
 }
 
+/// Unified event type specifically for the TUI
+/// This allows the TUI to receive all types of events
+#[derive(Debug, Clone)]
+pub enum TuiEvent {
+    Protocol(gromnie_events::ProtocolEvent),
+    System(SystemEvent),
+    State(ClientStateEvent),
+}
+
+impl From<gromnie_events::ProtocolEvent> for TuiEvent {
+    fn from(event: gromnie_events::ProtocolEvent) -> Self {
+        TuiEvent::Protocol(event)
+    }
+}
+
+impl From<SystemEvent> for TuiEvent {
+    fn from(event: SystemEvent) -> Self {
+        TuiEvent::System(event)
+    }
+}
+
+impl From<ClientStateEvent> for TuiEvent {
+    fn from(event: ClientStateEvent) -> Self {
+        TuiEvent::State(event)
+    }
+}
+
 /// Event consumer that forwards events to TUI and logs to console
 pub struct TuiConsumer {
     _action_tx: UnboundedSender<SimpleClientAction>,
-    tui_event_tx: UnboundedSender<crate::event_bus::TuiEvent>,
+    tui_event_tx: UnboundedSender<TuiEvent>,
 }
 
 impl TuiConsumer {
     pub fn new(
         action_tx: UnboundedSender<SimpleClientAction>,
-        tui_event_tx: UnboundedSender<crate::event_bus::TuiEvent>,
+        tui_event_tx: UnboundedSender<TuiEvent>,
     ) -> Self {
         Self {
             _action_tx: action_tx,
@@ -243,14 +272,14 @@ impl TuiConsumer {
 
     /// Create a factory for this consumer
     pub fn from_factory(
-        tui_event_tx: UnboundedSender<crate::event_bus::TuiEvent>,
+        tui_event_tx: UnboundedSender<TuiEvent>,
     ) -> impl crate::client_runner_builder::ConsumerFactory {
         TuiConsumerFactory { tui_event_tx }
     }
 }
 
 struct TuiConsumerFactory {
-    tui_event_tx: UnboundedSender<crate::event_bus::TuiEvent>,
+    tui_event_tx: UnboundedSender<TuiEvent>,
 }
 
 impl crate::client_runner_builder::ConsumerFactory for TuiConsumerFactory {
