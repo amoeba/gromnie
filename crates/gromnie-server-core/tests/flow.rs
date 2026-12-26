@@ -13,6 +13,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -752,13 +753,12 @@ async fn login_with_wrong_password_is_rejected() {
     let mut a = TestConn::with_store(store.clone());
     a.handle(&login_request_datagram("flow-pw", "pw")).await;
 
-    // A fresh connection with a wrong password: no reply, LOGIN_FAILED logged.
+    // A fresh connection with a wrong password doesn't get into a session.
     let mut b = TestConn::with_store(store.clone());
-    let replies = b
-        .handle(&login_request_datagram("flow-pw", "wrong-pw"))
+    b.handle(&login_request_datagram("flow-pw", "wrong-pw"))
         .await;
-    assert!(replies.is_empty(), "rejected login sends no replies");
     assert!(b.log_contains("LOGIN_FAILED"));
+    assert!(!b.log_contains("LOGIN_REQUEST"));
 
     // A fresh connection with the right password succeeds.
     let mut c = TestConn::with_store(store);
@@ -926,7 +926,13 @@ async fn logins_without_a_password_are_refused() {
     ] {
         let store = Arc::new(MemoryStore::new());
         let mut t = TestConn::with_store(store.clone());
-        let replies = t.handle(&login_without_password(login_type, account)).await;
+        let mut replies = t.handle(&login_without_password(login_type, account)).await;
+        // Launchers want an answer at once. Others get the reason once they
+        // show that they're really at their address.
+        if account != ping {
+            assert_eq!(replies.len(), 1, "only the ConnectRequest");
+            replies.extend(t.handle(&connect_response_datagram(1)).await);
+        }
         assert_eq!(replies.len(), 2, "ConnectRequest and the error");
         let flags = u32::from_le_bytes(replies[0][4..8].try_into().unwrap());
         assert_eq!(flags, 0x0004_0000, "ConnectRequest");
@@ -1216,7 +1222,7 @@ async fn message_in_a_time_sync_packet_is_handled() {
 #[tokio::test]
 async fn cannot_enter_the_world_as_another_accounts_character() {
     let store = Arc::new(MemoryStore::new());
-    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    register(&*store, "flow-owner").await;
     let theirs = add_character(&*store, "flow-owner", "Theirs").await;
 
     let mut t = TestConn::with_store(store.clone());
@@ -1245,7 +1251,7 @@ async fn cannot_enter_the_world_as_another_accounts_character() {
 #[tokio::test]
 async fn cannot_create_characters_on_another_account() {
     let store = Arc::new(MemoryStore::new());
-    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    register(&*store, "flow-owner").await;
     let create = c2s_fragment(0xF656, &chargen_payload("flow-owner", "Intruder"));
 
     let mut without_login = TestConn::with_store(store.clone());
@@ -1264,6 +1270,12 @@ async fn cannot_create_characters_on_another_account() {
 
     let characters = store.list_characters("flow-owner").await.unwrap();
     assert!(characters.is_empty(), "{characters:?}");
+}
+
+/// Add an account with the password that logins here use.
+async fn register(store: &dyn Store, account: &str) {
+    let hash = Passwords::inline().hash("pw").await.unwrap();
+    store.create_account(account, &hash, 0.0).await.unwrap();
 }
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -1303,10 +1315,10 @@ impl Store for FlakyStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         created_at: f64,
     ) -> StoreFuture<'a, bool> {
-        self.inner.create_account(name, password, created_at)
+        self.inner.create_account(name, hash, created_at)
     }
 
     fn create_character<'a>(
@@ -1584,7 +1596,7 @@ async fn players_see_who_enters_and_leaves_the_world() {
         }
     };
     for (account, name) in [("flow-one", "Ari"), ("flow-two", "Bo")] {
-        store.create_account(account, "pw", 0.0).await.unwrap();
+        register(&*store, account).await;
         add_character(&*store, account, name).await;
     }
     let ari = (FIRST_ID, Some("Ari".to_string()));
@@ -1683,7 +1695,8 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
             ("flow-watcher", CharacterSetup::default()),
             ("flow-look", CharacterSetup::from_raw(heritage, gender)),
         ] {
-            store.create_account(account, "pw", 0.0).await.unwrap();
+            let hash = Passwords::inline().hash("pw").await.unwrap();
+            store.create_account(account, &hash, 0.0).await.unwrap();
             let added = store.add_character(account, account, setup, 0.0).await;
             assert!(matches!(added, Ok(AddCharacter::Added(_))));
         }

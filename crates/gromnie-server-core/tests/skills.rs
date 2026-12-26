@@ -197,10 +197,10 @@ impl Store for TestStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         created_at: f64,
     ) -> StoreFuture<'a, bool> {
-        self.inner.create_account(name, password, created_at)
+        self.inner.create_account(name, hash, created_at)
     }
 
     fn create_character<'a>(

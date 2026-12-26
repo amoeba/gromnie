@@ -154,6 +154,32 @@ async fn a_login_that_was_booted_takes_no_room() {
     assert_eq!(handshake.handle_datagram(&login("oldest")).await, oldest);
 }
 
+/// However many there are.
+#[tokio::test]
+async fn wrong_passwords_do_not_push_a_player_out() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    server.log_in("other").await;
+    let mut handshake = handshake(&server);
+    let mut player = server.connect("player");
+    let answer = handshake.handle_datagram(&login("player")).await;
+    player.sealer.receive(&answer[0]);
+    let wrong = |i| PacketSealer::default().seal(&login_request_with("other", &format!("{i}")));
+    for i in 0..MAX_LOGINS {
+        handshake.handle_datagram(&wrong(i)).await;
+    }
+    // Nor if the others that wait have the right one.
+    for i in 1..MAX_LOGINS {
+        handshake.handle_datagram(&login(&format!("{i}"))).await;
+    }
+    handshake.handle_datagram(&wrong(MAX_LOGINS)).await;
+
+    assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    assert!(!handshake.handle_datagram(&response).await.is_empty());
+    assert!(handshake.take_connection().is_some());
+}
+
 /// They're told when their slot is needed, instead of a waiting player losing
 /// theirs.
 #[tokio::test]
@@ -180,7 +206,7 @@ async fn a_booted_login_makes_room_before_the_others() {
 }
 
 #[tokio::test]
-async fn garbage_and_wrong_passwords_take_no_room() {
+async fn garbage_and_repeated_wrong_passwords_take_no_room() {
     let server = Arc::new(Server::new());
     server.add("player", "Ari").await;
     server.log_in("other").await;
@@ -190,11 +216,44 @@ async fn garbage_and_wrong_passwords_take_no_room() {
     let wrong_password = PacketSealer::default().seal(&wrong_password);
     let mut handshake = handshake(&server);
     let answer = handshake.handle_datagram(&login("player")).await;
+    let refusal = handshake.handle_datagram(&wrong_password).await;
     for _ in 0..2 * MAX_LOGINS {
-        for datagram in [&wrong_password[..], b"garbage", &talk("Forged")] {
+        for datagram in [&b"garbage"[..], &talk("Forged")] {
             assert!(handshake.handle_datagram(datagram).await.is_empty());
         }
+        let repeated = handshake.handle_datagram(&wrong_password).await;
+        assert_eq!(repeated, refusal);
     }
     assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
     assert!(handshake.take_connection().is_none());
+}
+
+/// Not even together with a refused login.
+#[tokio::test]
+async fn a_malformed_login_does_not_end_the_handshake() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    let mut handshake = handshake(&server);
+    let wrong = PacketSealer::default().seal(&login_request_with("player", "wrong"));
+    let malformed = PacketSealer::default().seal(&packet(0x0001_0000, &[0xFF; 8]));
+    handshake.handle_datagram(&wrong).await;
+    let answer = handshake.handle_datagram(&login("player")).await;
+    assert!(handshake.handle_datagram(&malformed).await.is_empty());
+    assert!(handshake.take_connection().is_none());
+    assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
+}
+
+/// Then the host can drop it.
+#[tokio::test]
+async fn a_client_that_is_refused_ends_the_handshake() {
+    let server = Arc::new(Server::new());
+    server.log_in("other").await;
+    let mut handshake = handshake(&server);
+    let login = PacketSealer::default().seal(&login_request_with("other", "wrong"));
+    let answer = handshake.handle_datagram(&login).await;
+    let mut sealer = PacketSealer::default();
+    sealer.receive(&answer[0]);
+    let response = sealer.seal(&message(DDD_RESPONSE, &[]));
+    assert!(handshake.handle_datagram(&response).await.is_empty());
+    assert!(handshake.take_connection().is_some_and(|c| c.is_over()));
 }

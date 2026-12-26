@@ -35,7 +35,7 @@ mod world_entry;
 use admission::Admission;
 use game_actions::OPEN_CHANNELS;
 use moderation::Refusal;
-use state::{Credentials, FlowState, Phase};
+use state::{Credentials, FlowState, Mistake, Phase};
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -50,6 +50,7 @@ use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
+use crate::passwords::Passwords;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
@@ -75,6 +76,7 @@ pub struct Connection {
     log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
     world: Arc<World>,
+    passwords: Arc<Passwords>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
     /// The account's place among those that are logged in.
@@ -99,6 +101,7 @@ impl Connection {
             log_fn: Arc::new(log),
             now_fn: Arc::new(now),
             world: Arc::default(),
+            passwords: Arc::new(Passwords::inline()),
             presence: None,
             login: None,
             trusts_sender: false,
@@ -123,6 +126,13 @@ impl Connection {
     /// a world to itself.
     pub fn with_world(mut self, world: Arc<World>) -> Self {
         self.world = world;
+        self
+    }
+
+    /// Hash passwords with `passwords`, which all connections should share.
+    /// Without this, everything on this thread waits until that's done.
+    pub fn with_passwords(mut self, passwords: Arc<Passwords>) -> Self {
+        self.passwords = passwords;
         self
     }
 
@@ -160,19 +170,22 @@ impl Connection {
 
     /// Auto-create an account on first login (any credentials accepted).
     /// It starts without characters, as players create and name their own.
-    /// An existing account with a non-matching password is rejected — the
-    /// login proceeds without a reply, which leaves the client hanging.
+    /// Returns whether the password is right.
     async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
-        let mut existing = self.store.get_account(name).await?;
-        if existing.is_none() {
+        let mut account = self.store.get_account(name).await?;
+        if account.is_none() {
+            let hash = self.passwords.hash(password).await?;
             let now = (self.now_fn)();
-            if self.store.create_account(name, password, now).await? {
+            if self.store.create_account(name, &hash, now).await? {
                 return Ok(true);
             }
             // Another connection just registered the name.
-            existing = self.store.get_account(name).await?;
+            account = self.store.get_account(name).await?;
         }
-        Ok(existing.is_some_and(|account| account.password == password))
+        match account {
+            Some(account) => self.passwords.verify(password, account.password_hash).await,
+            None => Ok(false),
+        }
     }
 
     /// List the characters of an account (empty if the account is unknown).
@@ -242,6 +255,12 @@ impl Connection {
             datagram.len()
         ));
 
+        if self.flow.phase == Phase::Refused {
+            self.log("the client knows that it can't log in");
+            self.end();
+            return outputs;
+        }
+
         // The client is leaving the session, and so the world. This comes first
         // because clients can also ACK in the same datagram. Retail clients
         // sent the second kind when they switched to another server.
@@ -291,17 +310,17 @@ impl Connection {
         outputs
     }
 
-    /// Refuse a login that came without a password, as ACE does.
-    fn refuse_without_password(&mut self, account: &str) -> Vec<Vec<u8>> {
-        self.log(&format!("LOGIN_FAILED {account} (no password)"));
-        let reason = if account == SERVER_CHECK_ACCOUNT {
-            CharacterErrorType::ServerCrash
-        } else {
-            CharacterErrorType::AccountInvalid
-        };
+    /// Refuse a login that came without a password, as ACE does. Some have a
+    /// ticket from retail's login server, which nobody can check anymore.
+    fn refuse_without_password(&mut self, login: ParsedLoginRequest) -> Vec<Vec<u8>> {
+        self.log(&format!("LOGIN_FAILED {} (no password)", login.account));
+        if login.account != SERVER_CHECK_ACCOUNT {
+            return self.refuse(login, Mistake::NoPassword);
+        }
+        // This isn't a client that goes on with the handshake.
         let mut outputs = Vec::new();
         outputs.extend(self.build_connect_request((self.now_fn)()));
-        outputs.extend(self.build_character_error(reason));
+        outputs.extend(self.build_character_error(CharacterErrorType::ServerCrash));
         outputs
     }
 
@@ -339,10 +358,10 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = ParsedLoginRequest::parse(datagram) {
-                    let Some(password) = req.password else {
-                        return self.refuse_without_password(&req.account);
+                    let Some(password) = &req.password else {
+                        return self.refuse_without_password(req);
                     };
-                    let authenticated = match self.ensure_account(&req.account, &password).await {
+                    let authenticated = match self.ensure_account(&req.account, password).await {
                         Ok(ok) => ok,
                         Err(err) => {
                             self.log(&format!(
@@ -354,7 +373,7 @@ impl Connection {
                     };
                     if !authenticated {
                         self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
-                        return outputs;
+                        return self.refuse(req, Mistake::WrongPassword);
                     }
                     match self.log_in(&req.account).await {
                         Ok(()) => {}
@@ -381,19 +400,8 @@ impl Connection {
                     let Some(request) = self.build_connect_request((self.now_fn)()) else {
                         return outputs;
                     };
-                    outputs.push(request);
                     self.flow.account = Some(req.account.clone());
-                    self.log("sent ConnectRequest");
-                    if self.flow.has_world_port {
-                        self.flow.phase = Phase::AwaitConnectResponse;
-                    } else {
-                        self.start_session(&mut outputs);
-                    }
-                    self.flow.credentials = Some(Credentials {
-                        account: req.account,
-                        password,
-                        reply: outputs.clone(),
-                    });
+                    outputs.extend(self.connect(req, request));
                 } else {
                     self.log_unhandled(
                         phase_name,
@@ -722,14 +730,54 @@ impl Connection {
                 }
                 None => self.log_unhandled(phase_name, datagram, None),
             },
-            Phase::Over => {}
+            Phase::Refused | Phase::Over => {}
         }
 
         outputs
     }
 
+    /// Answer a login with `request`, a `ConnectRequest`. Whatever comes next
+    /// waits until the client shows that it's really at its address, if it can.
+    fn connect(&mut self, login: ParsedLoginRequest, request: Vec<u8>) -> Vec<Vec<u8>> {
+        let mut reply = vec![request];
+        self.log("sent ConnectRequest");
+        if self.flow.has_world_port {
+            self.flow.phase = Phase::AwaitConnectResponse;
+        } else {
+            self.start_session(&mut reply);
+        }
+        self.flow.credentials = Some(Credentials {
+            account: login.account,
+            password: login.password,
+            reply: reply.clone(),
+        });
+        reply
+    }
+
+    /// Tell a client that it can't log in, and end the connection. It can only
+    /// read the message with the seed in the `ConnectRequest`.
+    ///
+    /// Clients repeat their login until they get that. It gets the same answer
+    /// then, as checking the password again would take a lot of CPU time.
+    fn refuse(&mut self, login: ParsedLoginRequest, mistake: Mistake) -> Vec<Vec<u8>> {
+        let Some(request) = self.build_connect_request((self.now_fn)()) else {
+            return Vec::new();
+        };
+        self.flow.mistake = Some(mistake);
+        self.connect(login, request)
+    }
+
     /// Start the session once the client has connected.
     fn start_session(&mut self, outputs: &mut Vec<Vec<u8>>) {
+        if let Some(mistake) = self.flow.mistake {
+            outputs.extend(self.build_mistake(mistake));
+            if self.flow.has_world_port {
+                self.end();
+            } else {
+                self.flow.phase = Phase::Refused;
+            }
+            return;
+        }
         // ACE begins the authenticated session with a TimeSync
         // packet at server sequence 2. Retail ACKs this packet;
         // the first game message (DDD) follows at sequence 3.
