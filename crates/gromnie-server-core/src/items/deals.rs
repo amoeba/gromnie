@@ -249,7 +249,8 @@ impl Inventory {
         let coins = self
             .items
             .iter()
-            .filter(|item| item.stack.class() == PYREAL && item.container != ON_GROUND);
+            .filter(|item| item.stack.class() == PYREAL && item.container != ON_GROUND)
+            .filter(|item| !self.kept.contains(&item.id));
         let (main, rest): (Vec<_>, Vec<_>) = coins.partition(|item| item.container == 0);
         let mut missing = price;
         let mut paid = Vec::new();

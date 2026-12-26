@@ -23,6 +23,12 @@ const TITLE_CHANGES: (u32, f64) = (5, 5.0);
 /// TODO: undecided. This lets someone sort a pack by hand.
 const ITEM_MOVES: (u32, f64) = (30, 1.0);
 
+/// The same for offering items in a trade, and agreeing to it.
+///
+/// TODO: undecided. This lets someone offer the most that fits at once, as the
+/// client does with a whole pack.
+const TRADE_CHANGES: (u32, f64) = (60, 0.5);
+
 /// The same for turning the pages of books. Each one reads the database. When
 /// players turn a page of their own, the client also sends it back.
 const BOOK_READS: (u32, f64) = (60, 0.5);
@@ -167,6 +173,8 @@ pub(crate) struct FlowState {
     pub(crate) queries: Throttle,
     /// How often the player can move, merge, split, drop or pick up items.
     pub(crate) item_moves: Throttle,
+    /// How often the player can offer items in a trade, or agree to it.
+    pub(crate) trade_changes: Throttle,
     /// How often the player can turn a page.
     pub(crate) book_reads: Throttle,
     /// How often the player can inscribe an item.
@@ -228,6 +236,7 @@ impl FlowState {
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
             item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
+            trade_changes: Throttle::new(TRADE_CHANGES.0, TRADE_CHANGES.1),
             book_reads: Throttle::new(BOOK_READS.0, BOOK_READS.1),
             inscriptions: Throttle::new(INSCRIPTIONS.0, INSCRIPTIONS.1),
             shortcut_changes: Throttle::new(SHORTCUT_CHANGES.0, SHORTCUT_CHANGES.1),

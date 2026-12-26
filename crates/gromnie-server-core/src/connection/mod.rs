@@ -36,6 +36,7 @@ mod skills;
 mod staff;
 mod state;
 mod titles;
+mod trade;
 mod training;
 mod vendors;
 mod world_entry;

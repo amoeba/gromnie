@@ -167,7 +167,10 @@ impl Connection {
 
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await;
-        let inventory = inventory.ok_or(Refused::Impossible)?;
+        let mut inventory = inventory.ok_or(Refused::Impossible)?;
+        // Someone else may be about to get those.
+        let ids = inventory.items().iter().map(|item| item.id);
+        inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
         let purchase = inventory.buy(shop.sell_rate, &wanted);
         let mut purchase = purchase.map_err(|reason| match reason {
             NoDeal::TooExpensive => Refused::Because("You don't have enough pyreals."),
@@ -208,6 +211,11 @@ impl Connection {
         let npc = self.vendor(vendor)?;
         let shop = npc.shop.as_ref().ok_or(Refused::Impossible)?;
         let wanted = wanted(items).ok_or(Refused::Impossible)?;
+        if wanted.iter().any(|(id, _)| self.is_traded(*id)) {
+            return Err(Refused::Because(
+                "You can't sell what you offer in a trade.",
+            ));
+        }
 
         let (character_id, _) = self.actor_identity();
         let coins = match self.store.item_definitions(&[PYREAL]).await {
@@ -276,7 +284,7 @@ impl Connection {
             }
         };
         // The new totals count what others gave the player until now.
-        let received = self.presence.as_mut().map(Presence::take_gifts);
+        let received = self.presence.as_mut().map(Presence::take_deliveries);
         let after = exchange.after(inventory, &moved.new_ids);
         for (item, id) in exchange.given.iter_mut().zip(moved.new_ids) {
             item.id = id;

@@ -21,16 +21,16 @@ The server handles or sends these today, as far as the mechanic needs them.
 Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `QualitiesPrivateUpdateInt`, `ItemCreateObject`, `ItemDeleteObject`,
 `CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
-listed under World entry, Seeing players and System messages. The option to accept
-gifts uses `CharacterPlayerOptionChangedEvent` and `CharacterCharacterOptionsEvent`,
-which are listed under Chat channels. NPCs
-also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
-from Tells, and the messages of Examining players.
-Books are opened with `InventoryUseEvent` and `ItemUseDone` too, which are listed
-under NPCs. Vendors use those two as well, `EffectsSoundEvent`, and the messages of
-Carrying items and Examining players.
-Items also use `ItemAppraise` and `ItemSetAppraiseInfo`, which are listed
-under Examining players.
+listed under World entry, Seeing players and System messages. The options to accept
+gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
+`CharacterCharacterOptionsEvent`, which are listed under Chat channels. Player trade
+also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
+`ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
+Tells, and the messages of Examining players. Books are opened with
+`InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
+Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
+items and Examining players. Items also use `ItemAppraise` and
+`ItemSetAppraiseInfo`, which are listed under Examining players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -49,6 +49,8 @@ under Examining players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
+| Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
+| Player trade | Event | `TradeRegisterTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance`, `CommunicationTransientString` |
 | Books and inscriptions | Action | `WritingBookPageData`, `WritingBookData`, `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookDeletePage`, `WritingSetInscription` |
 | Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse`, `WritingBookAddPageResponse`, `WritingBookModifyPageResponse`, `WritingBookDeletePageResponse` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
@@ -121,6 +123,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementPositionAndMovementEvent` |
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
+| Player trade | Event | `TradeOpenTrade`, `TradeRemoveFromTrade` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
 | Books and inscriptions | Event | `ItemGetInscriptionResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
@@ -146,8 +149,6 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest` (to anyone but players), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
 | Items and inventory | S2C | `ItemParentEvent` |
 | Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
-| Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
-| Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
 | Quests and contracts | Action | `SocialAbandonContract` |
 | Quests and contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
 | Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission`, `HouseListAvailableHouses` |

@@ -29,9 +29,9 @@ use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
-use crate::world::gifts::{Gift, Gifts};
+use crate::world::gifts::Deliveries;
 use crate::world::ground::{OutOfReach, Turn};
-use crate::world::{Presence, World};
+use crate::world::{Delivery, Presence, World};
 
 // Which fields a PhysicsDesc has. asheron-rs has no names for them. These are
 // from ACE's PhysicsDescriptionFlag.cs.
@@ -335,6 +335,17 @@ impl Request {
         }
     }
 
+    /// Every item that it would change, and the pack that something goes into.
+    fn changes(&self) -> impl Iterator<Item = u32> {
+        let other = match self {
+            Self::Drop(_) | Self::SplitToGround(_) => None,
+            Self::Put(put) => Some(put.container_id.0),
+            Self::Merge(merge) => Some(merge.target_id.0),
+            Self::Split(split) => Some(split.container_id.0),
+        };
+        std::iter::once(self.item()).chain(other)
+    }
+
     fn drops(&self) -> bool {
         matches!(self, Self::Drop(_) | Self::SplitToGround(_))
     }
@@ -490,6 +501,9 @@ impl Connection {
         self.log(&format!(
             "Item move of {name} ({character_id}): {request:?}"
         ));
+        if request.changes().any(|id| self.is_traded(id)) {
+            return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
+        }
         match self.move_items(character_id, request).await {
             Ok(outputs) => outputs,
             Err(reason) => self.build_item_refusal(id, reason),
@@ -700,8 +714,8 @@ impl Connection {
             turn.start();
         }
         let moved = self.store_move(character_id, planned).await?;
-        // The move may put a gift on the ground, so gifts come first.
-        let received = self.presence.as_mut().map(Presence::take_gifts);
+        // The move may put a gift on the ground, so deliveries come first.
+        let received = self.presence.as_mut().map(Presence::take_deliveries);
         let received = received.unwrap_or_default();
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())
@@ -723,12 +737,31 @@ impl Connection {
         Ok((outputs, moved))
     }
 
-    /// Tell the client about gifts that came before it hears about a change to what
-    /// the player carries. That was `before` and is now `after`. The client's
-    /// totals are in `flow.load` then. Returns those it had until the change, too.
+    /// What the player carries now, after others took and gave these. That isn't
+    /// what the others saw, as something else can have changed since.
+    pub(super) fn build_new_totals(&mut self, left: &[Item], came: &[Item]) -> Vec<Vec<u8>> {
+        for item in left {
+            self.flow.load.remove(item.id);
+        }
+        came.iter().for_each(|item| self.flow.load.add(item));
+        let mut outputs = Vec::new();
+        if total_burden(left.iter()) != total_burden(came.iter()) {
+            let burden = self.flow.load.burden();
+            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        }
+        if total_coins(left) != total_coins(came) {
+            let coins = self.flow.load.coins();
+            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        }
+        outputs
+    }
+
+    /// Tell the client what others did for the player before it hears about a change
+    /// to what they carry. That was `before` and is now `after`. The client's totals
+    /// are in `flow.load` then. Returns those it had until the change, too.
     pub(super) fn build_received(
         &mut self,
-        received: Gifts,
+        received: Deliveries,
         before: &[Item],
         after: &[Item],
     ) -> (Vec<Vec<u8>>, Load) {
@@ -738,17 +771,44 @@ impl Connection {
         }
         self.flow.load = Load::new(before);
         let mut load = Load::new(after);
-        for Gift { item, .. } in &received.gifts {
-            // Otherwise the change knew about it, and may have changed it.
-            if !self.flow.load.remove(item.id) {
-                load.add(item);
+        // An item can leave and come back, so only the last news of each counts.
+        let mut news = BTreeMap::new();
+        for delivery in &received.deliveries {
+            let (left, came) = delivery.changes();
+            news.extend(left.iter().map(|item| (item.id, None)));
+            news.extend(came.iter().map(|item| (item.id, Some(item))));
+        }
+        for (id, item) in news {
+            match item {
+                None => {
+                    load.remove(id);
+                }
+                // Otherwise the change knew about it, and may have changed it.
+                Some(item) if !self.flow.load.has(id) => load.add(item),
+                Some(_) => {}
             }
         }
-        for gift in received.gifts {
-            outputs.extend(self.build_gift(gift));
+        // Each is only counted when the client hears of it.
+        for delivery in received.deliveries.iter().rev() {
+            let (left, came) = delivery.changes();
+            for item in came {
+                self.flow.load.remove(item.id);
+            }
+            left.iter().for_each(|item| self.flow.load.add(item));
+        }
+        for delivery in received.deliveries {
+            outputs.extend(self.build_delivery(delivery));
         }
         let old = std::mem::replace(&mut self.flow.load, load);
         (outputs, old)
+    }
+
+    /// Tell the client what another player did for this one.
+    pub(super) fn build_delivery(&mut self, delivery: Delivery) -> Vec<Vec<u8>> {
+        match delivery {
+            Delivery::Gift(gift) => self.build_gift(gift),
+            Delivery::Trade(event) => self.build_trade_event(event),
+        }
     }
 
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
@@ -766,6 +826,13 @@ impl Connection {
                 Err(WeenieError::ActionCancelled)
             }
         }
+    }
+
+    /// Whether the player offers an item in a trade. Until that ends, it has to stay
+    /// as the other one saw it.
+    pub(super) fn is_traded(&self, item: u32) -> bool {
+        let presence = self.presence.as_ref();
+        presence.is_some_and(|presence| presence.offers(item))
     }
 
     pub(super) fn build_item_refusal(&mut self, item: u32, reason: WeenieError) -> Vec<Vec<u8>> {
@@ -832,7 +899,7 @@ impl Connection {
     }
 
     /// Tell the client which pack an item is in.
-    fn build_item_container(&mut self, item: u32, container: u32) -> Vec<Vec<u8>> {
+    pub(super) fn build_item_container(&mut self, item: u32, container: u32) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item).or_default().container;
         *sequence = sequence.wrapping_add(1);
         let payload = protocol::encode_message(&QualitiesUpdateInstanceId {

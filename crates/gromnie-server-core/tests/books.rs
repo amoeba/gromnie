@@ -12,12 +12,12 @@ use asheron_rs::gameactions::{
     WritingBookModifyPage, WritingBookPageData,
 };
 use asheron_rs::gameevents::{
-    CommunicationHearDirectSpeech, ItemUseDone, WritingBookAddPageResponse,
-    WritingBookDeletePageResponse, WritingBookModifyPageResponse, WritingBookOpen,
-    WritingBookPageDataResponse,
+    CommunicationHearDirectSpeech, CommunicationTransientString, ItemUseDone,
+    WritingBookAddPageResponse, WritingBookDeletePageResponse, WritingBookModifyPageResponse,
+    WritingBookOpen, WritingBookPageDataResponse,
 };
 use asheron_rs::types::ObjectId;
-use common::items::{APPLE, Test, drop_item, put, read};
+use common::items::{APPLE, Test, action, drop_item, put, read};
 use common::*;
 use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::npcs::temporary;
@@ -142,6 +142,8 @@ enum Told {
     Done(WeenieError),
     /// Who said something to the player.
     Speech(u32),
+    /// Text over the world.
+    Status(String),
 }
 
 fn told(received: &[Received]) -> Vec<Told> {
@@ -170,6 +172,9 @@ fn told(received: &[Received]) -> Vec<Told> {
         if event == GameEvent::CommunicationHearDirectSpeech as u32 {
             let speech: CommunicationHearDirectSpeech = read(payload);
             return Told::Speech(speech.sender_id.0);
+        }
+        if event == GameEvent::CommunicationTransientString as u32 {
+            return Told::Status(read::<CommunicationTransientString>(payload).message);
         }
         assert_eq!(event, GameEvent::ItemUseDone as u32);
         Told::Done(read::<ItemUseDone>(payload).failure_type)
@@ -399,6 +404,56 @@ async fn players_change_and_remove_their_own_pages() {
     let removed = told(&ari.send(remove_page(book, 1)).await);
     assert_eq!(removed, [Told::Removed(book, 1, true)]);
     assert_eq!(texts(&test, book).await, ["One", "Three"]);
+}
+
+/// Otherwise the other player would get something else than they looked at.
+#[tokio::test]
+async fn books_stay_as_they_are_while_they_are_offered_in_a_trade() {
+    let test = Test::new().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let book = write(&test, "Ari", test.ari, &["One", "Two", ""]).await;
+    let empty = test.give(BOOK, 1).await;
+    let other = write(&test, "Ari", test.ari, &["Other"]).await;
+    let mut ari = test.play().await;
+    let _bob = test.server.enter("bob", bo).await;
+    ari.send(action(GameAction::TradeOpenTradeNegotiations, &[bo]))
+        .await;
+    for item in [book, empty] {
+        ari.send(action(GameAction::TradeAddToTrade, &[item, 0]))
+            .await;
+    }
+    ari.pushed();
+    let status = || Told::Status("You can't change a book that you offer in a trade.".into());
+    for (change, answer) in [
+        (add_page(book), Some(Told::Added(book, 3, false))),
+        // The client would try again at once if it got an answer.
+        (add_page(empty), None),
+        (
+            change_page(book, 1, "2"),
+            Some(Told::Written(book, 1, false)),
+        ),
+        (remove_page(book, 1), Some(Told::Removed(book, 1, false))),
+    ] {
+        let mut expected = Vec::from_iter(answer);
+        expected.push(status());
+        assert_eq!(told(&ari.send(change).await), expected);
+    }
+    // The client sends pages that stay the same when the player turns them.
+    let written = told(&ari.send(change_page(book, 1, "Two")).await);
+    assert_eq!(written, [Told::Written(book, 1, true)]);
+    assert_eq!(texts(&test, book).await, ["One", "Two", ""]);
+    assert_eq!(texts(&test, empty).await, [""; 0]);
+    // It also removes empty pages, and would write on the wrong one if that failed.
+    let removed = told(&ari.send(remove_page(book, 2)).await);
+    assert_eq!(removed, [Told::Removed(book, 2, true)]);
+    let written = told(&ari.send(change_page(other, 0, "Changed")).await);
+    assert_eq!(written, [Told::Written(other, 0, true)]);
+
+    ari.send(action(GameAction::TradeCloseTradeNegotiations, &[]))
+        .await;
+    let written = told(&ari.send(change_page(book, 1, "2")).await);
+    assert_eq!(written, [Told::Written(book, 1, true)]);
+    assert_eq!(texts(&test, book).await, ["One", "2"]);
 }
 
 #[tokio::test]
