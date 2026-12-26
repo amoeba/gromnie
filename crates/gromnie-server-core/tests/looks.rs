@@ -100,6 +100,7 @@ fn eyes(new: u32, new_if_bald: u32) -> Eyes {
 fn table() -> LookTable {
     LookTable {
         base_palette: 0x0400_007E,
+        body: Changes::default(),
         skins: vec![0x0400_0100, 0x0400_0101, 0x0400_0102],
         hair_colors: vec![vec![0x0400_0200], vec![0x0400_0210, 0x0400_0211]],
         eye_colors: vec![0x0400_0300, 0x0400_0301],
@@ -214,6 +215,24 @@ async fn players_look_the_way_they_chose_to_themselves_and_others() {
     };
     assert_eq!(look(&received, id), (expected.clone(), SKELETON_SETUP));
     assert_eq!(look(&watcher.pushed(), id), (expected, SKELETON_SETUP));
+}
+
+#[tokio::test]
+async fn a_body_can_have_other_parts_than_its_setup() {
+    let (server, store) = server();
+    let body = Changes {
+        textures: vec![(9, 0x0500_0050, 0x0500_0051)],
+        parts: vec![(HEAD, 0x0100_0900), (9, 0x0100_0901)],
+    };
+    let table = LookTable { body, ..table() };
+    let tables = [((UNDEAD, MALE), table)].into();
+    store.inner.set_look_tables(tables).unwrap();
+    let (look, _) = own_look(&server, "Bones", CHOICE).await;
+    // The hair comes with another head.
+    let parts = look.ap_changes.iter();
+    let parts: Vec<_> = parts.map(|p| (p.part_index, p.part_id.0)).collect();
+    assert_eq!(parts, [(9, 0x901), (HEAD, 0x401)]);
+    assert_eq!(look.tm_changes[0].new_tex_id, DataId(0x51));
 }
 
 #[tokio::test]

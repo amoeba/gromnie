@@ -29,6 +29,9 @@ const EYE_COLORS: (u8, u8) = (32, 8);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookTable {
     pub base_palette: u32,
+    /// What's different about every body. Some are bare where their setup has
+    /// clothes.
+    pub body: Changes,
     /// Palettes, one of which a hue picks.
     pub skins: Vec<u32>,
     /// The same for each color.
@@ -81,6 +84,7 @@ impl LookTable {
         let mut palettes = |id| palette_set(id).map(|set| set.palettes);
         Ok(Self {
             base_palette: sex.base_palette,
+            body: Changes::from(&sex.base_obj_desc),
             skins: palettes(sex.skin_palette_set)?,
             hair_colors: sex
                 .hair_colors
@@ -121,8 +125,7 @@ impl LookTable {
     /// What `looks` looks like, or `None` if nobody can choose that.
     ///
     /// This does what the client does on its creation screen
-    /// (`ACCharGenData::GenerateBaseAppearanceData`), except that it leaves out
-    /// the body, as the setup already has it.
+    /// (`ACCharGenData::GenerateBaseAppearanceData`).
     pub(crate) fn look(&self, looks: &Looks) -> Option<Look> {
         let hair = pick(&self.hair_styles, looks.hair_style)?;
         let eyes = pick(&self.eyes, looks.eyes)?;
@@ -149,7 +152,7 @@ impl LookTable {
             description: describe(
                 self.base_palette,
                 &palettes,
-                &[&hair.changes, eyes, nose, mouth],
+                merge(&[&self.body, &hair.changes, eyes, nose, mouth]),
             )?,
         })
     }
@@ -159,26 +162,40 @@ fn pick<T>(choices: &[T], place: u32) -> Option<&T> {
     choices.get(usize::try_from(place).ok()?)
 }
 
+/// Later changes replace earlier ones of the same thing, as in the client's
+/// `ObjDesc`.
+fn merge(changes: &[&Changes]) -> Changes {
+    let mut merged = Changes::default();
+    for changes in changes {
+        for change in &changes.parts {
+            merged.parts.retain(|(part, _)| *part != change.0);
+            merged.parts.push(*change);
+        }
+        for change in &changes.textures {
+            let is_same = |(part, old, _): &_| (*part, *old) == (change.0, change.1);
+            merged.textures.retain(|other| !is_same(other));
+            merged.textures.push(*change);
+        }
+    }
+    merged
+}
+
 /// `None` if there are more changes than fit in a message.
-fn describe(
-    base_palette: u32,
-    palettes: &[(u32, (u8, u8))],
-    changes: &[&Changes],
-) -> Option<ObjDesc> {
+fn describe(base_palette: u32, palettes: &[(u32, (u8, u8))], changes: Changes) -> Option<ObjDesc> {
     let subpalettes = palettes.iter().map(|(id, (offset, length))| Subpalette {
         palette: without_type(*id),
         offset: *offset,
         num_colors: *length,
     });
     let subpalettes: Vec<_> = subpalettes.collect();
-    let textures = changes.iter().flat_map(|changes| &changes.textures);
+    let textures = changes.textures.iter();
     let textures = textures.map(|(part, old, new)| TextureMapChange {
         part_index: *part,
         old_tex_id: without_type(*old),
         new_tex_id: without_type(*new),
     });
     let textures: Vec<_> = textures.collect();
-    let parts = changes.iter().flat_map(|changes| &changes.parts);
+    let parts = changes.parts.iter();
     let parts = parts.map(|(part, model)| AnimPartChange {
         part_index: *part,
         part_id: without_type(*model),
@@ -266,6 +283,7 @@ mod tests {
     fn sex() -> SexCG {
         let mut sex = SexCG::default();
         sex.base_palette = 0x0400_007E;
+        sex.base_obj_desc = description(0x0500_0008, Some(0x0100_0009));
         sex.skin_palette_set = 0x0F00_0001;
         sex.hair_colors = vec![0x0F00_0002, 0x0F00_0003];
         sex.eye_colors = vec![0x0400_0009];
@@ -319,6 +337,10 @@ mod tests {
         };
         let expected = LookTable {
             base_palette: 0x0400_007E,
+            body: Changes {
+                parts: vec![(16, 0x0100_0009)],
+                ..texture(0x0500_0008)
+            },
             skins: vec![0x0400_0100, 0x0400_0101],
             hair_colors: vec![
                 vec![0x0400_0200, 0x0400_0201],
@@ -357,11 +379,11 @@ mod tests {
 
     #[test]
     fn a_look_with_too_many_changes_isnt_shown() {
-        let changes = Changes {
-            textures: vec![(0, 0, 0); 200],
+        let changes = |count| Changes {
+            textures: (0..count).map(|old| (0, old, 0)).collect(),
             parts: Vec::new(),
         };
-        assert!(describe(0, &[], &[&changes]).is_some());
-        assert_eq!(describe(0, &[], &[&changes, &changes]), None);
+        assert!(describe(0, &[], changes(255)).is_some());
+        assert_eq!(describe(0, &[], changes(256)), None);
     }
 }
