@@ -869,7 +869,11 @@ impl ClientPacket {
 fn read_fragments(datagram: &[u8]) -> Option<(Vec<BlobFragments>, u32)> {
     let mut cursor = Cursor::new(datagram);
     // This only reads the first fragment.
-    let first = C2SPacket::read(&mut cursor).ok()?.fragments?;
+    let packet = C2SPacket::read(&mut cursor).ok()?;
+    if usize::from(packet.size) != datagram.len().checked_sub(PACKET_HEADER_SIZE)? {
+        return None;
+    }
+    let first = packet.fragments?;
     let mut end = cursor.position() as usize;
     let start = end.checked_sub(usize::from(first.size))?;
     let mut sum = checksum(datagram.get(PACKET_HEADER_SIZE..start)?);
@@ -1348,6 +1352,19 @@ mod tests {
         let mut cursor = Cursor::new(Vec::new());
         write_string(&mut cursor, name).unwrap();
         cursor.into_inner()
+    }
+
+    #[test]
+    fn a_fragment_packet_has_the_size_that_it_says() {
+        let packet = build_c2s_fragment_packet(2, 0, 0, 1, 0xF7C8, &[]);
+        assert!(parse_fragment(&packet).is_some());
+        for difference in [-1, 1] {
+            let mut wrong = packet.clone();
+            let size = u16::from_le_bytes([wrong[16], wrong[17]]);
+            let size = size.checked_add_signed(difference).unwrap();
+            wrong[16..18].copy_from_slice(&size.to_le_bytes());
+            assert!(parse_fragment(&wrong).is_none(), "{difference}");
+        }
     }
 
     #[test]

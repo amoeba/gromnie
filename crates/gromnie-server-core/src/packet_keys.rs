@@ -6,7 +6,7 @@
 //! and each one after it has the next number. So its number says which key a
 //! packet has, whether it arrives late, twice or never.
 
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 use asheron_rs::network::crypto::Isaac;
 
@@ -25,8 +25,10 @@ const BEHIND: u32 = 4096;
 
 pub(crate) struct PacketKeys {
     isaac: Isaac,
-    /// The key of each packet that we could still get, by sequence number.
-    unused: BTreeMap<u32, u32>,
+    /// The key of each packet that we could still get, up to `next`, or `None`
+    /// if we got it. There can be thousands for each connection, and bytes only
+    /// take 5 each.
+    keys: VecDeque<Option<[u8; 4]>>,
     /// The sequence number that the generator's next key is for. It goes one
     /// past the last one.
     next: u64,
@@ -38,7 +40,7 @@ impl PacketKeys {
     pub(crate) fn new(seed: u32) -> Self {
         Self {
             isaac: Isaac::new(seed),
-            unused: BTreeMap::new(),
+            keys: VecDeque::new(),
             next: FIRST_SEQUENCE.into(),
             newest: FIRST_SEQUENCE - 1,
         }
@@ -51,24 +53,33 @@ impl PacketKeys {
         if sequence > self.newest.saturating_add(AHEAD) {
             return false;
         }
-        while let Ok(next) = u32::try_from(self.next)
-            && next <= sequence
-        {
-            self.unused.insert(next, self.isaac.next_key());
+        while self.next <= sequence.into() {
+            self.keys
+                .push_back(Some(self.isaac.next_key().to_le_bytes()));
             self.next += 1;
         }
-        if self.unused.get(&sequence) != Some(&key) {
+        let index = u64::from(sequence).checked_sub(self.oldest());
+        let index = index.and_then(|index| usize::try_from(index).ok());
+        let Some(known) = index.and_then(|index| self.keys.get_mut(index)) else {
+            return false;
+        };
+        if *known != Some(key.to_le_bytes()) {
             return false;
         }
-        self.unused.remove(&sequence);
+        *known = None;
         self.newest = self.newest.max(sequence);
-        let oldest = self.newest.saturating_sub(BEHIND);
-        while let Some(entry) = self.unused.first_entry()
-            && *entry.key() < oldest
+        let too_late = u64::from(self.newest.saturating_sub(BEHIND));
+        while let Some(known) = self.keys.front()
+            && (known.is_none() || self.oldest() < too_late)
         {
-            entry.remove();
+            self.keys.pop_front();
         }
         true
+    }
+
+    /// The sequence number that the first of `keys` is for.
+    fn oldest(&self) -> u64 {
+        self.next - self.keys.len() as u64
     }
 }
 
@@ -96,7 +107,7 @@ mod tests {
             assert!(window.use_up(sequence, key));
             assert!(!window.use_up(sequence, key));
         }
-        assert!(window.unused.is_empty());
+        assert!(window.keys.is_empty());
     }
 
     #[test]
@@ -105,7 +116,7 @@ mod tests {
         for (sequence, key) in keys(AHEAD).rev() {
             assert!(window.use_up(sequence, key), "{sequence}");
         }
-        assert!(window.unused.is_empty());
+        assert!(window.keys.is_empty());
     }
 
     #[test]
@@ -114,11 +125,13 @@ mod tests {
         let received = keys(50_000).filter(|(sequence, _)| sequence % AHEAD == 0);
         for (sequence, key) in received {
             assert!(window.use_up(sequence, key), "{sequence}");
-            assert!(window.unused.len() <= BEHIND as usize);
+            assert!(window.keys.len() <= BEHIND as usize);
             // Nor do they or made-up packets use up a lot of memory.
             assert!(!window.use_up(sequence + AHEAD, 0xBAD));
-            assert!(window.unused.len() <= (BEHIND + AHEAD) as usize);
+            assert!(window.keys.len() <= (BEHIND + AHEAD) as usize);
         }
+        let bytes = window.keys.capacity() * size_of::<Option<[u8; 4]>>();
+        assert!(bytes <= 40 * 1024, "{bytes}");
     }
 
     #[test]
@@ -156,7 +169,7 @@ mod tests {
         for sequence in (0..5000).chain([u32::MAX - 1, u32::MAX]) {
             assert!(!window.use_up(sequence, 0xBAD));
         }
-        assert!(window.unused.len() <= AHEAD as usize);
+        assert!(window.keys.len() <= AHEAD as usize);
         for (sequence, key) in keys(5000) {
             assert!(!window.use_up(sequence, !key));
             assert!(window.use_up(sequence, key), "{sequence}");
