@@ -169,6 +169,10 @@ impl Connection {
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
+            News::PageDue => {
+                self.load_waiting_page();
+                Vec::new()
+            }
             News::Offered { from, gift } => {
                 self.build_textbox_string(&format!("{from} tries to give you {gift}."))
             }

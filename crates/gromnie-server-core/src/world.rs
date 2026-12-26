@@ -126,6 +126,8 @@ pub(crate) enum News {
     Assessed(String),
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
+    /// It may be time for the page that the player waits for.
+    PageDue,
     /// Someone tried to give this player something, but they don't want gifts.
     Offered {
         from: String,
@@ -343,6 +345,9 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
+    /// Whether the player waits for a page of a book, and hasn't got
+    /// `News::PageDue` for it.
+    waits_for_page: bool,
     /// What others did with the player since the last look.
     deliveries: Vec<Delivery>,
     refuses_gifts: bool,
@@ -423,6 +428,12 @@ impl World {
         state.announce_all(now);
         state.tell_friends(now);
         state.expire_offers(now);
+        for session in state.sessions.values_mut() {
+            // If the mailbox is full, this has to wait for another call.
+            if session.waits_for_page {
+                session.waits_for_page = session.mailbox.try_send(News::PageDue).is_err();
+            }
+        }
     }
 
     /// The same, for a host where every connection does it. It costs no more
@@ -582,6 +593,7 @@ impl World {
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
+                waits_for_page: false,
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
                 ignores_trades: stats.ignores_trades,
@@ -822,6 +834,15 @@ impl Presence {
                 outbox.retain(|(id, event)| !matches!(event, Event::Chat { .. }) || !blocks(id));
             }
             state.deliver(outbox);
+        }
+    }
+
+    /// Get `News::PageDue` when the world is next kept current.
+    pub(crate) fn wait_for_page(&self) {
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.waits_for_page = true;
         }
     }
 

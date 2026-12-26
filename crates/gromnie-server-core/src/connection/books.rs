@@ -2,6 +2,10 @@
 //!
 //! All of this is what retail servers sent in January 2017.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
+
 use asheron_rs::enums::{GameEvent, WeenieError};
 use asheron_rs::gameactions::{
     WritingBookAddPage, WritingBookData, WritingBookDeletePage, WritingBookModifyPage,
@@ -38,6 +42,49 @@ fn page_data(page: Page, with_text: bool) -> PageData {
         text_included: with_text,
         ignore_author: false,
         page_text: with_text.then_some(page.text),
+    }
+}
+
+/// What the client gets instead of a page that it can't have. It asks again when
+/// the player turns back to it.
+///
+/// Nobody is the author, as the client takes an empty page of the player's own
+/// for one to remove. Mag-nus/acclient-AI-RE at 6d74cf58, 2013 build:
+/// `gmBookUI::CloseCurPage` and `gmBookUI::SetCurPage`.
+///
+/// TODO: Retail servers answered every request in the captures with the text, so
+/// it isn't known what they did here.
+fn no_text() -> PageData {
+    let page = Page {
+        author_id: None,
+        author: String::new(),
+        text: String::new(),
+    };
+    page_data(page, false)
+}
+
+/// Loads a page.
+type Load = Pin<Box<dyn Future<Output = Option<Page>> + Send>>;
+
+/// A page that the client asked for too soon after others, and so gets later.
+pub(super) struct WaitingPage {
+    ask: WritingBookPageData,
+    /// Loads the page, once it's time. The mutex is only there because
+    /// connections have to be `Sync`.
+    load: Option<Mutex<Load>>,
+}
+
+impl WaitingPage {
+    /// Finish once the page is loaded, but only once. It's safe to cancel this
+    /// and call it again, which goes on where it was.
+    pub(super) async fn loaded(&mut self) -> Option<Page> {
+        let Some(load) = &mut self.load else {
+            return std::future::pending().await;
+        };
+        let load = load.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let page = load.await;
+        self.load = None;
+        page
     }
 }
 
@@ -95,8 +142,9 @@ impl Connection {
         )))
     }
 
-    /// Send the text of a page. The client doesn't wait for it, and asks again
-    /// when the player turns back to that page.
+    /// Send the text of a page. The client can't turn pages until there's an
+    /// answer, unless the player opens the book again. So there always is one,
+    /// even if it's late or without a text.
     pub(super) async fn handle_page_request(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(ask) = parse::<WritingBookPageData>(action_data) else {
             self.log(&format!(
@@ -105,24 +153,72 @@ impl Connection {
             ));
             return Vec::new();
         };
-        if !self.has_character() || !self.flow.book_reads.allow((self.now_fn)(), "") {
+        // The client only waits for one page, so it gave up on any before this.
+        self.waiting_page = None;
+        if !self.has_character() {
+            return Vec::new();
+        }
+        if !self.flow.book_reads.allow((self.now_fn)(), "") {
+            self.waiting_page = Some(WaitingPage { ask, load: None });
+            self.wait_for_page();
             return Vec::new();
         }
         let (character_id, _) = self.actor_identity();
+        let page = self.find_page(character_id, &ask).await;
+        self.build_page(&ask, page)
+    }
+
+    /// Get `News::PageDue` in a moment.
+    fn wait_for_page(&self) {
+        if let Some(presence) = &self.presence {
+            presence.wait_for_page();
+        }
+    }
+
+    /// Start to load the page that the client waits for, unless it's still too
+    /// soon.
+    pub(super) fn load_waiting_page(&mut self) {
+        let Some(waiting) = self.waiting_page.take_if(|it| it.load.is_none()) else {
+            return;
+        };
+        let ask = waiting.ask;
+        if !self.flow.book_reads.allow((self.now_fn)(), "") {
+            self.waiting_page = Some(WaitingPage { ask, load: None });
+            return self.wait_for_page();
+        }
+        let (character_id, _) = self.actor_identity();
+        let (helper, asked) = (self.helper(), ask.clone());
+        let load = async move { helper.find_page(character_id, &asked).await };
+        let load = Some(Mutex::new(Box::pin(load) as Load));
+        self.waiting_page = Some(WaitingPage { ask, load });
+    }
+
+    /// Send the page that the client waited for, now that it's loaded.
+    pub(super) fn finish_waiting_page(&mut self, page: Option<Page>) -> Vec<Vec<u8>> {
+        match self.waiting_page.take() {
+            Some(waiting) if self.has_character() => self.build_page(&waiting.ask, page),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A page of a book that the character has. `None` if there's no such page, or
+    /// it can't be loaded.
+    async fn find_page(&self, character_id: u32, ask: &WritingBookPageData) -> Option<Page> {
         let ObjectId(id) = ask.object_id;
-        let Ok(Some(book)) = self.find_book(character_id, id).await else {
-            return Vec::new();
-        };
-        let number = usize::try_from(ask.page_num).ok();
-        let page = number.and_then(|number| book.pages.into_iter().nth(number));
-        let Some(page) = page else {
-            return Vec::new();
-        };
+        let number = usize::try_from(ask.page_num).ok()?;
+        let book = self.find_book(character_id, id).await.ok().flatten()?;
+        book.pages.into_iter().nth(number)
+    }
+
+    /// It's the same for every page that the player can't read, so it doesn't tell
+    /// them anything about what others have.
+    fn build_page(&mut self, ask: &WritingBookPageData, page: Option<Page>) -> Vec<Vec<u8>> {
         let response = protocol::encode_message(&WritingBookPageDataResponse {
             object_id: ask.object_id,
-            page: ask.page_num.unsigned_abs(),
-            page_data: page_data(page, true),
+            page: ask.page_num.cast_unsigned(),
+            page_data: page.map_or_else(no_text, |page| page_data(page, true)),
         });
+        let (character_id, _) = self.actor_identity();
         let event = GameEvent::WritingBookPageDataResponse as u32;
         self.build_ordered_game_event(character_id, event, &response)
     }

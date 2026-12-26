@@ -16,7 +16,7 @@ use asheron_rs::gameevents::{
     WritingBookAddPageResponse, WritingBookDeletePageResponse, WritingBookModifyPageResponse,
     WritingBookOpen, WritingBookPageDataResponse,
 };
-use asheron_rs::types::ObjectId;
+use asheron_rs::types::{ObjectId, PageData};
 use common::items::{APPLE, Test, action, drop_item, put, read};
 use common::*;
 use gromnie_server_core::items::books::PageChange;
@@ -182,6 +182,49 @@ fn told(received: &[Received]) -> Vec<Told> {
     received.iter().map(one).collect()
 }
 
+/// What the client gets for a page that the server can't give it. With any other
+/// author, it could take the page for the player's own and write on it, or
+/// remove it because it's empty.
+fn no_text(book: u32, page: i32) -> Told {
+    Told::Page(WritingBookPageDataResponse {
+        object_id: ObjectId(book),
+        page: page.cast_unsigned(),
+        page_data: PageData {
+            author_id: NOBODY,
+            author_name: String::new(),
+            author_account: String::new(),
+            version: 0xFFFF_0002,
+            text_included: false,
+            ignore_author: false,
+            page_text: None,
+        },
+    })
+}
+
+/// Which page this is the text of.
+fn number_of(told: &[Told]) -> u32 {
+    let [Told::Page(page)] = told else {
+        panic!("{told:?}");
+    };
+    assert!(page.page_data.text_included);
+    page.page
+}
+
+/// Turn pages until the server doesn't answer at once.
+async fn use_up_reads(player: &mut Player, book: u32) -> usize {
+    let mut pages = 0;
+    while !player.send(ask_for_page(book, 0)).await.is_empty() {
+        pages += 1;
+        assert!(pages < 1000, "there's no limit");
+    }
+    pages
+}
+
+/// Do what a host does all the time.
+fn keep_current(test: &Test) {
+    test.server.world.expire(test.server.now());
+}
+
 const DONE: [Told; 1] = [Told::Done(WeenieError::None)];
 
 #[tokio::test]
@@ -238,12 +281,13 @@ async fn a_dropped_book_can_be_read_again_once_it_is_picked_up() {
     ari.send(drop_item(book)).await;
     assert_eq!(test.has().await, []);
     assert_eq!(told(&ari.send(use_item(book)).await), DONE);
-    assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
+    let answer = told(&ari.send(ask_for_page(book, 0)).await);
+    assert_eq!(answer, [no_text(book, 0)]);
 
     ari.send(put(book, test.ari, 0)).await;
     assert_eq!(test.has().await, [(book, 1, 0)]);
     assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
-    assert_eq!(told(&ari.send(ask_for_page(book, 0)).await).len(), 1);
+    assert_eq!(number_of(&told(&ari.send(ask_for_page(book, 0)).await)), 0);
 }
 
 /// The client waits for this after using anything.
@@ -267,17 +311,22 @@ async fn only_those_who_carry_a_book_can_read_it() {
     let book = test.give_to("Bo", GUIDE, 1).await;
     let mut ari = test.play().await;
     assert_eq!(told(&ari.send(use_item(book)).await), DONE);
-    assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
+    let answer = told(&ari.send(ask_for_page(book, 0)).await);
+    assert_eq!(answer, [no_text(book, 0)]);
 }
 
+/// The client can't turn pages until there's an answer. It's the same for all of
+/// these, so it doesn't tell anyone what others have.
 #[tokio::test]
-async fn pages_that_do_not_exist_get_no_answer() {
+async fn pages_that_the_player_cannot_read_have_no_text() {
     let test = Test::new().await;
     let book = test.give(GUIDE, 1).await;
     let apple = test.give(APPLE, 1).await;
     let mut ari = test.play().await;
-    for (id, page) in [(book, -1), (book, 255), (book, i32::MAX), (apple, 0)] {
-        assert_eq!(ari.send(ask_for_page(id, page)).await, [], "{id:#x} {page}");
+    let missing = [(book, -1), (book, 255), (book, i32::MAX)];
+    for (id, page) in [(apple, 0), (test.ari, 0), (0, 0)].iter().chain(&missing) {
+        let answer = told(&ari.send(ask_for_page(*id, *page)).await);
+        assert_eq!(answer, [no_text(*id, *page)]);
     }
     let cut_off = game_action(GameAction::WritingBookPageData as u32, &[1, 2, 3, 4]);
     assert_eq!(ari.send(cut_off).await, []);
@@ -290,17 +339,88 @@ async fn a_client_that_reads_too_fast_has_to_wait() {
     let test = Test::new().await;
     let book = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
-    let mut pages = 0;
-    while !ari.send(ask_for_page(book, 0)).await.is_empty() {
-        pages += 1;
-        assert!(pages < 1000, "there's no limit");
-    }
+    let pages = use_up_reads(&mut ari, book).await;
     assert!(pages >= 20, "a book can be leafed through: {pages}");
     // Opening one isn't turning a page.
     assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
 
+    keep_current(&test);
+    assert_eq!(ari.pushed(), [], "it's too early");
+    test.server.wait(1);
+    keep_current(&test);
+    assert_eq!(number_of(&told(&ari.pushed())), 0);
+    keep_current(&test);
+    assert_eq!(ari.pushed(), [], "one answer is enough");
+}
+
+/// It only waits for one page at a time, so one that asks for more gave up on
+/// the others, by closing the book.
+#[tokio::test]
+async fn only_the_last_page_that_a_client_asked_for_waits() {
+    let test = Test::new().await;
+    let book = test.give(GUIDE, 1).await;
+    let mut ari = test.play().await;
+    use_up_reads(&mut ari, book).await;
+    for page in [0, 1, 0, 1] {
+        assert_eq!(ari.send(ask_for_page(book, page)).await, []);
+    }
     test.server.wait(5);
-    assert_eq!(told(&ari.send(ask_for_page(book, 0)).await).len(), 1);
+    keep_current(&test);
+    assert_eq!(number_of(&told(&ari.pushed())), 1);
+    keep_current(&test);
+    assert_eq!(ari.pushed(), []);
+
+    // One that's answered at once replaces it too.
+    use_up_reads(&mut ari, book).await;
+    test.server.wait(5);
+    let answer = told(&ari.send(ask_for_page(book, 1)).await);
+    assert_eq!(number_of(&answer), 1);
+    keep_current(&test);
+    assert_eq!(ari.pushed(), []);
+}
+
+/// Hosts stop waiting for news whenever something else happens, and start again.
+#[tokio::test]
+async fn a_late_page_arrives_even_if_the_database_is_slow() {
+    let test = Test::new().await;
+    let book = test.give(GUIDE, 1).await;
+    let mut ari = test.play().await;
+    use_up_reads(&mut ari, book).await;
+    test.server.wait(1);
+    test.store.slow_items.store(true, Ordering::Relaxed);
+    let mut received = Vec::new();
+    for _ in 0..20 {
+        keep_current(&test);
+        received.extend(ari.pushed());
+    }
+    assert_eq!(number_of(&told(&received)), 0);
+}
+
+#[tokio::test]
+async fn a_late_page_that_cannot_be_loaded_has_no_text() {
+    let test = Test::new().await;
+    let book = test.give(GUIDE, 1).await;
+    let mut ari = test.play().await;
+    use_up_reads(&mut ari, book).await;
+    test.store.failing_books.store(true, Ordering::Relaxed);
+    test.server.wait(1);
+    keep_current(&test);
+    assert_eq!(told(&ari.pushed()), [no_text(book, 0)]);
+}
+
+#[tokio::test]
+async fn a_late_page_does_not_follow_the_player_out_of_the_world() {
+    let test = Test::new().await;
+    let book = test.give(GUIDE, 1).await;
+    let mut ari = test.play().await;
+    use_up_reads(&mut ari, book).await;
+    let received = ari.log_off().await;
+    assert!(!opcodes(&received).contains(&GAME_EVENT), "{received:?}");
+    ari.enter(test.ari).await;
+    test.server.wait(5);
+    keep_current(&test);
+    let received = ari.pushed();
+    assert!(!opcodes(&received).contains(&GAME_EVENT), "{received:?}");
 }
 
 /// Anything that's used counts once, for the same limit.
@@ -355,7 +475,8 @@ async fn a_book_stays_closed_while_the_database_fails() {
         failing.store(true, Ordering::Relaxed);
         let failed = [Told::Done(WeenieError::ActionCancelled)];
         assert_eq!(told(&ari.send(use_item(book)).await), failed);
-        assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
+        let answer = told(&ari.send(ask_for_page(book, 0)).await);
+        assert_eq!(answer, [no_text(book, 0)]);
 
         failing.store(false, Ordering::Relaxed);
         assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);

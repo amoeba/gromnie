@@ -80,6 +80,7 @@ impl Connection {
 
     fn forget_character(&mut self) {
         self.logging_off = None;
+        self.waiting_page = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
@@ -92,6 +93,7 @@ impl Connection {
     pub(super) async fn handle_log_off(&mut self) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         self.log(&format!("LOG_OFF {name} ({id})"));
+        self.waiting_page = None;
         self.count_time();
         let played = self.take_time_played();
         let now = (self.now_fn)();
@@ -114,6 +116,13 @@ impl Connection {
         outputs
     }
 
+    /// Another connection without a client, for work that this one doesn't wait for.
+    pub(super) fn helper(&self) -> Self {
+        let (now, log) = (self.now_fn.clone(), self.log_fn.clone());
+        Self::new(move || now(), move |line| log(line), self.store.clone())
+            .with_world(self.world.clone())
+    }
+
     /// Store how long the character `id` was played, and get the roster. This
     /// doesn't borrow the connection, which can go on in the meantime.
     fn store_log_off(
@@ -121,9 +130,7 @@ impl Connection {
         id: u32,
         played: Option<u32>,
     ) -> impl Future<Output = Roster> + Send + 'static {
-        let (now, log) = (self.now_fn.clone(), self.log_fn.clone());
-        let mut helper = Self::new(move || now(), move |line| log(line), self.store.clone())
-            .with_world(self.world.clone());
+        let mut helper = self.helper();
         let account = self.flow.account.clone().unwrap_or_default();
         async move {
             helper.save_time_played(id, played).await;

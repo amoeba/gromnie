@@ -13,7 +13,9 @@ use crate::items::Item;
 /// How far apart the stamps of two trades are at least, in seconds.
 const STAMP_STEP: f64 = 0.001;
 
-/// How many items each can offer. The retail client doesn't agree to more.
+/// How many items each can offer. It isn't confirmed that retail had this limit.
+/// It's from a check in GDLE that's commented out (`TradeManager.cpp:79` at
+/// 353cbab5). In the captures, nobody agreed to a trade with more.
 pub(crate) const MAX_OFFERS: usize = 50;
 
 /// How long nobody can agree after a change, in seconds, so that they see it
