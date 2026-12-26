@@ -60,8 +60,8 @@ impl Pump {
     }
 
     /// Wait for a packet or for `tick`, then do everything that's due: handle
-    /// the packet, check for timeouts, send what's queued, retry the login and
-    /// send a keepalive.
+    /// the packet, check for timeouts, send what's queued, retry the login,
+    /// repeat the ConnectResponse and send a keepalive.
     ///
     /// `tick` should resolve after a short delay. It bounds how long the rest
     /// waits when the server is quiet. `on_packet` sees each packet before the
@@ -97,7 +97,10 @@ impl Pump {
             sent = sent.and(client.do_login().await);
         }
 
-        if self.last_keepalive.elapsed() >= KEEPALIVE_INTERVAL {
+        sent = sent.and(client.repeat_connect_response().await);
+
+        // The server would drop it before, and then miss its sequence number.
+        if !client.awaits_connection() && self.last_keepalive.elapsed() >= KEEPALIVE_INTERVAL {
             self.last_keepalive = Instant::now();
             sent = sent.and(client.send_keepalive().await);
         }
@@ -110,8 +113,10 @@ impl Pump {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::constants::PACKET_HEADER_SIZE;
     use crate::client::{ServerInfo, SimpleClientAction};
     use crate::transport::{ClientTransport, TransportChannel, TransportFuture};
+    use asheron_rs::enums::PacketHeaderFlags;
     use std::net::SocketAddr;
     use tokio::sync::mpsc;
 
@@ -194,11 +199,97 @@ mod tests {
     }
 
     fn connect_request() -> Vec<u8> {
-        const CONNECT_REQUEST: u32 = 0x0004_0000;
-        let mut packet = vec![0; 20 + 32];
-        packet[4..8].copy_from_slice(&CONNECT_REQUEST.to_le_bytes());
-        packet[16..18].copy_from_slice(&32u16.to_le_bytes());
+        packet(PacketHeaderFlags::CONNECT_REQUEST, &[0; 32])
+    }
+
+    /// A packet from the server with only a header and `body`.
+    fn packet(flags: PacketHeaderFlags, body: &[u8]) -> Vec<u8> {
+        let mut packet = vec![0; PACKET_HEADER_SIZE];
+        packet[4..8].copy_from_slice(&flags.bits().to_le_bytes());
+        packet[16..18].copy_from_slice(&(body.len() as u16).to_le_bytes());
+        packet.extend_from_slice(body);
         packet
+    }
+
+    /// Steps the client for a while, then returns the flags of what it sent.
+    async fn sent_within(h: &mut Harness, pump: &mut Pump, time: Duration) -> Vec<u32> {
+        let steps = async {
+            loop {
+                pump.step(&mut h.client, tick(), |_| {}).await.unwrap();
+            }
+        };
+        let _ = tokio::time::timeout(time, steps).await;
+        std::iter::from_fn(|| h.sent.try_recv().ok())
+            .map(|sent| u32::from_le_bytes(sent[4..8].try_into().unwrap()))
+            .collect()
+    }
+
+    /// ACE ignores a ConnectResponse until it has checked the password.
+    #[tokio::test]
+    async fn repeats_the_connect_response_until_the_server_answers() {
+        let connect_response = PacketHeaderFlags::CONNECT_RESPONSE.bits();
+        let mut h = harness().await;
+        let mut pump = Pump::new();
+        h.incoming.send(connect_request()).unwrap();
+        let sent = sent_within(&mut h, &mut pump, Duration::from_millis(900)).await;
+        assert!((2..=3).contains(&sent.len()), "{sent:x?}");
+        assert!(sent.iter().all(|flags| *flags == connect_response));
+
+        // ACE sends these on a timer, even before it has checked the password.
+        let ack = packet(PacketHeaderFlags::ACK_SEQUENCE, &[0; 4]);
+        h.incoming.send(ack).unwrap();
+        let sent = sent_within(&mut h, &mut pump, Duration::from_millis(500)).await;
+        assert!(sent.contains(&connect_response), "{sent:x?}");
+
+        let time_sync = packet(PacketHeaderFlags::TIME_SYNC, &[0; 8]);
+        h.incoming.send(time_sync).unwrap();
+        let sent = sent_within(&mut h, &mut pump, Duration::from_millis(500)).await;
+        assert!(sent.is_empty(), "the server answered");
+
+        // It's late, as the server had already sent it again.
+        h.incoming.send(connect_request()).unwrap();
+        let sent = sent_within(&mut h, &mut pump, Duration::from_millis(500)).await;
+        assert!(sent.is_empty(), "the client is already connected");
+    }
+
+    /// ACE drops them until it has checked the password, and then waits for
+    /// their sequence numbers.
+    #[tokio::test]
+    async fn sends_no_keepalive_until_the_server_answers() {
+        let mut h = harness().await;
+        let mut pump = Pump::new();
+        let overdue = Instant::now() - KEEPALIVE_INTERVAL;
+        pump.last_keepalive = overdue;
+        h.incoming.send(connect_request()).unwrap();
+        let sent = sent_within(&mut h, &mut pump, Duration::from_millis(100)).await;
+        assert_eq!(sent, [PacketHeaderFlags::CONNECT_RESPONSE.bits()]);
+
+        pump.last_keepalive = overdue;
+        let time_sync = packet(PacketHeaderFlags::TIME_SYNC, &[0; 8]);
+        h.incoming.send(time_sync).unwrap();
+        let sent = sent_within(&mut h, &mut pump, Duration::from_millis(100)).await;
+        let keepalive = PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ENCRYPTED_CHECKSUM;
+        assert_eq!(sent, [keepalive.bits()]);
+    }
+
+    #[tokio::test]
+    async fn repeated_connect_requests_do_not_put_off_the_timeout() {
+        let mut h = harness().await;
+        h.client.set_login_timeout(Duration::from_millis(300));
+        let incoming = h.incoming.clone();
+        let repeat = async {
+            while incoming.send(connect_request()).is_ok() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let end = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                end = run(&mut h.client) => end,
+                () = repeat => unreachable!("the client is still there"),
+            }
+        });
+        let end = end.await.expect("the login should time out");
+        assert!(matches!(end, Ok(Step::TimedOut)), "{end:?}");
     }
 
     #[tokio::test]
