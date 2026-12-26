@@ -114,6 +114,10 @@ async fn a_player_gives_a_whole_stack() {
     );
     assert_eq!(test.has().await, []);
     assert_eq!(test.has_items(bo).await, [(apples, 5, 0), (coins, 1500, 0)]);
+    // Bo's client shows what's new first, as nothing tells it where to put it.
+    let has = inventory(&test, bo).await;
+    let order: Vec<u32> = has.contents(0).map(|item| item.id).collect();
+    assert_eq!(order, [coins, apples]);
     assert_eq!(hears(&mut alice), []);
 
     // It isn't Ari's anymore, but Bo can give it back.

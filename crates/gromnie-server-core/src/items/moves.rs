@@ -349,8 +349,8 @@ impl Inventory {
     }
 
     /// Give all or some of a stack to the character `to`, who has `theirs`. It goes
-    /// to the end of the first pack with room. Returns what's left, and what they
-    /// get. That has no ID if it's new.
+    /// to the start of the first pack with room, as that's where their client shows
+    /// it. Returns what's left, and what they get. That has no ID if it's new.
     ///
     /// TODO: undecided: a pack has to be empty, as in `drop`.
     pub fn give(
@@ -368,7 +368,7 @@ impl Inventory {
         let packs = packs.filter(|item| item.stack.capacity().is_some());
         let mut containers = std::iter::once(0).chain(packs.map(|pack| pack.id));
         let room = containers.find_map(|container| {
-            let room = theirs.make_room(None, &stack, container, u32::MAX);
+            let room = theirs.make_room(None, &stack, container, 0);
             room.ok().map(|(place, _, moved)| (container, place, moved))
         });
         let (container, place, mut changed) = room.ok_or(Refusal::TheirsFull)?;
