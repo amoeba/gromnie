@@ -30,7 +30,7 @@ impl Connection {
     }
 
     /// Whether this connection still plays its character.
-    fn has_character(&self) -> bool {
+    pub(super) fn has_character(&self) -> bool {
         self.presence.as_ref().is_some_and(Presence::is_current)
     }
 

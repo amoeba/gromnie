@@ -13,14 +13,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::{GameAction, PacketHeaderFlags};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::GromnieClient;
 use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::{ItemRecord, store as item_store};
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
+use gromnie_server_core::store::{MemoryStore, Store};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -517,11 +521,15 @@ struct SkillClient(UdpSocket);
 impl SkillClient {
     /// Log in, and get to character select.
     fn connect(port: u16) -> Self {
+        Self::connect_as(port, "worker-skills")
+    }
+
+    fn connect_as(port: u16, account: &str) -> Self {
         let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         let timeout = Some(Duration::from_secs(10));
         socket.set_read_timeout(timeout).unwrap();
         socket.connect(("127.0.0.1", port)).unwrap();
-        socket.send(&login_request("worker-skills")).unwrap();
+        socket.send(&login_request(account)).unwrap();
         let mut reply = [0; 2048];
         socket.recv(&mut reply).unwrap();
         // The cookie is after the header and the time.
@@ -556,9 +564,13 @@ impl SkillClient {
     }
 
     fn enter(&self, character: u32) {
+        self.enter_as("worker-skills", character);
+    }
+
+    fn enter_as(&self, account: &str, character: u32) {
         self.send(0xF7C8, &[]);
         self.wait_for(&0xF7DFu32.to_le_bytes());
-        let who = [words(&[character]), string_bytes("worker-skills")];
+        let who = [words(&[character]), string_bytes(account)];
         self.send(0xF657, &who.concat());
         self.wait_for(b"Welcome to gromnie.");
     }
@@ -966,6 +978,122 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     let database = rusqlite::Connection::open(&file).unwrap();
     let count = database.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0));
     assert_eq!(count, Ok(4));
-    drop((client, worker));
+
+    // Then the player splits the stack, and merges it again.
+    let owner: u32 = {
+        let shard = rusqlite::Connection::open(&file).unwrap();
+        let sql = "SELECT DISTINCT owner FROM items";
+        let owner = shard.query_row(sql, [], |row| row.get(0));
+        owner.unwrap()
+    };
+    let stacks = || {
+        let shard = rusqlite::Connection::open(&file).ok()?;
+        let sql = "SELECT id, amount FROM items WHERE id > 0x80000002 ORDER BY id";
+        let mut stmt = shard.prepare(sql).ok()?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
+    };
+    let become_stacks = async |expected: &[(u32, u32)]| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while stacks().as_deref() != Some(expected) {
+            assert!(Instant::now() < deadline, "{:?}", stacks());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let [old, new, newer, newest] = [3, 4, 5, 6].map(|index| 0x8000_0000 + index);
+    drop(client);
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let split = GameAction::InventoryStackableSplitToContainer as u32;
+    let merge = GameAction::InventoryStackableMerge as u32;
+    let split = |client: &SkillClient, id: u32| {
+        client.send(0xF7B1, &words(&[0, split, id, owner, 0, 2]));
+    };
+    let merge = |client: &SkillClient, from: u32, to: u32, amount: u32| {
+        client.send(0xF7B1, &words(&[0, merge, from, to, amount]));
+    };
+    split(&client, old);
+    become_stacks(&[(old, 3), (new, 2)]).await;
+    merge(&client, old, new, 3);
+    become_stacks(&[(new, 5)]).await;
+    split(&client, new);
+    become_stacks(&[(new, 3), (newer, 2)]).await;
+    merge(&client, newer, new, 2);
+    become_stacks(&[(new, 5)]).await;
+    drop(worker);
+
+    // The newest item is gone, but its ID isn't used again after a restart.
+    let (worker, port) = start("restarted");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    split(&client, new);
+    become_stacks(&[(new, 3), (newest, 2)]).await;
+    drop(worker);
+
+    // workerd without wrangler has no way to run SQL from outside.
+    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+        let statements = plan_merge(&file, owner, newest, new, 2).await;
+        let both = [new, newest].map(|id| serde_json::json!({ "id": id }));
+        assert_eq!(run_on_d1(&persist, &statements), both);
+        become_stacks(&[(new, 5)]).await;
+        // It was planned with what's no longer there.
+        assert!(run_on_d1(&persist, &statements).is_empty());
+        become_stacks(&[(new, 5)]).await;
+    }
     let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// The statements for a merge, planned with what's in the database now.
+async fn plan_merge(file: &Path, owner: u32, from: u32, to: u32, amount: u32) -> String {
+    let shard = rusqlite::Connection::open(file).unwrap();
+    let mut stmt = shard.prepare(&item_store::list_items(None)).unwrap();
+    let records = stmt.query_map([owner], |row| {
+        Ok(ItemRecord {
+            id: row.get(0)?,
+            class: row.get(1)?,
+            amount: row.get(2)?,
+            container: row.get(3)?,
+            place: row.get(4)?,
+        })
+    });
+    let records: Vec<ItemRecord> = records.unwrap().map(Result::unwrap).collect();
+    let classes: Vec<u32> = records.iter().map(|record| record.class).collect();
+    let found = MemoryStore::new().item_definitions(&classes).await.unwrap();
+    let (inventory, wrong) = Inventory::new(records, &by_class(found));
+    assert_eq!(wrong, []);
+    let (planned, _) = inventory.merge(from, to, amount).unwrap();
+    let [before, changed] = item_store::move_parameters(&planned);
+    let sql = item_store::move_items(None).join("; ");
+    sql.replace("?1", &owner.to_string())
+        .replace("?2", &format!("'{before}'"))
+        .replace("?3", &format!("'{changed}'"))
+}
+
+/// Run statements on the shard database, in D1 itself. Returns the rows of the
+/// first one.
+fn run_on_d1(persist: &Path, statements: &str) -> Vec<serde_json::Value> {
+    let config = persist.join("wrangler.toml");
+    let database = r#"name = "gromnie-server"
+compatibility_date = "2026-12-18"
+
+[[d1_databases]]
+binding = "SHARD"
+database_name = "gromnie-shard"
+database_id = "00000000-0000-0000-0000-000000000002"
+"#;
+    std::fs::write(&config, database).unwrap();
+    let output = Command::new("npx")
+        .args(["wrangler@latest", "d1", "execute", "gromnie-shard"])
+        .args(["--local", "--json", "--command", statements])
+        .arg("--persist-to")
+        .arg(persist)
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let results: serde_json::Value = serde_json::from_str(&said)
+        .unwrap_or_else(|_| panic!("{said}{}", String::from_utf8_lossy(&output.stderr)));
+    results[0]["results"].as_array().unwrap().clone()
 }

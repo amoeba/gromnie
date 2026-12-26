@@ -5,13 +5,17 @@
 //!
 //! The columns are for what retail servers sent about nearly every kind of
 //! item, or about many, when somebody carried it. What retail only sent for
-//! packs and for what can be worn or wielded isn't here yet. What was different
+//! what can be worn or wielded isn't here yet. What was different
 //! for each item, such as its workmanship, doesn't belong here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use asheron_rs::enums::{ItemType, ObjectDescriptionFlag, Usable};
 use serde::Deserialize;
 
 use super::store::table;
+use crate::store::StoreError;
 
 /// A kind of item: a row of `item_definitions`, with a field for each column
 /// except `temporary`. The numbers are as the client gets them.
@@ -46,10 +50,12 @@ pub struct Definition {
     pub burden: u32,
     /// How many can be one item.
     pub max_stack: u16,
+    /// How many items fit in it, if it's a pack.
+    pub items_capacity: Option<u8>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 18] = [
+const COLUMNS: [(&str, Column); 19] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -68,6 +74,7 @@ const COLUMNS: [(&str, Column); 18] = [
     ("value", Column::Number),
     ("burden", Column::Number),
     ("max_stack", Column::Amount),
+    ("items_capacity", Column::OptionalCapacity),
 ];
 
 #[derive(Clone, Copy)]
@@ -79,6 +86,7 @@ enum Column {
     OptionalNumber,
     OptionalLength,
     Amount,
+    OptionalCapacity,
 }
 
 impl Column {
@@ -100,6 +108,10 @@ impl Column {
             Self::Amount => format!(
                 "{name} INTEGER NOT NULL CHECK ({} AND {name} > 0)",
                 number(u16::MAX.into())
+            ),
+            Self::OptionalCapacity => format!(
+                "{name} INTEGER CHECK ({name} IS NULL OR {})",
+                number(u8::MAX.into())
             ),
         }
     }
@@ -136,6 +148,7 @@ impl Definition {
             self.value.to_string(),
             self.burden.to_string(),
             self.max_stack.to_string(),
+            number(self.items_capacity.map(Into::into)),
         ];
         values.join(", ")
     }
@@ -143,7 +156,7 @@ impl Definition {
 
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017.
-pub(crate) fn temporary() -> [Definition; 3] {
+pub(crate) fn temporary() -> [Definition; 4] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -163,6 +176,7 @@ pub(crate) fn temporary() -> [Definition; 3] {
         value: 7,
         burden: 50,
         max_stack: 100,
+        items_capacity: None,
     };
     [
         food(258, "Apple", None, 0x1049, 0x0200_00EB),
@@ -182,7 +196,58 @@ pub(crate) fn temporary() -> [Definition; 3] {
             max_stack: 25_000,
             ..food(273, "Pyreal", None, 0x229F, 0x0200_0B77)
         },
+        // TODO: retail's sacks also have a palette and a texture. They matter
+        // once sacks can lie on the ground.
+        Definition {
+            kind: ItemType::CONTAINER.bits(),
+            behavior: (ObjectDescriptionFlag::OPENABLE
+                | ObjectDescriptionFlag::INSCRIBABLE
+                | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            usable: Some(
+                (Usable::SOURCE_CONTAINED | Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE).bits(),
+            ),
+            value: 65,
+            burden: 15,
+            max_stack: 1,
+            items_capacity: Some(24),
+            ..food(166, "Sack", None, 0x1A82, 0x0200_0181)
+        },
     ]
+}
+
+/// All columns, as the table has them.
+fn columns() -> String {
+    let columns = COLUMNS.map(|(name, column)| column.sql(name)).join(", ");
+    format!("{columns}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))")
+}
+
+/// Selects `count`: 1 if there's a table with other columns. This has to run
+/// before the schema, which couldn't add its rows to that one.
+pub fn count_old_tables(prefix: Option<&str>) -> String {
+    let tables = table(prefix, "sqlite_master");
+    let columns = columns().replace('\'', "''");
+    format!(
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'item_definitions' AND instr(sql, '{columns}') = 0"
+    )
+}
+
+/// Refuse a database with such a table.
+pub fn check_old_tables(count: u32) -> Result<(), StoreError> {
+    if count == 0 {
+        return Ok(());
+    }
+    Err(StoreError::new(
+        "the world database is from another version: its item definitions have other columns. Delete that database to start with a new one. What characters have isn't in it",
+    ))
+}
+
+/// Definitions by their class.
+pub fn by_class(definitions: Vec<Definition>) -> HashMap<u32, Arc<Definition>> {
+    let definitions = definitions.into_iter();
+    definitions
+        .map(|definition| (definition.class, Arc::new(definition)))
+        .collect()
 }
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -193,7 +258,7 @@ pub(crate) fn temporary() -> [Definition; 3] {
 /// have, so real data can replace them. Running it again writes nothing.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let definitions = table(prefix, "item_definitions");
-    let columns = COLUMNS.map(|(name, column)| column.sql(name)).join(", ");
+    let columns = columns();
     let names = column_names("");
     let rows = temporary().map(|definition| format!("({}, 1)", definition.values()));
     let rows = rows.join(", ");
@@ -201,7 +266,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let changes = changes.join(", ");
     let new = column_names("excluded.");
     format!(
-        "CREATE TABLE IF NOT EXISTS {definitions} ({columns}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))); INSERT INTO {definitions} ({names}, temporary) VALUES {rows} ON CONFLICT (class) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
+        "CREATE TABLE IF NOT EXISTS {definitions} ({columns}); INSERT INTO {definitions} ({names}, temporary) VALUES {rows} ON CONFLICT (class) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
     )
 }
 

@@ -265,7 +265,9 @@ player object in the 3D world:
   the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
   provides shared retro-compatible decoders for gromnie-client and the test client.
 - `Item_CreateObject` for each item in the main pack, after the player and their
-  position. It names the player as its container and has no position.
+  position. It names the player as its container and has no position. Then, for
+  each side pack, `Item_OnViewContents` (0x0196) with the IDs of what's in it,
+  and an `Item_CreateObject` for each.
 
 ## Character creation
 
