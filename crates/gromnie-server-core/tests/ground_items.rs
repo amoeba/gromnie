@@ -18,6 +18,9 @@ use gromnie_server_core::world::World;
 /// How long items stay on the ground, in seconds.
 const LASTS: u64 = 600;
 
+/// The client closes the connection (a packet flag).
+const DISCONNECT: u32 = 0x8000;
+
 impl Test {
     /// Bo, who's in the world too.
     async fn with_bo(&self) -> (u32, Player) {
@@ -565,4 +568,53 @@ async fn items_disappear_after_a_while() {
     test.server.wait(LASTS - 1);
     test.clean_up().await;
     assert_eq!(test.on_ground().await, [(second, 5)]);
+}
+
+/// The character stands there for another 5 seconds, but can't do anything
+/// with items anymore.
+#[tokio::test]
+async fn nothing_moves_while_someone_logs_off() {
+    let test = Test::new().await;
+    let sack = test.give(SACK, 1).await;
+    let apples = test.give(APPLE, 10).await;
+    let more = test.give(APPLE, 5).await;
+    let mut alice = test.play().await;
+    let (bo, mut bob) = test.with_bo().await;
+    let dropped = more + 1;
+    tell(&mut alice, split_to_ground(apples, 3)).await;
+    let (has, on_ground) = (test.has().await, test.on_ground().await);
+    assert_eq!(on_ground, [(dropped, 3)]);
+    bob.pushed();
+    alice.pushed();
+
+    for disconnects in [false, true] {
+        if disconnects {
+            alice.send(packet(DISCONNECT, &[])).await;
+        } else {
+            alice.start_log_off().await;
+        }
+        for message in [
+            put(apples, sack, 0),
+            merge(apples, more, 1),
+            split(apples, sack, 0, 1),
+            drop_item(apples),
+            split_to_ground(apples, 1),
+            put(dropped, test.ari, 0),
+            merge(dropped, more, 1),
+        ] {
+            assert_eq!(alice.send(message.clone()).await, [], "{message:x?}");
+        }
+        assert_eq!(test.has().await, has);
+        assert_eq!(test.on_ground().await, on_ground);
+        assert_eq!(hears(&mut bob), []);
+
+        test.server.wait(5);
+        test.server.world.expire(test.server.now());
+        alice = test.play().await;
+    }
+    // What was dropped before that is anyone's.
+    assert_eq!(tell(&mut bob, put(dropped, bo, 0)).await.len(), 4);
+    assert_eq!(hears(&mut alice), [Told::Vanishes(dropped)]);
+    let told = tell(&mut alice, put(apples, sack, 0)).await;
+    assert_eq!(told[1], Told::Contains(apples, sack, 0));
 }
