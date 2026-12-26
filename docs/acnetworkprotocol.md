@@ -259,9 +259,8 @@ player object in the 3D world:
   local cell/portal DATs without any server-supplied DAT or DDD data.
 - `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
   (including orientation quaternion and IsGrounded flag). Remember that
-  PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`);
-  the pinned asheron-rs reader/writer predates that fix, so `gromnie-events::wire`
-  provides shared retro-compatible decoders for gromnie-client and the test client.
+  PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`):
+  a set bit means that the value isn't sent. asheron-rs reads and writes them that way.
 
 ## Character creation
 
