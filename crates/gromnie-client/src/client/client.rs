@@ -2180,6 +2180,32 @@ mod tests {
         }
     }
 
+    /// The server tells the partner the initiator's ID twice.
+    #[test]
+    fn the_partner_of_a_trade_says_that_they_did_not_start_it() {
+        let (own, partner) = (0x5000_0001, 0x5000_0002);
+        for (initiator_id, is_initiator) in [(partner, 0), (own, 1)] {
+            let trade = PendingTradeState {
+                initiator_id,
+                partner_id: partner,
+                stamp: 42.5,
+                items: vec![0x8000_0001],
+                partner_items: vec![0x8000_0002, 0x8000_0003],
+            };
+            let accepted = trade.accept().contents;
+            assert_eq!(accepted.initiator_id, ObjectId(is_initiator));
+            assert_eq!(accepted.partner_id, ObjectId(partner));
+            assert_eq!(accepted.stamp, 42.5);
+            let ids = |items: PackableList<ContentProfile>| {
+                assert_eq!(items.count as usize, items.list.len());
+                let ids = items.list.iter().map(|item| item.object_id.0);
+                ids.collect::<Vec<_>>()
+            };
+            assert_eq!(ids(accepted.items), trade.items);
+            assert_eq!(ids(accepted.partner_items), trade.partner_items);
+        }
+    }
+
     #[tokio::test]
     async fn packet_handles_all_trailing_fragments() {
         // Include both a partial header and a full header with a truncated payload.
