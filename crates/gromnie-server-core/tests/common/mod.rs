@@ -7,6 +7,7 @@ pub mod items;
 pub mod looks;
 mod messages;
 pub mod running;
+pub mod trading;
 pub mod vendors;
 
 use std::collections::HashMap;

@@ -4,22 +4,21 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    CharacterOptions1, ContainerProperties, EndTradeReason, GameAction, GameEvent, WeenieError,
+    CharacterOptions1, EndTradeReason, GameAction, GameEvent, ParentLocation, WeenieError,
     WeenieErrorWithString,
 };
-use asheron_rs::types::{ContentProfile, ObjectId, PackableList, Trade};
-use asheron_rs::writers::ACWritable;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::store::Store;
 
+use common::examining::{Seen, examine};
 use common::items::*;
+use common::trading::*;
 use common::vendors::{APPLES, buy, customer, refused, sell, traded, vendor};
 use common::*;
 
@@ -55,14 +54,6 @@ fn hears_of_trades(player: &mut Player) -> Vec<Told> {
 
 fn status(text: &str) -> Told {
     Told::Status(text.into())
-}
-
-fn open(partner: u32) -> Vec<u8> {
-    action(GameAction::TradeOpenTradeNegotiations, &[partner])
-}
-
-fn close() -> Vec<u8> {
-    action(GameAction::TradeCloseTradeNegotiations, &[])
 }
 
 const ENDS: [Told; 1] = [Told::TradeEnds(EndTradeReason::TradeClosed)];
@@ -286,45 +277,6 @@ async fn a_trade_ends_when_someone_leaves() {
     assert!(matches!(told[..], [Told::Text(_)]), "only why: {told:?}");
     test.server.wait(60);
     start(&mut other, &mut bob, bo).await;
-}
-
-fn offer(item: u32) -> Vec<u8> {
-    action(GameAction::TradeAddToTrade, &[item, 0])
-}
-
-fn reset() -> Vec<u8> {
-    action(GameAction::TradeResetTrade, &[])
-}
-
-fn decline() -> Vec<u8> {
-    action(GameAction::TradeDeclineTrade, &[])
-}
-
-/// Agree to a trade of these items, as the client shows them.
-fn accept(stamp: f64, own: &[u32], partners: &[u32]) -> Vec<u8> {
-    let list = |ids: &[u32]| PackableList {
-        count: ids.len() as u32,
-        list: ids
-            .iter()
-            .map(|id| ContentProfile {
-                object_id: ObjectId(*id),
-                container_type: ContainerProperties::None,
-            })
-            .collect(),
-    };
-    let contents = Trade {
-        partner_id: ObjectId(0),
-        stamp,
-        status: 0,
-        initiator_id: ObjectId(0),
-        accepted: false,
-        partner_accepted: false,
-        items: list(own),
-        partner_items: list(partners),
-    };
-    let mut data = Cursor::new(Vec::new());
-    contents.write(&mut data).unwrap();
-    game_action(GameAction::TradeAcceptTrade as u32, data.get_ref())
 }
 
 fn cannot_offer(item: u32) -> [Told; 2] {
@@ -1321,4 +1273,171 @@ async fn ignoring_trades_is_one_of_all_options() {
         let shown = u32::from_le_bytes(description[start..start + 4].try_into().unwrap());
         assert_eq!(shown & ignores.bits(), first.bits());
     }
+}
+
+/// Bo sees the dagger in Ari's hand. Returns what Bo hears when Ari offers it.
+fn offered_from_hand(dagger: u32, ari: u32) -> Vec<Told> {
+    let hand = Some(ParentLocation::RightHand);
+    let mut told = put_away(dagger).to_vec();
+    told.extend([
+        Told::New(dagger, ari, 1),
+        Told::Shows(dagger),
+        Told::Worn(dagger, ari, HAND.bits(), hand),
+    ]);
+    told
+}
+
+/// Ari holds a dagger, which Bo sees, and offers it for Bo's bread. Bo agreed, and
+/// this is what Ari needs to say.
+async fn about_to_swap_a_held_one() -> (Test, Player, Player, u32, [u32; 2], Vec<u8>) {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let dagger = test.give(DAGGER, 1).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    alice.send(wear(dagger, HAND)).await;
+    bob.pushed();
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(dagger)).await;
+    assert_eq!(hears(&mut bob), offered_from_hand(dagger, test.ari));
+    assert_eq!(hears(&mut bob), []);
+    bob.send(offer(bread)).await;
+    test.server.wait(2);
+    bob.send(accept(stamp, &[bread], &[dagger])).await;
+    alice.pushed();
+    bob.pushed();
+    let agree = accept(stamp, &[dagger], &[bread]);
+    (test, alice, bob, bo, [dagger, bread], agree)
+}
+
+#[tokio::test]
+async fn an_offered_item_stays_in_the_hand_until_the_swap() {
+    let (test, mut alice, mut bob, bo, [dagger, bread], agree) = about_to_swap_a_held_one().await;
+    let ari = test.ari;
+    let refused = [Told::Refused(dagger, WeenieError::TradeItemBeingTraded)];
+    for message in [put(dagger, ari, 0), wear(dagger, HAND)] {
+        assert_eq!(tell(&mut alice, message).await, refused);
+    }
+
+    let told = tell(&mut alice, agree).await;
+    let mut expected = taken_off(dagger, true);
+    expected.extend([
+        Told::Contains(dagger, bo, 0),
+        Told::ContainerIs(bread, ari),
+        Told::TradeIsDone,
+        Told::Resets(0),
+    ]);
+    assert!(told.ends_with(&expected), "{told:?}");
+    let told = hears(&mut bob);
+    assert_eq!(told[..2], put_away(dagger));
+    assert!(told.contains(&Told::ContainerIs(dagger, bo)), "{told:?}");
+    assert_eq!(hears(&mut bob), []);
+
+    // It's Bo's to hold now, and Ari sees that.
+    let hand = Some(ParentLocation::RightHand);
+    let told = tell(&mut bob, wear(dagger, HAND)).await;
+    assert_eq!(told, worn(dagger, bo, HAND, hand.clone()));
+    let told = hears(&mut alice);
+    assert_eq!(told, [Told::Worn(dagger, bo, HAND.bits(), hand)]);
+}
+
+/// The same if Bo's own move is what brings the news.
+#[tokio::test]
+async fn an_item_leaves_the_hand_before_a_move_too() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let dagger = test.give(DAGGER, 1).await;
+    let [bread, more] = [
+        test.give_to("Bo", BREAD, 4).await,
+        test.give_to("Bo", BREAD, 1).await,
+    ];
+    alice.send(wear(dagger, HAND)).await;
+    bob.pushed();
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(dagger)).await;
+    let mut told = tell(&mut bob, drop_item(more)).await;
+    told.extend(hears(&mut bob));
+    let offered = offered_from_hand(dagger, test.ari);
+    assert_eq!(told[..4], offered[..4]);
+    assert!(told.contains(&offered[4]), "{told:?}");
+
+    bob.send(offer(bread)).await;
+    test.server.wait(2);
+    bob.send(accept(stamp, &[bread], &[dagger])).await;
+    bob.pushed();
+    alice.send(accept(stamp, &[dagger], &[bread])).await;
+    let told = tell(&mut bob, put(more, bo, 0)).await;
+    assert_eq!(told[..2], put_away(dagger));
+    let about = |told: &Told| matches!(told, Told::Taken(id) | Told::Vanishes(id) if *id == dagger);
+    let rest = [&told[2..], &hears(&mut bob)].concat();
+    assert!(!rest.iter().any(about), "{rest:?}");
+}
+
+/// Ari's own move was stored first, but only ends after the swap.
+#[tokio::test]
+async fn a_late_move_does_not_put_a_swapped_item_back_in_the_hand() {
+    let (test, mut alice, mut bob, bo, [dagger, bread], _) = about_to_swap_a_held_one().await;
+    let ari = test.ari;
+    let apple = test.give(APPLE, 1).await;
+    // Now Bo is the one whose consent is missing.
+    bob.send(decline()).await;
+    let stamp = {
+        alice.send(close()).await;
+        test.server.wait(10);
+        bob.pushed();
+        start(&mut alice, &mut bob, bo).await
+    };
+    test.offer(&mut alice, &mut bob, [dagger, bread]).await;
+    alice.send(accept(stamp, &[dagger], &[bread])).await;
+    bob.pushed();
+    let moving = test
+        .store
+        .start_after(3, tell(&mut alice, put(apple, ari, 0)));
+    let told = tell(&mut bob, accept(stamp, &[bread], &[dagger])).await;
+    assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+    moving.await;
+    alice.pushed();
+    assert_eq!(hears(&mut bob), []);
+    assert_eq!(test.has_items(bo).await, [(dagger, 1, 0)]);
+    let cy = test.server.add("cat", "Cy").await;
+    let mut cat = test.server.log_in("cat").await;
+    let mut seen = told_items(&cat.enter(cy).await);
+    seen.extend(told_items(&cat.pushed()));
+    assert_eq!(seen, []);
+}
+
+/// What someone who enters sees in others' hands.
+fn told_items(received: &[Received]) -> Vec<Told> {
+    let is_item = |(opcode, payload): &&Received| {
+        *opcode == CREATE_OBJECT && payload[3] & 0x80 != 0 // An item's ID
+    };
+    let items: Vec<Received> = received.iter().filter(is_item).cloned().collect();
+    told(&items)
+}
+
+/// Players need to see what they get. It works like for what they carry.
+#[tokio::test]
+async fn both_can_examine_what_is_offered() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let nothing = Seen::default();
+    let sack = test.give(SACK, 1).await;
+    alice.send(inscribe(sack, "Ari's")).await;
+    let own = examine(&mut alice, sack).await;
+    assert_ne!(own, nothing);
+    let cy = test.server.add("cat", "Cy").await;
+    let mut cat = test.server.enter("cat", cy).await;
+    for player in [&mut alice, &mut bob] {
+        player.pushed();
+    }
+    start(&mut alice, &mut bob, bo).await;
+    assert_eq!(examine(&mut bob, sack).await, nothing);
+    alice.send(offer(sack)).await;
+    bob.pushed();
+    cat.pushed();
+    for player in [&mut alice, &mut bob] {
+        assert_eq!(examine(player, sack).await, own);
+    }
+    assert_eq!(examine(&mut cat, sack).await, nothing);
+    bob.send(reset()).await;
+    assert_eq!(examine(&mut bob, sack).await, nothing);
+    alice.send(offer(sack)).await;
+    bob.send(close()).await;
+    assert_eq!(examine(&mut bob, sack).await, nothing);
 }

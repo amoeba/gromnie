@@ -8,6 +8,7 @@ pub(crate) mod barber;
 pub mod clothing;
 pub mod store;
 pub mod tables;
+pub(crate) mod wardrobe;
 
 use asheron_rs::dat::PaletteSet;
 use serde::{Deserialize, Serialize};

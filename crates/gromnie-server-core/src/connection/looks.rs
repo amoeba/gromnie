@@ -3,39 +3,43 @@
 use std::sync::Arc;
 
 use super::Connection;
-use crate::appearance::CharacterSetup;
+use crate::appearance::{Appearance, CharacterSetup};
+use crate::items::Item;
 use crate::looks::Looks;
-use crate::looks::clothing::{Clothing, Worn};
+use crate::looks::clothing::{Worn, worn_clothes};
 use crate::looks::tables::{Look, LookTable};
+use crate::looks::wardrobe::Wardrobe;
 
 impl Connection {
-    /// The look that the player chose, with the clothes. `None` if they didn't, if nobody can
-    /// choose it, or if the operator didn't import what players can choose from.
-    /// None of these keep anyone out of the world.
+    /// Load everything that the look of a character needs who enters the world with
+    /// these items. Returns the look, `None` if there's none to show, which keeps
+    /// nobody out of the world, or an error if the store failed.
     pub(super) async fn load_look(
-        &self,
-        setup: CharacterSetup,
-        looks: Option<&Looks>,
-    ) -> Option<Arc<Look>> {
-        let looks = looks?;
-        let table = self.load_look_table(setup).await.ok()??;
-        self.look_from(&table, setup, looks).await
-    }
-
-    /// The same, with what players can choose from already loaded.
-    pub(super) async fn look_from(
-        &self,
-        table: &LookTable,
-        setup: CharacterSetup,
-        looks: &Looks,
-    ) -> Option<Arc<Look>> {
-        let clothes = self.load_clothes(table, looks).await;
-        let look = table.look(looks, setup, &clothes);
-        if look.is_none() {
+        &mut self,
+        looks: Option<Looks>,
+        items: &[Item],
+    ) -> Result<Option<Arc<Look>>, ()> {
+        let setup = self.flow.character_setup;
+        let clothes = worn_clothes(items);
+        self.flow.wardrobe = Wardrobe::default();
+        let table = match &looks {
+            Some(looks) => {
+                let table = self.load_look_table(setup).await?;
+                if let Some(table) = &table {
+                    self.load_clothing(looks, table, &clothes).await?;
+                }
+                table
+            }
+            None => None,
+        };
+        let wardrobe = &mut self.flow.wardrobe;
+        (wardrobe.looks, wardrobe.table, wardrobe.clothes) = (looks, table, clothes);
+        let look = wardrobe.look(setup);
+        if look.is_none() && wardrobe.looks.is_some() && wardrobe.table.is_some() {
             let (id, _) = self.actor_identity();
             self.log(&format!("character {id} has a look that nobody can choose"));
         }
-        look.map(Arc::new)
+        Ok(look)
     }
 
     /// What someone with this heritage and gender can choose from. `None` if the
@@ -53,21 +57,66 @@ impl Connection {
         })
     }
 
-    /// What the character wears, in the order that it's put on. It goes without
-    /// what can't be loaded.
-    async fn load_clothes(&self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
-        let worn = table.outfit(looks);
-        if worn.is_empty() {
+    /// Load what `clothes` look like, along with the clothes in `looks`, unless
+    /// that's known. It's an error if the store failed.
+    pub(super) async fn load_clothing(
+        &mut self,
+        looks: &Looks,
+        table: &LookTable,
+        clothes: &[Worn],
+    ) -> Result<(), ()> {
+        let missing = self.flow.wardrobe.missing(looks, table, clothes);
+        self.load_missing(missing).await
+    }
+
+    /// The character is about to have these `items`. Load what the clothes among
+    /// them that it wears look like. If the store fails, it can't wear them.
+    pub(super) async fn prepare_clothes(&mut self, items: &[Item]) -> Result<(), ()> {
+        let wardrobe = &self.flow.wardrobe;
+        let (Some(looks), Some(table)) = (&wardrobe.looks, &wardrobe.table) else {
+            return Ok(());
+        };
+        let missing = wardrobe.missing(looks, table, &worn_clothes(items));
+        self.load_missing(missing).await
+    }
+
+    async fn load_missing(&mut self, missing: Vec<u32>) -> Result<(), ()> {
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let found = self.store.clothing(missing.clone()).await.map_err(|err| {
+            self.log(&format!("STORE_ERROR clothing: {err}"));
+        })?;
+        self.flow.wardrobe.add(&missing, found);
+        Ok(())
+    }
+
+    /// A swap took this. Whoever tells the client also has to show the new look.
+    pub(super) fn shed(&mut self, item: &Item) {
+        let shed = worn_clothes(std::slice::from_ref(item));
+        let clothes = &mut self.flow.wardrobe.clothes;
+        if let Some(index) = clothes.iter().position(|worn| shed.contains(worn)) {
+            clothes.remove(index);
+        }
+    }
+
+    /// Show everyone near what the character wears now, unless that's still what it
+    /// wore `before`. Returns what the client is told.
+    pub(super) fn show_clothes(&mut self, before: &[Worn]) -> Vec<Vec<u8>> {
+        if self.flow.wardrobe.clothes == before {
             return Vec::new();
         }
-        let ids = worn.iter().map(|worn| worn.clothing_id).collect();
-        let clothing = self.store.clothing(ids).await.unwrap_or_else(|err| {
-            self.log(&format!("STORE_ERROR clothing: {err}"));
-            Default::default()
-        });
-        let clothes = worn.into_iter();
-        clothes
-            .filter_map(|worn| Some((worn, clothing.get(&worn.clothing_id)?.clone())))
-            .collect()
+        let setup = self.flow.character_setup;
+        let look = self.flow.wardrobe.look(setup);
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        let restyled = look.and_then(|look| Some((presence?.restyle(now, look.clone())?, look)));
+        // If a swap took clothes, the look comes with the news of that.
+        let Some((number, look)) = restyled else {
+            return Vec::new();
+        };
+        let (id, _) = self.actor_identity();
+        let look = Some(look);
+        self.build_look(id, &Appearance { setup, look }, number)
     }
 }

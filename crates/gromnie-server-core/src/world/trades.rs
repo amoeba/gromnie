@@ -8,7 +8,7 @@
 
 use super::gifts::NoRecipient;
 use super::{Delivery, Presence, State, squelch};
-use crate::items::Item;
+use crate::items::{Item, Stack};
 
 /// How far apart the stamps of two trades are at least, in seconds.
 const STAMP_STEP: f64 = 0.001;
@@ -201,6 +201,20 @@ impl Trades {
         items.map(|item| item.id).collect()
     }
 
+    #[cfg(test)]
+    pub(super) fn stamp_of(&self, player: u32) -> f64 {
+        let mut open = self.open.iter();
+        open.find(|trade| trade.has(player)).unwrap().stamp
+    }
+
+    /// What someone offers this player.
+    fn offered_to(&self, player: u32) -> impl Iterator<Item = &Item> {
+        let trades = self.open.iter().filter(move |trade| trade.has(player));
+        let sides = trades.flat_map(|trade| &trade.sides);
+        let others = sides.filter(move |side| side.player != player);
+        others.flat_map(|side| &side.items)
+    }
+
     /// The trade of a player, if it can change now.
     fn get(&mut self, player: u32) -> Option<&mut Trade> {
         let mut open = self.open.iter_mut();
@@ -209,6 +223,16 @@ impl Trades {
 }
 
 impl State {
+    /// An item that someone offers this player, if their client was told.
+    pub(super) fn shown_item(&self, player: u32, id: u32) -> Option<Stack> {
+        let mut waiting = self.sessions.get(&player)?.deliveries.iter();
+        if waiting.any(|news| news.new_item() == Some(id)) {
+            return None;
+        }
+        let mut offered = self.trades.offered_to(player);
+        Some(offered.find(|item| item.id == id)?.stack.clone())
+    }
+
     fn tell_trader(&mut self, player: u32, event: Event) {
         if let Some(session) = self.sessions.get_mut(&player) {
             session.deliver(Delivery::Trade(event));
@@ -471,6 +495,7 @@ impl Presence {
         match result {
             Ok(swapped) => {
                 for (player, swapped) in players.into_iter().zip(swapped) {
+                    state.empty_hands(player, &swapped.gave);
                     state.tell_trader(player, Event::Swapped(Box::new(swapped)));
                 }
             }

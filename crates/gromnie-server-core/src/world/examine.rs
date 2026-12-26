@@ -196,13 +196,17 @@ impl Presence {
     }
 
     /// An item that the player doesn't carry, but that the client was told about
-    /// and still sees: on the ground, or what a vendor sells. Everyone in sight of
-    /// a vendor can open its window, so it doesn't matter whether they did.
+    /// and still sees: on the ground, in someone's hand, offered in a trade, or what a
+    /// vendor sells. Everyone in sight of a vendor can open its window, so it
+    /// doesn't matter whether they did.
     pub(crate) fn item_in_sight(&self, id: u32) -> Option<Stack> {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
         let lying = state.ground.in_sight(&here, &self.seen_items, id);
-        lying.or_else(|| self.good_in_sight(&here, id))
+        lying
+            .or_else(|| self.held_in_sight(&state.sessions, &here, id))
+            .or_else(|| state.shown_item(self.character, id))
+            .or_else(|| self.good_in_sight(&here, id))
     }
 
     fn change_details(&self, change: impl FnOnce(&mut Details)) -> bool {

@@ -253,6 +253,95 @@ async fn items_offered_in_a_trade_cannot_be_used() {
     assert_eq!(craft(&mut ari, flour, water).await.len(), 7);
 }
 
+/// The container that the store has for what's worn or held.
+const WORN: u32 = 2;
+
+/// Someone who holds a dagger that a recipe needs, and has an apple. Someone else
+/// watches. The recipe uses up this many daggers.
+async fn armed(daggers: u16) -> (Test, [Player; 2], [u32; 2]) {
+    let recipe = RecipeRecord {
+        source: DAGGER,
+        target: APPLE,
+        source_used: daggers,
+        target_used: 1,
+        result: APPLE_PIE,
+        amount: 1,
+        text: "You cut it.".into(),
+    };
+    let store = MemoryStore::new().with_recipes(vec![recipe]);
+    let test = Test::with_store(store).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let dagger = test.give(DAGGER, 1).await;
+    let apple = test.give(APPLE, 1).await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    tell(&mut ari, wear(dagger, HAND)).await;
+    test.server.wait(5);
+    ari.pushed();
+    bob.pushed();
+    (test, [ari, bob], [dagger, apple])
+}
+
+/// As in ACE (`RecipeManager.VerifyUse`), where "contained" includes these.
+#[tokio::test]
+async fn items_that_are_held_can_be_used_up() {
+    let (test, [mut ari, mut bob], [dagger, apple]) = armed(1).await;
+    let me = test.ari;
+    let pie = apple + 1;
+    let mut expected = vec![Claps(me, 1)];
+    expected.extend(taken_off(dagger, true).into_iter().map(Item));
+    expected.extend([
+        Item(Told::Burden(75)),
+        Item(Told::Text("You cut it.".into())),
+        Item(Told::Gone(dagger)),
+        Item(Told::Gone(apple)),
+        Done(WeenieError::None),
+        Item(Told::New(pie, me, 1)),
+    ]);
+    assert_eq!(craft(&mut ari, dagger, apple).await, expected);
+    assert_eq!(test.has().await, [(pie, 1, 0)]);
+    let mut seen = vec![Claps(me, 1)];
+    seen.extend(put_away(dagger).map(Item));
+    assert_eq!(read_answers(&bob.pushed()), seen);
+    // The hand is free now.
+    let other = test.give(DAGGER, 1).await;
+    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
+}
+
+#[tokio::test]
+async fn tools_stay_in_the_hand() {
+    let (test, [mut ari, mut bob], [dagger, apple]) = armed(0).await;
+    let me = test.ari;
+    let pie = apple + 1;
+    assert_eq!(
+        craft(&mut ari, dagger, apple).await,
+        [
+            Claps(me, 1),
+            Item(Told::Burden(135 + 75)),
+            Item(Told::Text("You cut it.".into())),
+            Item(Told::Gone(apple)),
+            Done(WeenieError::None),
+            Item(Told::New(pie, me, 1)),
+        ]
+    );
+    assert_eq!(test.has().await, [(dagger, 1, WORN), (pie, 1, 0)]);
+    assert_eq!(read_answers(&bob.pushed()), [Claps(me, 1)]);
+}
+
+/// Otherwise the partner would agree to something that's gone.
+#[tokio::test]
+async fn held_items_offered_in_a_trade_cannot_be_used() {
+    let (test, [mut ari, mut bob], [dagger, apple]) = armed(1).await;
+    let trade = action(GameAction::TradeOpenTradeNegotiations, &[test.ari]);
+    bob.send(trade).await;
+    ari.pushed();
+    let offer = action(GameAction::TradeAddToTrade, &[dagger, 0]);
+    ari.send(offer).await;
+    let refusal = [Done(WeenieError::TradeItemBeingTraded)];
+    assert_eq!(craft(&mut ari, dagger, apple).await, refusal);
+    assert_eq!(test.has().await, [(dagger, 1, WORN), (apple, 1, 0)]);
+}
+
 /// Retail only said this much.
 fn failed(me: u32, claps: u16) -> Vec<Answer> {
     vec![
