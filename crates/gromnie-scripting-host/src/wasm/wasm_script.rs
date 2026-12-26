@@ -1325,6 +1325,31 @@ mod tests {
     }
 
     #[test]
+    fn scripts_get_the_bits_of_a_trades_stamp() {
+        let stamp = 42.5_f64;
+        let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
+            object_id: 0x5000_0001,
+            sequence: 1,
+            message_sequence: 1,
+            event: GameEventMsg::TradeRegistered {
+                initiator_id: 0x5000_0001,
+                partner_id: 0x5000_0002,
+                stamp,
+            },
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::GameEvent(game)) => match game.event {
+                WitGameEventMsg::TradeRegistered(msg) => {
+                    assert_eq!(msg.stamp, 0x4045_4000_0000_0000);
+                }
+                other => panic!("expected TradeRegistered, got {:?}", other),
+            },
+            other => panic!("expected GameEvent, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn typed_events_without_a_wit_variant_are_delivered_as_parsed() {
         let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
             object_id: 0x5000_0001,
