@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A new commit on a pull request cancels the runs for older ones. Every other
+# run is in a group of its own, so it always finishes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -117,7 +123,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS has its own workflow, so that releases don't wait for a runner.
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout source
@@ -139,8 +146,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-test-
 
-      - name: Run unit tests
-        run: cargo test --workspace --lib --all-features
-
-      - name: Run integration tests
-        run: cargo test --workspace --test '*' --all-features
+      - name: Run tests
+        shell: bash
+        run: scripts/test.sh

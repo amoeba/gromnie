@@ -20,7 +20,7 @@ use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
-use gromnie_server_core::protocol::build_c2s_packet;
+use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
 
 fn gate() -> bool {
     if std::env::var("GROMNIE_E2E_WORKER").is_err() {
@@ -388,6 +388,10 @@ async fn worker_d1_chat_echo() {
 }
 
 fn login_request(account: &str) -> Vec<u8> {
+    login_request_with(account, "pw")
+}
+
+fn login_request_with(account: &str, password: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     let mut cursor = Cursor::new(&mut payload);
     write_string(&mut cursor, "1802").unwrap();
@@ -397,7 +401,7 @@ fn login_request(account: &str) -> Vec<u8> {
     write_i32(&mut cursor, 0).unwrap();
     write_string(&mut cursor, account).unwrap();
     write_string(&mut cursor, "").unwrap();
-    write_string32l(&mut cursor, "pw", false).unwrap();
+    write_string32l(&mut cursor, password, false).unwrap();
     let size = payload.len() as u16;
     build_c2s_packet(0, PacketHeaderFlags::LOGIN_REQUEST, 0, 0, size, 0, &payload)
 }
@@ -432,6 +436,167 @@ async fn worker_d1_accepts_several_new_accounts() {
     let _ = std::fs::remove_dir_all(&persist);
     assert!(ready, "worker did not become ready");
     assert_eq!(replied, [true, true], "both logins should get a reply");
+}
+
+#[tokio::test]
+async fn worker_d1_registers_a_name_with_one_password() {
+    if !gate() {
+        return;
+    }
+
+    let port_udp = free_udp_port();
+    let port_http = free_http_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-register",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("register", port_udp, port_http, &persist, "register");
+    let ready = worker.wait_ready(Duration::from_secs(120));
+
+    // Both look the account up before either creates it, or this proves
+    // nothing. Several attempts make that likely.
+    let logins: Vec<_> = (0..10)
+        .map(|attempt| {
+            let sockets = [(); 2].map(|()| UdpSocket::bind(("127.0.0.1", 0)).unwrap());
+            for (socket, password) in sockets.iter().zip(["one", "two"]) {
+                let request = login_request_with(&format!("race-{attempt}"), password);
+                socket.send_to(&request, ("127.0.0.1", port_udp)).unwrap();
+            }
+            sockets
+        })
+        .collect();
+    // Only logins that succeed get a reply.
+    std::thread::sleep(Duration::from_secs(10));
+    let let_in: Vec<usize> = logins
+        .iter()
+        .map(|sockets| {
+            let replied = sockets.iter().filter(|socket| {
+                socket.set_nonblocking(true).unwrap();
+                socket.recv(&mut [0; 2048]).is_ok()
+            });
+            replied.count()
+        })
+        .collect();
+
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert!(ready, "worker did not become ready");
+    assert_eq!(let_in, [1; 10], "how many got in with each name");
+}
+
+fn string_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_string(&mut Cursor::new(&mut bytes), text).unwrap();
+    bytes
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A client that knows about skills, which `GromnieClient` doesn't.
+struct SkillClient(UdpSocket);
+
+impl SkillClient {
+    /// Log in, and get to character select.
+    fn connect(port: u16) -> Self {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let timeout = Some(Duration::from_secs(10));
+        socket.set_read_timeout(timeout).unwrap();
+        socket.connect(("127.0.0.1", port)).unwrap();
+        socket.send(&login_request("worker-skills")).unwrap();
+        let mut reply = [0; 2048];
+        socket.recv(&mut reply).unwrap();
+        // The cookie is after the header and the time.
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        let answer = build_c2s_packet(0, flags, 0, 0, 8, 0, &reply[28..36]);
+        socket.send(&answer).unwrap();
+        let client = Self(socket);
+        client.send(0xF7E6, &words(&[0, 0])); // No data files
+        client.wait_for(&0xF658u32.to_le_bytes()); // The list of characters
+        client
+    }
+
+    fn send(&self, opcode: u32, payload: &[u8]) {
+        let packet = build_c2s_fragment_packet(2, 0, 0, 1, opcode, payload);
+        self.0.send(&packet).unwrap();
+    }
+
+    /// Wait for a datagram that has these bytes.
+    fn wait_for(&self, expected: &[u8]) {
+        let mut datagram = [0; 2048];
+        loop {
+            let what = String::from_utf8_lossy(expected);
+            let size = self.0.recv(&mut datagram);
+            let size = size.unwrap_or_else(|err| panic!("waiting for {what:?}: {err}"));
+            if datagram[..size]
+                .windows(expected.len())
+                .any(|w| w == expected)
+            {
+                return;
+            }
+        }
+    }
+
+    fn enter(&self, character: u32) {
+        self.send(0xF7C8, &[]);
+        self.wait_for(&0xF7DFu32.to_le_bytes());
+        let who = [words(&[character]), string_bytes("worker-skills")];
+        self.send(0xF657, &who.concat());
+        self.wait_for(b"Welcome to gromnie.");
+    }
+}
+
+#[tokio::test]
+async fn worker_d1_stores_skills() {
+    if !gate() {
+        return;
+    }
+
+    const HEALING: usize = 21;
+    const COOKING: u32 = 39;
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-skills",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("skills", udp, http, &persist, label);
+        let ready = worker.wait_ready(Duration::from_secs(120));
+        assert!(ready, "worker did not become ready");
+        (worker, udp)
+    };
+
+    let (worker, port) = start("first");
+    let client = SkillClient::connect(port);
+    let mut classes = [0; 55];
+    classes[HEALING] = 2;
+    let creation = [
+        string_bytes("worker-skills"),
+        words(&[1, 1, 1]),
+        vec![0; 14 * 4 + 6 * 8 + 9 * 4], // Looks, attributes and so on
+        words(&[55]),
+        words(&classes),
+        string_bytes("Hero"),
+        words(&[0; 4]),
+    ];
+    client.send(0xF656, &creation.concat());
+    client.wait_for(&words(&[0xF643, 1])); // Created
+    client.enter(1);
+    // 52 credits, and one for level 2. Healing was 6, and Cooking is 4.
+    let train = words(&[0, 0x47, COOKING, 4]);
+    client.send(0xF7B1, &train);
+    client.wait_for(b"Cooking trained. You now have 43 credits available.");
+    drop(worker);
+
+    // Both are still there after a restart. Entering gave no level this time.
+    let (worker, port) = start("second");
+    let client = SkillClient::connect(port);
+    client.enter(1);
+    client.send(0xF7B1, &train);
+    client.wait_for(b"Failed to train Cooking! You now have 43 credits available.");
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
 }
 
 type Events = tokio::sync::broadcast::Receiver<ClientEvent>;
@@ -554,4 +719,100 @@ async fn players_meet_across_worker_invocations() {
 
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// A client that only sends what it's told to, unlike `GromnieClient`.
+struct QuietClient {
+    socket: UdpSocket,
+    id: u32,
+}
+
+impl QuietClient {
+    fn enter(port: u16, account: &str, id: u32) -> Self {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        socket.connect(("127.0.0.1", port)).unwrap();
+        let timeout = Some(Duration::from_secs(4));
+        socket.set_read_timeout(timeout).unwrap();
+        socket.send(&login_request(account)).unwrap();
+        let mut reply = [0; 2048];
+        socket.recv(&mut reply).unwrap();
+        let cookie = &reply[28..36];
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        let response = build_c2s_packet(0, flags, 0, 0, 8, 0, cookie);
+        socket.send(&response).unwrap();
+
+        let client = Self { socket, id };
+        client.message(0xF7E6, &[]); // DDD_InterrogationResponse
+        client.message(0xF7C8, &[]); // Login_SendEnterWorldRequest
+        client.receive(0xF7DF).expect("EnterGameServerReady");
+        let enter = [id.to_le_bytes(), [0; 4]].concat(); // No account name
+        client.message(0xF657, &enter); // Login_SendEnterWorld
+        client.receive(0xF746).expect("CreatePlayer");
+        client
+    }
+
+    fn message(&self, opcode: u32, payload: &[u8]) {
+        let packet = build_c2s_fragment_packet(2, 1, 0, 1, opcode, payload);
+        self.socket.send(&packet).unwrap();
+        // Too many at once could get lost.
+        std::thread::sleep(Duration::from_millis(3));
+    }
+
+    /// Wait for a message, unless nothing comes for a while.
+    fn receive(&self, wanted: u32) -> Option<Vec<u8>> {
+        let mut buf = [0; 2048];
+        while let Ok(len) = self.socket.recv(&mut buf) {
+            if let Some((_, opcode, payload)) = parse_fragment(&buf[..len])
+                && opcode == wanted
+            {
+                return Some(payload);
+            }
+        }
+        None
+    }
+}
+
+#[tokio::test]
+async fn held_back_movement_is_told_when_nobody_sends_anything() {
+    if !gate() {
+        return;
+    }
+
+    let port_udp = free_udp_port();
+    let port_http = free_http_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-quiet",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("quiet", port_udp, port_http, &persist, "quiet");
+    assert!(
+        worker.wait_ready(Duration::from_secs(120)),
+        "worker did not become ready"
+    );
+
+    let mut ids = Vec::new();
+    for (account, name) in [("quiet-mover", "Ari"), ("quiet-watcher", "Bo")] {
+        let (client, _, id) = enter(port_udp, account, name).await;
+        client.disconnect().await.unwrap();
+        ids.push(id);
+    }
+    let mover = QuietClient::enter(port_udp, "quiet-mover", ids[0]);
+    let watcher = QuietClient::enter(port_udp, "quiet-watcher", ids[1]);
+    // More than others are told about at once
+    let recall = [[0; 4], 0x63u32.to_le_bytes()].concat();
+    for _ in 0..100 {
+        mover.message(0xF7B1, &recall);
+    }
+    let mut teleports = 0;
+    while teleports < 100
+        && let Some(update) = watcher.receive(0xF748)
+    {
+        if update[..4] == mover.id.to_le_bytes() {
+            teleports = u16::from_le_bytes([update[44], update[45]]);
+        }
+    }
+
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert_eq!(teleports, 100, "the last update should arrive");
 }

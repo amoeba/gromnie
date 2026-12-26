@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+mod messages;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -22,6 +23,7 @@ use gromnie_server_core::store::{
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
+use messages::queue_of;
 
 pub const CREATE_OBJECT: u32 = 0xF745;
 pub const DELETE_OBJECT: u32 = 0xF747;
@@ -56,14 +58,21 @@ pub fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
 }
 
 pub fn login_request(account: &str) -> Vec<u8> {
+    login_request_with(account, "pw")
+}
+
+pub fn login_request_with(account: &str, password: &str) -> Vec<u8> {
     let mut body = string_bytes("1.0");
     for value in [100u32, 2, 0, 0] {
         body.extend_from_slice(&value.to_le_bytes()); // length, auth type, flags, sequence
     }
     body.extend_from_slice(&string_bytes(account));
     body.extend_from_slice(&0u32.to_le_bytes()); // account to log in as
-    body.extend_from_slice(&3u32.to_le_bytes());
-    body.extend_from_slice(b"\x02pw\0"); // packed length + password + padding
+    let length = password.len() as u8; // As packed, if it's below 128
+    body.extend_from_slice(&(u32::from(length) + 1).to_le_bytes());
+    body.push(length);
+    body.extend_from_slice(password.as_bytes());
+    body.resize(body.len().next_multiple_of(4), 0);
     packet(0x0001_0000, &body)
 }
 
@@ -200,18 +209,22 @@ impl Store for FlakyStore {
         name: &'a str,
         password: &'a str,
         now: f64,
-    ) -> StoreFuture<'a, ()> {
+    ) -> StoreFuture<'a, bool> {
         self.unless_failing(self.inner.create_account(name, password, now))
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         now: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> StoreFuture<'a, AddCharacter> {
-        self.unless_failing(self.inner.add_character(account, name, setup, now))
+        self.unless_failing(
+            self.inner
+                .create_character(account, name, setup, now, stats),
+        )
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -506,6 +519,7 @@ impl Player {
                 if index + 1 == count {
                     let data = self.partial.remove(&sequence).unwrap();
                     let opcode = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    assert_eq!(u16_at(14), queue_of(opcode), "queue of 0x{opcode:04X}");
                     received.push((opcode, data[4..].to_vec()));
                 }
                 rest = &rest[size..];

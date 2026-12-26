@@ -33,7 +33,7 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
-| Tells | Action | `CommunicationTalkDirectByName` |
+| Tells | Action | `CommunicationTalkDirectByName`, `CommunicationTalkDirect` |
 | Tells | Event | `CommunicationHearDirectSpeech` |
 | Chat channels | C2S | `CommunicationTurbineChat` |
 | Chat channels | Action | `CharacterPlayerOptionChangedEvent`, `CharacterCharacterOptionsEvent` |
@@ -50,14 +50,19 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
 | Allegiances | Action | `AllegianceSwearAllegiance`, `AllegianceBreakAllegiance`, `AllegianceUpdateRequest`, `AllegianceAllegianceInfoRequest`, `AllegianceQueryAllegianceName`, `AllegianceClearAllegianceName`, `AllegianceSetAllegianceName`, `AllegianceSetAllegianceOfficer`, `AllegianceSetAllegianceOfficerTitle`, `AllegianceListAllegianceOfficerTitles`, `AllegianceClearAllegianceOfficerTitles`, `AllegianceDoAllegianceLockAction`, `AllegianceSetAllegianceApprovedVassal`, `AllegianceAllegianceChatGag`, `AllegianceSetMotd`, `AllegianceQueryMotd`, `AllegianceClearMotd`, `AllegianceBreakAllegianceBoot`, `AllegianceAllegianceChatBoot`, `AllegianceAddAllegianceBan`, `AllegianceRemoveAllegianceBan`, `AllegianceListAllegianceBans`, `AllegianceRemoveAllegianceOfficer`, `AllegianceListAllegianceOfficers`, `AllegianceClearAllegianceOfficers` |
 | Allegiances | Event | `AllegianceAllegianceUpdate`, `AllegianceAllegianceUpdateDone`, `AllegianceAllegianceLoginNotificationEvent`, `AllegianceAllegianceInfoResponseEvent` |
+| Allegiances | S2C | `QualitiesPrivateUpdateInt` |
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
+| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementJump` |
+| Movement | S2C | `MovementSetObjectMovement`, `MovementVectorUpdate` |
 | Titles | Action | `SocialSetDisplayCharacterTitle` |
 | Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle` |
 | Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
 | Character info | Event | `CharacterQueryAgeResponse` |
+| Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
+| Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
-| Recall commands | S2C | `MovementPositionAndMovementEvent`, `EffectsPlayerTeleport` |
+| Recall commands | S2C | `EffectsPlayerTeleport` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
 | Admin and moderation | Action | `CharacterAbuseLogRequest` |
@@ -71,17 +76,15 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Sessions | Event | `CharacterReturnPing` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
-| Tells | Action | `CommunicationTalkDirect` |
 | Fellowships | Event | `FellowshipUpdateFellow`, `FellowshipFellowStatsDone` |
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
 | System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
-| Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementAutonomyLevel`, `MovementJump`, `MovementJumpNonAutonomous` |
-| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
+| Movement | Action | `MovementAutonomyLevel`, `MovementJumpNonAutonomous` |
+| Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementPositionAndMovementEvent` |
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
-| Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
-| Skill training | S2C | `QualitiesPrivateUpdateSkill`, `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
+| Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |

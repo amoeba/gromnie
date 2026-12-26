@@ -3,17 +3,10 @@
 //! cover observable behavior, these cover the pure mechanics.
 
 use gromnie_server_core::experience::{
-    CharacterStats, INNATE_ATTRIBUTE_POINTS, INNATE_VITAL_POINTS, MAX_LEVEL, VITAL_POINTS_PER_RANK,
-    WELCOME_EXPERIENCE, level_for, rank_cost,
+    CharacterStats, INNATE_ATTRIBUTE_POINTS, INNATE_VITAL_POINTS, MAX_LEVEL, WELCOME_EXPERIENCE,
+    level_for,
 };
-
-#[test]
-fn rank_cost_is_linear_with_rank() {
-    assert_eq!(rank_cost(0), 100);
-    assert_eq!(rank_cost(1), 200);
-    assert_eq!(rank_cost(2), 300);
-    assert_eq!(rank_cost(99), 10_000);
-}
+use gromnie_server_core::skills::RaiseError;
 
 #[test]
 fn level_for_zero_experience_is_level_one() {
@@ -70,78 +63,105 @@ fn gain_experience_does_not_level_when_below_threshold() {
     assert_eq!(stats.available_experience, 999);
 }
 
-#[test]
-fn train_attribute_spends_exact_cost_rank_by_rank() {
+fn with_experience(experience: u64) -> CharacterStats {
     let mut stats = CharacterStats::new();
-    stats.total_experience = 1000;
-    stats.available_experience = 1000;
+    stats.gain_experience(experience);
+    stats
+}
 
-    // 600 = 100 + 200 + 300 -> exactly 3 ranks, 0 leftover.
-    let outcome = stats.train_attribute(0, 600);
-    assert_eq!(outcome.ranks_gained, 3);
-    assert_eq!(outcome.experience_spent, 600);
-    assert_eq!(stats.attributes[0].ranks, 3);
-    assert_eq!(stats.attributes[0].experience_spent, 600);
-    assert_eq!(stats.available_experience, 400);
+/// Ranks and the experience for them, as retail servers sent them in January
+/// 2017.
+#[test]
+fn ranks_take_as_much_experience_as_in_retail() {
+    let most = 4_019_438_644;
+    for (rank, spent) in [
+        (1, 110),
+        (11, 4459),
+        (41, 67_975),
+        (42, 72_295),
+        (190, most),
+    ] {
+        let mut stats = with_experience(u64::from(spent));
+        assert_eq!(stats.train_attribute(0, spent - 1), Ok(rank - 1));
+        assert_eq!(stats.train_attribute(0, 1), Ok(1));
+        assert_eq!(stats.attributes[0].ranks, rank);
+        assert_eq!(stats.attributes[0].experience_spent, spent);
+        assert_eq!(stats.available_experience, 0);
+    }
+    for (rank, spent) in [(1, 73), (10, 2472), (13, 4015), (196, 4_285_430_197)] {
+        let mut stats = with_experience(u64::from(spent));
+        assert_eq!(stats.train_vital(2, spent - 1), Ok(rank - 1));
+        assert_eq!(stats.train_vital(2, 1), Ok(1));
+        assert_eq!(stats.vitals[2].ranks, rank);
+        assert_eq!(stats.available_experience, 0);
+    }
 }
 
 #[test]
-fn train_attribute_buys_only_what_the_pool_can_afford() {
-    let mut stats = CharacterStats::new();
-    stats.total_experience = 300;
-    stats.available_experience = 300;
-
-    // 300 available: rank 0 (100) + rank 1 (200) = 300 spent exactly;
-    // rank 2 would cost 300 more, so only 2 ranks.
-    let outcome = stats.train_attribute(0, 1_000);
-    assert_eq!(outcome.ranks_gained, 2);
-    assert_eq!(outcome.experience_spent, 300);
-    assert_eq!(stats.available_experience, 0);
+fn nothing_can_be_raised_past_the_last_rank() {
+    let mut stats = with_experience(u64::MAX / 2);
+    let before = stats.clone();
+    assert_eq!(stats.train_attribute(0, u32::MAX), Err(RaiseError::TooMuch));
+    assert_eq!(stats.train_vital(0, u32::MAX), Err(RaiseError::TooMuch));
+    assert_eq!(stats, before);
+    assert_eq!(stats.train_attribute(0, 4_019_438_644), Ok(190));
+    assert_eq!(stats.train_vital(0, 4_285_430_197), Ok(196));
+    let before = stats.clone();
+    assert_eq!(stats.train_attribute(0, 1), Err(RaiseError::TooMuch));
+    assert_eq!(stats.train_vital(0, 1), Err(RaiseError::TooMuch));
+    assert_eq!(stats, before);
 }
 
 #[test]
-fn train_attribute_refuses_when_pool_is_empty() {
-    let mut stats = CharacterStats::new();
-    let outcome = stats.train_attribute(0, 100);
-    assert_eq!(outcome.ranks_gained, 0);
-    assert_eq!(outcome.experience_spent, 0);
-    assert_eq!(stats.available_experience, 0);
-    assert_eq!(stats.attributes[0].ranks, 0);
+fn it_is_all_or_nothing() {
+    let mut stats = with_experience(109);
+    let before = stats.clone();
+    let result = stats.train_attribute(0, 110);
+    assert_eq!(result, Err(RaiseError::NotEnoughExperience));
+    assert_eq!(stats.train_vital(0, 0), Err(RaiseError::Nothing));
+    assert_eq!(stats, before);
 }
 
 #[test]
-fn train_vital_recomputes_current_from_ranks() {
-    let mut stats = CharacterStats::new();
-    stats.total_experience = 1000;
-    stats.available_experience = 1000;
-
-    let outcome = stats.train_vital(0, 600);
-    assert_eq!(outcome.ranks_gained, 3);
-    let vital = &stats.vitals[0];
-    assert_eq!(vital.ranks, 3);
-    assert_eq!(
-        vital.current,
-        INNATE_VITAL_POINTS + 3 * VITAL_POINTS_PER_RANK,
-        "each rank adds VITAL_POINTS_PER_RANK to current"
-    );
-    assert_eq!(stats.available_experience, 400);
-}
-
-#[test]
-fn train_vital_refuses_when_pool_is_empty() {
-    let mut stats = CharacterStats::new();
-    let outcome = stats.train_vital(0, 100);
-    assert_eq!(outcome.ranks_gained, 0);
+fn raising_a_vital_only_changes_its_maximum() {
+    let mut stats = with_experience(1000);
+    // Half of endurance, all of endurance, and self
+    assert_eq!([0, 1, 2].map(|index| stats.max_vital(index)), [55, 60, 60]);
+    stats.train_vital(0, 183).unwrap();
     assert_eq!(stats.vitals[0].current, INNATE_VITAL_POINTS);
+    // 11 / 2, rounded up like in retail
+    stats.train_attribute(1, 110).unwrap();
+    assert_eq!([0, 1, 2].map(|index| stats.max_vital(index)), [58, 61, 60]);
 }
 
+/// Every rank used to cost 100 more than the last, and a rank of a vital added
+/// 10 points to it.
 #[test]
-fn train_experience_spent_is_per_stat_and_not_shared() {
-    let mut stats = CharacterStats::new();
-    stats.total_experience = 1000;
-    stats.available_experience = 1000;
+fn characters_keep_what_they_had_before_retail_costs() {
+    let mut stats = with_experience(1000);
+    stats.available_experience = 0;
+    stats.attributes[0].ranks = 1;
+    stats.attributes[0].experience_spent = 100;
+    stats.attributes[1].ranks = 2;
+    stats.attributes[1].experience_spent = 300;
+    stats.vitals[0].ranks = 3;
+    stats.vitals[0].experience_spent = 600;
+    stats.vitals[0].current = 80;
+    let old = stats.clone();
+    stats.settle_ranks();
+    // 100 isn't enough for this rank anymore, but it stays.
+    assert_eq!(stats.attributes, old.attributes);
+    // 600 is enough for another one now.
+    assert_eq!(stats.vitals[0].ranks, 4);
+    assert_eq!(stats.vitals[0].experience_spent, 600);
+    assert_eq!(stats.vitals[0].current, stats.max_vital(0));
+    let settled = stats.clone();
+    stats.settle_ranks();
+    assert_eq!(stats, settled);
 
-    stats.train_attribute(0, 300);
-    assert_eq!(stats.attributes[0].experience_spent, 300);
-    assert_eq!(stats.attributes[1].experience_spent, 0);
+    // The client asks for what's missing to the retail cost of the next rank.
+    stats.gain_experience(177);
+    assert_eq!(stats.train_attribute(0, 10), Ok(0), "still not lost");
+    assert_eq!(stats.attributes[0].ranks, 1);
+    assert_eq!(stats.train_attribute(0, 167), Ok(1));
 }

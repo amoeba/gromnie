@@ -1,7 +1,7 @@
 //! Experience, attribute and vital state: the game-domain half of the flow.
 //!
-//! Loads stats from the store, maps wire ids to indices, spends experience
-//! rank by rank, and emits the private-update packets the client reads.
+//! Loads stats from the store, maps wire ids to indices, spends experience,
+//! and emits the private-update packets the client reads.
 
 use super::Connection;
 use crate::experience::{AttributeStat, CharacterStats, VitalStat};
@@ -11,7 +11,7 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND,
     OPCODE_QUALITIES_PRIVATE_UPDATE_INT64,
 };
-use asheron_rs::enums::{AttributeId, PropertyInt64, VitalId};
+use asheron_rs::enums::{AttributeId, ChatFragmentType, PropertyInt64, VitalId};
 use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateAttribute, QualitiesPrivateUpdateAttribute2nd,
     QualitiesPrivateUpdateInt64,
@@ -85,6 +85,9 @@ impl Connection {
     ) -> Option<(CharacterStats, T)> {
         let change = |stats: &mut CharacterStats| self.is_playing().then(|| change(stats));
         let (stats, outcome) = self.update_stats(character_id, change).await?;
+        if let Some(presence) = &self.presence {
+            presence.set_run_rate(stats.run_rate());
+        }
         Some((stats, outcome?))
     }
 
@@ -143,9 +146,9 @@ impl Connection {
 
     pub(crate) fn vital_name(index: usize) -> &'static str {
         match index {
-            0 => "Health",
-            1 => "Stamina",
-            _ => "Mana",
+            0 => "Maximum Health",
+            1 => "Maximum Stamina",
+            _ => "Maximum Mana",
         }
     }
 
@@ -171,7 +174,7 @@ impl Connection {
             value,
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT64, &payload)
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_INT64, &payload)
     }
 
     pub(crate) fn build_private_update_attribute(
@@ -191,7 +194,7 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, &payload)
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, &payload)
     }
 
     pub(crate) fn build_private_update_attribute2nd(
@@ -214,7 +217,7 @@ impl Connection {
             },
         };
         let payload = protocol::encode_message(&msg);
-        self.build_s2c_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
     }
 
     pub(crate) async fn handle_train_attribute(
@@ -230,29 +233,29 @@ impl Connection {
         let trained = self
             .train(character_id, |stats| stats.train_attribute(index, amount))
             .await;
-        let Some((stats, outcome)) = trained else {
+        let Some((stats, result)) = trained else {
             return;
         };
-        if outcome.ranks_gained > 0 {
-            self.log(&format!(
-                "ATTR_UP {} ranks={} spent={}",
-                Self::attribute_name(index),
-                stats.attributes[index].ranks,
-                outcome.experience_spent
-            ));
-        } else {
-            self.log(&format!(
-                "ATTR_TRAIN_DENIED {} amount={} available={}",
-                Self::attribute_name(index),
-                amount,
-                stats.available_experience
-            ));
+        let stat = &stats.attributes[index];
+        let name = Self::attribute_name(index);
+        self.log(&format!(
+            "ATTR_RAISE {name} amount={amount} ranks={} available={}: {result:?}",
+            stat.ranks, stats.available_experience
+        ));
+        if let Some(presence) = &self.presence {
+            let (_, name) = self.actor_identity();
+            presence.update(Fellow::new(character_id, &name, &stats));
         }
-        outputs.extend(self.build_private_update_attribute(index, &stats.attributes[index]));
+        // If this failed, the client is wrong about something, and this puts it
+        // right. Retail did that too, without saying anything.
         outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
             stats.available_experience as i64,
         ));
+        outputs.extend(self.build_private_update_attribute(index, stat));
+        if let Ok(1..) = result {
+            outputs.extend(self.build_raised(name, stat.base(), stat.is_at_maximum()));
+        }
     }
 
     pub(crate) async fn handle_train_vital(
@@ -268,33 +271,46 @@ impl Connection {
         let trained = self
             .train(character_id, |stats| stats.train_vital(index, amount))
             .await;
-        let Some((stats, outcome)) = trained else {
+        let Some((stats, result)) = trained else {
             return;
         };
-        if outcome.ranks_gained > 0 {
-            self.log(&format!(
-                "VITAL_UP {} ranks={} spent={} current={}",
-                Self::vital_name(index),
-                stats.vitals[index].ranks,
-                outcome.experience_spent,
-                stats.vitals[index].current
-            ));
-        } else {
-            self.log(&format!(
-                "VITAL_TRAIN_DENIED {} amount={} available={}",
-                Self::vital_name(index),
-                amount,
-                stats.available_experience
-            ));
-        }
+        let stat = &stats.vitals[index];
+        let name = Self::vital_name(index);
+        self.log(&format!(
+            "VITAL_RAISE {name} amount={amount} ranks={} available={}: {result:?}",
+            stat.ranks, stats.available_experience
+        ));
         if let Some(presence) = &self.presence {
             let (_, name) = self.actor_identity();
             presence.update(Fellow::new(character_id, &name, &stats));
         }
-        outputs.extend(self.build_private_update_attribute2nd(index, &stats.vitals[index]));
+        // If this failed, the client is wrong about something, and this puts it
+        // right. Retail did that too, without saying anything.
         outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
             stats.available_experience as i64,
         ));
+        outputs.extend(self.build_private_update_attribute2nd(index, stat));
+        if let Ok(1..) = result {
+            outputs.extend(self.build_raised(name, stats.max_vital(index), stat.is_at_maximum()));
+        }
+    }
+
+    /// Tell the player that something is higher now.
+    pub(super) fn build_raised(
+        &mut self,
+        what: &str,
+        value: u32,
+        is_at_maximum: bool,
+    ) -> Vec<Vec<u8>> {
+        let end = if is_at_maximum {
+            " and has reached its upper limit"
+        } else {
+            ""
+        };
+        self.build_typed_textbox_string(
+            &format!("Your base {what} is now {value}{end}!"),
+            ChatFragmentType::Advancement,
+        )
     }
 }

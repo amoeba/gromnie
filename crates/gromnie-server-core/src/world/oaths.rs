@@ -102,6 +102,15 @@ impl World {
         self.oaths(store).await.map(|_| ())
     }
 
+    /// The character's rank, or 0 without an allegiance or while nobody knows.
+    pub(crate) fn rank_of(&self, character: u32) -> u32 {
+        let state = self.lock();
+        if state.doubts_oaths {
+            return 0;
+        }
+        state.allegiances.rank_of(character)
+    }
+
     /// Remove the deleted characters whose time has come, also from their
     /// allegiances.
     pub(crate) async fn remove_deleted(
@@ -274,7 +283,13 @@ impl State {
                 self.allegiances.has_kin(speaker, kin)
                     && (speaker == listener || self.allegiances.is_kin(speaker, kin, listener))
             }
-            _ => true,
+            SpeechKind::Channel(_) => true,
+            SpeechKind::Talk | SpeechKind::Emote | SpeechKind::SoulEmote => {
+                match (self.sessions.get(&speaker), self.sessions.get(&listener)) {
+                    (Some(speaker), Some(listener)) => listener.is_near(speaker),
+                    _ => false,
+                }
+            }
         }
     }
 
@@ -299,6 +314,9 @@ impl State {
             return Ok(());
         };
         let name = &to.avatar.name;
+        if !from.body.position().can_reach(to.body.position()) {
+            return Err(format!("You have to be closer to {name}."));
+        }
         // This doesn't say whether it's because of a squelch.
         if to.allegiance_options.ignore_offers || to.blocks(from.person(), squelch::ALLEGIANCE) {
             return Err(format!("{name} isn't accepting offers."));

@@ -18,6 +18,7 @@ const CHANNEL_CHAT: u32 = 0xF7DE;
 const EMOTE: u32 = 0x1DF;
 const SOUL_EMOTE: u32 = 0x1E1;
 const TELL: u32 = 0x5D;
+const TELL_BY_ID: u32 = 0x32;
 const SET_AFK_MODE: u32 = 0x0F;
 const SET_AFK_MESSAGE: u32 = 0x10;
 const CREATE_FELLOWSHIP: u32 = 0xA2;
@@ -443,8 +444,11 @@ async fn a_gagged_player_has_no_way_to_talk() {
     let fellowship_chat = [&0x800u32.to_le_bytes()[..], &string_bytes("Rude")].concat();
     let vassal_chat = [&0x1000u32.to_le_bytes()[..], &string_bytes("Rude")].concat();
     let officer_title = [&1u32.to_le_bytes()[..], &string_bytes("Rude")].concat();
+    let staff_id = staff.store.find("Mo").await;
+    let tell_by_id = [&string_bytes("Rude")[..], &staff_id.to_le_bytes()].concat();
     let everything = [
         talk("Rude"),
+        game_action(TELL_BY_ID, &tell_by_id),
         game_action(EMOTE, &string_bytes("Rude")),
         game_action(SOUL_EMOTE, &string_bytes("Rude")),
         tell("Mo", "Rude"),

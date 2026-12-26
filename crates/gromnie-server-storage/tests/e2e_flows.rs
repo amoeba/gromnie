@@ -98,9 +98,8 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
     for _ in 0..9 {
         payload.extend_from_slice(&0u32.to_le_bytes());
     }
-    payload.extend_from_slice(&2u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&55u32.to_le_bytes());
+    payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
     payload
 }
@@ -119,6 +118,9 @@ fn connect_response_datagram(cookie: u64) -> Vec<u8> {
 }
 
 // ---------- harness ----------
+
+#[path = "../../gromnie-server-core/tests/common/messages.rs"]
+mod messages;
 
 type TestStore = Arc<SqliteStore>;
 
@@ -156,14 +158,8 @@ impl TestConn {
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
-        datagrams
-            .iter()
-            .map(|d| {
-                protocol::parse_fragment(d)
-                    .map(|(_id, opcode, _payload)| opcode)
-                    .unwrap_or(0)
-            })
-            .collect()
+        let messages = messages::messages(datagrams).into_iter();
+        messages.map(|(opcode, _)| opcode).collect()
     }
 
     fn payload_of(&self, datagram: &[u8]) -> Vec<u8> {

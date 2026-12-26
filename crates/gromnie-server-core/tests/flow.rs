@@ -16,6 +16,10 @@ use gromnie_server_core::store::{
 };
 use gromnie_server_core::{Connection, protocol};
 
+#[path = "common/messages.rs"]
+mod messages;
+use messages::messages;
+
 // ---------- datagram constructors ----------
 
 fn string_bytes(s: &str) -> Vec<u8> {
@@ -153,9 +157,8 @@ fn chargen_payload_with_setup(
     for _ in 0..9 {
         payload.extend_from_slice(&0u32.to_le_bytes());
     }
-    payload.extend_from_slice(&2u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&55u32.to_le_bytes());
+    payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
     payload
 }
@@ -179,9 +182,8 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
     for _ in 0..9 {
         payload.extend_from_slice(&0u32.to_le_bytes());
     }
-    payload.extend_from_slice(&2u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
-    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&55u32.to_le_bytes());
+    payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
     payload
 }
@@ -218,13 +220,9 @@ impl TestConn {
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
-        datagrams
-            .iter()
-            .map(|d| {
-                protocol::parse_fragment(d)
-                    .map(|(_id, opcode, _payload)| opcode)
-                    .unwrap_or(0)
-            })
+        messages(datagrams)
+            .into_iter()
+            .map(|(opcode, _)| opcode)
             .collect()
     }
 
@@ -297,7 +295,7 @@ async fn enter_world_ready(conn: &mut TestConn, account: &str, character_id: u32
         ))
         .await;
     assert_eq!(
-        replies.len(),
+        messages(&replies).len(),
         19,
         "expected world-entry events + player object + position + experience updates"
     );
@@ -392,6 +390,7 @@ async fn login_messages_keep_their_group_wire_values() {
     let mut groups: Vec<(u32, u16)> = replies
         .iter()
         .flat_map(|datagram| fragment_summaries(datagram))
+        .filter(|(_, _, _, index, _)| *index == 0) // Only these have the opcode
         .map(|(_, opcode, _, _, group)| (opcode, group))
         .collect();
     groups.dedup();
@@ -409,7 +408,7 @@ async fn login_messages_keep_their_group_wire_values() {
             (0xF746, 0xA), // CreatePlayer
             (0xF745, 0xA), // ItemCreateObject
             (0xF748, 0xA), // PositionEvent
-            (0x02CF, 0xA), // PrivateUpdateInt64
+            (0x02CF, 0x9), // PrivateUpdateInt64
         ]
     );
 }
@@ -478,44 +477,19 @@ async fn teleport_ack() {
             &ordered_game_action_payload(0x27, vec![]),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF619, 0xF751]);
-
-    let movement_packet = replies
-        .iter()
-        .find(|d| {
-            protocol::parse_fragment(d)
-                .map(|(_, op, _)| op == 0xF619)
-                .unwrap_or(false)
-        })
-        .expect("PositionAndMovementEvent reply");
-    let payload = protocol::parse_fragment(movement_packet).unwrap().2;
-    assert_eq!(payload.len(), 64);
+    assert_eq!(t.codes(&replies), vec![0xF751, 0xF748]);
+    let teleport = t.payload_of(&replies[0]);
+    assert_eq!(teleport, [1, 0, 0, 0], "teleport sequence");
+    let position = t.payload_of(&replies[1]);
+    let sequences: Vec<u16> = position[40..]
+        .chunks(2)
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
     assert_eq!(
-        u16::from_le_bytes(payload[40..42].try_into().unwrap()),
-        1,
-        "teleport PositionPack instance sequence"
+        sequences,
+        [1, 1, 1, 0],
+        "instance, position, teleport and force position"
     );
-    assert_eq!(&payload[54..56], &[0, 0], "movement type + option flags");
-    assert_eq!(&payload[56..58], &0x3Du16.to_le_bytes(), "NonCombat stance");
-    assert_eq!(&payload[58..62], &0u32.to_le_bytes(), "empty motion state");
-    assert_eq!(&payload[62..64], &[0, 0], "DWORD alignment padding");
-
-    // The manually encoded tail must round-trip through the protocol reader
-    // (the pinned asheron-rs writer emits a u32 MovementType and is malformed).
-    let mut cursor = std::io::Cursor::new(&payload[48..]);
-    let movement = asheron_rs::types::MovementData::read(&mut cursor).unwrap();
-    assert_eq!(cursor.position(), 16);
-    match movement {
-        asheron_rs::types::MovementData::Type0(movement) => {
-            assert_eq!(movement.object_movement_sequence, 1);
-            assert_eq!(movement.object_server_control_sequence, 1);
-            assert_eq!(movement.autonomous, 0);
-            assert_eq!(movement.stance, asheron_rs::enums::StanceMode::NonCombat);
-            assert_eq!(movement.state.flags, 0);
-            assert!(movement.state.commands.is_empty());
-        }
-        other => panic!("expected Type0 movement, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -616,10 +590,9 @@ async fn character_creation_setup_reaches_world_entry() {
         "world object setup must match character creation heritage/gender"
     );
 
-    let desc_payload = replies
-        .iter()
-        .find_map(|datagram| {
-            let (_, opcode, payload) = protocol::parse_fragment(datagram)?;
+    let desc_payload = messages(&replies)
+        .into_iter()
+        .find_map(|(opcode, payload)| {
             if opcode != 0xF7B0 || payload.len() < 12 {
                 return None;
             }
@@ -784,86 +757,79 @@ async fn world_entry_grants_welcome_experience() {
     assert!(t.log_contains("level=2"), "1000 welcome XP -> level 2");
 }
 
+/// Ask to put experience into an attribute (0x45) or a vital (0x44). Returns
+/// the opcodes and payloads of the replies.
+async fn raise(t: &mut TestConn, action: u32, id: u32, amount: u32) -> Vec<(u32, Vec<u8>)> {
+    let data = [id, amount].map(u32::to_le_bytes).concat();
+    let payload = ordered_game_action_payload(action, data);
+    let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
+    let codes = t.codes(&replies);
+    let payloads = replies.iter().map(|reply| t.payload_of(reply));
+    codes.into_iter().zip(payloads).collect()
+}
+
+/// QualitiesPrivateUpdateInt64 with the experience that's left.
+fn experience_left(sequence: u8, left: i64) -> (u32, Vec<u8>) {
+    let payload = [&[sequence][..], &2u32.to_le_bytes(), &left.to_le_bytes()].concat();
+    (0x2CF, payload)
+}
+
+/// An update of an attribute or a vital, with its number, ranks, innate points,
+/// experience, and what a vital is at now.
+fn raised(opcode: u32, sequence: u8, values: &[u32]) -> (u32, Vec<u8>) {
+    let values = values.iter().flat_map(|value| value.to_le_bytes());
+    (opcode, [sequence].into_iter().chain(values).collect())
+}
+
+/// The text of a line in the chat window about an advancement.
+fn advancement((opcode, payload): &(u32, Vec<u8>)) -> &str {
+    assert_eq!(*opcode, 0xF7E0);
+    let length = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
+    assert_eq!(payload[payload.len() - 4..], 13u32.to_le_bytes());
+    std::str::from_utf8(&payload[2..2 + length]).unwrap()
+}
+
+/// The amounts are those that the retail client asks for.
 #[tokio::test]
-async fn attribute_training_spends_experience_and_replies() {
+async fn raising_an_attribute_costs_what_the_client_shows() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-attr", 1).await;
+    let seen = raise(&mut t, 0x45, 1, 110).await;
+    assert_eq!(seen[0], experience_left(2, 890));
+    assert_eq!(seen[1], raised(0x2E3, 1, &[1, 1, 10, 110]));
+    assert_eq!(advancement(&seen[2]), "Your base Strength is now 11!");
+    assert_eq!(seen.len(), 3);
 
-    let mut action_data = Vec::new();
-    action_data.extend_from_slice(&1u32.to_le_bytes()); // Strength
-    action_data.extend_from_slice(&500u32.to_le_bytes()); // spend up to 500
-    let replies = t
-        .handle(&c2s_fragment(
-            0xF7B1,
-            &ordered_game_action_payload(0x45, action_data),
-        ))
-        .await;
-
-    assert_eq!(
-        t.codes(&replies),
-        vec![0x2E3, 0x2CF],
-        "attribute update + available int64"
-    );
-    assert!(t.log_contains("ATTR_UP Strength"), "strength rank gained");
-
-    // Rank 0 costs 100, rank 1 costs 200: 2 ranks for 300; available 700.
-    // The second int64 reply carries the remaining spendable experience.
-    assert!(t.log_contains("total=1000"));
+    let seen = raise(&mut t, 0x45, 1, 167).await;
+    assert_eq!(seen[0], experience_left(3, 723));
+    assert_eq!(seen[1], raised(0x2E3, 2, &[1, 2, 10, 277]));
 }
 
 #[tokio::test]
-async fn vital_training_spends_experience_and_replies() {
+async fn raising_a_vital_costs_what_the_client_shows() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-vital", 1).await;
-
-    let mut action_data = Vec::new();
-    action_data.extend_from_slice(&1u32.to_le_bytes()); // MaximumHealth
-    action_data.extend_from_slice(&150u32.to_le_bytes()); // spend up to 150 (rank 0 = 100)
-    let replies = t
-        .handle(&c2s_fragment(
-            0xF7B1,
-            &ordered_game_action_payload(0x44, action_data),
-        ))
-        .await;
-
-    assert_eq!(
-        t.codes(&replies),
-        vec![0x2E7, 0x2CF],
-        "vital update + available int64"
-    );
-    assert!(t.log_contains("VITAL_UP Health"));
+    let seen = raise(&mut t, 0x44, 1, 73).await;
+    assert_eq!(seen[0], experience_left(2, 927));
+    // Only the maximum is higher.
+    assert_eq!(seen[1], raised(0x2E7, 1, &[1, 1, 50, 73, 50]));
+    // Endurance adds 5.
+    assert_eq!(advancement(&seen[2]), "Your base Maximum Health is now 56!");
+    assert_eq!(seen.len(), 3);
 }
 
+/// The retail client asks for 10 ranks even if there's only enough for one.
 #[tokio::test]
-async fn training_denied_without_experience() {
+async fn nothing_is_raised_without_enough_experience() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-denied", 1).await;
-
-    // Drain the welcome experience with one big training action...
-    let mut drain = Vec::new();
-    drain.extend_from_slice(&1u32.to_le_bytes());
-    drain.extend_from_slice(&1000u32.to_le_bytes());
-    t.handle(&c2s_fragment(
-        0xF7B1,
-        &ordered_game_action_payload(0x45, drain.clone()),
-    ))
-    .await;
-
-    // ...then try again; available must be zero and nothing is gained.
-    let replies = t
-        .handle(&c2s_fragment(
-            0xF7B1,
-            &ordered_game_action_payload(0x45, drain),
-        ))
-        .await;
-    assert!(t.log_contains("ATTR_TRAIN_DENIED"));
-    let available = {
-        let payload = t.payload_of(&replies[1]);
-        // PrivateUpdateInt64: sequence u8, key u32, value i64
-        assert!(payload.len() >= 13);
-        i64::from_le_bytes(payload[5..13].try_into().unwrap())
-    };
-    assert_eq!(available, 0, "no experience left to spend");
+    let seen = raise(&mut t, 0x44, 1, 2472).await;
+    let same = raised(0x2E7, 1, &[1, 0, 50, 0, 50]);
+    assert_eq!(seen, [experience_left(2, 1000), same]);
+    let seen = raise(&mut t, 0x45, 2, u32::MAX).await;
+    let same = raised(0x2E3, 1, &[2, 0, 10, 0]);
+    assert_eq!(seen, [experience_left(3, 1000), same]);
+    assert!(t.log_contains("NotEnoughExperience"));
 }
 
 #[tokio::test]
@@ -987,11 +953,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         .handle(&c2s_fragment(0xF657, &enter_world_payload(1, "flow-world")))
         .await;
 
-    let fragments: Vec<(u32, Vec<u8>)> = replies
-        .iter()
-        .filter_map(|d| protocol::parse_fragment(d))
-        .map(|(_, opcode, payload)| (opcode, payload))
-        .collect();
+    let fragments = messages(&replies);
 
     // OrderedGameEvent payloads: object_id, sequence, event opcode, body.
     let mut events: Vec<(u32, u32, Vec<u8>)> = Vec::new();
@@ -1295,18 +1257,20 @@ impl Store for FlakyStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> StoreFuture<'a, ()> {
+    ) -> StoreFuture<'a, bool> {
         self.inner.create_account(name, password, created_at)
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> StoreFuture<'a, AddCharacter> {
-        self.inner.add_character(account, name, setup, created_at)
+        self.inner
+            .create_character(account, name, setup, created_at, stats)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -1461,7 +1425,7 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
     // The client can try again.
     store.failing.store(false, Ordering::Relaxed);
     t.handle(&c2s_fragment(0xF7C8, &[])).await;
-    assert_eq!(t.handle(&enter).await.len(), 19);
+    assert_eq!(messages(&t.handle(&enter).await).len(), 19);
 }
 
 #[tokio::test]
@@ -1529,12 +1493,11 @@ async fn characters_need_a_permitted_name_that_nobody_has() {
 }
 
 /// The players that appear and disappear in `replies`.
-fn sightings(t: &TestConn, replies: &[Vec<u8>]) -> Vec<(u32, Option<String>)> {
+fn sightings(replies: &[Vec<u8>]) -> Vec<(u32, Option<String>)> {
     use asheron_rs::messages::s2c::{ItemCreateObject, ItemDeleteObject};
     use asheron_rs::readers::ACDataType;
     let mut seen = Vec::new();
-    for (datagram, opcode) in replies.iter().zip(t.codes(replies)) {
-        let payload = t.payload_of(datagram);
+    for (opcode, payload) in messages(replies) {
         let mut cursor = std::io::Cursor::new(&payload[..]);
         if opcode == 0xF745 {
             let object = ItemCreateObject::read(&mut cursor).unwrap();
@@ -1570,7 +1533,7 @@ async fn players_see_who_enters_and_leaves_the_world() {
         t.handle(&c2s_fragment(0xF7C8, &[])).await;
         let enter = c2s_fragment(0xF657, &enter_world_payload(id, account));
         let replies = t.handle(&enter).await;
-        sightings(t, &replies)
+        sightings(&replies)
     };
     let (mut first, mut second) = (connect(), connect());
     assert_eq!(
@@ -1580,9 +1543,9 @@ async fn players_see_who_enters_and_leaves_the_world() {
     // First oneself, and then the others.
     assert_eq!(enter(&mut second, "flow-two", 2).await, [bo.clone(), ari]);
     let pushed = first.conn.next_push().await;
-    assert_eq!(sightings(&first, &pushed), [bo]);
+    assert_eq!(sightings(&pushed), [bo]);
 
     drop(second);
     let pushed = first.conn.next_push().await;
-    assert_eq!(sightings(&first, &pushed), [(2, None)]);
+    assert_eq!(sightings(&pushed), [(2, None)]);
 }

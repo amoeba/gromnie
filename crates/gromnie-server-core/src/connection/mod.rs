@@ -2,8 +2,9 @@
 //!
 //! The struct, orchestration (`handle_datagram`), account helpers and
 //! unhandled-message logging live here. Packet building lives in `builders`,
-//! the experience/attribute/vital state machine in `training`, and the
-//! game-action handlers (teleport/emote/speech/chargen) in `game_actions`.
+//! the experience/attribute/vital state machine in `training`, skills in
+//! `skills`, and the game-action handlers (teleport/emote/speech/chargen) in
+//! `game_actions`.
 //!
 //! Public surface: [`Connection::new`], [`Connection::handle_datagram`],
 //! [`Connection::next_push`], and [`Connection::close`], which a host has to
@@ -19,6 +20,8 @@ mod friends;
 mod game_actions;
 mod log_off;
 mod moderation;
+mod movement;
+mod skills;
 mod state;
 mod titles;
 mod training;
@@ -40,6 +43,7 @@ use asheron_rs::readers::ACDataType;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::{Login, is_break};
+use crate::movement::Snapshot;
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
@@ -150,12 +154,16 @@ impl Connection {
     /// An existing account with a non-matching password is rejected — the
     /// login proceeds without a reply, which leaves the client hanging.
     async fn ensure_account(&self, name: &str, password: &str) -> Result<bool, StoreError> {
-        if let Some(existing) = self.store.get_account(name).await? {
-            return Ok(existing.password == password);
+        let mut existing = self.store.get_account(name).await?;
+        if existing.is_none() {
+            let now = (self.now_fn)();
+            if self.store.create_account(name, password, now).await? {
+                return Ok(true);
+            }
+            // Another connection just registered the name.
+            existing = self.store.get_account(name).await?;
         }
-        let now = (self.now_fn)();
-        self.store.create_account(name, password, now).await?;
-        Ok(true)
+        Ok(existing.is_some_and(|account| account.password == password))
     }
 
     /// List the characters of an account (empty if the account is unknown).
@@ -526,6 +534,7 @@ impl Connection {
                             Some(_) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
+                                    stats.settle_ranks();
                                     stats.welcome()
                                 })
                                 .await
@@ -555,6 +564,10 @@ impl Connection {
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
+                        // If this changes before the player is in the world,
+                        // the first standing says so.
+                        let knows_oaths = self.load_oaths().await;
+                        self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,
                             &name,
@@ -569,7 +582,6 @@ impl Connection {
                         );
                         // Enter the world here, so that the client gets news about
                         // its friends from when this list was made.
-                        let knows_oaths = self.load_oaths().await;
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         let account = self.flow.account.clone().unwrap_or_default();
                         let presence = self.world.enter(fellow, setup, account, stats.clone());
@@ -603,8 +615,11 @@ impl Connection {
                             parsed_enter.character_id,
                             &name,
                             setup.setup_id,
+                            &Snapshot::default(),
                         ));
-                        outputs.extend(self.build_player_position_event(parsed_enter.character_id));
+                        outputs.extend(
+                            self.build_position(parsed_enter.character_id, &Snapshot::default()),
+                        );
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
                         outputs.extend(self.build_private_update_int64(

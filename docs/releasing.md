@@ -5,6 +5,10 @@ and attaches archives/installers for `gromnie`, `gromnie-cli`, and
 `gromnie-proxy` to a GitHub Release. The workflow also runs `dist plan` on pull
 requests, so a PR checks that the release configuration is valid.
 
+Releases don't wait for the macOS tests. Before tagging, check that the macOS
+workflow passed on that commit, or run the same tests on a Mac with
+`scripts/test.sh`.
+
 After merging a release-ready change, push a version tag from that commit:
 
 ```sh
@@ -28,7 +32,7 @@ depend on unreleased `wisp-mux` 6.0.0 source (details below).
 
 | Dependency | Pinned by gromnie | Latest on crates.io | Status |
 | --- | --- | --- | --- |
-| `asheron-rs` | git rev, in `Cargo.toml` | `0.3.3` | Blocks releases |
+| `asheron-rs` | `=0.3.4` | `0.3.4` | Resolved |
 | `wisp-mux` | git rev `0c11678` (6.0.0) | `5.1.0` (2024) | Used only by private crates |
 
 Between releases, gromnie can depend on `asheron-rs` from GitHub to get fixes

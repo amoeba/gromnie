@@ -1,5 +1,5 @@
 //! Game actions carried by the ordered-game-action envelope: chat,
-//! squelches, AFK mode, teleports, training — and character creation.
+//! squelches, AFK mode, movement, teleports, training — and character creation.
 
 use std::collections::BTreeSet;
 
@@ -20,23 +20,28 @@ use crate::protocol::{
     GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
     GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_CLEAR_FRIENDS,
     GAME_ACTION_COMMUNICATION_EMOTE, GAME_ACTION_COMMUNICATION_SOUL_EMOTE,
-    GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME,
-    GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER,
-    GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS, GAME_ACTION_FELLOWSHIP_CREATE,
-    GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT, GAME_ACTION_FELLOWSHIP_RECRUIT,
-    GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
-    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
-    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_QUERY_AGE,
+    GAME_ACTION_COMMUNICATION_TALK, GAME_ACTION_COMMUNICATION_TALK_DIRECT,
+    GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME, GAME_ACTION_CONFIRMATION_RESPONSE,
+    GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
+    GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
+    GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
+    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
+    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
+    GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
+    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_QUERY_AGE,
     GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE,
     GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
+    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
+use crate::skills::Skills;
 use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
+use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
@@ -110,20 +115,13 @@ fn encode_squelches(squelches: &Squelches, filter: Kinds) -> Vec<u8> {
 }
 
 impl Connection {
-    /// Handle a teleport game action: relocate the actor to the sentinel origin.
-    pub(crate) fn handle_teleport(&mut self, outputs: &mut Vec<Vec<u8>>, name: &str) {
-        let (id, actor_name) = self.actor_identity();
-        self.log(&format!("Teleporting {} ({}) via {}", actor_name, id, name));
-        outputs.extend(self.build_player_position_and_movement_event(id));
-        outputs.extend(self.build_effects_player_teleport());
-    }
     pub(crate) fn actor_identity(&self) -> (u32, String) {
         let id = self.flow.character_id.unwrap_or_default();
         let name = self.flow.character_name.clone().unwrap_or_default();
         (id, name)
     }
 
-    /// Say something to everyone here. Returns what the client is told.
+    /// Say something to everyone near. Returns what the client is told.
     fn handle_speech(&mut self, kind: SpeechKind, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(text) = protocol::parse_communication_talk(action_data) else {
             return Vec::new();
@@ -220,7 +218,7 @@ impl Connection {
                 }),
             ),
         };
-        self.build_s2c_message(opcode, &payload)
+        self.build_ui_message(opcode, &payload)
     }
 
     /// Squelch another player, or stop doing so. Returns what the client is
@@ -400,11 +398,7 @@ impl Connection {
             key: PropertyBool::Afk,
             value: afk,
         });
-        self.build_s2c_message_in_group(
-            OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL,
-            &payload,
-            GameMessageGroup::UIQueue,
-        )
+        self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, &payload)
     }
 
     /// Set what others are told while the player is away. Returns what the
@@ -443,18 +437,14 @@ impl Connection {
     }
 
     /// Send a tell to another player. Returns what the client is told.
-    fn handle_tell(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
-        let Some((text, target)) = protocol::parse_communication_talk_direct_by_name(action_data)
-        else {
-            return Vec::new();
-        };
+    fn handle_tell(&mut self, target: CharacterKey, text: String) -> Vec<Vec<u8>> {
         let Some(presence) = &self.presence else {
             return Vec::new();
         };
         if let Some(refusal) = self.gag_notice() {
             return self.build_textbox_string(&refusal);
         }
-        let mut sent = presence.tell(&target, text.clone());
+        let mut sent = presence.tell(target, text.clone());
         if let Ok(Some(Sent {
             recipient,
             afk_message: Some(message),
@@ -543,6 +533,21 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameBanned));
                 return;
             };
+            let skills = match Skills::choose(&parsed.skills, parsed.heritage_group) {
+                Ok(skills) => skills,
+                Err(err) => {
+                    self.log(&format!(
+                        "CHARGEN_REJECTED: {name:?} with bad skills: {err:?}"
+                    ));
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
+                    return;
+                }
+            };
+            let stats = CharacterStats {
+                skills,
+                titles: Titles::starting(parsed.heritage_group, parsed.template),
+                ..CharacterStats::new()
+            };
             let now = (self.now_fn)();
             let setup = crate::appearance::CharacterSetup {
                 setup_id: parsed.setup_id,
@@ -550,7 +555,10 @@ impl Connection {
                 gender: parsed.gender,
             };
             self.remove_deleted().await; // They could have the name.
-            match self.store.add_character(&account, &name, setup, now).await {
+            let created = self
+                .store
+                .create_character(&account, &name, setup, now, Some(&stats));
+            match created.await {
                 Ok(AddCharacter::Added(id)) => {
                     self.log(&format!(
                         "Created character {} (id {}) for account {} heritage={} gender={} setup=0x{:08X}",
@@ -561,8 +569,6 @@ impl Connection {
                         parsed.gender,
                         parsed.setup_id
                     ));
-                    self.store_starting_title(id, parsed.heritage_group, parsed.template)
-                        .await;
                     outputs.extend(self.build_char_gen_verification_response(id, &name));
                     match self.build_login_character_set(&account).await {
                         Ok(pkts) => outputs.extend(pkts),
@@ -588,7 +594,7 @@ impl Connection {
                     ));
                 }
                 Err(err) => {
-                    self.log(&format!("STORE_ERROR add_character({account}): {err}"));
+                    self.log(&format!("STORE_ERROR create_character({account}): {err}"));
                     // ACE's DatabaseDown
                     outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt0x0006));
                 }
@@ -603,7 +609,7 @@ impl Connection {
     }
 
     /// Handle an Ordered_GameAction: chat, emotes, training, fellowships,
-    /// allegiances, squelches, AFK mode, options, and teleports.
+    /// allegiances, squelches, AFK mode, options, movement, and teleports.
     pub(crate) async fn handle_ordered_game_action(
         &mut self,
         payload: &[u8],
@@ -625,7 +631,17 @@ impl Connection {
                     outputs.extend(self.handle_speech(SpeechKind::SoulEmote, &action.action_data));
                 }
                 GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME => {
-                    outputs.extend(self.handle_tell(&action.action_data));
+                    let tell =
+                        protocol::parse_communication_talk_direct_by_name(&action.action_data);
+                    if let Some((text, name)) = tell {
+                        outputs.extend(self.handle_tell(CharacterKey::Name(&name), text));
+                    }
+                }
+                GAME_ACTION_COMMUNICATION_TALK_DIRECT => {
+                    let tell = protocol::parse_communication_talk_direct(&action.action_data);
+                    if let Some((text, id)) = tell {
+                        outputs.extend(self.handle_tell(CharacterKey::Id(id), text));
+                    }
                 }
                 GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA
                 | GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA
@@ -633,10 +649,17 @@ impl Connection {
                 | GAME_ACTION_HOUSE_TELE_TO_HOUSE
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
-                    self.handle_teleport(
-                        outputs,
-                        &name_of_game_action_opcode(action.action_opcode),
-                    );
+                    let name = name_of_game_action_opcode(action.action_opcode);
+                    outputs.extend(self.handle_recall(&name));
+                }
+                opcode @ (GAME_ACTION_MOVEMENT_MOVE_TO_STATE
+                | GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION
+                | GAME_ACTION_MOVEMENT_JUMP) => {
+                    outputs.extend(self.handle_movement(
+                        opcode,
+                        action.sequence,
+                        &action.action_data,
+                    ));
                 }
                 opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
@@ -704,6 +727,9 @@ impl Connection {
                             action.action_data.len()
                         )),
                     }
+                }
+                opcode @ (GAME_ACTION_TRAIN_SKILL | GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS) => {
+                    outputs.extend(self.handle_train_skill(opcode, &action.action_data).await);
                 }
                 GAME_ACTION_FELLOWSHIP_CREATE
                 | GAME_ACTION_FELLOWSHIP_QUIT

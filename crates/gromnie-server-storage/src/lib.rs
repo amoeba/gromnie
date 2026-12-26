@@ -58,6 +58,16 @@ fn sql_literal(value: &str) -> String {
     value.replace('\'', "''")
 }
 
+/// Attach the database at `path`, and check that it can be written: SQLite
+/// opens read-only files without an error.
+fn attach(conn: &Connection, path: &Path, alias: &str) -> rusqlite::Result<()> {
+    let literal = sql_literal(&path.to_string_lossy());
+    conn.execute_batch(&format!("ATTACH '{literal}' AS {alias};"))?;
+    // Setting this writes to the file, even if the value stays the same.
+    let version: i32 = conn.pragma_query_value(Some(alias), "user_version", |row| row.get(0))?;
+    conn.pragma_update(Some(alias), "user_version", version)
+}
+
 impl SqliteStore {
     /// Ephemeral store: three `:memory:` databases, no files.
     pub fn in_memory() -> Result<Self, StoreError> {
@@ -78,30 +88,18 @@ impl SqliteStore {
     }
 
     /// Persistent store: three files under `dir` (`auth.db`, `shard.db`,
-    /// `world.db`), creating the directory if needed.
+    /// `world.db`), creating the directory if needed. Fails if one of them can't
+    /// be read or written.
     pub fn open_file<P: AsRef<Path>>(dir: P) -> Result<Self, StoreError> {
         let dir = dir.as_ref().to_path_buf();
-        std::fs::create_dir_all(&dir).map_err(err)?;
-        let auth_path = dir.join("auth.db");
-        let shard_path = dir.join("shard.db");
-        let world_path = dir.join("world.db");
-
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| StoreError::new(format!("{}: {error}", dir.display())))?;
         let conn = Connection::open_in_memory().map_err(err)?;
-        conn.execute_batch(&format!(
-            "ATTACH '{}' AS auth;",
-            sql_literal(&auth_path.to_string_lossy())
-        ))
-        .map_err(err)?;
-        conn.execute_batch(&format!(
-            "ATTACH '{}' AS shard;",
-            sql_literal(&shard_path.to_string_lossy())
-        ))
-        .map_err(err)?;
-        conn.execute_batch(&format!(
-            "ATTACH '{}' AS world;",
-            sql_literal(&world_path.to_string_lossy())
-        ))
-        .map_err(err)?;
+        for alias in ["auth", "shard", "world"] {
+            let path = dir.join(format!("{alias}.db"));
+            attach(&conn, &path, alias)
+                .map_err(|error| StoreError::new(format!("{}: {error}", path.display())))?;
+        }
 
         let store = Self {
             conn: Mutex::new(conn),
@@ -281,27 +279,30 @@ impl Store for SqliteStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            conn.execute(
+            let added = conn.execute(
                 "INSERT OR IGNORE INTO auth.accounts (name, password, created_at) VALUES (?1, ?2, ?3)",
                 (name, password, created_at),
-            )
-            .map_err(err)?;
-            Ok(())
+            );
+            Ok(added.map_err(err)? > 0)
         })
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let conn = self.lock()?;
+            let stats = stats.map(serde_json::to_string).transpose().map_err(err)?;
+            let mut conn = self.lock()?;
+            // This rolls back unless it's committed.
+            let conn = conn.transaction().map_err(err)?;
 
             let account_exists: bool = conn
                 .query_row(
@@ -330,6 +331,16 @@ impl Store for SqliteStore {
                 .optional()
                 .map_err(err)?;
             if let Some(id) = added {
+                if let Some(stats) = stats {
+                    // The new character can't have any, so replace what's left
+                    // over from one that had this ID.
+                    conn.execute(
+                        "INSERT OR REPLACE INTO shard.character_stats (character_id, stats) VALUES (?1, ?2)",
+                        (id, stats),
+                    )
+                    .map_err(err)?;
+                }
+                conn.commit().map_err(err)?;
                 return Ok(AddCharacter::Added(id));
             }
             let count: u32 = conn

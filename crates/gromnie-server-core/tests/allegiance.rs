@@ -163,6 +163,42 @@ async fn an_oath_does_not_answer_an_invitation_to_a_fellowship() {
     assert_eq!(oaths(&*server.store).await, [(ids[0], ids[1])]);
 }
 
+/// Report that a player is this far east of the spawn point.
+async fn stand(server: &Server, player: &mut Player, meters: f32) {
+    const ORDERED_GAME_ACTION: u32 = 0xF7B1;
+    const AUTONOMOUS_POSITION: u32 = 0xF753;
+    server.wait(1);
+    let place = [108.0 + meters, 108.0, 0.005, 1.0, 0.0, 0.0, 0.0];
+    // The server ignores reports that aren't newer.
+    let sequence = server.now() as u32;
+    let mut data = words(&[sequence, AUTONOMOUS_POSITION, 0xEDEE_0025]);
+    data.extend(place.into_iter().flat_map(f32::to_le_bytes));
+    data.extend([1, 0, 0, 0, 1, 0].into_iter().flat_map(u16::to_le_bytes));
+    player.send(message(ORDERED_GAME_ACTION, &data)).await;
+}
+
+#[tokio::test]
+async fn a_player_swears_to_someone_who_is_close() {
+    let server = Server::new();
+    let (mut players, ids) = crowd(&server, 2).await;
+    let [vassal, patron] = &mut players[..] else {
+        unreachable!()
+    };
+    stand(&server, vassal, 5.5).await;
+    patron.pushed();
+    let refused = texts(&vassal.swear(ids[1]).await);
+    assert_eq!(refused, ["You have to be closer to Char b."]);
+    assert_eq!(requests(&patron.pushed()), []);
+
+    // The patron can walk on while deciding.
+    stand(&server, vassal, 4.5).await;
+    assert_eq!(texts(&vassal.swear(ids[1]).await), [""; 0]);
+    let context = asked(patron);
+    stand(&server, patron, -5.0).await;
+    patron.answer(context, true).await;
+    assert_eq!(oaths(&*server.store).await, [(ids[0], ids[1])]);
+}
+
 #[tokio::test]
 async fn an_offer_that_nobody_answers_expires() {
     let server = Server::new();
@@ -892,4 +928,71 @@ async fn nonsense_changes_nothing() {
     let mut patron = server.log_in("b").await;
     assert!(patron.answer(context, true).await.is_empty());
     assert!(oaths(&*server.store).await.is_empty());
+}
+
+/// The client shows its own rank from a property of the character, and compares
+/// it with the one that comes with the allegiance.
+#[tokio::test]
+async fn clients_know_the_rank_of_their_character() {
+    let server = Server::new();
+    let (mut players, ids) = crowd(&server, 4).await;
+    let [a, b, c, monarch] = &mut players[..] else {
+        unreachable!()
+    };
+    let context = {
+        c.swear(ids[3]).await;
+        asked(monarch)
+    };
+    let to_monarch = monarch.answer(context, true).await;
+    assert_eq!(ranks(&to_monarch), [1]);
+    assert_eq!(ranks(&c.pushed()), [1]);
+
+    sworn(a, c, ids[2]).await;
+    for player in [&mut *c, &mut *monarch] {
+        assert_eq!(ranks(&player.pushed()), [0; 0], "still the same");
+    }
+
+    // Another one makes their patron more, and everyone above.
+    b.swear(ids[2]).await;
+    let context = asked(c);
+    assert_eq!(ranks(&c.answer(context, true).await), [2]);
+    assert_eq!(ranks(&b.pushed()), [1]);
+    assert_eq!(ranks(&monarch.pushed()), [2]);
+    let to_a = a.pushed();
+    assert_eq!((ranks(&to_a), update(&to_a).rank), (vec![], 1));
+
+    // It's there from the start the next time.
+    c.log_off().await;
+    let received = c.enter(ids[2]).await;
+    assert_eq!((first_rank(&received), ranks(&received)), (Some(2), vec![]));
+
+    assert_eq!(ranks(&b.break_from(ids[2]).await), [0]);
+    assert_eq!(ranks(&c.pushed()), [1]);
+    assert_eq!(ranks(&monarch.pushed()), [1]);
+
+    b.log_off().await;
+    let received = b.enter(ids[1]).await;
+    assert_eq!((first_rank(&received), ranks(&received)), (Some(0), vec![]));
+
+    // The same after a boot, which is also a break for the patron.
+    let boot = [string_bytes("Char a"), words(&[0])].concat();
+    let told = monarch.send(game_action(0x277, &boot)).await;
+    assert_eq!(oaths(&*server.store).await.len(), 1, "{:?}", texts(&told));
+    assert_eq!(ranks(&a.pushed()), [0]);
+}
+
+#[tokio::test]
+async fn ranks_from_a_failing_store_come_later() {
+    let store = Arc::new(FlakyStore::default());
+    let (server, players, ids) = after_a_failure(&store).await;
+    drop((server, players));
+    let server = Server::with_store(store.clone());
+    store.failing_oaths.store(true, Ordering::Relaxed);
+    let mut player = server.log_in("a").await;
+    let received = player.enter(ids[0]).await;
+    assert_eq!((first_rank(&received), ranks(&received)), (Some(0), vec![]));
+    store.failing_oaths.store(false, Ordering::Relaxed);
+    let received = player.send(game_action(0x1F, &words(&[1]))).await;
+    assert_eq!(update(&received).rank, 1);
+    assert_eq!(ranks(&received), [1]);
 }

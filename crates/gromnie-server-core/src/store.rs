@@ -209,23 +209,39 @@ pub trait Store: Send + Sync + 'static {
         name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>>;
 
+    /// Add an account, unless there's one with this name. Returns whether it was
+    /// added. The check and the insertion have to be atomic, or two connections
+    /// could register the same name.
     fn create_account<'a>(
         &'a self,
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
-    /// Add a character to `account`, unless any account has one with this name.
-    /// Case doesn't matter. An account can have `MAX_CHARACTERS`. The checks and
-    /// the insertion have to be atomic. IDs are never used again.
+    /// Add a character with its stats to `account`, unless any account has one
+    /// with this name. Case doesn't matter. An account can have
+    /// `MAX_CHARACTERS`. The checks and both insertions have to be atomic. IDs
+    /// are never used again.
+    fn create_character<'a>(
+        &'a self,
+        account: &'a str,
+        name: &'a str,
+        setup: CharacterSetup,
+        created_at: f64,
+        stats: Option<&'a CharacterStats>,
+    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>>;
+
+    /// Add a character that doesn't have stats yet.
     fn add_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
+        self.create_character(account, name, setup, created_at, None)
+    }
 
     fn list_characters<'a>(
         &'a self,
@@ -538,11 +554,11 @@ impl Store for MemoryStore {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
             if guard.contains_key(name) {
-                return Ok(());
+                return Ok(false);
             }
             guard.insert(
                 name.to_string(),
@@ -555,19 +571,21 @@ impl Store for MemoryStore {
                     characters: Vec::new(),
                 },
             );
-            Ok(())
+            Ok(true)
         })
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
+            let mut all_stats = lock(&self.stats)?;
             // Stats are stored by character ID alone, so IDs can't repeat
             // between accounts.
             let characters = guard.values().flat_map(|s| &s.characters);
@@ -593,6 +611,9 @@ impl Store for MemoryStore {
                 gender: setup.gender,
                 delete_at: None,
             });
+            if let Some(stats) = stats {
+                all_stats.insert(id, stats.clone());
+            }
             Ok(AddCharacter::Added(id))
         })
     }

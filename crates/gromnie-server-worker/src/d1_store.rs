@@ -276,12 +276,12 @@ impl Store for D1Store {
         name: &'a str,
         password: &'a str,
         created_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stmt = self
                 .auth
                 .prepare(
-                    "INSERT OR IGNORE INTO accounts (name, password, created_at) VALUES (?, ?, ?)",
+                    "INSERT OR IGNORE INTO accounts (name, password, created_at) VALUES (?, ?, ?) RETURNING name",
                 )
                 .bind(&[
                     JsValue::from_str(name),
@@ -289,24 +289,20 @@ impl Store for D1Store {
                     JsValue::from_f64(created_at),
                 ])
                 .map_err(err)?;
-            let result = SendFuture::new(stmt.run()).await.map_err(err)?;
-            if !result.success() {
-                return Err(StoreError::new(
-                    result
-                        .error()
-                        .unwrap_or_else(|| "create_account failed".to_string()),
-                ));
-            }
-            Ok(())
+            let added: Option<String> = SendFuture::new(stmt.first(Some("name")))
+                .await
+                .map_err(err)?;
+            Ok(added.is_some())
         })
     }
 
-    fn add_character<'a>(
+    fn create_character<'a>(
         &'a self,
         account: &'a str,
         name: &'a str,
         setup: CharacterSetup,
         created_at: f64,
+        stats: Option<&'a CharacterStats>,
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             // Account must exist (the core creates it before adding characters).
@@ -328,9 +324,35 @@ impl Store for D1Store {
                     JsValue::from_f64(setup.gender as f64),
                 ])
                 .map_err(err)?;
-            let id: Option<u32> = SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
-            if let Some(id) = id {
-                return Ok(AddCharacter::Added(id));
+            let mut statements = vec![stmt];
+            if let Some(stats) = stats {
+                // `changes()` is 0 if the character wasn't added.
+                let json = serde_json::to_string(stats).map_err(err)?;
+                let stmt = self
+                    .shard
+                    .prepare(
+                        "INSERT OR REPLACE INTO character_stats (character_id, stats) SELECT last_insert_rowid(), ?1 WHERE changes() = 1",
+                    )
+                    .bind(&[JsValue::from_str(&json)])
+                    .map_err(err)?;
+                statements.push(stmt);
+            }
+            // A batch is a transaction.
+            let results = SendFuture::new(self.shard.batch(statements))
+                .await
+                .map_err(err)?;
+            for result in &results {
+                if !result.success() {
+                    let message = result.error();
+                    return Err(StoreError::new(
+                        message.unwrap_or_else(|| "create_character failed".to_string()),
+                    ));
+                }
+            }
+            let added = results.first().map(|result| result.results::<IdRow>());
+            let added = added.transpose().map_err(err)?.unwrap_or_default();
+            if let Some(row) = added.first() {
+                return Ok(AddCharacter::Added(row.id));
             }
             let stmt = self
                 .shard

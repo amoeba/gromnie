@@ -9,6 +9,7 @@ use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
     GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
+use asheron_rs::gameactions::CommunicationTalkDirect;
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -63,8 +64,8 @@ pub const OPCODE_MOVEMENT_POSITION_EVENT: u32 = message_opcode!(MovementPosition
 pub const OPCODE_COMMUNICATION_HEAR_SPEECH: u32 = message_opcode!(CommunicationHearSpeech);
 pub const OPCODE_COMMUNICATION_HEAR_EMOTE: u32 = message_opcode!(CommunicationHearEmote);
 pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = message_opcode!(CommunicationHearSoulEmote);
-pub const OPCODE_MOVEMENT_POSITION_AND_MOVEMENT_EVENT: u32 =
-    message_opcode!(MovementPositionAndMovementEvent);
+pub const OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT: u32 = message_opcode!(MovementSetObjectMovement);
+pub const OPCODE_MOVEMENT_VECTOR_UPDATE: u32 = message_opcode!(MovementVectorUpdate);
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
@@ -72,6 +73,7 @@ pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute2nd);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL: u32 = message_opcode!(QualitiesPrivateUpdateBool);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = message_opcode!(QualitiesPrivateUpdateInt64);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL: u32 = message_opcode!(QualitiesPrivateUpdateSkill);
 
 pub const OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT: u32 =
     C2SMessage::CharacterSendCharGenResult as u32;
@@ -98,6 +100,7 @@ macro_rules! action_opcode {
 }
 
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
+pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
     action_opcode!(CommunicationTalkDirectByName);
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
@@ -124,7 +127,14 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE: u32 =
 pub const GAME_ACTION_QUERY_AGE: u32 = action_opcode!(CharacterQueryAge);
 pub const GAME_ACTION_QUERY_BIRTH: u32 = action_opcode!(CharacterQueryBirth);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE_2ND: u32 = action_opcode!(TrainTrainAttribute2nd);
+pub const GAME_ACTION_MOVEMENT_MOVE_TO_STATE: u32 = action_opcode!(MovementMoveToState);
+pub const GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION: u32 =
+    action_opcode!(MovementAutonomousPosition);
+pub const GAME_ACTION_MOVEMENT_JUMP: u32 = action_opcode!(MovementJump);
 pub const GAME_ACTION_TRAIN_ATTRIBUTE: u32 = action_opcode!(TrainTrainAttribute);
+pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
+pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
+    action_opcode!(TrainTrainSkillAdvancementClass);
 
 pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
 pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);
@@ -809,6 +819,8 @@ pub(crate) fn parse_character_restore(payload: &[u8]) -> Option<u32> {
 
 /// Parsed OrderedGameAction (0xF7B1) — sequence + GameAction opcode + action data.
 pub struct ParsedOrderedGameAction {
+    /// Clients count their actions.
+    pub sequence: u32,
     pub action_opcode: u32,
     pub action_data: Vec<u8>,
 }
@@ -821,9 +833,10 @@ impl ParsedOrderedGameAction {
         if payload.len() < 8 {
             return None;
         }
-        let _sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
+        let sequence = u32::from_le_bytes(payload[0..4].try_into().ok()?);
         let action_opcode = u32::from_le_bytes(payload[4..8].try_into().ok()?);
         Some(ParsedOrderedGameAction {
+            sequence,
             action_opcode,
             action_data: payload[8..].to_vec(),
         })
@@ -841,6 +854,16 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
         let mut cursor = Cursor::new(action_data);
         let message = read_short_string(&mut cursor)?;
         Some((message, read_short_string(&mut cursor)?))
+    })
+}
+
+/// Extract (message, target's ID) from a Communication_TalkDirect payload.
+pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(String, u32)> {
+    safe_parse(|| {
+        // asheron-rs would trust any length, so check it first.
+        read_short_string(&mut Cursor::new(action_data))?;
+        let tell = CommunicationTalkDirect::read(&mut Cursor::new(action_data)).ok()?;
+        Some((tell.message, tell.target_id.0))
     })
 }
 
@@ -1044,44 +1067,46 @@ pub struct ParsedCharGenResult {
     pub heritage_group: u32,
     pub gender: u32,
     pub setup_id: u32,
+    /// The `SkillAdvancementClass` of every skill, by number.
+    pub skills: Vec<u32>,
     /// Which template the character started from, by number.
     pub template: u32,
 }
 
 impl ParsedCharGenResult {
-    /// Parse either standard (retail) or ACE-format Character_SendCharGenResult.
+    /// Parse a Character_SendCharGenResult in the layout of protocol.xml or
+    /// the one that ACE reads. asheron-rs can't read the skills: numbers that
+    /// aren't skills have class 0, which its `SkillAdvancementClass` lacks.
     pub fn parse(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        safe_parse(|| Self::from_standard(payload).or_else(|| Self::from_ace(payload)))
-    }
-
-    fn from_standard(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        let mut cursor = Cursor::new(payload);
-        let outer_account = read_string(&mut cursor).ok()?;
-        let result = asheron_rs::types::CharGenResult::read(&mut cursor).ok()?;
-        let heritage_group = result.heritage_group as u32;
-        let gender = result.gender as u32;
-        Some(ParsedCharGenResult {
-            account: outer_account,
-            name: result.name,
-            heritage_group,
-            gender,
-            template: result.template_num,
-            setup_id: crate::appearance::setup_id_for(heritage_group, gender),
+        safe_parse(|| {
+            let mut cursor = Cursor::new(payload);
+            let account = read_string(&mut cursor).ok()?;
+            // Only protocol.xml repeats the account.
+            let mut standard = cursor.clone();
+            if read_string(&mut standard).is_ok_and(|inner| inner == account)
+                && let Some(parsed) = Self::read(&account, standard, true)
+            {
+                return Some(parsed);
+            }
+            Self::read(&account, cursor, false)
         })
     }
 
-    /// ACE does not include the redundant inner account string and encodes
-    /// heritage/gender as u32. Read the known field layout so we can keep the
-    /// appearance setup fields and then read the name string.
-    fn from_ace(payload: &[u8]) -> Option<ParsedCharGenResult> {
-        let mut cursor = Cursor::new(payload);
-        let outer_account = read_string(&mut cursor).ok()?;
-
-        // one, heritage, gender, then 14 more u32 style/color fields
-        let one = read_u32(&mut cursor).ok()?;
-        let _ = one;
-        let heritage_group = read_u32(&mut cursor).ok()?;
-        let gender = read_u32(&mut cursor).ok()?;
+    /// Read what follows the account. The heritage and gender are bytes in
+    /// protocol.xml (`narrow`), and u32s for ACE.
+    fn read(account: &str, mut cursor: Cursor<&[u8]>, narrow: bool) -> Option<Self> {
+        let _one = read_u32(&mut cursor).ok()?;
+        let mut next = || {
+            if narrow {
+                asheron_rs::readers::read_u8(&mut cursor)
+                    .ok()
+                    .map(u32::from)
+            } else {
+                read_u32(&mut cursor).ok()
+            }
+        };
+        let (heritage_group, gender) = (next()?, next()?);
+        // 14 style/color fields
         for _ in 0..14 {
             let _ = read_u32(&mut cursor).ok()?;
         }
@@ -1094,25 +1119,33 @@ impl ParsedCharGenResult {
         for _ in 0..8 {
             let _ = read_u32(&mut cursor).ok()?;
         }
-        // skills: u32 count + u32 per skill. A sane character has a few skills;
-        // reject anything larger before the loop rather than trusting the wire.
+        // skills: u32 count + u32 per skill. Reject a count that's far too
+        // large before the loop rather than trusting the wire.
         let count = read_u32(&mut cursor).ok()? as usize;
         if count > 1024 {
             return None;
         }
-        for _ in 0..count {
-            let _ = read_u32(&mut cursor).ok()?;
-        }
+        let skills = (0..count).map(|_| read_u32(&mut cursor).ok());
+        let skills = skills.collect::<Option<_>>()?;
         let name = read_string(&mut cursor).ok()?;
         Some(ParsedCharGenResult {
-            account: outer_account,
+            account: account.to_string(),
             name,
             heritage_group,
             gender,
             template,
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
+            skills,
         })
     }
+}
+
+/// Parse `TrainTrainSkill` or `TrainTrainSkillAdvancementClass`: a skill's
+/// number, and the experience or credits to spend.
+pub(crate) fn parse_train_skill(data: &[u8]) -> Option<(u32, u32)> {
+    let mut cursor = Cursor::new(data);
+    let skill = read_u32(&mut cursor).ok()?;
+    Some((skill, read_u32(&mut cursor).ok()?))
 }
 
 /// Parse `SocialSetDisplayCharacterTitle`: the number of a title.
@@ -1221,6 +1254,18 @@ mod tests {
         assert_eq!(parse(b"\xFF\xFF\x02\0\0\0Hi\x03\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi\xFF\xFF\x03\0\0\0Bob\0\0\0"), None);
         assert_eq!(parse(b"\x02\0Hi"), None);
+    }
+
+    #[test]
+    fn a_tell_by_id_is_a_text_and_an_id() {
+        let parse = parse_communication_talk_direct;
+        let tell = b"\x03\0Hey\0\0\0\x01\0\0\x50"; // The text is padded to 4 bytes
+        assert_eq!(parse(tell), Some(("Hey".into(), 0x5000_0001)));
+        for length in 0..tell.len() {
+            assert_eq!(parse(&tell[..length]), None, "{length}");
+        }
+        let long_form = b"\xFF\xFF\xFF\xFF\xFF\x7FHi\x01\0\0\x50"; // Asks for 2 GiB
+        assert_eq!(parse(long_form), None);
     }
 
     #[test]
