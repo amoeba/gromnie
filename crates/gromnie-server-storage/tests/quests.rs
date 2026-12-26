@@ -318,7 +318,6 @@ fn the_database_refuses_quests_that_cannot_be() {
     drop(dir.open());
     let world = dir.database("world.db");
     for change in [
-        "wait = 3599", // Rewards without end
         "wait = -1",
         "amount = 65536",
         "amount = -1",
@@ -331,7 +330,7 @@ fn the_database_refuses_quests_that_cannot_be() {
         let update = format!("UPDATE quests SET {change}");
         assert!(world.execute(&update, []).is_err(), "{change}");
     }
-    world.execute("UPDATE quests SET wait = 3600", []).unwrap();
+    world.execute("UPDATE quests SET wait = 1", []).unwrap();
 }
 
 /// Nobody has the item after that, so nobody can read what was written on it.

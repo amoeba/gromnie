@@ -172,8 +172,6 @@ pub(crate) enum Column {
     Name,
     /// From the first to the last.
     Real(i32, i32),
-    /// 0, or at least this.
-    ZeroOrFrom(u32),
 }
 
 impl Column {
@@ -189,13 +187,6 @@ impl Column {
             Self::Real(first, last) => (
                 "REAL",
                 format!("typeof({name}) = 'real' AND {name} BETWEEN {first} AND {last}"),
-            ),
-            Self::ZeroOrFrom(first) => (
-                "INTEGER",
-                format!(
-                    "typeof({name}) = 'integer' AND ({name} = 0 OR {name} BETWEEN {first} AND {})",
-                    u32::MAX
-                ),
             ),
         }
     }

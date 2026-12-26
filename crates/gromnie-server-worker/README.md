@@ -106,8 +106,8 @@ can't be less than 1. So nobody can make money by selling what they just bought.
 
 `quests` says what an NPC gives something for, by its class: it takes one of the
 item `wants`, and gives `amount` of the item `gives`, `experience`, or both.
-`wait` is how many seconds later the same character can do that again: at least
-3600, or 0 for never. An NPC can have several quests that want different items, but
+`wait` is how many seconds later the same character can do that again, or 0 for
+never. An NPC can have several quests that want different items, but
 a vendor can't have any: the client never offers them anything. Give a new quest an
 `id` that none had before, as `character_quests` in the shard database has what
 characters did by that number.

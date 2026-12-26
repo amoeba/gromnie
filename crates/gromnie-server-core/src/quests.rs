@@ -28,10 +28,6 @@ use crate::items::{Definition, Stack};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::store::StoreError;
 
-/// The shortest time in seconds until a character can complete a quest again, so
-/// that nobody can get rewards without end.
-pub const MIN_WAIT: u32 = 60 * 60;
-
 /// A quest as it's stored: a row of `quests`, without the NPC that has it.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct QuestRecord {
@@ -45,8 +41,8 @@ pub struct QuestRecord {
     /// How many of it, at most 65,535. 0 if there's no reward.
     pub amount: u32,
     pub experience: u32,
-    /// How many seconds later the same character can complete it again: at least
-    /// `MIN_WAIT`, or 0 if that's never.
+    /// How many seconds later the same character can complete it again, or 0 if
+    /// that's never.
     pub wait: u32,
     /// What the NPC says when it gets the item.
     pub thanks: String,
@@ -91,8 +87,7 @@ impl QuestRecord {
                 && !text.trim().is_empty()
                 && is_readable(text)
         };
-        let is_possible = (self.wait == 0 || self.wait >= MIN_WAIT)
-            && definitions.contains_key(&self.wants)
+        let is_possible = definitions.contains_key(&self.wants)
             && [&self.thanks, &self.again].into_iter().all(is_text);
         if !is_possible {
             return None;
@@ -197,7 +192,7 @@ const QUESTS: [(&str, Column); 9] = [
     ("gives", ANY),
     ("amount", Column::Number(0, u16::MAX as u32)),
     ("experience", ANY),
-    ("wait", Column::ZeroOrFrom(MIN_WAIT)),
+    ("wait", ANY),
     ("thanks", Column::Name),
     ("again", Column::Name),
 ];
@@ -362,12 +357,11 @@ mod tests {
     #[test]
     fn quests_that_would_not_work_are_left_out() {
         assert!(quest(|_| {}).is_some());
-        assert!(quest(|quest| quest.wait = MIN_WAIT).is_some());
+        assert!(quest(|quest| quest.wait = 1).is_some());
         let without = quest(|quest| (quest.gives, quest.amount) = (0, 0));
         assert_eq!(without.unwrap().reward, None);
-        let changes: [fn(&mut QuestRecord); 7] = [
+        let changes: [fn(&mut QuestRecord); 6] = [
             |quest| quest.amount = 0x1_0000,
-            |quest| quest.wait = MIN_WAIT - 1,
             |quest| quest.wants = 1, // Unknown
             |quest| quest.gives = 1,
             |quest| quest.thanks = " ".into(),
