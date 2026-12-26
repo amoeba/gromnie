@@ -100,8 +100,8 @@ impl State {
         Sheet {
             success,
             level: target.member.level,
-            heritage: target.avatar.setup.heritage_group,
-            gender: target.avatar.setup.gender,
+            heritage: target.avatar.appearance.setup.heritage_group,
+            gender: target.avatar.appearance.setup.gender,
             traits: details.traits.clone(),
             fellowship: fellowship.map(str::to_string),
             allegiance: allegiance.flatten(),

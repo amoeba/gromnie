@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
-use crate::appearance::CharacterSetup;
+use crate::appearance::Appearance;
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
@@ -83,7 +83,7 @@ pub struct World {
 pub(crate) struct Avatar {
     pub(crate) id: u32,
     pub(crate) name: String,
-    pub(crate) setup: CharacterSetup,
+    pub(crate) appearance: Appearance,
 }
 
 /// Something that happened to a player.
@@ -418,10 +418,12 @@ impl World {
         self: &Arc<Self>,
         now: f64,
         fellow: Fellow,
-        setup: CharacterSetup,
+        appearance: impl Into<Appearance>,
         account: String,
         stats: CharacterStats,
     ) -> Presence {
+        let appearance = appearance.into();
+        let setup = appearance.setup;
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let mut body = Body::enter(now);
         body.run_rate = stats.run_rate();
@@ -447,7 +449,7 @@ impl World {
                 avatar: Avatar {
                     id: character,
                     name: fellow.name.clone(),
-                    setup,
+                    appearance,
                 },
                 member: MemberRecord {
                     id: character,
@@ -1027,6 +1029,7 @@ impl Drop for Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::CharacterSetup;
 
     fn fellow(id: u32) -> Fellow {
         Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
