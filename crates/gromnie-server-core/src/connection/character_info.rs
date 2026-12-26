@@ -30,7 +30,12 @@ impl Connection {
     pub(super) async fn save_time_played(&self, id: u32, played: Option<u32>) -> Option<u32> {
         let seconds = played?;
         match self.store.add_time_played(id, seconds).await {
-            Ok(total) => Some(total),
+            Ok(total) => {
+                if let Some(presence) = &self.presence {
+                    presence.set_age((self.now_fn)(), total);
+                }
+                Some(total)
+            }
             Err(err) => {
                 self.log(&format!("STORE_ERROR add_time_played({id}): {err}"));
                 self.world.return_time_played(id, seconds);

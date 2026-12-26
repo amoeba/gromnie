@@ -15,6 +15,7 @@ const ALL: u32 = 1;
 pub(crate) const SPEECH: Kinds = Kinds(1 << 2);
 pub(crate) const TELL: Kinds = Kinds(1 << 3);
 pub(crate) const EMOTE: Kinds = Kinds(1 << 12);
+pub(crate) const APPRAISAL: Kinds = Kinds(1 << 16);
 pub(crate) const ALLEGIANCE: Kinds = Kinds(1 << 18);
 pub(crate) const FELLOWSHIP: Kinds = Kinds(1 << 19);
 /// Only a squelch of everything covers chat channels.

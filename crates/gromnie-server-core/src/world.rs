@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::CharacterSetup;
+use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::moderation::{Accounts, Role};
@@ -27,10 +28,12 @@ use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
+mod examine;
 mod friends;
 mod oaths;
 mod staff;
 
+pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
 pub(crate) use oaths::Standing;
 
@@ -54,6 +57,9 @@ const OFFERS: (u32, f64) = (5, 10.0);
 const LOOKUPS: (u32, f64) = (20, 0.5);
 /// The same for changing how an allegiance is run.
 const ORDERS: (u32, f64) = (10, 5.0);
+/// The same for examining others. While its panel is open and the player isn't in
+/// peace mode, the client does that every 0.75 seconds.
+const EXAMINATIONS: (u32, f64) = (20, 0.5);
 
 pub struct World {
     state: Mutex<State>,
@@ -87,6 +93,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Players came, went or moved. Use `Presence::look` to find out who.
     Players,
+    /// The player with this name tried to assess this one and failed.
+    Assessed(String),
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
 }
@@ -189,6 +197,8 @@ struct State {
     /// By account.
     orders: Throttle,
     /// By account.
+    examinations: Throttle,
+    /// By account.
     entries: Throttle,
     /// By account.
     deletions: Throttle,
@@ -215,6 +225,8 @@ struct Session {
     role: Role,
     left_staff_channels: BTreeSet<u32>,
     body: Body,
+    /// What others see when they examine the character.
+    details: examine::Details,
     clock: Clock,
     mailbox: mpsc::Sender<News>,
     /// Whether `News::Players` already waits in the mailbox. One is enough,
@@ -247,6 +259,7 @@ impl Default for World {
                 offers: Throttle::new(OFFERS.0, OFFERS.1),
                 lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
+                examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
@@ -364,6 +377,7 @@ impl World {
         let mut body = Body::default();
         body.run_rate = stats.run_rate();
         let character = fellow.id;
+        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut state = self.lock();
         // Go on where the session before it stopped, so that every second
         // counts once.
@@ -403,6 +417,7 @@ impl World {
                 role: Role::Player,
                 left_staff_channels: stats.left_staff_channels,
                 body,
+                details,
                 clock,
                 mailbox: sender,
                 has_players_news: false,
@@ -424,6 +439,7 @@ impl World {
             token,
             mailbox,
             seen: BTreeMap::new(),
+            attempts: examine::Attempts::default(),
         }
     }
 }
@@ -522,6 +538,7 @@ pub(crate) struct Presence {
     /// The tokens of the characters that the client was told about, and what
     /// it was told last.
     seen: BTreeMap<u32, (u64, Sequences)>,
+    attempts: examine::Attempts,
 }
 
 impl Presence {
@@ -773,6 +790,7 @@ impl Presence {
             });
             let Some(session) = session else {
                 sightings.push(Sighting::Left(*id));
+                self.attempts.forget(*id);
                 return false;
             };
             if let Some(changes) = Changes::since(told, session.body.state()) {
