@@ -1,14 +1,16 @@
 //! Movement game actions, and telling clients who moved and how.
 
-use asheron_rs::messages::s2c::MovementVectorUpdate;
-use asheron_rs::types::{ObjectId, Vector3};
+use asheron_rs::enums::{Command, MovementOption, StanceMode};
+use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
+use asheron_rs::types::{
+    InterpretedMotionState, MovementData, MovementDataType0, ObjectId, PackedMotionCommand, Vector3,
+};
 
 use super::Connection;
-use super::world_entry::{align4, push_u16, write_u32s};
+use super::world_entry::{push_u16, write_u32s};
 use crate::appearance::CharacterSetup;
 use crate::movement::{
-    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
-    Snapshot,
+    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Report, Sequences, Sidestep, Snapshot,
 };
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
@@ -16,15 +18,6 @@ use crate::protocol::{
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
 use crate::world::Changes;
-
-/// StanceMode::NonCombat. There's no other stance.
-const NON_COMBAT: u16 = 0x3D;
-
-// Commands from ACE, as 2 bytes.
-const WALK_FORWARD: u16 = 0x05;
-const RUN_FORWARD: u16 = 0x07;
-const TURN_RIGHT: u16 = 0x0D;
-const SIDESTEP_RIGHT: u16 = 0x0F;
 
 /// Factors for walking backwards and sideways, from ACE and the client.
 const BACKWARDS_SPEED: f32 = 0.65;
@@ -65,51 +58,63 @@ fn encode_position(id: u32, state: &Snapshot) -> Vec<u8> {
     out
 }
 
-/// The payload of Movement_SetObjectMovement. asheron-rs can't write it: its
-/// MovementData has a movement type of 4 bytes instead of 1. The layout is
-/// from ACE and retail captures.
-///
 /// Clients don't know how fast others run, so the speeds have to include it.
-fn encode_motion(id: u32, motion: &Motion, movement: u16, state: &Snapshot) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_u32s(&mut out, &[id]);
-    push_u16(&mut out, INSTANCE_SEQUENCE);
-    push_u16(&mut out, movement);
-    push_u16(&mut out, state.sequences.server_control);
-    push_u16(&mut out, 1); // The player's doing, and padding
-    out.push(0); // MovementType::InterpretedMotionState
-    out.push(if motion.charging_jump { 2 } else { 0 }); // StandingLongJump
-    push_u16(&mut out, NON_COMBAT);
-
+fn encode_motion(
+    id: u32,
+    motion: &Motion,
+    gestures: Vec<PackedMotionCommand>,
+    movement: u16,
+    state: &Snapshot,
+) -> Vec<u8> {
     let rate = if motion.runs { state.run_rate } else { 1.0 };
     let sideways = (SIDESTEP_SPEED * rate).min(MAX_SIDESTEP_SPEED);
     let forward = motion.forward.map(|forward| match forward {
-        Forward::Walk => (WALK_FORWARD, 1.0),
-        Forward::Run => (RUN_FORWARD, rate),
-        Forward::Back => (WALK_FORWARD, -BACKWARDS_SPEED * rate),
+        Forward::Walk => (Command::WalkForward, 1.0),
+        Forward::Run => (Command::RunForward, rate),
+        Forward::Back => (Command::WalkForward, -BACKWARDS_SPEED * rate),
+        Forward::Pose(pose) => (pose.command(), 1.0),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {
-        Sidestep::Left => (SIDESTEP_RIGHT, -sideways),
-        Sidestep::Right => (SIDESTEP_RIGHT, sideways),
+        Sidestep::Left => (Command::SideStepRight, -sideways),
+        Sidestep::Right => (Command::SideStepRight, sideways),
     });
-    let turn = motion.turn.map(|speed| (TURN_RIGHT, speed));
-    let mut flags = 0u32;
-    let (mut commands, mut speeds) = (Vec::new(), Vec::new());
+    let turn = motion.turn.map(|speed| (Command::TurnRight, speed));
+    let mut flags = (gestures.len() as u32) << 7;
     // Each has a flag for its command, and the next one for its speed.
-    for (flag, part) in [(0x2, forward), (0x8, sidestep), (0x20, turn)] {
-        if let Some((command, speed)) = part {
+    for (flag, part) in [(0x2, &forward), (0x8, &sidestep), (0x20, &turn)] {
+        if part.is_some() {
             flags |= flag | flag << 1;
-            commands.push(command);
-            speeds.push(speed);
         }
     }
-    write_u32s(&mut out, &[flags]);
-    for command in commands {
-        push_u16(&mut out, command);
-    }
-    write_f32s(&mut out, &speeds);
-    align4(&mut out);
-    out
+    let (forward_command, forward_speed) = forward.unzip();
+    let (sidestep_command, sidestep_speed) = sidestep.unzip();
+    let (turn_command, turn_speed) = turn.unzip();
+    protocol::encode_message(&MovementSetObjectMovement {
+        object_id: ObjectId(id),
+        object_instance_sequence: INSTANCE_SEQUENCE,
+        movement_data: MovementData::Type0(MovementDataType0 {
+            object_movement_sequence: movement,
+            object_server_control_sequence: state.sequences.server_control,
+            autonomous: 1, // The player's doing
+            option_flags: match motion.charging_jump {
+                true => MovementOption::StandingLongJump,
+                false => MovementOption::None,
+            },
+            stance: StanceMode::NonCombat, // There's no other stance.
+            state: InterpretedMotionState {
+                flags,
+                current_style: None,
+                forward_command,
+                sidestep_command,
+                turn_command,
+                forward_speed,
+                sidestep_speed,
+                turn_speed,
+                commands: gestures,
+            },
+            sticky_object: None,
+        }),
+    })
 }
 
 fn encode_jump(id: u32, jump: &Jump, sequences: &Sequences) -> Vec<u8> {
@@ -209,10 +214,11 @@ impl Connection {
         &mut self,
         id: u32,
         motion: &Motion,
+        gestures: Vec<PackedMotionCommand>,
         movement: u16,
         state: &Snapshot,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_motion(id, motion, movement, state);
+        let payload = encode_motion(id, motion, gestures, movement, state);
         self.build_object_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
     }
 
@@ -224,19 +230,9 @@ impl Connection {
         setup: CharacterSetup,
         mut state: Snapshot,
     ) -> Vec<Vec<u8>> {
-        let movement = state.sequences.movement;
-        // From anywhere else, the jump would go too far.
-        let place = |position: &Position| (position.cell, position.origin);
-        let jump = state
-            .jump
-            .filter(|jump| place(&jump.takeoff) == place(&state.position));
-        let first = jump.map_or(movement, |jump| jump.movement_sequence);
-        let changes = Changes {
-            state,
-            position: false,
-            jump: jump.is_some(),
-            motion: state.motion != Motion::default() && (jump.is_none() || first != movement),
-        };
+        let changes = Changes::on_arrival(&state);
+        let jump = state.jump.filter(|_| changes.jump);
+        let first = jump.map_or(state.sequences.movement, |jump| jump.movement_sequence);
         // The client only accepts these if they're newer than the character.
         if changes.jump {
             state.sequences.vector = state.sequences.vector.wrapping_sub(1);
@@ -256,6 +252,7 @@ impl Connection {
             position,
             jump,
             motion,
+            gestures: [before, gestures],
         } = changes;
         let mut outputs = Vec::new();
         let jump = state.jump.filter(|_| jump);
@@ -273,13 +270,13 @@ impl Connection {
             // character stops first.
             let still = Motion::default();
             let movement = jump.movement_sequence;
-            outputs.extend(self.build_motion(id, &still, movement, &state));
+            outputs.extend(self.build_motion(id, &still, before, movement, &state));
             let payload = encode_jump(id, &jump, &state.sequences);
             outputs.extend(self.build_object_message(OPCODE_MOVEMENT_VECTOR_UPDATE, &payload));
         }
         if motion {
             let movement = state.sequences.movement;
-            outputs.extend(self.build_motion(id, &state.motion, movement, &state));
+            outputs.extend(self.build_motion(id, &state.motion, gestures, movement, &state));
         }
         outputs
     }
@@ -312,7 +309,10 @@ mod tests {
         expected.extend([
             0x66, 0, 0, 0, 7, 0, 0x0D, 0, 0, 0, 0xC0, 0x3F, 0, 0, 0xC0, 0xBF,
         ]);
-        assert_eq!(encode_motion(7, &motion, 6, &state), expected);
-        assert_eq!(encode_motion(7, &Motion::default(), 6, &state), still);
+        assert_eq!(encode_motion(7, &motion, Vec::new(), 6, &state), expected);
+        assert_eq!(
+            encode_motion(7, &Motion::default(), Vec::new(), 6, &state),
+            still
+        );
     }
 }

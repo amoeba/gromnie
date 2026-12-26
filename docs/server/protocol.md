@@ -18,6 +18,8 @@ asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
 ## Supported
 
 The server handles or sends these today, as far as the mechanic needs them.
+Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
+`ItemCreateObject`, which are listed under World entry and Seeing players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -73,6 +75,10 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Admin and moderation | Action | `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex` |
 | Admin and moderation | S2C | `LoginAccountBanned`, `LoginAccountBooted` |
 | Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex` |
+
+Emote animations have no messages of their own. Their text is in Local chat, and
+their poses and gestures are part of `MovementMoveToState` and
+`MovementSetObjectMovement`.
 
 ## In scope, not supported yet
 

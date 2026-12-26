@@ -10,6 +10,13 @@
 //! The limits come from retail captures of January 2017, where fast
 //! characters ran 12.5 to 13.3 m/s, and from ACE's formulas.
 
+use std::io::Cursor;
+
+use asheron_rs::enums::HoldKey;
+use asheron_rs::readers::ACDataType;
+use asheron_rs::types::RawMotionState;
+
+use crate::emotes::{Gesture, Gestures, Pose};
 use crate::experience::CharacterStats;
 use crate::skills;
 
@@ -54,6 +61,9 @@ const NEWS_BURST: f64 = 30.0;
 /// The shortest jumps last about half a second.
 const JUMP_RATE: f64 = 2.0;
 const JUMP_BURST: f64 = 4.0;
+/// How many gestures others see, per second. Even short ones take longer.
+const GESTURE_RATE: f64 = 1.0;
+const GESTURE_BURST: f64 = 5.0;
 /// How long to wait before telling a client its position again, in seconds.
 const CORRECTION_INTERVAL: f64 = 2.0;
 /// How often a client is told where its own character is, per second. The
@@ -64,6 +74,10 @@ const ANSWER_BURST: f64 = 5.0;
 /// work it out from the jump, and a position would interrupt it. The highest
 /// jump takes 4.3 seconds.
 const AIRBORNE_SILENCE: f64 = 4.5;
+/// How long after a jump others are told that the character runs on. It has
+/// to leave the ground in their clients first: see `motion_goes_with`. The
+/// shortest jumps last about half a second.
+const RESUME_DELAY: f64 = 0.2;
 
 /// The number of a character's incarnation. Nothing changes it yet.
 pub(crate) const INSTANCE_SEQUENCE: u16 = 1;
@@ -76,7 +90,6 @@ const TURN_RIGHT: u32 = 0x6500_000D;
 const TURN_LEFT: u32 = 0x6500_000E;
 const SIDESTEP_RIGHT: u32 = 0x6500_000F;
 const SIDESTEP_LEFT: u32 = 0x6500_0010;
-const HOLD_KEY_RUN: u32 = 2;
 const MAX_TURN_SPEED: f32 = 1.5;
 
 /// A place that can exist. It's in a landblock, and either in one of its
@@ -238,7 +251,8 @@ impl CharacterStats {
     }
 }
 
-/// How a character moves. It can't have any other motions than these.
+/// How a character moves. It can't have any other motions than these, and
+/// gestures.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Motion {
     pub(crate) forward: Option<Forward>,
@@ -257,6 +271,7 @@ pub(crate) enum Forward {
     Walk,
     Run,
     Back,
+    Pose(Pose),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -276,6 +291,8 @@ pub(crate) struct Sequences {
     pub(crate) teleport: u16,
     pub(crate) server_control: u16,
     pub(crate) force_position: u16,
+    /// How many gestures there were. It isn't in any message.
+    pub(crate) gestures: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,6 +302,12 @@ pub(crate) struct Jump {
     pub(crate) velocity: [f32; 3],
     /// The number of the message that stops the character first.
     pub(crate) movement_sequence: u16,
+    /// How many gestures there were before it.
+    pub(crate) gestures: u16,
+    /// The number of the last position that others have to know. They're only
+    /// told where the jump starts if they don't: in their clients, the
+    /// character goes back there after it lands.
+    pub(crate) needs_position: u16,
 }
 
 /// What can be told about a character.
@@ -297,7 +320,24 @@ pub(crate) struct Snapshot {
     /// see the new speed with the next motion, like in retail.
     pub(crate) run_rate: f32,
     pub(crate) jump: Option<Jump>,
+    pub(crate) gestures: Gestures,
     pub(crate) sequences: Sequences,
+}
+
+impl Snapshot {
+    /// Whether there's a motion after `jump` that can be told together with
+    /// it. A client that knows already that the character walks on takes the
+    /// jump's speed from that, and it hardly leaves the ground.
+    pub(crate) fn motion_goes_with(&self, jump: &Jump) -> bool {
+        let walks = self.motion.forward.is_some() || self.motion.sidestep.is_some();
+        self.sequences.movement != jump.movement_sequence && !walks && self.moves_since(jump)
+    }
+
+    /// Whether it does anything that others don't see in the jump. They see
+    /// it stop first.
+    fn moves_since(&self, jump: &Jump) -> bool {
+        self.motion != Motion::default() || self.sequences.gestures != jump.gestures
+    }
 }
 
 impl Default for Snapshot {
@@ -307,15 +347,18 @@ impl Default for Snapshot {
             motion: Motion::default(),
             run_rate: 1.0,
             jump: None,
+            gestures: Gestures::default(),
             sequences: Sequences::default(),
         }
     }
 }
 
 /// What a client says that its character does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Report {
     kind: Kind,
+    /// Also those that the client reported before.
+    gestures: Vec<Gesture>,
     /// The number of the game action.
     sequence: u32,
     /// `None` if there can't be such a position.
@@ -365,36 +408,23 @@ impl Reader<'_> {
     }
 
     /// Read a RawMotionState, and keep the parts that are allowed.
-    ///
-    /// asheron-rs 0.3.3 can't read these: it expects 2 bytes for the stance
-    /// and for each command, but there are 4, and it gets the length of the
-    /// list wrong. This matches ACE and retail captures. Remove it when
-    /// asheron-rs is fixed (issue #187).
-    fn motion(&mut self) -> Option<Motion> {
-        let flags = self.u32()?;
-        let mut field = |flag: u32| match flags & flag {
-            0 => Some(None),
-            _ => self.u32().map(Some),
-        };
-        let hold_key = field(0x1)?;
-        // The stance doesn't matter, as others always see the same one.
-        field(0x2)?;
-        let forward = field(0x4)?;
-        // Each direction also has a key and a speed. ACE ignores them, except
-        // for how fast the mouse turns the character.
-        field(0x8)?;
-        field(0x10)?;
-        let sidestep = field(0x20)?;
-        field(0x40)?;
-        field(0x80)?;
-        let turn = field(0x100)?;
-        field(0x200)?;
-        let turn_speed = field(0x400)?.map(f32::from_bits);
-        // Other motions, like emotes: 8 bytes each.
-        let length = (flags >> 11) as usize * 8;
-        self.0 = self.0.get(length..)?;
+    fn motion(&mut self) -> Option<(Motion, Vec<Gesture>)> {
+        let mut cursor = Cursor::new(self.0);
+        let raw = RawMotionState::read(&mut cursor).ok()?;
+        self.0 = self.0.get(cursor.position() as usize..)?;
+        // The stance doesn't matter, as others always see the same one. Each
+        // direction also has a key and a speed. ACE ignores them, except for
+        // how fast the mouse turns the character.
+        let RawMotionState {
+            forward_command: forward,
+            sidestep_command: sidestep,
+            turn_command: turn,
+            turn_speed,
+            ..
+        } = raw;
+        let gestures = raw.commands.iter().filter_map(Gesture::new).collect();
 
-        let runs = hold_key == Some(HOLD_KEY_RUN);
+        let runs = raw.current_holdkey == Some(HoldKey::Run);
         let turn_speed = turn_speed
             .filter(|speed| speed.is_finite() && *speed != 0.0)
             .map(|speed| speed.clamp(-MAX_TURN_SPEED, MAX_TURN_SPEED))
@@ -404,7 +434,8 @@ impl Reader<'_> {
                 Some(WALK_FORWARD) if !runs => Some(Forward::Walk),
                 Some(WALK_FORWARD | RUN_FORWARD) => Some(Forward::Run),
                 Some(WALK_BACKWARDS) => Some(Forward::Back),
-                _ => None,
+                Some(id) => Pose::from_motion_id(id).map(Forward::Pose),
+                None => None,
             },
             sidestep: match sidestep {
                 Some(SIDESTEP_RIGHT) => Some(Sidestep::Right),
@@ -419,10 +450,12 @@ impl Reader<'_> {
             runs: false,
             charging_jump: false,
         };
-        Some(Motion {
-            runs: runs && (motion.forward.is_some() || motion.sidestep.is_some()),
+        let walks = !matches!(motion.forward, None | Some(Forward::Pose(_)));
+        let motion = Motion {
+            runs: runs && (walks || motion.sidestep.is_some()),
             ..motion
-        })
+        };
+        Some((motion, gestures))
     }
 
     fn report(mut self, sequence: u32, kind: Kind) -> Option<Report> {
@@ -431,6 +464,7 @@ impl Reader<'_> {
         self.u16()?; // Server control, which ACE ignores too
         let mut report = Report {
             kind,
+            gestures: Vec::new(),
             sequence,
             position,
             instance,
@@ -467,8 +501,9 @@ impl Report {
     /// Movement_MoveToState.
     pub(crate) fn parse_motion(sequence: u32, data: &[u8]) -> Option<Self> {
         let mut reader = Reader(data);
-        let motion = reader.motion()?;
-        reader.report(sequence, Kind::Motion(motion))
+        let (motion, gestures) = reader.motion()?;
+        let report = reader.report(sequence, Kind::Motion(motion))?;
+        Some(Self { gestures, ..report })
     }
 
     /// Movement_Jump. ACE and asheron-rs expect the sequence numbers right
@@ -547,6 +582,9 @@ pub(crate) struct Body {
     fall: Budget,
     news: Budget,
     jumps: Budget,
+    gestures: Budget,
+    /// The client's number of its last gesture.
+    last_gesture: u16,
     /// The number of the last report of each kind.
     last_reports: [Option<u32>; 3],
     corrected_at: f64,
@@ -556,8 +594,14 @@ pub(crate) struct Body {
     answers: Budget,
     /// The position that others know about, or will.
     told: Position,
-    /// When it jumped last.
-    jumped_at: f64,
+    /// Since when others haven't been told where it is, because it jumps.
+    hidden_since: Option<f64>,
+    /// The number of the last position that others have to know, even if it
+    /// jumps before they're told.
+    needs_position: u16,
+    /// When to tell others how it moves after a jump, if it hasn't landed by
+    /// then.
+    resumes_at: Option<f64>,
 }
 
 impl Default for Body {
@@ -571,12 +615,16 @@ impl Default for Body {
             fall: Budget::new(MAX_FALL_SPEED, MAX_FALL_SPEED * LAG),
             news: Budget::new(NEWS_RATE, NEWS_BURST),
             jumps: Budget::new(JUMP_RATE, JUMP_BURST),
+            gestures: Budget::new(GESTURE_RATE, GESTURE_BURST),
+            last_gesture: 0,
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             own_position: 0,
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
             told: Position::SPAWN,
-            jumped_at: f64::NEG_INFINITY,
+            hidden_since: None,
+            needs_position: 0,
+            resumes_at: None,
         }
     }
 }
@@ -623,7 +671,6 @@ impl Body {
         let Some(position) = report.position.filter(|to| self.can_go_to(now, to)) else {
             self.corrected_at = now;
             self.stop();
-            bump(&mut self.state.sequences.position);
             bump(&mut self.state.sequences.force_position);
             // Without an answer now, there's one after `CORRECTION_INTERVAL`.
             return self.answer(now).map(Correction::PullBack);
@@ -634,25 +681,35 @@ impl Body {
         }
         let landed = !report.airborne && self.state.jump.take().is_some();
         if landed {
+            self.resumes_at = None;
             // Others saw the character stop for the jump.
             bump(&mut self.state.sequences.movement);
         }
-        let silent =
-            self.state.jump.is_some() && (0.0..AIRBORNE_SILENCE).contains(&(now - self.jumped_at));
+        let silent = self.state.jump.is_some() && self.can_hide(now);
         // Someone who came during a jump saw the character in the air, so
         // landing counts even if it's where the jump started.
         if landed || self.told != position && !silent {
             self.told = position;
             bump(&mut self.state.sequences.position);
             self.has_news = true;
+            if self.state.jump.is_none() && !matches!(report.kind, Kind::Jump(_)) {
+                self.end_hiding();
+            }
+            // The numbers wrap, so an old one would look new at some point.
+            let position = self.state.sequences.position;
+            let age = position.wrapping_sub(self.needs_position);
+            self.needs_position = position.wrapping_sub(age.min(0x4000));
         }
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
                 self.state.motion = motion;
                 self.state.run_rate = self.run_rate;
-                bump(&mut self.state.sequences.movement);
-                self.has_news = true;
+                self.gesture(now, &report.gestures);
+                if self.resumes_at.is_none() {
+                    bump(&mut self.state.sequences.movement);
+                    self.has_news = true;
+                }
             }
             Kind::Jump(velocity) => self.jump(now, velocity),
         }
@@ -670,6 +727,20 @@ impl Body {
     /// The same, unless the client was told too often.
     fn answer(&mut self, now: f64) -> Option<Snapshot> {
         self.answers.spend(now, 1.0).then(|| self.own_state())
+    }
+
+    /// Make the gestures that are new, unless there are too many.
+    fn gesture(&mut self, now: f64, gestures: &[Gesture]) {
+        for gesture in gestures {
+            if !gesture.is_after(self.last_gesture) {
+                continue;
+            }
+            self.last_gesture = gesture.number();
+            if self.gestures.spend(now, 1.0) {
+                self.state.gestures.add(gesture);
+            }
+        }
+        self.state.sequences.gestures = self.state.gestures.count();
     }
 
     /// Whether this isn't a replay, or older than the last report of its kind
@@ -709,6 +780,20 @@ impl Body {
             && self.fall.spend(now, fall)
     }
 
+    /// Whether others can still go without its position. Jumping again and
+    /// again doesn't make that longer.
+    fn can_hide(&self, now: f64) -> bool {
+        self.hidden_since
+            .is_none_or(|since| (0.0..AIRBORNE_SILENCE).contains(&(now - since)))
+    }
+
+    /// Whoever hasn't been told the position by now has to be.
+    fn end_hiding(&mut self) {
+        if self.hidden_since.take().is_some() {
+            self.needs_position = self.state.sequences.position;
+        }
+    }
+
     fn jump(&mut self, now: f64, velocity: [f32; 3]) {
         if std::mem::take(&mut self.state.motion.charging_jump) {
             // Others have to know, even if the jump is refused.
@@ -716,8 +801,14 @@ impl Body {
             self.has_news = true;
         }
         if !self.jumps.spend(now, 1.0) {
+            self.end_hiding();
             return;
         }
+        if !self.can_hide(now) {
+            self.end_hiding();
+        }
+        self.hidden_since.get_or_insert(now);
+        self.resumes_at = Some(now + RESUME_DELAY);
         let [x, y, up] = velocity.map(f64::from);
         let slower = (MAX_SPEED / x.hypot(y)).min(1.0);
         let [x, y] = self.state.position.turn([x * slower, y * slower]);
@@ -727,15 +818,21 @@ impl Body {
             takeoff: self.state.position,
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
+            gestures: self.state.sequences.gestures,
+            needs_position: self.needs_position,
         });
-        self.jumped_at = now;
         self.has_news = true;
     }
 
+    /// Others have to know where it is after this.
     fn stop(&mut self) {
         self.state.motion = Motion::default();
         self.state.jump = None;
+        self.hidden_since = None;
+        self.resumes_at = None;
         bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.position);
+        self.needs_position = self.state.sequences.position;
         self.has_news = true;
     }
 
@@ -746,7 +843,6 @@ impl Body {
         self.told = to;
         self.corrected_at = now;
         let sequences = &mut self.state.sequences;
-        bump(&mut sequences.position);
         bump(&mut sequences.teleport);
         bump(&mut sequences.server_control);
         Correction::Teleport(self.own_state())
@@ -755,6 +851,15 @@ impl Body {
     /// Whether others should be told about the character now. If so, whoever
     /// is near `announced` and `position` has to be.
     pub(crate) fn has_news(&mut self, now: f64) -> bool {
+        // Also if the clock went back.
+        let is_due = |at: &mut f64| *at <= now || *at > now + RESUME_DELAY;
+        let resumes = self.resumes_at.take_if(is_due).is_some();
+        // Others saw the character stop for the jump.
+        let jump = self.state.jump.filter(|_| resumes);
+        if jump.is_some_and(|jump| self.state.moves_since(&jump)) {
+            bump(&mut self.state.sequences.movement);
+            self.has_news = true;
+        }
         self.has_news && self.news.spend(now, 1.0)
     }
 
@@ -779,6 +884,7 @@ mod tests {
     fn report(sequence: u32, kind: Kind, origin: [f32; 3]) -> Report {
         Report {
             kind,
+            gestures: Vec::new(),
             sequence,
             position: Position::new(Position::SPAWN.cell, origin, [1.0, 0.0, 0.0, 0.0]),
             instance: INSTANCE_SEQUENCE,
@@ -997,6 +1103,22 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_who_never_jumps_has_no_old_position_to_tell() {
+        let mut body = Body::default();
+        for i in 1..=70_000u32 {
+            let x = if i % 2 == 0 { 109.0 } else { 110.0 };
+            let now = f64::from(i);
+            body.follow(now, &report(i, Kind::Position, [x, 108.0, 0.0]));
+            let age = body
+                .state
+                .sequences
+                .position
+                .wrapping_sub(body.needs_position);
+            assert!(age <= 0x4000, "{age} after {i}");
+        }
+    }
+
+    #[test]
     fn a_fall_without_a_jump_is_told_at_once() {
         let mut body = Body::default();
         body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 5.0]));
@@ -1082,21 +1204,40 @@ mod tests {
         body.follow(50.0, &airborne(2, 109.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
 
+        let running = Motion {
+            forward: Some(Forward::Run),
+            ..Motion::default()
+        };
+        body.follow(100.0, &report(3, Kind::Motion(running), here));
+        body.follow(100.0, &report(4, Kind::Jump([0.0, 5.0, 5.0]), here));
+        body.announce();
+        assert!(!body.has_news(100.1), "it's too early to run on");
+        assert!(body.has_news(50.0));
+
         body.teleport(100.0, Position::SPAWN);
-        let correction = body.follow(50.0, &report(3, Kind::Position, here));
+        let correction = body.follow(50.0, &report(5, Kind::Position, here));
         assert!(matches!(correction, Some(Correction::Teleport(_))));
     }
 
     #[test]
     fn jumping_again_and_again_does_not_hide_anyone() {
         let mut body = Body::default();
-        for i in 0..10u8 {
-            let told = body.state.sequences.position;
+        let mut told = Vec::new();
+        for i in 0..12u8 {
             let x = 110.0 + f32::from(i);
             let jump = Kind::Jump([0.0, 5.0, 5.0]);
             body.follow(f64::from(i), &report(i.into(), jump, [x, 108.0, 0.0]));
-            assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+            if body.state.jump.unwrap().needs_position == body.state.sequences.position {
+                told.push(i);
+            }
         }
+        assert_eq!(told, [5, 10]);
+        // Nor does it make the last jump's silence any longer.
+        let sequence = body.state.sequences.position;
+        body.follow(14.4, &airborne(12, 122.0));
+        assert_eq!(body.state.sequences.position, sequence);
+        body.follow(14.6, &airborne(13, 123.0));
+        assert_eq!(body.state.sequences.position, sequence.wrapping_add(1));
     }
 
     #[test]

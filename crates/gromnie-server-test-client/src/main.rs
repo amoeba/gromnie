@@ -20,7 +20,7 @@ use asheron_rs::gameactions::{
     CommunicationSetAFKMessage, CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
     HouseTeleToHouse, HouseTeleToMansion,
 };
-use asheron_rs::message::{C2SMessage, GameActionMessage, GameEventMessage, S2CMessage};
+use asheron_rs::message::{C2SMessage, GameActionMessage, S2CMessage};
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
@@ -245,21 +245,6 @@ impl UdpClient {
 }
 
 fn parse_ordered_game_event(data: &[u8]) -> Option<S2CMessage> {
-    if data.len() >= 16 && u32::from_le_bytes(data[12..16].try_into().ok()?) == 0x0029 {
-        let object_id = u32::from_le_bytes(data[4..8].try_into().ok()?);
-        let sequence = u32::from_le_bytes(data[8..12].try_into().ok()?);
-        let table = gromnie_events::wire::parse_social_character_title_table(&data[16..]).ok()?;
-        return Some(S2CMessage::OrderedGameEvent {
-            object_id,
-            sequence,
-            event: Box::new(GameEventMessage::SocialCharacterTitleTable(
-                asheron_rs::gameevents::SocialCharacterTitleTable {
-                    display_title: table.display_title,
-                    titles: table.titles,
-                },
-            )),
-        });
-    }
     let mut message = Cursor::new(data);
     S2CMessage::read(&mut message).ok()
 }
@@ -629,6 +614,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asheron_rs::message::GameEventMessage;
 
     fn spawn_position_pack() -> Vec<u8> {
         let mut out = Vec::new();
