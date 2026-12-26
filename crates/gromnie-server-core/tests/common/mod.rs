@@ -527,13 +527,16 @@ impl Player {
         self.send(message(LOG_OFF, &[])).await
     }
 
-    /// What the server sends without being asked. Polls once and gives up.
+    /// What the server sends without being asked, until it would have to wait.
     pub fn pushed(&mut self) -> Vec<Received> {
         let mut context = Context::from_waker(Waker::noop());
-        let next = pin!(self.conn.next_push()).poll(&mut context);
-        match next {
-            Poll::Ready(datagrams) => self.read(datagrams),
-            Poll::Pending => Vec::new(),
+        let mut received = Vec::new();
+        loop {
+            let next = pin!(self.conn.next_push()).poll(&mut context);
+            match next {
+                Poll::Ready(datagrams) => received.extend(self.read(datagrams)),
+                Poll::Pending => return received,
+            }
         }
     }
 

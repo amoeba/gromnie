@@ -192,6 +192,7 @@ async fn logging_off_to_character_select_stores_the_time() {
     let mut player = server.enter("one", id).await;
     server.wait(90);
     player.start_log_off().await;
+    assert_eq!(player.pushed(), []);
     assert_eq!(stored(&server, id).await, 90);
 
     // Neither the animation nor time at character select counts.

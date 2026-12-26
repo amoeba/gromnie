@@ -205,6 +205,20 @@ async fn a_booted_player_is_told_and_cannot_go_on() {
 }
 
 #[tokio::test]
+async fn a_boot_ends_the_logout_animation() {
+    let (mut staff, bob) = staff().await;
+    let mut player = staff.server.enter("bob", bob).await;
+    player.start_log_off().await;
+    player.pushed();
+    staff.moderator.pushed();
+    staff.command("@boot Bob").await;
+    assert_eq!(opcodes(&player.pushed()), [BOOTED]);
+    assert!(player.conn.is_over());
+    let received = staff.moderator.pushed();
+    assert_eq!(opcodes(&received), [GAME_EVENT, DELETE_OBJECT]);
+}
+
+#[tokio::test]
 async fn an_order_comes_before_whatever_the_player_sent() {
     let (mut staff, bob) = staff().await;
     let mut player = staff.server.enter("bob", bob).await;

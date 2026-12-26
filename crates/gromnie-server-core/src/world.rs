@@ -668,6 +668,13 @@ impl Presence {
         Some((shown, body))
     }
 
+    /// Leave the world at once, even while logging off.
+    pub(crate) fn leave(self) {
+        if let Some(mut state) = self.world() {
+            state.leave(self.character);
+        }
+    }
+
     /// Take the seconds that were played and haven't been stored. Returns
     /// `None` if another connection plays this character now.
     pub(crate) fn take_time_played(&self) -> Option<u32> {

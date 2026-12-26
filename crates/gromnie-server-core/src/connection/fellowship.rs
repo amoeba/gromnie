@@ -137,8 +137,11 @@ impl Connection {
             outputs.extend(self.build_news(event));
         }
         if self.presence.as_ref().is_some_and(Presence::is_replaced) {
-            if let Some(roster) = self.awaits_log_off.take() {
-                outputs.extend(self.finish_log_off(roster));
+            if let Some(logging_off) = &mut self.logging_off {
+                // If it isn't there yet, `next_push` waits for it.
+                if let Some(roster) = logging_off.roster.take() {
+                    outputs.extend(self.finish_log_off(roster));
+                }
                 return outputs;
             }
             self.presence = None;

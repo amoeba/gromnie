@@ -75,8 +75,8 @@ pub struct Connection {
     world: Arc<World>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
-    /// While the character logs off, what the client gets at the end.
-    awaits_log_off: Option<log_off::Roster>,
+    /// While the character logs off.
+    logging_off: Option<log_off::LoggingOff>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
 }
@@ -98,7 +98,7 @@ impl Connection {
             now_fn: Arc::new(now),
             world: Arc::default(),
             presence: None,
-            awaits_log_off: None,
+            logging_off: None,
             login: None,
         }
     }
@@ -133,15 +133,28 @@ impl Connection {
         let Some(login) = &self.login else {
             return std::future::pending().await;
         };
+        let waits = self
+            .logging_off
+            .as_ref()
+            .is_some_and(|it| it.roster.is_none());
         let news = async {
             match &mut self.presence {
+                // The character is gone, but the store isn't done with it.
+                Some(presence) if waits && presence.is_replaced() => std::future::pending().await,
                 Some(presence) => presence.next().await,
+                None => std::future::pending().await,
+            }
+        };
+        let stored = async {
+            match &mut self.logging_off {
+                Some(logging_off) => logging_off.store().await,
                 None => std::future::pending().await,
             }
         };
         let event = tokio::select! {
             () = login.wait() => return self.follow_order(),
             event = news => event,
+            () = stored => None,
         };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
@@ -287,7 +300,7 @@ impl Connection {
     ) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
 
-        if self.awaits_log_off.is_some() {
+        if self.logging_off.is_some() {
             return self.handle_while_logging_off(parsed);
         }
 

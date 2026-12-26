@@ -3,8 +3,11 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::future::Future;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::task::{Context, Poll, Waker};
 
 use common::*;
 use gromnie_server_core::store::Store;
@@ -482,4 +485,40 @@ async fn a_clock_that_is_set_back_does_not_prolong_a_logout() {
     server.set_back(1000);
     server.world.expire(server.now());
     assert_eq!(opcodes(&player.pushed())[0], LOG_OFF);
+}
+
+#[tokio::test]
+async fn the_animation_does_not_wait_for_the_store() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let (mut player, id, mut watcher) = two(&server).await;
+    server.wait(20);
+    watcher.pushed();
+    store.hanging.store(true, Ordering::Relaxed);
+    let mut context = Context::from_waker(Waker::noop());
+    let started = pin!(player.start_log_off()).poll(&mut context);
+    let Poll::Ready(received) = started else {
+        panic!("it waits for the store");
+    };
+    assert_eq!(received, [log_out_motion(id, [1, 1, 1])]);
+    assert_eq!(player.pushed(), []);
+    // The character still leaves in time, and the player hears it later.
+    pass(&server, 5);
+    assert_eq!(player.pushed(), []);
+    assert_eq!(player.send(talk("Hi")).await, []);
+    assert_eq!(player.pushed(), []);
+    assert_eq!(object_id(&watcher.pushed(), DELETE_OBJECT), id);
+    store.hanging.store(false, Ordering::Relaxed);
+    let received = player.pushed();
+    assert_eq!(opcodes(&received), [LOG_OFF, CHARACTER_LIST, WORLD_INFO]);
+    assert_eq!(store.add_time_played(id, 0).await.unwrap(), 20);
+    assert!(entered(&player.enter(id).await));
+
+    // Losing the connection doesn't lose what's still to be stored.
+    server.wait(20);
+    store.hanging.store(true, Ordering::Relaxed);
+    player.start_log_off().await;
+    store.hanging.store(false, Ordering::Relaxed);
+    player.conn.close().await;
+    assert_eq!(store.add_time_played(id, 0).await.unwrap(), 40);
 }
