@@ -542,6 +542,8 @@ struct Seen {
     token: u64,
     /// What it was told last.
     told: Sequences,
+    /// Whether it was told that the character is hidden.
+    hidden: bool,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
 }
@@ -797,14 +799,16 @@ impl Presence {
             let is_near = body.is_some_and(|body| here.can_see(&body.position, true));
             match (body, seen.gone_at) {
                 (Some(body), None) if is_near => {
-                    if let Some(changes) = Changes::since(&seen.told, body) {
+                    if let Some(changes) = Changes::since(&seen.told, seen.hidden, body) {
                         sightings.push(Sighting::Moved(*id, changes));
                         seen.told = body.sequences;
+                        seen.hidden = body.hidden;
                     }
                     true
                 }
-                (Some(body), None) if body.hidden && body.sequences.state != seen.told.state => {
+                (Some(body), None) if body.hidden && !seen.hidden => {
                     sightings.push(Sighting::Vanished(*id, *body));
+                    seen.hidden = true;
                     seen.gone_at = Some(now + VANISHING_TIME);
                     true
                 }
@@ -837,6 +841,7 @@ impl Presence {
             let seen = Seen {
                 token: session.token,
                 told: body.sequences,
+                hidden: body.hidden,
                 gone_at: None,
             };
             self.seen.insert(session.avatar.id, seen);

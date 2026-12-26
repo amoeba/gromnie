@@ -316,6 +316,33 @@ async fn walking_away_shows_a_hidden_player() {
 }
 
 #[tokio::test]
+async fn others_are_only_told_when_a_player_hides_or_shows() {
+    let server = Server::new();
+    let (mut player, id, mut watcher) = two(&server).await;
+    act(&mut player, RECALL, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+    // They recall again before they have loaded.
+    for _ in 0..5 {
+        let received = act(&mut player, RECALL, &[]).await;
+        assert_eq!(effects(&received), [State(id, HIDDEN)]);
+        assert_eq!(effects(&watcher.pushed()), []);
+    }
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
+
+    // Once they were hidden too often, they just stay visible.
+    for _ in 0..5 {
+        act(&mut player, RECALL, &[]).await;
+        act(&mut player, LOGIN_COMPLETE, &[]).await;
+        watcher.pushed();
+    }
+    act(&mut player, RECALL, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), []);
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(effects(&watcher.pushed()), []);
+}
+
+#[tokio::test]
 async fn a_flood_of_recalls_only_shows_a_few() {
     let server = Server::new();
     let (mut player, id, mut watcher) = two(&server).await;

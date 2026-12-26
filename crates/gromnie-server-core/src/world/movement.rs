@@ -15,8 +15,9 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    /// What's new in `state` for someone who knows about `told`.
-    pub(super) fn since(told: &Sequences, state: &Snapshot) -> Option<Self> {
+    /// What's new in `state` for someone who knows about `told`, and whether
+    /// the character was `hidden` then.
+    pub(super) fn since(told: &Sequences, hidden: bool, state: &Snapshot) -> Option<Self> {
         let new = &state.sequences;
         let jump = state.jump.filter(|_| new.vector != told.vector);
         // A jump replaces the motions before it.
@@ -26,7 +27,7 @@ impl Changes {
         };
         let changes = Self {
             state: *state,
-            visibility: new.state != told.state,
+            visibility: state.hidden != hidden,
             position: new.position != told.position,
             jump: jump.is_some(),
             motion,
