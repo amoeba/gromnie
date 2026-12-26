@@ -111,3 +111,32 @@ fn stops_if_the_directory_is_read_only() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Older versions stored passwords as plain text.
+#[test]
+fn stops_if_the_accounts_are_from_an_older_version() {
+    let dir = used_data_dir("plain");
+    let path = dir.join("auth.db");
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "DROP TABLE accounts;
+        CREATE TABLE accounts (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL);
+        INSERT INTO accounts VALUES ('ann', 'correct horse', 0);",
+    )
+    .unwrap();
+    drop(sql);
+    assert_refuses(&dir, &path);
+    let stderr = String::from_utf8(start(&dir).stderr).unwrap();
+    assert!(stderr.contains("Delete"), "{stderr}");
+    assert!(!stderr.contains("correct horse"), "{stderr}");
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let kept = sql.query_one("SELECT password FROM accounts", [], |row| row.get(0));
+    assert_eq!(kept, Ok("correct horse".to_string()));
+    drop(sql);
+
+    for name in ["auth.db", "shard.db"] {
+        fs::remove_file(dir.join(name)).unwrap();
+    }
+    TestServer::spawn("plain", Some(dir.clone())).kill();
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -16,6 +16,7 @@ use asheron_rs::readers::{ACDataType, read_f32, read_string, read_u16, read_u32}
 use asheron_rs::types::MovementData;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_core::world::World;
 
@@ -25,6 +26,7 @@ const SOUL_EMOTE: u32 = 0x1E1;
 const TELL_BY_ID: u32 = 0x32;
 const TRAIN_ATTRIBUTE: u32 = 0x45;
 const RAISE_SKILL: u32 = 0x46;
+const LOGIN_COMPLETE: u32 = 0xA1;
 const RECALL: u32 = 0x63; // To the lifestone
 const JUMP: u32 = 0xF61B;
 const MOVE_TO_STATE: u32 = 0xF61C;
@@ -366,6 +368,7 @@ impl Server {
         .with_world(self.world.clone());
         let mut player = Player {
             conn,
+            sealer: PacketSealer::default(),
             known: Known::default(),
             id: 0,
             sequence: 0,
@@ -398,7 +401,9 @@ impl Server {
     /// Two players who stand next to each other.
     async fn two(&self) -> [Player; 2] {
         let mut first = self.enter("first").await.0;
-        let second = self.enter("second").await.0;
+        first.act(LOGIN_COMPLETE, &[]).await;
+        let mut second = self.enter("second").await.0;
+        second.act(LOGIN_COMPLETE, &[]).await;
         first.pushed();
         [first, second]
     }
@@ -406,6 +411,7 @@ impl Server {
 
 struct Player {
     conn: Connection,
+    sealer: PacketSealer,
     known: Known,
     id: u32,
     /// The number of the last game action.
@@ -424,7 +430,9 @@ struct Player {
 
 impl Player {
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
+        let datagram = self.sealer.seal(&datagram);
         let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
         read_messages(&mut self.known, replies)
     }
 

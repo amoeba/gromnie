@@ -8,7 +8,7 @@ pub fn queue_of(opcode: u32) -> u16 {
     match opcode {
         0xF7DE => 4,                    // Chat channels
         0xF7E2..=0xF7EB => 5,           // Data files
-        0xF619 | 0xF745..=0xF751 => 10, // Objects and how they move
+        0xF619 | 0xF745..=0xF755 => 10, // Objects, how they move, and effects
         _ => 9,
     }
 }

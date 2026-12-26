@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 
 use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -197,6 +199,7 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
 // ---------- test harness ----------
 
 struct TestConn {
+    sealer: PacketSealer,
     conn: Connection,
     store: Arc<dyn Store>,
     logs: Arc<Mutex<Vec<String>>>,
@@ -211,6 +214,7 @@ impl TestConn {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let logs2 = logs.clone();
         Self {
+            sealer: PacketSealer::default(),
             conn: Connection::new(
                 || 1_700_000_000.0,
                 move |msg| logs2.lock().unwrap().push(msg.to_string()),
@@ -222,7 +226,16 @@ impl TestConn {
     }
 
     async fn handle(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
-        self.conn.handle_datagram(datagram).await
+        let datagram = self.sealer.seal(datagram);
+        let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
+        replies
+    }
+
+    /// Like `handle`, but with a plain checksum, as retail clients sent some.
+    async fn handle_plain(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        let datagram = PacketSealer::default().seal(datagram);
+        self.conn.handle_datagram(&datagram).await
     }
 
     fn codes(&self, datagrams: &[Vec<u8>]) -> Vec<u32> {
@@ -486,10 +499,12 @@ async fn teleport_ack() {
             &ordered_game_action_payload(0x27, vec![]),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF751, 0xF748]);
+    assert_eq!(t.codes(&replies), vec![0xF751, 0xF74B, 0xF748]);
     let teleport = t.payload_of(&replies[0]);
     assert_eq!(teleport, [1, 0, 0, 0], "teleport sequence");
-    let position = t.payload_of(&replies[1]);
+    let state = t.payload_of(&replies[1]);
+    assert_eq!(state[4..], [0x10, 0x44, 0x40, 0, 1, 0, 1, 0], "hidden");
+    let position = t.payload_of(&replies[2]);
     let sequences: Vec<u16> = position[40..]
         .chunks(2)
         .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
@@ -657,7 +672,7 @@ async fn ddd_on_end_echo_is_acked() {
             .contains(asheron_rs::enums::PacketHeaderFlags::ACK_SEQUENCE),
         "ack must carry the ACK_SEQUENCE flag"
     );
-    assert_eq!(ack.ack_sequence, Some(2), "ack carries the client sequence");
+    assert_eq!(ack.ack_sequence, Some(3), "ack carries the client sequence");
     assert!(t.log_contains("DDD_OnEndDDD received; sent ACK"));
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
@@ -691,28 +706,34 @@ async fn early_enter_world_request_still_sends_world_info() {
 }
 
 #[tokio::test]
-async fn plain_ack_ping_is_logged_and_ignored() {
+async fn ack_pings_get_no_reply() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-ack-ping", FIRST_ID).await;
 
     // ACK_SEQUENCE (0x4000), no fragments, with acked sequence in the body.
     let mut ping = plain_header(4, 0x0000_4000, 4);
     ping.extend_from_slice(&3u32.to_le_bytes());
-    let replies = t.handle(&ping).await;
-    assert!(replies.is_empty());
+    assert!(t.handle_plain(&ping).await.is_empty());
+    assert!(!t.log_contains("ACK received"), "anyone can send those");
+    assert!(t.handle(&ping).await.is_empty());
     assert!(t.log_contains("ACK received"));
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
+    assert!(!t.log_contains("DROPPED"));
 }
 
 #[tokio::test]
-async fn disconnect_is_logged_and_ignored() {
+async fn disconnects_are_logged_and_get_no_reply() {
     let mut t = TestConn::new();
     enter_world_ready(&mut t, "flow-disconnect", FIRST_ID).await;
 
     let datagram = plain_header(4, 0x0000_8000, 0); // DISCONNECT
-    let replies = t.handle(&datagram).await;
-    assert!(replies.is_empty());
-    assert!(t.log_contains("DISCONNECT received"));
+    assert!(t.handle_plain(&datagram).await.is_empty());
+    assert!(t.log_contains("DISCONNECT received, but it isn't encrypted"));
+    assert!(!t.conn.is_over());
+    assert!(t.handle(&datagram).await.is_empty());
+    let logs = t.logs.lock().unwrap().clone();
+    assert!(logs.iter().any(|line| line == "DISCONNECT received"));
+    assert!(t.conn.is_over());
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
@@ -733,13 +754,12 @@ async fn login_with_wrong_password_is_rejected() {
     let mut a = TestConn::with_store(store.clone());
     a.handle(&login_request_datagram("flow-pw", "pw")).await;
 
-    // A fresh connection with a wrong password: no reply, LOGIN_FAILED logged.
+    // A fresh connection with a wrong password doesn't get into a session.
     let mut b = TestConn::with_store(store.clone());
-    let replies = b
-        .handle(&login_request_datagram("flow-pw", "wrong-pw"))
+    b.handle(&login_request_datagram("flow-pw", "wrong-pw"))
         .await;
-    assert!(replies.is_empty(), "rejected login sends no replies");
     assert!(b.log_contains("LOGIN_FAILED"));
+    assert!(!b.log_contains("LOGIN_REQUEST"));
 
     // A fresh connection with the right password succeeds.
     let mut c = TestConn::with_store(store);
@@ -796,6 +816,12 @@ fn raised(opcode: u32, sequence: u8, values: &[u32]) -> (u32, Vec<u8>) {
     (opcode, [sequence].into_iter().chain(values).collect())
 }
 
+/// The sound of an advancement, by the player's character.
+fn raise_sound() -> (u32, Vec<u8>) {
+    let values = [FIRST_ID, 0x8B, 1f32.to_bits()];
+    (0xF750, values.map(u32::to_le_bytes).concat())
+}
+
 /// The text of a line in the chat window about an advancement.
 fn advancement((opcode, payload): &(u32, Vec<u8>)) -> &str {
     assert_eq!(*opcode, 0xF7E0);
@@ -812,8 +838,9 @@ async fn raising_an_attribute_costs_what_the_client_shows() {
     let seen = raise(&mut t, 0x45, 1, 110).await;
     assert_eq!(seen[0], experience_left(2, 890));
     assert_eq!(seen[1], raised(0x2E3, 1, &[1, 1, 10, 110]));
-    assert_eq!(advancement(&seen[2]), "Your base Strength is now 11!");
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[2], raise_sound());
+    assert_eq!(advancement(&seen[3]), "Your base Strength is now 11!");
+    assert_eq!(seen.len(), 4);
 
     let seen = raise(&mut t, 0x45, 1, 167).await;
     assert_eq!(seen[0], experience_left(3, 723));
@@ -828,9 +855,10 @@ async fn raising_a_vital_costs_what_the_client_shows() {
     assert_eq!(seen[0], experience_left(2, 927));
     // Only the maximum is higher.
     assert_eq!(seen[1], raised(0x2E7, 1, &[1, 1, 50, 73, 50]));
+    assert_eq!(seen[2], raise_sound());
     // Endurance adds 5.
-    assert_eq!(advancement(&seen[2]), "Your base Maximum Health is now 56!");
-    assert_eq!(seen.len(), 3);
+    assert_eq!(advancement(&seen[3]), "Your base Maximum Health is now 56!");
+    assert_eq!(seen.len(), 4);
 }
 
 /// The retail client asks for 10 ranks even if there's only enough for one.
@@ -899,7 +927,13 @@ async fn logins_without_a_password_are_refused() {
     ] {
         let store = Arc::new(MemoryStore::new());
         let mut t = TestConn::with_store(store.clone());
-        let replies = t.handle(&login_without_password(login_type, account)).await;
+        let mut replies = t.handle(&login_without_password(login_type, account)).await;
+        // Launchers want an answer at once. Others get the reason once they
+        // show that they're really at their address.
+        if account != ping {
+            assert_eq!(replies.len(), 1, "only the ConnectRequest");
+            replies.extend(t.handle(&connect_response_datagram(1)).await);
+        }
         assert_eq!(replies.len(), 2, "ConnectRequest and the error");
         let flags = u32::from_le_bytes(replies[0][4..8].try_into().unwrap());
         assert_eq!(flags, 0x0004_0000, "ConnectRequest");
@@ -921,21 +955,16 @@ async fn logins_without_a_password_are_refused() {
 #[tokio::test]
 async fn time_sync_ping_is_ignored_silently() {
     let mut t = TestConn::new();
-    let mut ping = Vec::new();
-    ping.extend_from_slice(&0u32.to_le_bytes()); // sequence
-    ping.extend_from_slice(&0x01000000u32.to_le_bytes()); // TIME_SYNC
-    ping.extend_from_slice(&0u32.to_le_bytes()); // checksum
-    ping.extend_from_slice(&0u16.to_le_bytes()); // id
-    ping.extend_from_slice(&0u16.to_le_bytes()); // time
-    ping.extend_from_slice(&0u16.to_le_bytes()); // size
-    ping.extend_from_slice(&0u16.to_le_bytes()); // iteration
+    enter_world_ready(&mut t, "flow-time-sync", FIRST_ID).await;
+    let before = t.logs.lock().unwrap().len();
 
-    let replies = t.handle(&ping).await;
+    let replies = t.handle(&packet(TIME_SYNC, &1234.5f64.to_le_bytes())).await;
 
     assert!(replies.is_empty(), "TimeSync pings get no reply");
+    let logs = t.logs.lock().unwrap()[before..].to_vec();
     assert!(
-        !t.log_contains("UNHANDLED_MESSAGE") && !t.log_contains("LOGIN_REQUEST"),
-        "TimeSync pings are ignored silently"
+        matches!(&logs[..], [line] if line.starts_with("INBOUND")),
+        "{logs:?}"
     );
 }
 
@@ -1194,7 +1223,7 @@ async fn message_in_a_time_sync_packet_is_handled() {
 #[tokio::test]
 async fn cannot_enter_the_world_as_another_accounts_character() {
     let store = Arc::new(MemoryStore::new());
-    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    register(&*store, "flow-owner").await;
     let theirs = add_character(&*store, "flow-owner", "Theirs").await;
 
     let mut t = TestConn::with_store(store.clone());
@@ -1223,7 +1252,7 @@ async fn cannot_enter_the_world_as_another_accounts_character() {
 #[tokio::test]
 async fn cannot_create_characters_on_another_account() {
     let store = Arc::new(MemoryStore::new());
-    store.create_account("flow-owner", "pw", 0.0).await.unwrap();
+    register(&*store, "flow-owner").await;
     let create = c2s_fragment(0xF656, &chargen_payload("flow-owner", "Intruder"));
 
     let mut without_login = TestConn::with_store(store.clone());
@@ -1242,6 +1271,12 @@ async fn cannot_create_characters_on_another_account() {
 
     let characters = store.list_characters("flow-owner").await.unwrap();
     assert!(characters.is_empty(), "{characters:?}");
+}
+
+/// Add an account with the password that logins here use.
+async fn register(store: &dyn Store, account: &str) {
+    let hash = Passwords::inline().hash("pw").await.unwrap();
+    store.create_account(account, &hash, 0.0).await.unwrap();
 }
 
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -1281,10 +1316,10 @@ impl Store for FlakyStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         created_at: f64,
     ) -> StoreFuture<'a, bool> {
-        self.inner.create_account(name, password, created_at)
+        self.inner.create_account(name, hash, created_at)
     }
 
     fn create_character<'a>(
@@ -1515,11 +1550,11 @@ async fn characters_need_a_permitted_name_that_nobody_has() {
     const NAME_BANNED: u32 = 4;
     let store = Arc::new(MemoryStore::new());
     let mut t = TestConn::with_store(store.clone());
-    t.handle(&login_request_datagram("flow-names", "pw")).await;
     let mut other = TestConn::with_store(store.clone());
-    other
-        .handle(&login_request_datagram("flow-rival", "pw"))
-        .await;
+    for (conn, account) in [(&mut t, "flow-names"), (&mut other, "flow-rival")] {
+        conn.handle(&login_request_datagram(account, "pw")).await;
+        conn.handle(&connect_response_datagram(1)).await;
+    }
 
     for name in ["", "R2-D2", "+Admin", "Bob  Bold"] {
         assert_eq!(
@@ -1564,12 +1599,22 @@ async fn players_see_who_enters_and_leaves_the_world() {
     let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
     let world = Arc::new(gromnie_server_core::world::World::new());
     let connect = || {
-        let TestConn { conn, store, logs } = TestConn::with_store(store.clone());
+        let TestConn {
+            conn,
+            store,
+            logs,
+            sealer,
+        } = TestConn::with_store(store.clone());
         let conn = conn.with_world(world.clone());
-        TestConn { conn, store, logs }
+        TestConn {
+            conn,
+            store,
+            logs,
+            sealer,
+        }
     };
     for (account, name) in [("flow-one", "Ari"), ("flow-two", "Bo")] {
-        store.create_account(account, "pw", 0.0).await.unwrap();
+        register(&*store, account).await;
         add_character(&*store, account, name).await;
     }
     let ari = (FIRST_ID, Some("Ari".to_string()));
@@ -1660,15 +1705,16 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
         let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
         let world = Arc::new(gromnie_server_core::world::World::new());
         let connect = || {
-            let TestConn { conn, store, logs } = TestConn::with_store(store.clone());
-            let conn = conn.with_world(world.clone());
-            TestConn { conn, store, logs }
+            let mut t = TestConn::with_store(store.clone());
+            t.conn = t.conn.with_world(world.clone());
+            t
         };
         for (account, setup) in [
             ("flow-watcher", CharacterSetup::default()),
             ("flow-look", CharacterSetup::from_raw(heritage, gender)),
         ] {
-            store.create_account(account, "pw", 0.0).await.unwrap();
+            let hash = Passwords::inline().hash("pw").await.unwrap();
+            store.create_account(account, &hash, 0.0).await.unwrap();
             let added = store.add_character(account, account, setup, 0.0).await;
             assert!(matches!(added, Ok(AddCharacter::Added(_))));
         }
@@ -1687,4 +1733,92 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
         assert_eq!(look_of(FIRST_ID + 1, &own), expected, "to the player");
         assert_eq!(look_of(FIRST_ID + 1, &pushed), expected, "to others");
     }
+}
+
+/// The keep-alive that the retail client sends: ACK + TimeSync + EchoRequest.
+fn echo_request_datagram(client_time: f32) -> Vec<u8> {
+    let mut body = 5u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&1_000.0f64.to_le_bytes());
+    body.extend_from_slice(&client_time.to_le_bytes());
+    packet(0x0300_4002, &body)
+}
+
+fn read_s2c(datagram: &[u8]) -> asheron_rs::packets::s2c_packet::S2CPacket {
+    use asheron_rs::readers::ACDataType;
+    asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(datagram)).unwrap()
+}
+
+#[tokio::test]
+async fn echo_request_is_answered_with_the_clients_time() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "echo-alice").await;
+
+    let first = t.handle(&echo_request_datagram(26.25)).await;
+    let second = t.handle(&echo_request_datagram(28.5)).await;
+
+    assert_eq!((first.len(), second.len()), (1, 1));
+    let (first, second) = (read_s2c(&first[0]), read_s2c(&second[0]));
+    // EchoResponse with an encrypted checksum, as in entergameworld.pcap.
+    assert_eq!(first.flags.bits(), 0x0400_0002);
+    let echo = first.echo_response.unwrap();
+    // The client subtracts the holding time from the round trip. It's how long
+    // we had the request.
+    assert_eq!((echo.local_time, echo.holding_time), (26.25, 0.0));
+    assert_eq!(second.echo_response.unwrap().local_time, 28.5);
+    assert_eq!(second.sequence, first.sequence + 1);
+}
+
+#[tokio::test]
+async fn echo_request_with_a_message_answers_both() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "echo-bob").await;
+
+    let mut body = 26.25f32.to_le_bytes().to_vec();
+    body.extend_from_slice(&fragment(1, 1, 0, &0xF7C8u32.to_le_bytes()));
+    let replies = t.handle(&packet(0x0200_0006, &body)).await;
+
+    assert_eq!(replies.len(), 2);
+    assert!(read_s2c(&replies[0]).echo_response.is_some());
+    assert_eq!(t.codes(&replies[1..]), vec![0xF7DF]);
+}
+
+#[tokio::test]
+async fn echo_request_before_the_session_starts_is_ignored() {
+    let mut t = TestConn::new();
+    assert!(t.handle(&echo_request_datagram(1.0)).await.is_empty());
+    log_in(&mut t, "echo-carol").await;
+    assert!(t.handle(&echo_request_datagram(2.0)).await.is_empty());
+}
+
+/// Otherwise anyone could make us send packets to a player.
+#[tokio::test]
+async fn only_the_clients_own_echo_requests_are_answered() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "echo-dora").await;
+    let forged = PacketSealer::default().seal(&echo_request_datagram(1.0));
+    assert!(t.conn.handle_datagram(&forged).await.is_empty());
+    let sealed = t.sealer.seal(&packet(0x0200_0000, &2.0f32.to_le_bytes()));
+    assert_eq!(t.conn.handle_datagram(&sealed).await.len(), 1);
+    // Someone sends it again.
+    assert!(t.conn.handle_datagram(&sealed).await.is_empty());
+    assert!(!t.log_contains("UNHANDLED"));
+}
+
+#[tokio::test]
+async fn ping_request_is_answered_with_a_ping_response() {
+    let mut t = TestConn::new();
+    log_in(&mut t, "ping-alice").await;
+    let id = t.store.list_characters("ping-alice").await.unwrap()[0].id;
+    enter_world_ready(&mut t, "ping-alice", id).await;
+
+    let ping = ordered_game_action_payload(0x01E9, Vec::new());
+    let replies = t.handle(&c2s_fragment(0xF7B1, &ping)).await;
+
+    assert_eq!(t.codes(&replies), vec![0xF7B0]);
+    let payload = t.payload_of(&replies[0]);
+    // Character, sequence, event. It has no content.
+    assert_eq!(payload[..4], id.to_le_bytes());
+    assert_eq!(payload[8..], 0x01EAu32.to_le_bytes());
+    // UIQueue, like ACE
+    assert_eq!(fragment_summaries(&replies[0])[0].4, 9);
 }

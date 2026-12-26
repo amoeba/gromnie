@@ -142,7 +142,7 @@ impl Presence {
         let here = examiner.body.position();
         let known = self.seen.get(&target);
         let target = state.sessions.get(&target).filter(|session| {
-            known.is_some_and(|(token, _)| *token == session.token)
+            known.is_some_and(|seen| seen.token == session.token && seen.gone_at.is_none())
                 && here.can_see(session.body.position(), true)
         });
         let Some(target) = target else {
@@ -211,7 +211,13 @@ mod tests {
     fn enter(world: &Arc<World>, id: u32) -> Presence {
         let stats = CharacterStats::new();
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
-        world.enter(fellow, CharacterSetup::default(), id.to_string(), stats)
+        world.enter(
+            0.0,
+            fellow,
+            CharacterSetup::default(),
+            id.to_string(),
+            stats,
+        )
     }
 
     fn deceive(presence: &Presence, deception: u32) {
@@ -242,19 +248,19 @@ mod tests {
         let mut examiner = enter(&world, 1);
         let target = enter(&world, 2);
         assert_eq!(success(&mut examiner, 0.0, 2), None, "not told about yet");
-        examiner.look();
+        examiner.look(0.0);
         assert_eq!(success(&mut examiner, 0.0, 2), Some(true));
         walk(&target, 80.0);
         assert_eq!(success(&mut examiner, 0.0, 2), Some(true));
         // The client hasn't been told that they left.
         walk(&target, 300.0);
         assert_eq!(success(&mut examiner, 0.0, 2), None);
-        examiner.look();
+        examiner.look(0.0);
         assert_eq!(success(&mut examiner, 0.0, 2), None);
         // They come back, but aren't there for the client until it's told.
         walk(&target, 0.0);
         assert_eq!(success(&mut examiner, 0.0, 2), None);
-        examiner.look();
+        examiner.look(0.0);
         assert_eq!(success(&mut examiner, 0.0, 2), Some(true));
     }
 
@@ -263,7 +269,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut examiner = enter(&world, 1);
         let _old = enter(&world, 2);
-        examiner.look();
+        examiner.look(0.0);
         let _new = enter(&world, 2);
         assert_eq!(success(&mut examiner, 0.0, 2), None);
     }
@@ -273,7 +279,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut examiner = enter(&world, 1);
         let target = enter(&world, 2);
-        examiner.look();
+        examiner.look(0.0);
         deceive(&target, 10_000);
         assert_eq!(success(&mut examiner, 100.0, 2), Some(false));
         deceive(&target, 0); // Now it's bound to work
@@ -283,10 +289,10 @@ mod tests {
         assert_eq!(success(&mut examiner, 1000.0, 2), Some(true));
         // It's over once they're out of sight.
         walk(&target, 300.0);
-        examiner.look();
+        examiner.look(0.0);
         assert!(examiner.attempts.0.is_empty());
         walk(&target, 0.0);
-        examiner.look();
+        examiner.look(0.0);
         assert_eq!(success(&mut examiner, 1000.0, 2), Some(false));
         // A clock that was set back doesn't make it last.
         deceive(&target, 0);
@@ -299,7 +305,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut examiner = enter(&world, 1);
         let target = enter(&world, 2);
-        examiner.look();
+        examiner.look(0.0);
         deceive(&target, 10_000);
         assert_eq!(success(&mut examiner, 0.0, 2), Some(false));
         examiner.change_details(|details| details.traits.assess_person = 20_000);
@@ -311,7 +317,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut examiner = enter(&world, 1);
         let target = enter(&world, 2);
-        examiner.look();
+        examiner.look(0.0);
         deceive(&target, 10_000);
         assert_eq!(success(&mut examiner, 0.0, 2), Some(false));
         target.disclose(|disclosure| disclosure.deceives = false);
@@ -325,7 +331,7 @@ mod tests {
         let world = Arc::new(World::new());
         let mut examiner = enter(&world, 1);
         let mut target = enter(&world, 2);
-        examiner.look();
+        examiner.look(0.0);
         deceive(&target, 10_000);
         let mut told = |now| {
             assert_eq!(success(&mut examiner, now, 2), Some(false));

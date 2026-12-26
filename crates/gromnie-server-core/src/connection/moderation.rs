@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use asheron_rs::enums::GameMessageGroup;
+use asheron_rs::enums::{CharacterErrorType, GameMessageGroup};
 use asheron_rs::messages::s2c::LoginAccountBanned;
 
 use super::Connection;
-use super::state::Phase;
+use super::state::{Mistake, Phase};
 use super::world_entry::write_string16l;
 use crate::moderation::{AUDIT, ban_notice, suffix};
 use crate::moderation::{Action, Command, CommandError, Order, Record, Report, Role, Sanction};
@@ -38,13 +38,14 @@ struct Target {
 }
 
 impl Connection {
-    /// Whether a moderator or a ban ended this connection. It won't answer
-    /// anymore, so the host can drop it.
+    /// Whether a moderator or a ban ended this connection, or the client left.
+    /// The host should drop it then.
     pub fn is_over(&self) -> bool {
-        self.flow.phase == Phase::Over
+        let has_left = |at| (self.now_fn)() >= at;
+        self.flow.phase == Phase::Over || self.flow.leaves_at.is_some_and(has_left)
     }
 
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         self.presence = None;
         self.login = None;
         self.flow.role = Role::Player;
@@ -81,21 +82,33 @@ impl Connection {
         outputs
     }
 
+    /// `reason` is the end of "You have been booted from Asheron's Call". The
+    /// retail captures and ACE only have this one string. asheron-rs expects
+    /// another, which the client doesn't read.
+    fn build_account_booted(&mut self, reason: &str) -> Vec<Vec<u8>> {
+        let mut payload = Vec::new();
+        write_string16l(&mut payload, reason);
+        self.build_ui_message(OPCODE_LOGIN_ACCOUNT_BOOTED, &payload)
+    }
+
+    /// Tell a client why it can't log in, as ACE does.
+    pub(super) fn build_mistake(&mut self, mistake: Mistake) -> Vec<Vec<u8>> {
+        match mistake {
+            Mistake::WrongPassword => self.build_account_booted(
+                " because the password entered for this account was not correct",
+            ),
+            Mistake::NoPassword => self.build_character_error(CharacterErrorType::AccountInvalid),
+        }
+    }
+
     /// Do what moderators decided about this account. Returns what the client
     /// is told.
-    pub(super) fn follow_order(&mut self) -> Vec<Vec<u8>> {
+    pub(crate) fn follow_order(&mut self) -> Vec<Vec<u8>> {
         match self.login.as_ref().and_then(|login| login.take_order()) {
             None => Vec::new(),
             Some(Order::End(text)) => {
                 self.log(&format!("BOOTED account={:?}", self.flow.account));
-                // It's the end of "You have been booted from Asheron's Call". The
-                // retail captures and ACE only have this one string. asheron-rs
-                // expects another, which the client doesn't read.
-                let mut payload = Vec::new();
-                write_string16l(&mut payload, &text);
-                let opcode = OPCODE_LOGIN_ACCOUNT_BOOTED;
-                let outputs =
-                    self.build_s2c_message_in_group(opcode, &payload, GameMessageGroup::UIQueue);
+                let outputs = self.build_account_booted(&text);
                 self.end();
                 outputs
             }

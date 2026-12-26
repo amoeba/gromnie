@@ -25,7 +25,9 @@ listed under World entry and Seeing players.
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Sessions | C2S | `OrderedGameAction` |
+| Sessions | Action | `CharacterRequestPing` |
 | Sessions | S2C | `OrderedGameEvent` |
+| Sessions | Event | `CharacterReturnPing` |
 | Character select | C2S | `DDDInterrogationResponseMessage`, `DDDOnEndDDD`, `CharacterSendCharGenResult`, `LoginSendEnterWorldRequest`, `LoginSendEnterWorld`, `LoginLogOffCharacter` |
 | Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError`, `LoginLogOffCharacter` |
 | Character deletion | C2S | `CharacterCharacterDelete`, `AdminSendAdminRestoreCharacter` |
@@ -72,6 +74,7 @@ listed under World entry and Seeing players.
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
+| Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
 | Admin and moderation | Action | `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex` |
@@ -86,8 +89,6 @@ their poses and gestures are part of `MovementMoveToState` and
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Sessions | Action | `CharacterRequestPing` |
-| Sessions | Event | `CharacterReturnPing` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
@@ -109,7 +110,6 @@ their poses and gestures are part of `MovementMoveToState` and
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Animations | Action | `MovementDoMovementCommand`, `MovementStopMovementCommand` |
-| Physics | S2C | `ItemSetState` |
 | Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack`, `CombatQueryHealth` |
 | Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatQueryHealthResponse` |
 | Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
@@ -137,7 +137,7 @@ their poses and gestures are part of `MovementMoveToState` and
 | Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
 | Barber | Action | `CharacterFinishBarber` |
 | Barber | Event | `CharacterStartBarber` |
-| Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsSoundEvent`, `EffectsPlayScriptId`, `EffectsPlayScriptType` |
+| Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsPlayScriptId` |
 | Sounds and visual effects | Event | `MiscPortalStormBrewing`, `MiscPortalStormImminent`, `MiscPortalStorm`, `MiscPortalStormSubsided` |
 
 ## Object properties
@@ -155,6 +155,6 @@ Flags in the packet header, below the messages. They all belong to Sessions.
 
 | Status | Flags |
 | --- | --- |
-| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC` |
-| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT`, `ECHO_REQUEST`, `ECHO_RESPONSE` |
-| Not used | `SERVER_SWITCH`, `LOGON_SERVER_ADDR`, `EMPTY_HEADER1`, `REFERRAL`, `WORLD_LOGIN_REQUEST`, `NET_ERROR`, `NET_ERROR_DISCONNECT`, `CICMDCOMMAND`, `FLOW` |
+| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC`, `ECHO_REQUEST`, `ECHO_RESPONSE`, `NET_ERROR_DISCONNECT` |
+| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT` |
+| Not used | `SERVER_SWITCH`, `LOGON_SERVER_ADDR`, `EMPTY_HEADER1`, `REFERRAL`, `WORLD_LOGIN_REQUEST`, `NET_ERROR`, `CICMDCOMMAND`, `FLOW` |

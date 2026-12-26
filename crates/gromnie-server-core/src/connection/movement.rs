@@ -163,7 +163,7 @@ impl Connection {
             let kind = match correction {
                 Correction::Unneeded(_) => None,
                 Correction::PullBack(_) => Some("pulled back"),
-                Correction::Teleport(_) => Some("teleported again"),
+                Correction::Teleport { .. } => Some("teleported again"),
             };
             if let Some(kind) = kind {
                 self.log(&format!("MOVEMENT_CORRECTED {name} ({id}): {kind}"));
@@ -197,8 +197,11 @@ impl Connection {
             Correction::Unneeded(state) | Correction::PullBack(state) => {
                 self.build_position(id, &state)
             }
-            Correction::Teleport(state) => {
+            Correction::Teleport { state, visibility } => {
                 let mut outputs = self.build_effects_player_teleport(state.sequences.teleport);
+                // The client shows an effect while it's hidden, and waits for
+                // the end of that.
+                outputs.extend(self.build_visibility(id, visibility));
                 outputs.extend(self.build_position(id, &state));
                 outputs
             }
@@ -259,6 +262,7 @@ impl Connection {
     pub(super) fn build_changes(&mut self, id: u32, changes: Changes) -> Vec<Vec<u8>> {
         let Changes {
             state,
+            visibility,
             position,
             jump,
             motion,
@@ -266,6 +270,9 @@ impl Connection {
         } = changes;
         let mut outputs = Vec::new();
         let jump = state.jump.filter(|_| jump);
+        if let Some(visibility) = visibility {
+            outputs.extend(self.build_visibility(id, visibility));
+        }
         if position {
             // The client works out the rest of the jump from its start.
             let from = jump.map_or(state.position, |jump| jump.takeoff);

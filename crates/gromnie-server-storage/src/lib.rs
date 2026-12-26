@@ -36,8 +36,8 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, Oath, Store, StoreError, WorldInfo, add_time_played_sql,
-    auth_schema, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
+    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
 };
 use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_iter};
 
@@ -121,10 +121,21 @@ impl SqliteStore {
         self.data_dir.as_deref()
     }
 
-    /// Apply the canonical schema to all three databases. Idempotent. Fails if
-    /// the shard database is from an older version that doesn't work anymore.
+    /// Apply the canonical schema to all three databases. Idempotent. Fails
+    /// before it changes anything if the accounts are from a version that didn't
+    /// hash passwords. Also fails if the characters or items are from an older
+    /// version.
     pub fn migrate(&self) -> Result<(), StoreError> {
         let conn = self.lock()?;
+        let mut old_accounts = conn.prepare(&old_accounts_sql(DATABASE)).map_err(err)?;
+        if old_accounts.exists([]).map_err(err)? {
+            let path = self.data_dir.as_ref().map(|dir| dir.join("auth.db"));
+            let path = path.unwrap_or_default();
+            return Err(StoreError::new(format!(
+                "{}: {OLD_ACCOUNTS}",
+                path.display()
+            )));
+        }
         let old = conn.query_row(&definitions::count_old_tables(WORLD), [], |row| row.get(0));
         definitions::check_old_tables(old.map_err(err)?)?;
         conn.execute_batch(&auth_schema(Some("auth")))
@@ -330,30 +341,29 @@ impl Store for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = Result<Option<AccountRecord>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            let mut stmt = conn
-                .prepare("SELECT name, password, created_at FROM auth.accounts WHERE name = ?1")
-                .map_err(err)?;
-            let mut rows = stmt.query([name]).map_err(err)?;
-            let row = rows.next().map_err(err)?;
-            Ok(row.map(|r| AccountRecord {
-                name: r.get(0).unwrap_or_default(),
-                password: r.get(1).unwrap_or_default(),
-                created_at: r.get(2).unwrap_or(0.0),
-            }))
+            let sql = "SELECT name, password_hash, created_at FROM auth.accounts WHERE name = ?1";
+            let account = conn.query_row(sql, [name], |row| {
+                Ok(AccountRecord {
+                    name: row.get(0)?,
+                    password_hash: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            });
+            account.optional().map_err(err)
         })
     }
 
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        password_hash: &'a str,
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
             let added = conn.execute(
-                "INSERT OR IGNORE INTO auth.accounts (name, password, created_at) VALUES (?1, ?2, ?3)",
-                (name, password, created_at),
+                "INSERT OR IGNORE INTO auth.accounts (name, password_hash, created_at) VALUES (?1, ?2, ?3)",
+                (name, password_hash, created_at),
             );
             Ok(added.map_err(err)? > 0)
         })
