@@ -346,6 +346,21 @@ async fn someone_who_was_replaced_changes_nothing() {
 }
 
 #[tokio::test]
+async fn the_barber_does_nothing_for_someone_who_logs_off() {
+    let mut shop = Shop::new(CHOICE).await;
+    let before = stored(&shop.server, shop.id).await;
+    shop.open().await;
+    shop.player.start_log_off().await;
+    shop.watcher.pushed();
+    assert_eq!(shop.finish(NEW_FORM).await, []);
+    for text in ["@barber", "/Barber "] {
+        assert_eq!(shop.player.send(talk(text)).await, [], "{text}");
+    }
+    assert_eq!(shop.watcher.pushed(), []);
+    assert_eq!(stored(&shop.server, shop.id).await, before);
+}
+
+#[tokio::test]
 async fn clothes_stay_on_at_the_barber() {
     let mut shop = Shop::new(DRESSED).await;
     assert_eq!(
