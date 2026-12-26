@@ -842,6 +842,7 @@ mod tests {
         let event = asheron_rs::gameevents::TradeAddToTrade {
             object_id: ObjectId(0x999),
             side: TradeSide::Partner,
+            slot: 0,
         };
 
         match trade_add_to_trade_to_game_event_msg(event) {
