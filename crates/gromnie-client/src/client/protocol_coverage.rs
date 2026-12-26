@@ -905,6 +905,7 @@ pub const ALL_GAME_EVENT_OPCODES: &[GameEvent] = &[
     GameEvent::FellowshipQuit,
     GameEvent::FellowshipDismiss,
     GameEvent::WritingBookOpen,
+    GameEvent::WritingBookModifyPageResponse,
     GameEvent::WritingBookAddPageResponse,
     GameEvent::WritingBookDeletePageResponse,
     GameEvent::WritingBookPageDataResponse,
@@ -1033,6 +1034,10 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
         GameEvent::FellowshipDismiss => GameEventCoverage::Typed(wire_decoded_game_handler),
 
         GameEvent::WritingBookOpen => GameEventCoverage::Parsed(parse_game_event_message),
+
+        GameEvent::WritingBookModifyPageResponse => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
         GameEvent::WritingBookAddPageResponse => {
             GameEventCoverage::Parsed(parse_game_event_message)
@@ -1368,7 +1373,7 @@ mod tests {
         assert_complete("C2S", &c2s);
 
         assert_eq!(s2c.len(), 93, "expected all protocol.xml S2C opcodes");
-        assert_eq!(game.len(), 100, "expected all protocol.xml game events");
+        assert_eq!(game.len(), 101, "expected all protocol.xml game events");
         assert_eq!(c2s.len(), 15, "expected all protocol.xml C2S opcodes");
     }
 
@@ -1422,7 +1427,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!((game_typed, game_parsed, game_ignored), (24, 76, 0));
+        assert_eq!((game_typed, game_parsed, game_ignored), (24, 77, 0));
 
         let c2s_typed = ALL_C2S_OPCODES
             .iter()
