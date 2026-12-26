@@ -1111,10 +1111,16 @@ impl Presence {
     }
 
     /// Show everyone near what the character looks like now. Returns the number of
-    /// the change, unless another connection plays the character now.
+    /// the change, unless another connection plays the character now, or a swap took
+    /// clothes that this look may still have. The look has to change again then.
     pub(crate) fn restyle(&self, now: f64, look: Arc<Look>) -> Option<u16> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
+        let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
+        if gave.any(|item| item.worn_in().is_some() && item.stack.definition.clothing_id.is_some())
+        {
+            return None;
+        }
         session.avatar.appearance.look = Some(look);
         let number = session.body.change_look();
         state.announce(self.character, now);

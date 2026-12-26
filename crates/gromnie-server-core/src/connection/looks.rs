@@ -45,6 +45,7 @@ impl Connection {
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let Some(number) = presence.and_then(|p| p.restyle(now, look.clone())) else {
+            self.flow.look_is_outdated = true;
             return Vec::new();
         };
         let look = Some(look);

@@ -4,7 +4,7 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{EquipMask, GameEvent, ParentLocation, WeenieError};
+use asheron_rs::enums::{EquipMask, GameEvent, ParentLocation, PropertyString, WeenieError};
 use asheron_rs::gameevents::LoginPlayerDescription;
 use common::examining::*;
 use common::items::*;
@@ -288,4 +288,46 @@ async fn an_item_goes_from_a_hand_to_the_ground_or_to_someone_else() {
     let told = hears(&mut ari);
     let theirs = Told::Worn(dagger, bo, HAND.bits(), Some(ParentLocation::RightHand));
     assert_eq!(told.last(), Some(&theirs), "{told:?}");
+}
+
+/// Wearing an item changes nothing about looking at it and writing on it.
+#[tokio::test]
+async fn worn_items_can_be_examined_and_inscribed() {
+    let test = Test::new().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let dagger = test.give(DAGGER, 1).await;
+    let cap = test.give(CAP, 1).await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let before = [
+        examine(&mut ari, dagger).await,
+        examine(&mut ari, cap).await,
+    ];
+    tell(&mut ari, wear(dagger, HAND)).await;
+    tell(&mut ari, wear(cap, EquipMask::HEAD)).await;
+    bob.pushed();
+    for (item, before) in [dagger, cap].into_iter().zip(before) {
+        assert!(before.success);
+        assert_eq!(examine(&mut ari, item).await, before);
+        assert_eq!(tell(&mut ari, inscribe(item, "Ari's")).await, []);
+        // Seeing it doesn't make it Bo's to write on.
+        bob.send(inscribe(item, "Bo's")).await;
+        let text = [
+            (PropertyString::Inscription, "Ari's"),
+            (PropertyString::ScribeName, "Ari"),
+        ];
+        let written = Seen::new(&[], &text);
+        let inscribed = Seen {
+            flags: written.flags,
+            strings: written.strings,
+            ..before
+        };
+        assert_eq!(examine(&mut ari, item).await, inscribed);
+        let others = if item == dagger {
+            inscribed
+        } else {
+            Seen::default()
+        };
+        assert_eq!(examine(&mut bob, item).await, others);
+    }
 }

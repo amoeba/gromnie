@@ -11,8 +11,9 @@ use asheron_rs::enums::{EquipMask, PropertyDataId};
 use asheron_rs::gameevents::CharacterStartBarber;
 use asheron_rs::messages::s2c::QualitiesPrivateUpdateDataId;
 use asheron_rs::readers::ACDataType;
-use common::items::{APPLE, CAP, drop_item, wear};
+use common::items::{APPLE, CAP, Told, drop_item, told, wear};
 use common::looks::*;
+use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::looks::Looks;
 use gromnie_server_core::looks::tables::{LookTable, Tables};
@@ -538,6 +539,35 @@ async fn worn_items_stay_on_at_the_barber() {
     assert_eq!(parts, [(HEAD, CAP_MODEL)]);
     assert_eq!(palettes[1..], new_look().1, "the rest is new");
     assert_eq!(changed(&shop.watcher.pushed()).1, own);
+}
+
+/// The new look only shows up once, and without what a swap took meanwhile.
+#[tokio::test]
+async fn a_swap_can_take_clothes_during_a_visit() {
+    for uses in 1..=3 {
+        let mut shop = Shop::new(CHOICE).await;
+        let watcher = shop.store.find("Watcher").await;
+        let cap = shop.store.give("Bones", CAP, 1).await;
+        shop.player.send(wear(cap, EquipMask::HEAD)).await;
+        let started = told(&shop.player.send(open(watcher)).await);
+        let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+            panic!("{started:?}");
+        };
+        shop.player.send(offer(cap)).await;
+        shop.open().await;
+        shop.server.wait(2);
+        shop.player.send(accept(*stamp, &[cap], &[])).await;
+        shop.watcher.pushed();
+        let finishing = shop.player.send(finish(NEW_FORM));
+        let finishing = shop.store.start_after(uses, finishing);
+        shop.watcher.send(accept(*stamp, &[], &[cap])).await;
+        let mut received = finishing.await;
+        received.extend(shop.player.pushed());
+        let looks = opcodes(&received).into_iter();
+        let looks = looks.filter(|opcode| *opcode == OBJ_DESC_EVENT);
+        assert_eq!(looks.count(), 1, "after {uses} uses");
+        assert_eq!(shown(&changed(&received).1), new_look());
+    }
 }
 
 /// The barber shows clothes that couldn't be shown before, so nothing else has to.

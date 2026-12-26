@@ -155,7 +155,8 @@ fn column_names(prefix: &str) -> String {
 }
 
 impl Definition {
-    /// What more than one are called.
+    /// What more than one are called. Without a plural of their own, retail's server
+    /// only added an s, also to "The Story of the Lost Sisters". ACE adds "es" there.
     pub(crate) fn plural(&self) -> String {
         let plural = self.plural.clone();
         plural.unwrap_or_else(|| format!("{}s", self.name))
@@ -514,4 +515,21 @@ pub fn find(prefix: Option<&str>) -> String {
 pub fn names(prefix: Option<&str>) -> String {
     let definitions = table(prefix, "item_definitions");
     format!("SELECT name FROM {definitions} ORDER BY class LIMIT ?1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plurals_are_as_in_retail() {
+        let definitions = temporary().into_iter();
+        let mut shoes = definitions.clone().find(|kind| kind.name == "Shoes");
+        let shoes = shoes.as_mut().unwrap();
+        assert_eq!(shoes.plural(), "Shoess");
+        shoes.name = "The Story of the Lost Sisters".into();
+        assert_eq!(shoes.plural(), "The Story of the Lost Sisterss");
+        let bread = definitions.into_iter().find(|kind| kind.name == "Bread");
+        assert_eq!(bread.unwrap().plural(), "Loaves of Bread");
+    }
 }

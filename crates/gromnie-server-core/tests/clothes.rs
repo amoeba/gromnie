@@ -265,22 +265,51 @@ async fn swapped_clothes_come_off_only_once() {
     let mut test = Dressing::new(CHOICE).await;
     let [cap, apple] = [test.give(CAP).await, test.give(APPLE).await];
     test.change(wear(cap, EquipMask::HEAD)).await;
-    let watcher = test.store.find("Watcher").await;
-    let started = told(&test.player.send(open(watcher)).await);
-    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
-        panic!("{started:?}");
-    };
-    test.player.send(offer(cap)).await;
-    test.server.wait(2);
-    test.player.send(accept(*stamp, &[cap], &[])).await;
-    test.watcher.pushed();
+    let agree = test.last_consent(cap).await;
     // The watcher agrees while the player's move is being stored.
     let moving = test.player.send(put(apple, test.id, 0));
     let moving = test.store.start_after(3, moving);
-    test.watcher.send(accept(*stamp, &[], &[cap])).await;
+    test.watcher.send(agree).await;
     let mut received = moving.await;
     received.extend(test.player.pushed());
     assert_eq!(looks(&received), 1);
     assert_eq!(shown(&changed(&received).1).0, [HAIR]);
     assert_eq!(looks(&test.watcher.pushed()), 1);
+}
+
+impl Dressing {
+    /// The same as `offer`, but the player agrees first. Returns what the watcher
+    /// has to say.
+    async fn last_consent(&mut self, item: u32) -> Vec<u8> {
+        let watcher = self.store.find("Watcher").await;
+        let started = told(&self.player.send(open(watcher)).await);
+        let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+            panic!("{started:?}");
+        };
+        self.player.send(offer(item)).await;
+        self.server.wait(2);
+        self.player.send(accept(*stamp, &[item], &[])).await;
+        self.watcher.pushed();
+        accept(*stamp, &[], &[item])
+    }
+}
+
+/// The swap can also happen while the server loads the look for something else.
+#[tokio::test]
+async fn nobody_sees_clothes_that_a_swap_just_took() {
+    for uses in 3..=5 {
+        let mut test = Dressing::new(CHOICE).await;
+        let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
+        test.change(wear(cap, EquipMask::HEAD)).await;
+        test.change(wear(shirt_id, shirt())).await;
+        let agree = test.last_consent(cap).await;
+        let moving = test.player.send(put(shirt_id, test.id, 0));
+        let moving = test.store.start_after(uses, moving);
+        test.watcher.send(agree).await;
+        let mut received = moving.await;
+        received.extend(test.player.pushed());
+        assert_eq!(looks(&received), 1, "after {uses} uses");
+        assert_eq!(shown(&changed(&received).1).0, [HAIR]);
+        assert_eq!(looks(&test.watcher.pushed()), 1);
+    }
 }

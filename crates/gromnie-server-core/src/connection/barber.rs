@@ -112,7 +112,12 @@ impl Connection {
         let look = Some(look);
         let appearance = Appearance { setup, look };
         let Some(number) = restyled else {
-            return Vec::new();
+            // If a swap took clothes, the look comes with the news of that.
+            self.flow.look_is_outdated = true;
+            return match self.has_character() {
+                true => self.build_motion_table(&appearance),
+                false => Vec::new(),
+            };
         };
         // The client may have another one than what was stored, if the look
         // couldn't be loaded when the character entered.
