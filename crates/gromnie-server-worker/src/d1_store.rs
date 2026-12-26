@@ -12,6 +12,8 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::store as item_store;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
@@ -121,6 +123,23 @@ struct StatsRow {
 struct FriendRow {
     friend_id: u32,
     name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ItemRow {
+    id: u32,
+    class: u32,
+    amount: u32,
+}
+
+impl From<ItemRow> for ItemRecord {
+    fn from(row: ItemRow) -> Self {
+        Self {
+            id: row.id,
+            class: row.class,
+            amount: row.amount,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -524,6 +543,22 @@ impl Store for D1Store {
                 .await
                 .map_err(err)?;
             total.ok_or_else(|| StoreError::new("add_time_played returned nothing"))
+        })
+    }
+
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .shard
+                .prepare(item_store::list_items(None))
+                .bind(&[JsValue::from_f64(character_id.into())])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<ItemRow> = result.results().map_err(err)?;
+            Ok(rows.into_iter().map(Into::into).collect())
         })
     }
 

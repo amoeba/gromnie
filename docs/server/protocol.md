@@ -18,6 +18,8 @@ asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
 ## Supported
 
 The server handles or sends these today, as far as the mechanic needs them.
+Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
+`ItemCreateObject`, which are listed under World entry and Seeing players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
