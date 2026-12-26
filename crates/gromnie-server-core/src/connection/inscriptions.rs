@@ -7,8 +7,8 @@ use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use super::Connection;
 use super::examine::{int, properties};
 use super::items::parse;
-use crate::items::Definition;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
+use crate::items::{Definition, FIRST_ITEM_ID};
 use crate::protocol;
 
 /// What there is to know about an item.
@@ -64,6 +64,9 @@ impl Connection {
     ///
     /// TODO: Retail also showed items that lie on the ground.
     pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
+        if id < FIRST_ITEM_ID {
+            return None;
+        }
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await?;
         let item = inventory.items().iter().find(|item| item.id == id)?;

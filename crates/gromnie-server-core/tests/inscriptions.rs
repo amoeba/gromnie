@@ -5,57 +5,27 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString};
 use asheron_rs::gameactions::{InventoryUseEvent, ItemAppraise, WritingSetInscription};
 use asheron_rs::gameevents::{ItemSetAppraiseInfo, WritingBookOpen};
-use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
+use common::items::{APPLE, SACK, Test, read};
 use common::*;
+use gromnie_server_core::items::FIRST_ITEM_ID;
 use gromnie_server_core::items::inscriptions::Inscription;
-use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::Store;
 
-// Class IDs
-const SACK: u32 = 166;
-const APPLE: u32 = 258;
+/// The class ID of Guide to Chat.
 const GUIDE: u32 = 29328;
 
 // Which parts a response has, from the masks in asheron-rs's protocol.xml.
 const INTS: u32 = 0x1;
 const STRINGS: u32 = 0x8;
 
-struct Test {
-    server: Server,
-    store: Arc<FlakyStore>,
-    ari: u32,
-}
-
 impl Test {
-    async fn new() -> Self {
-        let store = Arc::new(FlakyStore::default());
-        let server = Server::with_store(store.clone());
-        let ari = server.add("alice", "Ari").await;
-        Self { server, store, ari }
-    }
-
-    async fn give(&self, name: &str, class: u32, amount: u32) -> u32 {
-        let mut found = self.store.inner.item_definitions(&[class]).await.unwrap();
-        let item = Stack::new(found.remove(0), amount).unwrap();
-        match self.store.inner.give_item(name, item).unwrap() {
-            GiveItem::Given(id) => id,
-            other => panic!("couldn't give it: {other:?}"),
-        }
-    }
-
-    async fn play(&self) -> Player {
-        self.server.enter("alice", self.ari).await
-    }
-
     async fn text(&self, item: u32) -> Option<String> {
         let inscription = self.store.inner.inscription(item).await.unwrap();
         inscription.map(|inscription| inscription.text)
@@ -80,13 +50,6 @@ fn event(received: &[Received], expected: GameEvent) -> &[u8] {
     };
     assert_eq!(payload[8..12], (expected as u32).to_le_bytes());
     &payload[12..]
-}
-
-fn read<T: ACDataType>(payload: &[u8]) -> T {
-    let mut reader = Cursor::new(payload);
-    let value = T::read(&mut reader).unwrap();
-    assert_eq!(reader.position(), payload.len() as u64);
-    value
 }
 
 /// What a player sees of an item.
@@ -141,9 +104,9 @@ const BURDEN: PropertyInt = PropertyInt::EncumbranceVal;
 #[tokio::test]
 async fn a_player_examines_what_they_carry() {
     let test = Test::new().await;
-    let apples = test.give("Ari", APPLE, 3).await;
-    let sack = test.give("Ari", SACK, 1).await;
-    let guide = test.give("Ari", GUIDE, 1).await;
+    let apples = test.give(APPLE, 3).await;
+    let sack = test.give(SACK, 1).await;
+    let guide = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
     let expected = Seen::new(&[(VALUE, 21), (BURDEN, 150)], &[]);
     assert_eq!(examine(&mut ari, apples).await, expected);
@@ -176,8 +139,8 @@ async fn a_player_examines_what_they_carry() {
 async fn nobody_examines_what_others_carry() {
     let test = Test::new().await;
     test.server.add("bob", "Bo").await;
-    let sack = test.give("Bo", SACK, 1).await;
-    let mine = test.give("Ari", SACK, 1).await;
+    let sack = test.give_to("Bo", SACK, 1).await;
+    let mine = test.give(SACK, 1).await;
     let mut ari = test.play().await;
     for item in [sack, mine + 1] {
         assert_eq!(examine(&mut ari, item).await, Seen::default());
@@ -189,7 +152,7 @@ async fn nobody_examines_what_others_carry() {
 #[tokio::test]
 async fn a_player_inscribes_what_they_carry() {
     let test = Test::new().await;
-    let sack = test.give("Ari", SACK, 1).await;
+    let sack = test.give(SACK, 1).await;
     let mut ari = test.play().await;
     let plain = [(VALUE, 65), (BURDEN, 15)];
     let longest = "é".repeat(300);
@@ -209,10 +172,10 @@ async fn a_player_inscribes_what_they_carry() {
 async fn an_inscription_that_is_not_allowed_changes_nothing() {
     let test = Test::new().await;
     test.server.add("bob", "Bo").await;
-    let sack = test.give("Ari", SACK, 1).await;
-    let apple = test.give("Ari", APPLE, 1).await;
-    let guide = test.give("Ari", GUIDE, 1).await;
-    let bos = test.give("Bo", SACK, 1).await;
+    let sack = test.give(SACK, 1).await;
+    let apple = test.give(APPLE, 1).await;
+    let guide = test.give(GUIDE, 1).await;
+    let bos = test.give_to("Bo", SACK, 1).await;
     let mut ari = test.play().await;
     ari.send(inscribe(sack, "Ari's")).await;
     for text in [&"a".repeat(301), "a\0b", "a\u{1b}b", "a\tb"] {
@@ -237,7 +200,7 @@ async fn an_inscription_that_is_not_allowed_changes_nothing() {
 #[tokio::test]
 async fn a_book_shows_its_inscription_when_it_is_opened() {
     let test = Test::new().await;
-    let guide = test.give("Ari", GUIDE, 1).await;
+    let guide = test.give(GUIDE, 1).await;
     // Players can't inscribe this one, but the store doesn't know that.
     let inscription = Inscription {
         scribe_id: test.ari,
@@ -264,7 +227,7 @@ async fn a_book_shows_its_inscription_when_it_is_opened() {
 #[tokio::test]
 async fn a_client_that_inscribes_too_fast_has_to_wait() {
     let test = Test::new().await;
-    let sack = test.give("Ari", SACK, 1).await;
+    let sack = test.give(SACK, 1).await;
     let mut ari = test.play().await;
     let mut written = 0;
     for number in 1..=25 {
@@ -284,7 +247,7 @@ async fn a_client_that_inscribes_too_fast_has_to_wait() {
 #[tokio::test]
 async fn an_inscription_that_cannot_be_read_is_left_out() {
     let test = Test::new().await;
-    let sack = test.give("Ari", SACK, 1).await;
+    let sack = test.give(SACK, 1).await;
     let mut ari = test.play().await;
     ari.send(inscribe(sack, "Ari's")).await;
     test.store
@@ -297,4 +260,18 @@ async fn an_inscription_that_cannot_be_read_is_left_out() {
         assert_eq!(ari.log().matches(error).count(), 1, "{error}");
     }
     assert_eq!(test.text(sack).await.as_deref(), Some("Ari's"));
+}
+
+/// They have IDs of their own, so nobody has to look for them there.
+#[tokio::test]
+async fn examining_what_cannot_be_an_item_does_not_load_the_items() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    test.store.failing_items.store(true, Ordering::Relaxed);
+    for id in [1, test.ari + 1, FIRST_ITEM_ID - 1] {
+        examine(&mut ari, id).await;
+    }
+    assert!(!ari.log().contains("STORE_ERROR"));
+    examine(&mut ari, FIRST_ITEM_ID).await;
+    assert!(ari.log().contains("STORE_ERROR"));
 }
