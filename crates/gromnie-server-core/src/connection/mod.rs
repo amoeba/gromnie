@@ -637,6 +637,7 @@ impl Connection {
                         // If this changes before the player is in the world,
                         // the first standing says so.
                         let knows_oaths = self.load_oaths().await;
+                        self.load_ground().await;
                         self.load_npcs().await;
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(

@@ -248,7 +248,7 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
     let physics_flags = PHYSICS_FLAGS | scale.map_or(0, |_| OBJ_SCALE);
     let physics_state = physics_state(state.hidden).bits();
     write_u32s(&mut out, &[physics_flags, physics_state]);
-    write_position(&mut out, state);
+    write_position(&mut out, &state.position);
     // MotionId, SoundId, PhysicsScriptId, SetupId.
     write_u32s(
         &mut out,
