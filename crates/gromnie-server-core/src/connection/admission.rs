@@ -33,8 +33,8 @@ impl Connection {
     /// be from anyone, so a host shouldn't take it as a sign of life, or send
     /// anything to where it came from.
     ///
-    /// That includes a login that was refused, or whoever repeats it could keep
-    /// the connection alive for good.
+    /// Nor is a login that got no further a sign of life, or whoever repeats it
+    /// could keep the connection alive for good.
     pub fn trusts_sender(&self) -> bool {
         self.trusts_sender && self.flow.phase != Phase::AwaitLogin
     }
@@ -134,9 +134,10 @@ impl Connection {
 
     /// Whether this is the connection for `login`, even if it was refused.
     pub(crate) fn is_logged_in_as(&self, login: &ParsedLoginRequest) -> bool {
-        self.flow.credentials.as_ref().is_some_and(|known| {
-            login.account == known.account && login.password.as_ref() == Some(&known.password)
-        })
+        self.flow
+            .credentials
+            .as_ref()
+            .is_some_and(|known| login.account == known.account && login.password == known.password)
     }
 
     /// Whether the client had the wrong password.

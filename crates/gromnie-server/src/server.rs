@@ -69,6 +69,7 @@ struct ConnectionHandle {
 struct HalfOpen {
     handle: ConnectionHandle,
     account: String,
+    /// `None` if it came without one
     password: Option<String>,
 }
 

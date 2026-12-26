@@ -16,13 +16,16 @@ use std::time::{Duration, Instant};
 
 use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
-use gromnie_client::api::GromnieClient;
+use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
 use gromnie_server_core::client_packets::PacketSealer;
-use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
+use gromnie_server_core::protocol::{
+    OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
+    build_c2s_packet, parse_fragment,
+};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -487,16 +490,13 @@ async fn worker_d1_registers_a_name_with_one_password() {
             sockets
         })
         .collect();
-    // Only logins that succeed get a reply.
-    std::thread::sleep(Duration::from_secs(10));
     let let_in: Vec<usize> = logins
         .iter()
         .map(|sockets| {
-            let replied = sockets.iter().filter(|socket| {
-                socket.set_nonblocking(true).unwrap();
-                socket.recv(&mut [0; 2048]).is_ok()
-            });
-            replied.count()
+            let answers = sockets
+                .iter()
+                .map(|socket| is_let_in(socket).expect("no answer"));
+            answers.filter(|let_in| *let_in).count()
         })
         .collect();
 
@@ -506,14 +506,56 @@ async fn worker_d1_registers_a_name_with_one_password() {
     assert_eq!(let_in, [1; 5], "how many got in with each name");
 }
 
-/// Whether the server lets someone in.
-fn logs_in(port: u16, account: &str, password: &str) -> bool {
+/// Whether the server lets someone in, or `None` if it doesn't answer.
+fn logs_in(port: u16, account: &str, password: &str) -> Option<bool> {
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    let timeout = Some(Duration::from_secs(5));
-    socket.set_read_timeout(timeout).unwrap();
     let request = login_request_with(account, password);
     socket.send_to(&request, ("127.0.0.1", port)).unwrap();
-    socket.recv(&mut [0; 2048]).is_ok()
+    is_let_in(&socket)
+}
+
+/// Whether the answer to a login lets the client in, or says why it can't.
+fn is_let_in(socket: &UdpSocket) -> Option<bool> {
+    let timeout = Some(Duration::from_secs(10));
+    socket.set_read_timeout(timeout).unwrap();
+    let mut datagram = [0; 2048];
+    loop {
+        let length = socket.recv(&mut datagram).ok()?;
+        match parse_fragment(&datagram[..length]) {
+            Some((_, OPCODE_DDD_INTERROGATION, _)) => return Some(true),
+            Some((_, OPCODE_LOGIN_ACCOUNT_BOOTED, _)) => return Some(false),
+            _ => {}
+        }
+    }
+}
+
+/// The real client's login has to fail at once, and say why.
+#[tokio::test]
+async fn worker_d1_explains_a_wrong_password() {
+    if !gate() {
+        return;
+    }
+
+    let port = free_udp_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-wrong",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("wrong", port, free_http_port(), &persist, "wrong");
+    let ready = worker.wait_ready(Duration::from_secs(120));
+    assert!(ready && logs_in(port, "ann", "pw") == Some(true));
+    let login = GromnieClient::builder()
+        .with_server(format!("127.0.0.1:{port}"))
+        .with_account("ann", "guess")
+        .with_connect_timeout(Duration::from_secs(20))
+        .connect();
+    let refused = login.await.err();
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert!(
+        matches!(&refused, Some(ApiError::Authentication(why)) if why.contains("password")),
+        "{refused:?}"
+    );
 }
 
 /// Open the file in which the local D1 keeps accounts.
@@ -545,8 +587,8 @@ async fn worker_d1_refuses_accounts_from_an_older_version() {
     let port = free_udp_port();
     let mut worker = WorkerGuard::new("plain", port, free_http_port(), &persist, "first");
     assert!(worker.wait_ready(Duration::from_secs(120)));
-    assert!(logs_in(port, "ann", "right"));
-    assert!(!logs_in(port, "ann", "wrong"));
+    assert_eq!(logs_in(port, "ann", "right"), Some(true));
+    assert_eq!(logs_in(port, "ann", "wrong"), Some(false));
     drop(worker);
 
     let sql = auth_database(&persist).unwrap();
@@ -574,7 +616,7 @@ async fn worker_d1_refuses_accounts_from_an_older_version() {
     };
     assert!(health.contains("plain text. Delete it"), "{health}");
     for account in ["ann", "bob"] {
-        assert!(!logs_in(port, account, "plain"), "{account}");
+        assert_eq!(logs_in(port, account, "plain"), None, "{account}");
     }
     let log = std::fs::read_to_string(worker.temp_dir.join("wrangler.log")).unwrap();
     assert!(log.contains("plain text. Delete it"), "{log}");

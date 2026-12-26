@@ -750,13 +750,12 @@ async fn login_with_wrong_password_is_rejected() {
     let mut a = TestConn::with_store(store.clone());
     a.handle(&login_request_datagram("flow-pw", "pw")).await;
 
-    // A fresh connection with a wrong password: no reply, LOGIN_FAILED logged.
+    // A fresh connection with a wrong password doesn't get into a session.
     let mut b = TestConn::with_store(store.clone());
-    let replies = b
-        .handle(&login_request_datagram("flow-pw", "wrong-pw"))
+    b.handle(&login_request_datagram("flow-pw", "wrong-pw"))
         .await;
-    assert!(replies.is_empty(), "rejected login sends no replies");
     assert!(b.log_contains("LOGIN_FAILED"));
+    assert!(!b.log_contains("LOGIN_REQUEST"));
 
     // A fresh connection with the right password succeeds.
     let mut c = TestConn::with_store(store);
@@ -916,7 +915,13 @@ async fn logins_without_a_password_are_refused() {
     ] {
         let store = Arc::new(MemoryStore::new());
         let mut t = TestConn::with_store(store.clone());
-        let replies = t.handle(&login_without_password(login_type, account)).await;
+        let mut replies = t.handle(&login_without_password(login_type, account)).await;
+        // Launchers want an answer at once. Others get the reason once they
+        // show that they're really at their address.
+        if account != ping {
+            assert_eq!(replies.len(), 1, "only the ConnectRequest");
+            replies.extend(t.handle(&connect_response_datagram(1)).await);
+        }
         assert_eq!(replies.len(), 2, "ConnectRequest and the error");
         let flags = u32::from_le_bytes(replies[0][4..8].try_into().unwrap());
         assert_eq!(flags, 0x0004_0000, "ConnectRequest");
