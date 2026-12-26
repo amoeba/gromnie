@@ -3,22 +3,38 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, WeenieError};
 use asheron_rs::gameactions::{InventoryUseEvent, WritingBookPageData};
-use asheron_rs::gameevents::{ItemUseDone, WritingBookOpen, WritingBookPageDataResponse};
+use asheron_rs::gameevents::{
+    CommunicationHearDirectSpeech, ItemUseDone, WritingBookOpen, WritingBookPageDataResponse,
+};
 use asheron_rs::types::ObjectId;
 use common::items::{APPLE, Test, drop_item, put, read};
 use common::*;
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::encode_message;
+use gromnie_server_core::store::MemoryStore;
 
 /// The class ID of Guide to Chat.
 const GUIDE: u32 = 29328;
 
 /// What the client gets as the ID of an author who isn't a player.
 const NOBODY: ObjectId = ObjectId(u32::MAX);
+
+/// With an NPC next to Ari. Returns its ID too.
+async fn with_npc() -> (Test, u32) {
+    let [npc, _] = temporary();
+    let id = npc.id;
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_npcs(vec![npc]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    let ari = server.add("alice", "Ari").await;
+    (Test { server, store, ari }, id)
+}
 
 fn use_item(id: u32) -> Vec<u8> {
     let event = InventoryUseEvent {
@@ -46,6 +62,8 @@ enum Told {
     Open(WritingBookOpen),
     Page(WritingBookPageDataResponse),
     Done(WeenieError),
+    /// Who said something to the player.
+    Speech(u32),
 }
 
 fn told(received: &[Received]) -> Vec<Told> {
@@ -58,6 +76,10 @@ fn told(received: &[Received]) -> Vec<Told> {
         }
         if event == GameEvent::WritingBookPageDataResponse as u32 {
             return Told::Page(read(payload));
+        }
+        if event == GameEvent::CommunicationHearDirectSpeech as u32 {
+            let speech: CommunicationHearDirectSpeech = read(payload);
+            return Told::Speech(speech.sender_id.0);
         }
         assert_eq!(event, GameEvent::ItemUseDone as u32);
         Told::Done(read::<ItemUseDone>(payload).failure_type)
@@ -189,23 +211,18 @@ async fn a_client_that_reads_too_fast_has_to_wait() {
 /// Anything that's used counts once, for the same limit.
 #[tokio::test]
 async fn books_and_npcs_share_a_limit() {
-    let test = Test::new().await;
+    let (test, npc) = with_npc().await;
     let book = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
-    let [npc, _] = temporary();
-    for id in [book, npc.id, book, npc.id, book] {
-        let received = ari.send(use_item(id)).await;
-        let events = received
-            .into_iter()
-            .filter(|(opcode, _)| *opcode == GAME_EVENT);
-        let answer = told(&events.collect::<Vec<_>>());
+    for id in [book, npc, book, npc, book] {
+        let answer = told(&ari.send(use_item(id)).await);
         let done = answer.iter().filter(|told| **told == DONE[0]).count();
-        assert_eq!(done, 1, "{id:#x}: {answer:?}");
-        let opened = answer.iter().any(|told| matches!(told, Told::Open(_)));
-        assert_eq!(opened, id == book);
+        assert_eq!((answer.len(), done), (2, 1), "{id:#x}: {answer:?}");
+        let says = answer.contains(&Told::Speech(npc));
+        assert_eq!(says, id == npc);
     }
     let busy = [Told::Done(WeenieError::YoureTooBusy)];
-    for id in [book, npc.id] {
+    for id in [book, npc] {
         assert_eq!(told(&ari.send(use_item(id)).await), busy);
     }
     test.server.wait(1);
@@ -227,13 +244,11 @@ async fn a_use_that_makes_no_sense_does_not_count() {
 /// They aren't items, so nobody has to look for them there.
 #[tokio::test]
 async fn npcs_can_be_used_while_the_items_cannot_be_loaded() {
-    let test = Test::new().await;
+    let (test, npc) = with_npc().await;
     let mut ari = test.play().await;
     test.store.failing_items.store(true, Ordering::Relaxed);
-    let [npc, _] = temporary();
-    let received = ari.send(use_item(npc.id)).await;
-    assert_eq!(told(&received[..1]), DONE);
-    assert!(received.len() > 1, "the NPC does something");
+    let answer = told(&ari.send(use_item(npc)).await);
+    assert_eq!(answer, [Told::Done(WeenieError::None), Told::Speech(npc)]);
 }
 
 #[tokio::test]
