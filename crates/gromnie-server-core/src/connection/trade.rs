@@ -424,7 +424,7 @@ impl Connection {
         for item in swapped.gave {
             if let Some(slots) = item.worn_in() {
                 outputs.extend(self.build_taken_off(item.id, slots));
-                self.flow.has_shed_clothes = true;
+                self.shed(&item);
             }
             let kind = container_type(&item);
             outputs.extend(self.build_item_position(item.id, swapped.partner, 0, kind));

@@ -198,8 +198,7 @@ pub(crate) struct FlowState {
     /// Whether others still see the character without its latest `clothes`,
     /// because the store failed.
     pub(crate) look_is_outdated: bool,
-    /// Whether a swap took something that the player wore, and `clothes` may still
-    /// have it.
+    /// Whether a swap took some of the `clothes`, and the next push should show that.
     pub(crate) has_shed_clothes: bool,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.

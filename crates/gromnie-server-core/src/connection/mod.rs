@@ -159,7 +159,7 @@ impl Connection {
     /// It's safe to cancel this. Outside of the world, it only finishes if a
     /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
-        let look = self.shed_clothes().await;
+        let look = self.show_shed_clothes().await;
         if !look.is_empty() {
             return look;
         }

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{EquipMask, ItemType};
 use common::items::{
-    APPLE, CAP, DAGGER, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear,
+    APPLE, CAP, DAGGER, PANTS, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear,
 };
 use common::looks::{
     CAP_MODEL, CHEST, CHOICE, Choice, DRESSED, HEAD, LEG, OBJ_DESC_EVENT, SHIRT_MODEL, changed,
@@ -173,6 +173,19 @@ async fn clothes_can_be_worn_without_the_tables() {
         test.change(wear(cap, EquipMask::HEAD)).await.0,
         [(HEAD, CAP_MODEL)]
     );
+}
+
+/// If the operator's import doesn't have them, nothing tries that again and again.
+#[tokio::test]
+async fn unknown_clothes_change_a_look_only_once() {
+    let mut test = Dressing::new(DRESSED).await;
+    let [pants, apple] = [test.give(PANTS).await, test.give(APPLE).await];
+    let trousers = EquipMask::ABDOMEN_UNDERWEAR
+        | EquipMask::UPPER_LEGS_UNDERWEAR
+        | EquipMask::LOWER_LEGS_UNDERWEAR;
+    test.change(wear(pants, trousers)).await;
+    test.keep(put(apple, test.id, 0)).await;
+    test.keep(drop_item(apple)).await;
 }
 
 /// Those without a look wear things like everyone else.

@@ -570,6 +570,28 @@ async fn a_swap_can_take_clothes_during_a_visit() {
     }
 }
 
+/// The same if the player just heard of the swap, but the look didn't change yet.
+#[tokio::test]
+async fn a_swap_can_take_clothes_right_before_a_new_look() {
+    let mut shop = Shop::new(CHOICE).await;
+    let watcher = shop.store.find("Watcher").await;
+    let cap = shop.store.give("Bones", CAP, 1).await;
+    shop.player.send(wear(cap, EquipMask::HEAD)).await;
+    let started = told(&shop.player.send(open(watcher)).await);
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    shop.player.send(offer(cap)).await;
+    shop.open().await;
+    shop.server.wait(2);
+    shop.watcher.send(accept(*stamp, &[], &[cap])).await;
+    shop.player.send(accept(*stamp, &[cap], &[])).await;
+    shop.watcher.pushed();
+    let received = shop.finish(NEW_FORM).await;
+    assert_eq!(shown(&changed(&received).1), new_look());
+    assert!(!opcodes(&shop.player.pushed()).contains(&OBJ_DESC_EVENT));
+}
+
 /// The barber shows clothes that couldn't be shown before, so nothing else has to.
 #[tokio::test]
 async fn the_barber_makes_up_for_clothes_that_failed_to_load() {

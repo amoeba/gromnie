@@ -20,6 +20,11 @@ impl Connection {
         self.flow.clothes = clothes;
         // If the store fails, the next change to what the player has tries again.
         self.flow.look_is_outdated = true;
+        self.show_clothes().await
+    }
+
+    /// Show everyone near the clothes that the character has on.
+    async fn show_clothes(&mut self) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let looks = match self.store.get_stats(id).await {
             Ok(stats) => stats.and_then(|stats| stats.looks),
@@ -52,19 +57,24 @@ impl Connection {
         self.build_look(id, &Appearance { setup, look }, number)
     }
 
-    /// Change the clothes after a swap took some. That can't happen when the client
-    /// is told about the swap, as nothing can wait for the store then. If this is
-    /// cancelled, the next call starts again.
-    pub(super) async fn shed_clothes(&mut self) -> Vec<Vec<u8>> {
-        if !self.flow.has_shed_clothes {
-            return Vec::new();
+    /// A swap took this. The next push shows the look without it, as nothing can wait
+    /// for the store when the client is told about the swap.
+    pub(super) fn shed(&mut self, item: &Item) {
+        let shed = clothing::worn_clothes(std::slice::from_ref(item));
+        let clothes = &mut self.flow.clothes;
+        if let Some(index) = clothes.iter().position(|worn| shed.contains(worn)) {
+            clothes.remove(index);
+            self.flow.look_is_outdated = true;
+            self.flow.has_shed_clothes = true;
         }
+    }
+
+    /// Show the look after a swap took clothes, unless something else did that
+    /// already. If this is cancelled, the next call starts again.
+    pub(super) async fn show_shed_clothes(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
-        if self.is_in_world() {
-            let (id, _) = self.actor_identity();
-            if let Some(items) = self.load_items(id).await {
-                outputs = self.change_clothes(items.items()).await;
-            }
+        if self.flow.has_shed_clothes && self.flow.look_is_outdated && self.is_in_world() {
+            outputs = self.show_clothes().await;
         }
         self.flow.has_shed_clothes = false;
         outputs
@@ -115,8 +125,10 @@ impl Connection {
     }
 
     /// What the character wears, in the order that it's put on. It goes without
-    /// what can't be loaded, and then the look stays outdated. Don't wait for
-    /// anything between this and showing the look.
+    /// what can't be loaded. If the store failed, the look stays outdated then, but
+    /// not if the operator's import doesn't have the clothes: trying again would
+    /// show everyone the same look whenever the player moves an item. Don't wait
+    /// for anything between this and showing the look.
     async fn load_clothes(&mut self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
         let worn = clothing::dress(table.outfit(looks), &self.flow.clothes);
         if worn.is_empty() {
