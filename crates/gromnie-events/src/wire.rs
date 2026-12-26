@@ -423,18 +423,39 @@ mod tests {
             );
         }
 
-        // Counts and lengths that are far larger than the payload.
+        // Counts and lengths that are far larger than the payload, wherever
+        // there is one.
         let stats = words(&[1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0]);
-        for tail in [
+        let to_member_name = [words(&[1 | 16 << 16]), stats].concat();
+        let to_name = [to_member_name.clone(), string(b"Ari")].concat();
+        let to_departed = [to_name.clone(), string(b"Road"), words(&[1; 5])].concat();
+        let to_locks = [to_departed.clone(), words(&[32 << 16])].concat();
+        let to_lock_name = [to_locks.clone(), words(&[1 | 32 << 16])].concat();
+        let end = [to_locks.clone(), words(&[32 << 16])].concat();
+        assert!(parse(GameEvent::FellowshipFullUpdate, &end).is_ok());
+        let counts = [words(&[0x7FFF]), words(&[0xFFFF])];
+        let lengths = [
             words(&[0x7FFF]),
             words(&[0x8000]),
-            [words(&[0xFFFF]), words(&[0x7FFF_FFFF])].concat(),
-            // A 32-bit length of -1 and of i32::MAX
-            vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
-            vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F],
+            vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], // A 32-bit length of -1
+            vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F], // i32::MAX
+        ];
+        for (before, hostile) in [
+            (vec![], &counts[..]),
+            (to_departed, &counts),
+            (to_locks, &counts),
+            (to_member_name, &lengths),
+            (to_name, &lengths),
+            (to_lock_name, &lengths),
         ] {
-            let payload = [words(&[0xFFFF]), stats.clone(), tail].concat();
-            assert!(parse(GameEvent::FellowshipFullUpdate, &payload).is_err());
+            for value in hostile {
+                let payload = [&before[..], value, &[0; 8]].concat();
+                assert!(
+                    parse(GameEvent::FellowshipFullUpdate, &payload).is_err(),
+                    "{value:x?} after {} bytes",
+                    before.len()
+                );
+            }
         }
     }
 
