@@ -1,5 +1,6 @@
 //! Reading what the server needs from the operator's own `client_portal.dat`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Cursor;
@@ -7,9 +8,10 @@ use std::path::Path;
 
 use asheron_rs::dat::reader::{SyncDatFileReader, SyncFileRangeReader};
 use asheron_rs::dat::{
-    CharGenLooks, DatDatabase, DatDatabaseHeader, DatDirectoryEntry, DatFile, PaletteSet,
+    CharGenLooks, ClothingTable, DatDatabase, DatDatabaseHeader, DatDirectoryEntry, DatFile,
+    DatFileRead, PaletteSet,
 };
-use gromnie_server_core::looks::tables::{self, LookTables};
+use gromnie_server_core::looks::tables::{self, Tables};
 
 /// What data files start their header with: "BT".
 const DATABASE: u32 = 0x5442;
@@ -53,20 +55,25 @@ impl Portal {
             .map_err(|err| format!("the file 0x{id:08X} in it: {err}"))
     }
 
-    fn palette_set(&mut self, id: u32) -> Result<PaletteSet, String> {
+    fn parse<T: DatFileRead>(&mut self, id: u32) -> Result<T, String> {
         let bytes = self.read(id)?;
-        let file = DatFile::<PaletteSet>::read(&mut Cursor::new(bytes));
+        let file = DatFile::<T>::read(&mut Cursor::new(bytes));
         file.map(|file| file.inner)
-            .map_err(|err| format!("the palettes 0x{id:08X}: {err}"))
+            .map_err(|err| format!("the file 0x{id:08X} in it: {err}"))
     }
 }
 
 /// What players can look like.
-pub fn looks(client_portal: &Path) -> Result<LookTables, String> {
+pub fn looks(client_portal: &Path) -> Result<Tables, String> {
     let mut portal = Portal::open(client_portal)?;
     let bytes = portal.read(CHARACTER_GENERATOR)?;
     let mut reader = Cursor::new(bytes);
     reader.set_position(4);
     let looks = CharGenLooks::read(&mut reader).map_err(|err| err.to_string())?;
-    tables::from_data_file(&looks, |id| portal.palette_set(id))
+    let portal = RefCell::new(portal);
+    tables::from_data_file(
+        &looks,
+        |id| portal.borrow_mut().parse::<PaletteSet>(id),
+        |id| portal.borrow_mut().parse::<ClothingTable>(id),
+    )
 }

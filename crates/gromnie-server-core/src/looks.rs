@@ -1,10 +1,13 @@
 //! The looks that a player chose when they created their character.
 //!
-//! `tables` says what they look like, if the operator imported that.
+//! `tables` and `clothing` say what they look like, if the operator imported
+//! that.
 
+pub mod clothing;
 pub mod store;
 pub mod tables;
 
+use asheron_rs::dat::PaletteSet;
 use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
@@ -55,6 +58,12 @@ impl Hue {
 
     pub fn get(self) -> f64 {
         f64::from_bits(self.0)
+    }
+
+    /// The one that it picks from the `palettes` of a set.
+    fn palette(self, palettes: &[u32]) -> Option<u32> {
+        let palettes = palettes.to_vec();
+        PaletteSet { palettes }.palette_for_hue(self.get())
     }
 }
 

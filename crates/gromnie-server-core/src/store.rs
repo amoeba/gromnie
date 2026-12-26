@@ -41,7 +41,8 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
-use crate::looks::tables::{LookTable, LookTables};
+use crate::looks::clothing::ClothingTables;
+use crate::looks::tables::{LookTable, Tables as ImportedLooks};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 
@@ -385,6 +386,12 @@ pub trait Store: Send + Sync + 'static {
         gender: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>>;
 
+    /// The clothing with these IDs. It leaves out what wasn't imported.
+    fn clothing(
+        &self,
+        ids: Vec<u32>,
+    ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>>;
+
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
     /// an error.
@@ -498,7 +505,7 @@ pub struct MemoryStore {
     oaths: Arc<Mutex<HashMap<u32, Oath>>>,
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
-    looks: Arc<Mutex<LookTables>>,
+    looks: Arc<Mutex<ImportedLooks>>,
 }
 
 #[derive(Clone, Debug)]
@@ -523,7 +530,7 @@ impl MemoryStore {
     }
 
     /// Replace what characters can look like, for the operator.
-    pub fn set_look_tables(&self, tables: LookTables) -> Result<(), StoreError> {
+    pub fn set_look_tables(&self, tables: ImportedLooks) -> Result<(), StoreError> {
         *lock(&self.looks)? = tables;
         Ok(())
     }
@@ -987,7 +994,20 @@ impl Store for MemoryStore {
         heritage: u32,
         gender: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>> {
-        Box::pin(async move { Ok(lock(&self.looks)?.get(&(heritage, gender)).cloned()) })
+        Box::pin(async move { Ok(lock(&self.looks)?.looks.get(&(heritage, gender)).cloned()) })
+    }
+
+    fn clothing(
+        &self,
+        ids: Vec<u32>,
+    ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let clothing = &lock(&self.looks)?.clothing;
+            let found = ids.iter().filter_map(|id| clothing.get_key_value(id));
+            Ok(found
+                .map(|(id, clothing)| (*id, clothing.clone()))
+                .collect())
+        })
     }
 
     fn get_role<'a>(

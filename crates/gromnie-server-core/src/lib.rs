@@ -31,7 +31,7 @@
 //!
 //! Also supports character creation (Character_SendCharGenResult) including
 //! heritage/gender-based player setup persisted for world entry, storing the
-//! chosen looks, which everyone sees except for the clothes (`looks`), movement
+//! chosen looks and clothes, which everyone sees (`looks`), movement
 //! (Movement_MoveToState, Movement_AutonomousPosition and Movement_Jump), local
 //! chat and emotes that everyone nearby gets (Communication_Talk,
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the

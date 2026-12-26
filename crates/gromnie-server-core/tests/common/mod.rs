@@ -17,6 +17,7 @@ use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
@@ -123,6 +124,8 @@ pub struct FlakyStore {
     pub failing_oaths: AtomicBool,
     /// Only for reading what characters can look like.
     pub failing_looks: AtomicBool,
+    /// Only for reading what clothes look like.
+    pub failing_clothing: AtomicBool,
     stuck: AtomicBool,
     /// How many uses still work while it's stuck.
     uses_left: AtomicUsize,
@@ -342,6 +345,13 @@ impl Store for FlakyStore {
 
     fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
         self.unless_failing(self.inner.clear_friends(id))
+    }
+
+    fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {
+        if self.failing_clothing.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.clothing(ids))
     }
 
     fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
