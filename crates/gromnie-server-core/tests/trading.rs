@@ -644,6 +644,54 @@ async fn two_players_swap_their_items() {
     assert!(!matches!(told[0], Told::Refused(..)), "{told:?}");
 }
 
+/// The client has to know the new pack before something is in it.
+#[tokio::test]
+async fn an_item_can_arrive_in_a_new_pack() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let sack = test.give(SACK, 1).await;
+    for _ in 0..102 {
+        test.give_to("Bo", PYREAL, 1).await;
+    }
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    for item in [apples, sack] {
+        alice.send(offer(item)).await;
+    }
+    test.server.wait(2);
+    alice.send(accept(stamp, &[apples, sack], &[])).await;
+    bob.pushed();
+    let mut told = tell(&mut bob, accept(stamp, &[], &[apples, sack])).await;
+    told.retain(|told| matches!(told, Told::ContainerIs(..) | Told::Holds(..)));
+    let expected = [
+        Told::ContainerIs(sack, bo),
+        Told::Holds(sack, vec![]),
+        Told::ContainerIs(apples, sack),
+    ];
+    assert_eq!(told, expected);
+    assert!(test.has_items(bo).await.contains(&(apples, 5, sack)));
+}
+
+/// Also if nobody offers anything
+#[tokio::test]
+async fn a_reset_takes_back_consent_to_nothing() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.server.wait(2);
+    alice.send(accept(stamp, &[], &[])).await;
+    bob.pushed();
+    assert_eq!(tell(&mut bob, reset()).await, [Told::Resets(bo)]);
+    assert_eq!(hears(&mut alice), [Told::Resets(bo)]);
+    test.server.wait(2);
+    let told = tell(&mut bob, accept(stamp, &[], &[])).await;
+    assert_eq!(told, accepted(bo, "Bo")[0], "only Bo agrees");
+    // There's nothing to take back for the second one.
+    alice.pushed();
+    bob.send(reset()).await;
+    alice.pushed();
+    assert_eq!(tell(&mut bob, reset()).await, [Told::Resets(bo)]);
+    assert_eq!(hears(&mut alice), []);
+}
+
 /// Nobody can change something right before the other one agrees, or after.
 #[tokio::test]
 async fn a_changed_offer_needs_new_consent() {

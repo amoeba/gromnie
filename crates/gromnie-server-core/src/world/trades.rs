@@ -365,13 +365,14 @@ impl Presence {
             return;
         };
         // Otherwise, only the one who asked needs an answer.
-        let is_empty = trade.sides.iter().all(|side| side.items.is_empty());
+        let mut sides = trade.sides.iter();
+        let changes = sides.any(|side| side.accepted || !side.items.is_empty());
         let players = trade.players();
-        if !is_empty {
+        if changes {
             trade.clear(now);
         }
         for player in players {
-            if !is_empty || player == self.character {
+            if changes || player == self.character {
                 state.tell_trader(player, Event::Reset(self.character));
             }
         }
