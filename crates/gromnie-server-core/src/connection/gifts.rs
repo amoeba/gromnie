@@ -40,7 +40,7 @@ impl From<NoRecipient> for NoGift {
         Self::Reason(match reason {
             NoRecipient::Unknown => WeenieError::NoObject,
             // TODO: In retail, the character went there first.
-            NoRecipient::TooFar => WeenieError::YouHaveMovedTooFar,
+            NoRecipient::TooFar(_) => WeenieError::YouHaveMovedTooFar,
         })
     }
 }
@@ -102,6 +102,9 @@ impl Connection {
         request: InventoryGiveObjectRequest,
     ) -> Result<Vec<Vec<u8>>, NoGift> {
         let (id, amount) = (request.object_id.0, request.amount);
+        if self.is_traded(id) {
+            return Err(WeenieError::TradeItemBeingTraded.into());
+        }
         let to = self.recipient(request.target_id.0)?;
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;

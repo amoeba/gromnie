@@ -163,6 +163,12 @@ pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
     action_opcode!(TrainTrainSkillAdvancementClass);
 
 pub const GAME_ACTION_DROP_ITEM: u32 = action_opcode!(InventoryDropItem);
+pub const GAME_ACTION_OPEN_TRADE: u32 = action_opcode!(TradeOpenTradeNegotiations);
+pub const GAME_ACTION_CLOSE_TRADE: u32 = action_opcode!(TradeCloseTradeNegotiations);
+pub const GAME_ACTION_ADD_TO_TRADE: u32 = action_opcode!(TradeAddToTrade);
+pub const GAME_ACTION_RESET_TRADE: u32 = action_opcode!(TradeResetTrade);
+pub const GAME_ACTION_ACCEPT_TRADE: u32 = action_opcode!(TradeAcceptTrade);
+pub const GAME_ACTION_DECLINE_TRADE: u32 = action_opcode!(TradeDeclineTrade);
 pub const GAME_ACTION_GIVE: u32 = action_opcode!(InventoryGiveObjectRequest);
 pub const GAME_ACTION_SPLIT_TO_GROUND: u32 = action_opcode!(InventoryStackableSplitTo3D);
 pub const GAME_ACTION_PUT_ITEM_IN_CONTAINER: u32 = action_opcode!(InventoryPutItemInContainer);

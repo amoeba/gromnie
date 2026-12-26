@@ -39,6 +39,7 @@ pub(crate) mod ground;
 mod npcs;
 mod oaths;
 mod staff;
+pub(crate) mod trades;
 
 pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
@@ -62,6 +63,10 @@ const DELETIONS: (u32, f64) = (15, 10.0);
 /// The same for going to the barber, whether or not anything changes there. That
 /// reads the store, and everyone near is told about a new look.
 const HAIRCUTS: (u32, f64) = (3, 20.0);
+/// The same for asking others to trade, which opens a window for them.
+///
+/// TODO: undecided. Retail had a limit too, but only for about 2 seconds.
+const TRADE_REQUESTS: (u32, f64) = (5, 10.0);
 /// The same for asking others whether one may swear allegiance to them.
 const OFFERS: (u32, f64) = (5, 10.0);
 /// The same for asking about the allegiance.
@@ -211,12 +216,20 @@ pub(crate) enum Sighting {
     Left(u32),
     ItemAppeared(Item, Position),
     ItemLeft(u32),
-    /// Another player gave this one something.
-    Received(gifts::Gift),
+    /// Another player did something with this one.
+    Received(Delivery),
+}
+
+/// Something between two players that one of them has to be told, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Delivery {
+    Gift(gifts::Gift),
+    Trade(trades::Event),
 }
 
 struct State {
     ground: ground::Ground,
+    trades: trades::Trades,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -241,6 +254,8 @@ struct State {
     uses: Throttle,
     /// By account.
     haircuts: Throttle,
+    /// By account.
+    trade_requests: Throttle,
     /// By account.
     entries: Throttle,
     /// By account.
@@ -285,9 +300,10 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
-    /// What others gave the player since the last look.
-    gifts: Vec<gifts::Gift>,
+    /// What others did with the player since the last look.
+    deliveries: Vec<Delivery>,
     refuses_gifts: bool,
+    ignores_trades: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -306,6 +322,7 @@ impl Default for World {
             locks: friends::Locks::default(),
             state: Mutex::new(State {
                 ground: ground::Ground::default(),
+                trades: trades::Trades::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -317,6 +334,7 @@ impl Default for World {
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
+                trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
@@ -354,6 +372,7 @@ impl World {
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         state.finish_leaving(now);
+        state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
         state.announce_all(now);
@@ -517,8 +536,9 @@ impl World {
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
-                gifts: Vec::new(),
+                deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
+                ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,
                 leaves_at: None,
                 behind: false,
@@ -586,6 +606,11 @@ impl Session {
         self.mailbox.capacity() > RESERVED && self.mailbox.try_send(news).is_ok()
     }
 
+    fn deliver(&mut self, delivery: Delivery) {
+        self.deliveries.push(delivery);
+        self.tell_about_players();
+    }
+
     fn tell_about_players(&mut self) {
         if !self.has_players_news {
             self.has_players_news = self.mailbox.try_send(News::Players).is_ok();
@@ -627,6 +652,7 @@ impl State {
     }
 
     fn leave(&mut self, character: u32) {
+        self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
             self.keep_time(character, session.clock.take());
             self.watch.leave(character, &session.friends);
@@ -712,6 +738,7 @@ impl Presence {
         // What was played and not stored counts when the character comes back.
         let played = std::mem::take(&mut session.clock).take();
         state.keep_time(self.character, played);
+        state.end_trade(self.character);
         state.announce(self.character, now);
         Some((shown, body))
     }
@@ -943,8 +970,8 @@ impl Presence {
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
-        let gifts = std::mem::take(&mut session.gifts);
-        sightings.extend(gifts.into_iter().map(Sighting::Received));
+        let deliveries = std::mem::take(&mut session.deliveries);
+        sightings.extend(deliveries.into_iter().map(Sighting::Received));
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -1161,7 +1188,7 @@ mod tests {
             Sighting::Left(id) => format!("-{id}"),
             Sighting::ItemAppeared(item, _) => format!("+{:x}", item.id),
             Sighting::ItemLeft(id) => format!("-{id:x}"),
-            Sighting::Received(gift) => format!("{} from {}", gift.item.id, gift.from),
+            Sighting::Received(delivery) => format!("{delivery:?}"),
         };
         sightings.iter().map(name).collect()
     }

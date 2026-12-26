@@ -4,11 +4,13 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, GameAction, GameEvent, PropertyInstanceId, PropertyInt,
-    S2CMessage, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, ContainerProperties, EndTradeReason, GameAction, GameEvent,
+    PropertyInstanceId, PropertyInt, S2CMessage, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
-    CommunicationWeenieErrorWithString, ItemServerSaysContainId, ItemServerSaysMoveItem,
+    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
+    ItemServerSaysContainId, ItemServerSaysMoveItem, TradeAcceptTrade, TradeAddToTrade,
+    TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
@@ -78,7 +80,7 @@ pub fn read<T: ACDataType>(payload: &[u8]) -> T {
 }
 
 /// What the server told the client, in short.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Told {
     ContainerIs(u32, u32),
     /// Item, container and place.
@@ -105,6 +107,26 @@ pub enum Told {
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
+    /// The red text over the world.
+    Status(String),
+    /// A trade starts: who asked for it, whom the client trades with, and the stamp.
+    TradeStarts(u32, u32, f64),
+    TradeEnds(EndTradeReason),
+    /// The player offers this item.
+    Offers(u32),
+    /// The other player does.
+    Shows(u32),
+    /// The player can't offer this item.
+    CannotOffer(u32, u32),
+    /// This player agrees, or 0 if the client was wrong about what's offered.
+    Accepts(u32),
+    /// This player doesn't agree anymore.
+    Withdraws(u32),
+    /// This player took everything back, or 0 after a swap.
+    Resets(u32),
+    /// Nobody agrees anymore, as the swap wasn't possible.
+    NobodyAccepts,
+    TradeIsDone,
 }
 
 pub fn told(received: &[Received]) -> Vec<Told> {
@@ -184,11 +206,50 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let error: CommunicationWeenieErrorWithString = read(&payload[12..]);
             return Told::Error(error.type_, error.text);
         }
+        if let Some(told) = told_about_trade(event, &payload[12..]) {
+            return told;
+        }
         assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
         let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
         Told::Refused(failed.object_id.0, failed.reason)
     };
     received.iter().map(one).collect()
+}
+
+fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
+    let is = |other: GameEvent| event == other as u32;
+    Some(if is(GameEvent::CommunicationTransientString) {
+        Told::Status(read::<CommunicationTransientString>(payload).message)
+    } else if is(GameEvent::TradeRegisterTrade) {
+        let trade: TradeRegisterTrade = read(payload);
+        Told::TradeStarts(trade.initiator_id.0, trade.partner_id.0, trade.stamp)
+    } else if is(GameEvent::TradeCloseTrade) {
+        Told::TradeEnds(read::<TradeCloseTrade>(payload).reason)
+    } else if is(GameEvent::TradeAddToTrade) {
+        let added: TradeAddToTrade = read(payload);
+        assert_eq!(added.slot, 0);
+        match added.side {
+            TradeSide::Self_ => Told::Offers(added.object_id.0),
+            TradeSide::Partner => Told::Shows(added.object_id.0),
+        }
+    } else if is(GameEvent::TradeTradeFailure) {
+        let failure: TradeTradeFailure = read(payload);
+        Told::CannotOffer(failure.object_id.0, failure.reason)
+    } else if is(GameEvent::TradeAcceptTrade) {
+        Told::Accepts(read::<TradeAcceptTrade>(payload).object_id.0)
+    } else if is(GameEvent::TradeDeclineTrade) {
+        Told::Withdraws(read::<TradeDeclineTrade>(payload).object_id.0)
+    } else if is(GameEvent::TradeResetTrade) {
+        Told::Resets(read::<TradeResetTrade>(payload).object_id.0)
+    } else if is(GameEvent::TradeClearTradeAcceptance) {
+        Told::NobodyAccepts
+    } else if is(GameEvent::CommunicationWeenieError) {
+        let error = read::<CommunicationWeenieError>(payload).type_;
+        assert_eq!(error, WeenieError::TradeComplete);
+        Told::TradeIsDone
+    } else {
+        return None;
+    })
 }
 
 pub fn action(action: GameAction, numbers: &[u32]) -> Vec<u8> {

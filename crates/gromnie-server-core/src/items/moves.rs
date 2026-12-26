@@ -6,7 +6,7 @@
 //! only if the character still has exactly what it was planned with. So whatever
 //! happens in between, no item gets lost or doubled.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use super::{Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Stack};
@@ -190,7 +190,7 @@ impl Inventory {
     }
 
     /// The same, but not if it's on the ground.
-    fn carried(&self, id: u32) -> Result<&Item, Refusal> {
+    pub(crate) fn carried(&self, id: u32) -> Result<&Item, Refusal> {
         let item = self.get(id)?;
         let is_carried = item.container != ON_GROUND;
         is_carried.then_some(item).ok_or(Refusal::NotCarried)
@@ -301,10 +301,7 @@ impl Inventory {
     /// something in it, but then others have to be able to look into it.
     pub fn drop(mut self, id: u32, spot: movement::Position) -> Result<(Move, Item), Refusal> {
         let mut item = self.carried(id)?.clone();
-        // Also what nobody sees now
-        if self.records.iter().any(|record| record.container == id) {
-            return Err(Refusal::NotEmpty);
-        }
+        self.check_empty(id)?;
         self.spot = Some(spot);
         item.container = ON_GROUND;
         item.place = 0;
@@ -361,16 +358,8 @@ impl Inventory {
         theirs: &Self,
     ) -> Result<(Move, Option<Item>, Item), Refusal> {
         let (stack, left) = self.part(id, amount)?;
-        if self.records.iter().any(|record| record.container == id) {
-            return Err(Refusal::NotEmpty);
-        }
-        let packs = theirs.contents(0);
-        let packs = packs.filter(|item| item.stack.capacity().is_some());
-        let mut containers = std::iter::once(0).chain(packs.map(|pack| pack.id));
-        let room = containers.find_map(|container| {
-            let room = theirs.make_room(None, &stack, container, 0);
-            room.ok().map(|(place, _, moved)| (container, place, moved))
-        });
+        self.check_empty(id)?;
+        let room = theirs.first_room(&stack);
         let (container, place, mut changed) = room.ok_or(Refusal::TheirsFull)?;
         let new = Item {
             id: if left.is_some() { 0 } else { id },
@@ -392,6 +381,106 @@ impl Inventory {
             before: theirs.records.clone(),
         });
         Ok((planned, left, new))
+    }
+
+    /// Swap whole items with the character `to`, who has `theirs`. What each gets
+    /// goes to the same place as gifts, and what they give makes room for it.
+    /// Returns what both have then, the character first.
+    pub fn trade(
+        &self,
+        gives: &[u32],
+        to: u32,
+        theirs: &Self,
+        gets: &[u32],
+    ) -> Result<(Move, [Self; 2]), Refusal> {
+        let (mut own, given) = self.without(gives)?;
+        let (mut others, gotten) = theirs.without(gets)?;
+        let mut changed = BTreeMap::new();
+        own.receive(gotten, false, &mut changed)?;
+        let received = others.receive(given, true, &mut changed);
+        received.map_err(|_| Refusal::TheirsFull)?;
+        let mut planned = self.plan(changed.into_values().collect());
+        planned.to = Some(Recipient {
+            id: to,
+            before: theirs.records.clone(),
+        });
+        Ok((planned, [own, others]))
+    }
+
+    /// Take these out. Returns what's left, and them.
+    fn without(&self, ids: &[u32]) -> Result<(Self, Vec<Item>), Refusal> {
+        let mut left = self.clone();
+        let mut taken = Vec::new();
+        for &id in ids {
+            taken.push(left.carried(id)?.clone());
+            self.check_empty(id)?;
+            left.records.retain(|record| record.id != id);
+            left.items.retain(|item| item.id != id);
+        }
+        Ok((left, taken))
+    }
+
+    /// Put all of these in, and add how items change to `changed`.
+    fn receive(
+        &mut self,
+        items: Vec<Item>,
+        theirs: bool,
+        changed: &mut BTreeMap<u32, ChangedItem>,
+    ) -> Result<(), Refusal> {
+        for item in items {
+            let room = self.first_room(&item.stack);
+            let (container, place, moved) = room.ok_or(Refusal::BadContainer)?;
+            for moved in moved {
+                let Some(id) = moved.id else { continue };
+                let items = self.items.iter_mut().filter(|item| item.id == id);
+                items.for_each(|item| item.place = moved.place);
+                let records = self.records.iter_mut().filter(|record| record.id == id);
+                records.for_each(|record| record.place = moved.place);
+                changed.insert(id, ChangedItem { theirs, ..moved });
+            }
+            let item = Item {
+                container,
+                place,
+                ..item
+            };
+            let new = ChangedItem {
+                theirs,
+                ..(&item).into()
+            };
+            changed.insert(item.id, new);
+            self.records.push(ItemRecord {
+                id: item.id,
+                class: new.class,
+                amount: new.amount,
+                container,
+                place,
+            });
+            self.items.push(item);
+            self.items.sort_by_key(|item| (item.place, item.id));
+        }
+        Ok(())
+    }
+
+    /// Nothing can be in a pack that leaves, not even something that nobody sees
+    /// now.
+    pub(crate) fn check_empty(&self, id: u32) -> Result<(), Refusal> {
+        let mut records = self.records.iter();
+        if records.any(|record| record.container == id) {
+            return Err(Refusal::NotEmpty);
+        }
+        Ok(())
+    }
+
+    /// Room at the start of the first pack that has some: which pack and place, and
+    /// how others there move.
+    fn first_room(&self, stack: &Stack) -> Option<(u32, u32, Vec<ChangedItem>)> {
+        let packs = self.contents(0);
+        let packs = packs.filter(|item| item.stack.capacity().is_some());
+        let mut containers = std::iter::once(0).chain(packs.map(|pack| pack.id));
+        containers.find_map(|container| {
+            let room = self.make_room(None, stack, container, 0);
+            room.ok().map(|(place, _, moved)| (container, place, moved))
+        })
     }
 
     /// Find a place for `stack` in a pack, in front of what's at `position`.
@@ -615,6 +704,97 @@ mod tests {
             assert_eq!(after, stored, "{step}");
         }
         assert_eq!(items.on_ground(), []);
+    }
+
+    /// Two characters who swap things until one is full, and then some more.
+    #[test]
+    fn no_swaps_lose_or_create_anything() {
+        const OTHER: u32 = 8;
+        let mut items = Items::default();
+        let definitions = by_class(temporary().into());
+        let of = |items: &Items, id| Inventory::new(items.list(id), &definitions).0;
+        for (owner, packs) in [(OWNER, 6), (OTHER, 3)] {
+            for _ in 0..packs {
+                items.give(owner, stack(SACK, 1)).unwrap();
+            }
+            for amount in 1..=90 {
+                items.give(owner, stack(APPLE, amount)).unwrap();
+            }
+        }
+        let all = |items: &Items| {
+            let mut all = [items.list(OWNER), items.list(OTHER)].concat();
+            all.sort_by_key(|item| item.id);
+            let all = all.iter().map(|item| (item.id, item.class, item.amount));
+            all.collect::<Vec<_>>()
+        };
+        let before = all(&items);
+        let mut random = Random(11);
+        let [mut done, mut full] = [0; 2];
+        for _ in 0..600 {
+            let [mine, theirs] = [OWNER, OTHER].map(|id| of(&items, id));
+            let mut some = |from: &Inventory, most: u32| {
+                let count = random.below(most);
+                let ids = from.items().iter().map(|item| item.id);
+                let mut ids: Vec<u32> = ids.filter(|id| from.check_empty(*id).is_ok()).collect();
+                let mut some = Vec::new();
+                for _ in 0..count.min(ids.len() as u32) {
+                    some.push(ids.swap_remove(random.below(ids.len() as u32) as usize));
+                }
+                some
+            };
+            let [gives, gets] = [some(&mine, 40), some(&theirs, 25)];
+            match mine.trade(&gives, OTHER, &theirs, &gets) {
+                Ok((planned, after)) => {
+                    items.change(OWNER, &planned).unwrap().unwrap();
+                    for (id, after) in [(OWNER, &after[0]), (OTHER, &after[1])] {
+                        let stored = of(&items, id);
+                        assert_eq!(after.items(), stored.items());
+                        let main = stored.contents(0);
+                        let packs = main.filter(|item| item.stack.capacity().is_some());
+                        assert!(packs.count() <= 7);
+                    }
+                    let [mine, theirs] = after;
+                    assert!(gives.iter().all(|id| theirs.has(*id) && !mine.has(*id)));
+                    assert!(gets.iter().all(|id| mine.has(*id) && !theirs.has(*id)));
+                    done += 1;
+                }
+                Err(Refusal::TheirsFull | Refusal::BadContainer) => full += 1,
+                Err(other) => panic!("{other:?}"),
+            }
+            assert_eq!(all(&items), before);
+        }
+        assert!(done > 50 && full > 50, "{done} {full}");
+    }
+
+    #[test]
+    fn impossible_swaps_are_refused() {
+        let record = |id, class, container| ItemRecord {
+            id,
+            class,
+            amount: 1,
+            container,
+            place: id,
+        };
+        let definitions = by_class(temporary().into());
+        let of = |records| Inventory::new(records, &definitions).0;
+        let mine = of(vec![
+            record(1, SACK, 0),
+            record(2, APPLE, 1),
+            record(3, APPLE, 0),
+        ]);
+        // Nobody sees what's in the pack now.
+        let theirs = of(vec![record(4, SACK, 0), record(5, 12_345, 4)]);
+        for (gives, gets, refusal) in [
+            (vec![4], vec![], Refusal::NotCarried),
+            (vec![], vec![3], Refusal::NotCarried),
+            (vec![3, 3], vec![], Refusal::NotCarried),
+            (vec![1], vec![], Refusal::NotEmpty),
+            (vec![2, 1], vec![], Refusal::NotEmpty),
+            (vec![], vec![4], Refusal::NotEmpty),
+        ] {
+            let refused = mine.trade(&gives, 8, &theirs, &gets).map(|_| ());
+            assert_eq!(refused, Err(refusal), "{gives:?} {gets:?}");
+        }
     }
 
     #[test]

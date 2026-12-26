@@ -1,0 +1,881 @@
+//! Integration tests for trading with another player. The messages are those that
+//! retail servers sent.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::io::Cursor;
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{ContainerProperties, EndTradeReason, GameAction, WeenieError};
+use asheron_rs::types::{ContentProfile, ObjectId, PackableList, Trade};
+use asheron_rs::writers::ACWritable;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::store::Store;
+
+use common::items::*;
+use common::*;
+
+/// The number of the option to ignore trade requests, from ACE's `CharacterOption`.
+const IGNORE_TRADES: u32 = 0x03;
+
+/// Ari and Bo, who stand next to each other. Both have been told that.
+async fn two() -> (Test, Player, u32, Player) {
+    let test = Test::new().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let (alice, bob) = enter(&test, bo).await;
+    (test, alice, bo, bob)
+}
+
+async fn enter(test: &Test, bo: u32) -> (Player, Player) {
+    let mut alice = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    alice.pushed();
+    bob.pushed();
+    (alice, bob)
+}
+
+fn hears(player: &mut Player) -> Vec<Told> {
+    told(&player.pushed())
+}
+
+/// The same, without what players see of each other.
+fn hears_of_trades(player: &mut Player) -> Vec<Told> {
+    let is_event = |(opcode, _): &Received| *opcode == GAME_EVENT;
+    let events = player.pushed().into_iter().filter(is_event);
+    told(&events.collect::<Vec<_>>())
+}
+
+fn status(text: &str) -> Told {
+    Told::Status(text.into())
+}
+
+fn open(partner: u32) -> Vec<u8> {
+    action(GameAction::TradeOpenTradeNegotiations, &[partner])
+}
+
+fn close() -> Vec<u8> {
+    action(GameAction::TradeCloseTradeNegotiations, &[])
+}
+
+const ENDS: [Told; 1] = [Told::TradeEnds(EndTradeReason::TradeClosed)];
+
+/// Ari asks Bo to trade. Returns the stamp.
+async fn start(alice: &mut Player, bob: &mut Player, bo: u32) -> f64 {
+    let told = tell(alice, open(bo)).await;
+    let [Told::TradeStarts(ari, partner, stamp)] = told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(partner, bo);
+    // The other one only hears who asked.
+    assert_eq!(hears(bob), [Told::TradeStarts(ari, ari, stamp)]);
+    stamp
+}
+
+#[tokio::test]
+async fn either_player_can_end_a_trade() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let first = start(&mut alice, &mut bob, bo).await;
+    assert_eq!(tell(&mut alice, close()).await, ENDS);
+    assert_eq!(hears(&mut bob), ENDS);
+    let second = start(&mut alice, &mut bob, bo).await;
+    assert!(second > first, "each trade has its own stamp");
+    assert_eq!(tell(&mut bob, close()).await, ENDS);
+    assert_eq!(hears(&mut alice), ENDS);
+
+    // The retail client also asks for this after the server ended the trade.
+    assert_eq!(tell(&mut alice, close()).await, []);
+    assert_eq!(hears(&mut bob), []);
+    test.server.wait(10);
+    let told = tell(&mut bob, open(test.ari)).await;
+    assert!(matches!(told[..], [Told::TradeStarts(by, with, _)] if by == bo && with == test.ari));
+}
+
+#[tokio::test]
+async fn a_trade_needs_another_player_who_is_near() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let away = test.server.add("cat", "Cy").await;
+    let apple = test.give(APPLE, 1).await;
+    for id in [0, 1, test.ari, away, apple, u32::MAX] {
+        test.server.wait(10);
+        assert_eq!(tell(&mut alice, open(id)).await, [], "{id:x}");
+    }
+    let [x, y, z] = SPAWN;
+    bob.send(stand_at(1, [x + 6.0, y, z])).await;
+    alice.pushed();
+    test.server.wait(10);
+    let too_far = [status("Bo is too far away to trade")];
+    assert_eq!(tell(&mut alice, open(bo)).await, too_far);
+    bob.send(stand_at(2, [x + 4.0, y, z])).await;
+    alice.pushed();
+    test.server.wait(10);
+    assert_eq!(hears(&mut bob), []);
+    start(&mut alice, &mut bob, bo).await;
+}
+
+#[tokio::test]
+async fn nobody_trades_with_two_at_once() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let cy = test.server.add("cat", "Cy").await;
+    let mut cat = test.server.enter("cat", cy).await;
+    cat.pushed();
+    alice.pushed();
+    bob.pushed();
+    start(&mut alice, &mut bob, bo).await;
+    for busy in [
+        (test.ari, "Ari is already trading"),
+        (bo, "Bo is already trading"),
+    ] {
+        assert_eq!(tell(&mut cat, open(busy.0)).await, [status(busy.1)]);
+        test.server.wait(10);
+    }
+    for player in [&mut alice, &mut bob] {
+        assert_eq!(
+            tell(player, open(cy)).await,
+            [status("You are already trading")]
+        );
+    }
+    assert_eq!(hears(&mut cat), []);
+    assert_eq!(hears(&mut alice), []);
+    assert_eq!(hears(&mut bob), []);
+}
+
+/// Set whether to ignore trade requests.
+fn ignore(on: u32) -> Vec<u8> {
+    let change = GameAction::CharacterPlayerOptionChangedEvent;
+    action(change, &[IGNORE_TRADES, on])
+}
+
+#[tokio::test]
+async fn players_can_ignore_trade_requests() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let refused = [status("Bo is not accepting trade requests")];
+    bob.send(ignore(1)).await;
+    assert_eq!(tell(&mut alice, open(bo)).await, refused);
+    assert_eq!(hears(&mut bob), []);
+    // The choice is stored.
+    drop((alice, bob));
+    test.server.wait(60);
+    let (mut alice, mut bob) = enter(&test, bo).await;
+    assert_eq!(tell(&mut alice, open(bo)).await, refused);
+    // Someone who ignores others can still ask them.
+    let told = tell(&mut bob, open(test.ari)).await;
+    assert!(matches!(told[..], [Told::TradeStarts(..)]), "{told:?}");
+    tell(&mut bob, close()).await;
+    alice.pushed();
+
+    bob.send(ignore(0)).await;
+    test.server.wait(10);
+    start(&mut alice, &mut bob, bo).await;
+}
+
+#[tokio::test]
+async fn squelched_players_cannot_ask() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let squelch = [
+        &1u32.to_le_bytes()[..],
+        &0u32.to_le_bytes(),
+        &string_bytes("Ari"),
+        &1u32.to_le_bytes(),
+    ]
+    .concat();
+    let squelch = game_action(
+        GameAction::CommunicationModifyCharacterSquelch as u32,
+        &squelch,
+    );
+    assert!(!bob.send(squelch).await.is_empty());
+    assert_eq!(
+        tell(&mut alice, open(bo)).await,
+        [status("Bo is not accepting trade requests")]
+    );
+    assert_eq!(hears(&mut bob), []);
+    let told = tell(&mut bob, open(test.ari)).await;
+    assert!(matches!(told[..], [Told::TradeStarts(..)]), "{told:?}");
+}
+
+/// Each request opens a window in front of the other player.
+#[tokio::test]
+async fn nobody_can_ask_all_the_time() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let mut asked = 0;
+    let refused = loop {
+        let told = tell(&mut alice, open(bo)).await;
+        if !matches!(told[..], [Told::TradeStarts(..)]) {
+            break told;
+        }
+        tell(&mut alice, close()).await;
+        asked += 1;
+        assert!(asked < 20);
+    };
+    assert_eq!(
+        refused,
+        [status("You must wait a while before trading again")]
+    );
+    assert_eq!(hears(&mut bob).len(), asked * 2);
+    // Another character of theirs has to wait, too, but Bo doesn't.
+    drop(alice);
+    test.server.wait(1);
+    let mut alice = test.play().await;
+    alice.pushed();
+    bob.pushed();
+    assert_eq!(tell(&mut alice, open(bo)).await, refused);
+    let told = tell(&mut bob, open(test.ari)).await;
+    assert!(matches!(told[..], [Told::TradeStarts(..)]), "{told:?}");
+    tell(&mut bob, close()).await;
+    alice.pushed();
+    test.server.wait(60);
+    start(&mut alice, &mut bob, bo).await;
+}
+
+#[tokio::test]
+async fn a_trade_ends_when_someone_walks_away() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    start(&mut alice, &mut bob, bo).await;
+    let [x, y, z] = SPAWN;
+    bob.send(stand_at(1, [x + 4.0, y, z])).await;
+    test.server.world.expire(test.server.now());
+    assert_eq!(hears_of_trades(&mut alice), []);
+    bob.send(stand_at(2, [x + 6.0, y, z])).await;
+    test.server.world.expire(test.server.now());
+    assert_eq!(hears_of_trades(&mut alice), ENDS);
+    assert_eq!(hears_of_trades(&mut bob), ENDS);
+    assert_eq!(
+        tell(&mut alice, open(bo)).await,
+        [status("Bo is too far away to trade")]
+    );
+}
+
+/// The partner has to be able to trade again at once, however someone leaves.
+#[tokio::test]
+async fn a_trade_ends_when_someone_leaves() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    // Logging off
+    start(&mut alice, &mut bob, bo).await;
+    alice.start_log_off().await;
+    assert_eq!(hears_of_trades(&mut bob), ENDS);
+    test.server.wait(60);
+    test.server.world.expire(test.server.now());
+    drop(alice);
+
+    // Disconnecting
+    let mut alice = test.play().await;
+    alice.pushed();
+    bob.pushed();
+    start(&mut alice, &mut bob, bo).await;
+    drop(alice);
+    assert_eq!(hears_of_trades(&mut bob), ENDS);
+
+    // Entering from somewhere else
+    let mut alice = test.play().await;
+    alice.pushed();
+    bob.pushed();
+    test.server.wait(60);
+    start(&mut alice, &mut bob, bo).await;
+    let mut other = test.play().await;
+    assert_eq!(hears_of_trades(&mut bob), ENDS);
+    other.pushed();
+    let told = tell(&mut alice, close()).await;
+    assert!(matches!(told[..], [Told::Text(_)]), "only why: {told:?}");
+    test.server.wait(60);
+    start(&mut other, &mut bob, bo).await;
+}
+
+fn offer(item: u32) -> Vec<u8> {
+    action(GameAction::TradeAddToTrade, &[item, 0])
+}
+
+fn reset() -> Vec<u8> {
+    action(GameAction::TradeResetTrade, &[])
+}
+
+fn decline() -> Vec<u8> {
+    action(GameAction::TradeDeclineTrade, &[])
+}
+
+/// Agree to a trade of these items, as the client shows them.
+fn accept(stamp: f64, own: &[u32], partners: &[u32]) -> Vec<u8> {
+    let list = |ids: &[u32]| PackableList {
+        count: ids.len() as u32,
+        list: ids
+            .iter()
+            .map(|id| ContentProfile {
+                object_id: ObjectId(*id),
+                container_type: ContainerProperties::None,
+            })
+            .collect(),
+    };
+    let contents = Trade {
+        partner_id: ObjectId(0),
+        stamp,
+        status: 0,
+        initiator_id: ObjectId(0),
+        accepted: false,
+        partner_accepted: false,
+        items: list(own),
+        partner_items: list(partners),
+    };
+    let mut data = Cursor::new(Vec::new());
+    contents.write(&mut data).unwrap();
+    game_action(GameAction::TradeAcceptTrade as u32, data.get_ref())
+}
+
+fn cannot_offer(item: u32) -> [Told; 2] {
+    let reason = WeenieError::AttunedItem as u32;
+    [
+        status("You cannot trade that!"),
+        Told::CannotOffer(item, reason),
+    ]
+}
+
+impl Test {
+    /// What someone has: ID, amount and pack, in the order of the IDs.
+    async fn has_items(&self, id: u32) -> Vec<(u32, u32, u32)> {
+        let items = self.store.inner.list_items(id).await.unwrap();
+        let items = items
+            .iter()
+            .map(|item| (item.id, item.amount, item.container));
+        items.collect()
+    }
+
+    /// Ari offers one item, and Bo another. Then enough time goes by to agree.
+    async fn offer(&self, alice: &mut Player, bob: &mut Player, items: [u32; 2]) {
+        let told = tell(alice, offer(items[0])).await;
+        assert_eq!(told.last(), Some(&Told::Offers(items[0])));
+        let told = tell(bob, offer(items[1])).await;
+        assert_eq!(told.last(), Some(&Told::Offers(items[1])));
+        alice.pushed();
+        self.server.wait(2);
+    }
+}
+
+/// What someone has, to plan something with.
+async fn inventory(test: &Test, id: u32) -> Inventory {
+    let records = test.store.inner.list_items(id).await.unwrap();
+    let classes: Vec<u32> = records.iter().map(|record| record.class).collect();
+    let found = test.store.inner.item_definitions(&classes).await.unwrap();
+    Inventory::new(records, &by_class(found)).0
+}
+
+#[tokio::test]
+async fn both_see_what_is_offered() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let sack = test.give_to("Bo", SACK, 1).await;
+    start(&mut alice, &mut bob, bo).await;
+    assert_eq!(
+        tell(&mut alice, offer(apples)).await,
+        [Told::Offers(apples)]
+    );
+    // The client doesn't know the item yet.
+    let shown = [Told::New(apples, test.ari, 5), Told::Shows(apples)];
+    assert_eq!(hears(&mut bob), shown);
+    assert_eq!(tell(&mut alice, offer(apples)).await, []);
+    assert_eq!(hears(&mut bob), []);
+    assert_eq!(tell(&mut bob, offer(sack)).await, [Told::Offers(sack)]);
+    let shown = [Told::New(sack, bo, 1), Told::Shows(sack)];
+    assert_eq!(hears(&mut alice), shown);
+
+    // One player takes everything back for both.
+    assert_eq!(tell(&mut bob, reset()).await, [Told::Resets(bo)]);
+    assert_eq!(hears(&mut alice), [Told::Resets(bo)]);
+    assert_eq!(
+        tell(&mut alice, offer(apples)).await,
+        [Told::Offers(apples)]
+    );
+    assert_eq!(test.has().await, [(apples, 5, 0)]);
+}
+
+#[tokio::test]
+async fn only_own_items_can_be_offered() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let sack = test.give(SACK, 1).await;
+    let bread = test.give_to("Bo", BREAD, 1).await;
+    // There's no trade yet.
+    assert_eq!(tell(&mut alice, offer(apples)).await, cannot_offer(apples));
+    assert_eq!(tell(&mut alice, reset()).await, []);
+    start(&mut alice, &mut bob, bo).await;
+    alice.send(put(apples, sack, 0)).await;
+    for id in [bread, sack, bo, 0, u32::MAX] {
+        assert_eq!(tell(&mut alice, offer(id)).await, cannot_offer(id));
+    }
+    test.store.failing_items.store(true, Ordering::Relaxed);
+    assert_eq!(tell(&mut alice, offer(apples)).await, cannot_offer(apples));
+    test.store.failing_items.store(false, Ordering::Relaxed);
+    assert_eq!(hears(&mut bob), []);
+    // It can come from a pack.
+    assert_eq!(
+        tell(&mut alice, offer(apples)).await,
+        [Told::Offers(apples)]
+    );
+}
+
+#[tokio::test]
+async fn a_side_has_a_limit() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    start(&mut alice, &mut bob, bo).await;
+    for _ in 0..50 {
+        let coin = test.give(PYREAL, 1).await;
+        assert_eq!(tell(&mut alice, offer(coin)).await, [Told::Offers(coin)]);
+        test.server.wait(2);
+    }
+    let coin = test.give(PYREAL, 1).await;
+    let told = tell(&mut alice, offer(coin)).await;
+    let text = status("You cannot trade more than 50 items at once");
+    assert_eq!(told, [text, Told::CannotOffer(coin, 0)]);
+    assert_eq!(hears(&mut bob).len(), 100);
+    // The other side has its own.
+    let apple = test.give_to("Bo", APPLE, 1).await;
+    assert_eq!(tell(&mut bob, offer(apple)).await, [Told::Offers(apple)]);
+}
+
+#[tokio::test]
+async fn offers_have_a_rate_limit() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apple = test.give(APPLE, 1).await;
+    start(&mut alice, &mut bob, bo).await;
+    let mut offers = 0;
+    let refused = loop {
+        let told = tell(&mut alice, offer(apple)).await;
+        if told != [Told::Offers(apple)] {
+            break told;
+        }
+        tell(&mut alice, reset()).await;
+        offers += 1;
+        assert!(offers < 100);
+    };
+    assert_eq!(refused, cannot_offer(apple));
+    assert!(offers > 20, "{offers}");
+    assert_eq!(hears(&mut bob).len(), 3 * offers);
+    test.server.wait(10);
+    assert_eq!(tell(&mut alice, offer(apple)).await, [Told::Offers(apple)]);
+}
+
+/// Otherwise someone could show something else than the other one gets.
+#[tokio::test]
+async fn offered_items_stay_as_they_are() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let more = test.give(APPLE, 5).await;
+    let sack = test.give(SACK, 1).await;
+    start(&mut alice, &mut bob, bo).await;
+    for item in [apples, sack] {
+        alice.send(offer(item)).await;
+    }
+    bob.pushed();
+    let before = test.has().await;
+    for (message, refused) in [
+        (drop_item(apples), apples),
+        (split_to_ground(apples, 1), apples),
+        (put(apples, test.ari, 1), apples),
+        (split(apples, test.ari, 0, 1), apples),
+        (merge(apples, more, 1), apples),
+        (merge(more, apples, 1), more),
+        (put(more, sack, 0), more),
+        (split(more, sack, 0, 1), more),
+        (give(bo, apples, 5), apples),
+        (give(bo, apples, 1), apples),
+        (drop_item(sack), sack),
+    ] {
+        let reason = WeenieError::TradeItemBeingTraded;
+        let told = tell(&mut alice, message).await;
+        assert_eq!(told, [Told::Refused(refused, reason)]);
+    }
+    assert_eq!(test.has().await, before);
+    assert_eq!(hears(&mut bob), []);
+    // Others can still be moved, and those can too after the trade.
+    let told = tell(&mut alice, split(more, test.ari, 0, 1)).await;
+    assert_eq!(told[0], Told::Size(more, 4, 4 * told_value(&told)));
+    alice.send(close()).await;
+    let told = tell(&mut alice, put(more, sack, 0)).await;
+    assert_eq!(told[0], Told::ContainerIs(more, sack));
+}
+
+/// What one apple is worth.
+fn told_value(told: &[Told]) -> u32 {
+    match told[0] {
+        Told::Size(_, amount, value) => value / amount,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+/// What both hear when someone agrees: the one who does, and then the other one.
+fn accepted(by: u32, name: &str) -> [[Told; 2]; 2] {
+    [
+        [Told::Accepts(by), status("You have accepted the offer")],
+        [
+            Told::Accepts(by),
+            status(&format!("{name} has accepted the offer")),
+        ],
+    ]
+}
+
+#[tokio::test]
+async fn two_players_swap_their_items() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let ari = test.ari;
+    let apples = test.give(APPLE, 5).await;
+    let coins = test.give(PYREAL, 7).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let sack = test.give_to("Bo", SACK, 1).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    for item in [apples, coins] {
+        alice.send(offer(item)).await;
+    }
+    for item in [bread, sack] {
+        bob.send(offer(item)).await;
+    }
+    alice.pushed();
+    bob.pushed();
+    test.server.wait(2);
+
+    let [own, others] = accepted(ari, "Ari");
+    let agree = accept(stamp, &[apples, coins], &[sack, bread]);
+    assert_eq!(tell(&mut alice, agree).await, own);
+    assert_eq!(hears(&mut bob), others);
+    assert_eq!(test.has().await.len(), 2);
+
+    let agree = accept(stamp, &[bread, sack], &[apples, coins]);
+    let told = tell(&mut bob, agree).await;
+    let [own, others] = accepted(bo, "Bo");
+    let sack_burden = test.store.inner.item_definitions(&[SACK]).await.unwrap()[0].burden as i32;
+    let swapped = |own: [Told; 2], totals: [Told; 2], items: [Told; 4]| {
+        let traded = [status("The items are being traded...")];
+        let done = [Told::TradeIsDone, Told::Resets(0)];
+        let all = own.into_iter().chain(traded).chain(totals);
+        all.chain(items).chain(done).collect::<Vec<_>>()
+    };
+    let bobs = [
+        Told::Contains(bread, ari, 0),
+        Told::ContainsPack(sack, ari, 0),
+        Told::ContainerIs(apples, bo),
+        Told::ContainerIs(coins, bo),
+    ];
+    let totals = [Told::Burden(250), Told::Coins(7)];
+    assert_eq!(told, swapped(own, totals, bobs));
+    let alices = [
+        Told::Contains(apples, bo, 0),
+        Told::Contains(coins, bo, 0),
+        Told::ContainerIs(bread, ari),
+        Told::ContainerIs(sack, ari),
+    ];
+    let totals = [Told::Burden(4 * 35 + sack_burden), Told::Coins(0)];
+    assert_eq!(hears(&mut alice), swapped(others, totals, alices));
+    assert_eq!(test.has().await, [(bread, 4, 0), (sack, 1, 0)]);
+    assert_eq!(test.has_items(bo).await, [(apples, 5, 0), (coins, 7, 0)]);
+
+    // They can go on, with the same stamp. Someone can also give without getting
+    // anything.
+    alice.send(offer(bread)).await;
+    test.server.wait(2);
+    bob.pushed();
+    alice.send(accept(stamp, &[bread], &[])).await;
+    bob.send(accept(stamp, &[], &[bread])).await;
+    assert_eq!(test.has().await, [(sack, 1, 0)]);
+    assert_eq!(test.has_items(bo).await.len(), 3);
+    // What they got is theirs to move.
+    alice.pushed();
+    let told = tell(&mut bob, put(bread, bo, 0)).await;
+    assert!(!matches!(told[0], Told::Refused(..)), "{told:?}");
+}
+
+/// Nobody can change something right before the other one agrees, or after.
+#[tokio::test]
+async fn a_changed_offer_needs_new_consent() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let ari = test.ari;
+    let [apple, bread] = [test.give(APPLE, 1).await, test.give(BREAD, 1).await];
+    let coin = test.give_to("Bo", PYREAL, 1).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.offer(&mut alice, &mut bob, [apple, coin]).await;
+    bob.pushed();
+    let bobs = || accept(stamp, &[coin], &[apple]);
+    assert_eq!(tell(&mut bob, bobs()).await, accepted(bo, "Bo")[0]);
+    assert_eq!(tell(&mut bob, bobs()).await, [], "already did");
+    alice.pushed();
+
+    let changed = |who: &str| status(&format!("{who} changed the offer"));
+    let told = tell(&mut alice, offer(bread)).await;
+    assert_eq!(told, [Told::Offers(bread), changed("You have")]);
+    let shown = [Told::New(bread, ari, 1), Told::Shows(bread)];
+    assert_eq!(
+        hears(&mut bob),
+        [shown.to_vec(), vec![changed("Ari has")]].concat()
+    );
+
+    // Bo agreed to something else, and Ari alone isn't enough.
+    test.server.wait(2);
+    let alices = || accept(stamp, &[apple, bread], &[coin]);
+    assert_eq!(tell(&mut alice, alices()).await, accepted(ari, "Ari")[0]);
+    assert_eq!(test.has().await.len(), 2);
+    // Bo's client doesn't know about the change yet.
+    let failed = status("Trade confirmation failed...");
+    bob.pushed();
+    let outdated = [Told::Accepts(0), failed];
+    assert_eq!(tell(&mut bob, bobs()).await, outdated);
+    let other = accept(stamp + 1.0, &[coin], &[apple, bread]);
+    assert_eq!(tell(&mut bob, other).await, outdated);
+    // The client sends this if it lost track.
+    assert_eq!(tell(&mut bob, accept(-1.0, &[], &[])).await, outdated);
+    assert_eq!(hears(&mut alice), []);
+
+    // Ari takes that back.
+    let told = tell(&mut alice, decline()).await;
+    let text = "You have withdrawn your acceptance of the offer";
+    assert_eq!(told, [Told::Withdraws(ari), status(text)]);
+    let text = "Ari has withdrawn acceptance of the offer";
+    assert_eq!(hears(&mut bob), [Told::Withdraws(ari), status(text)]);
+    assert_eq!(tell(&mut alice, decline()).await, []);
+    let bobs = accept(stamp, &[coin], &[apple, bread]);
+    assert_eq!(tell(&mut bob, bobs).await, accepted(bo, "Bo")[0]);
+    assert_eq!(test.has().await.len(), 2);
+    // Resetting it also needs both again.
+    alice.send(reset()).await;
+    test.server.wait(2);
+    alice.pushed();
+    let told = tell(&mut alice, accept(stamp, &[], &[])).await;
+    assert_eq!(told, accepted(ari, "Ari")[0]);
+    assert_eq!(test.has().await.len(), 2);
+}
+
+/// As in retail, or someone could swap an item for a worse one at the last moment.
+#[tokio::test]
+async fn nobody_can_agree_right_after_a_change() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apple = test.give(APPLE, 1).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(apple)).await;
+    bob.pushed();
+    let agree = || accept(stamp, &[], &[apple]);
+    let told = tell(&mut bob, agree()).await;
+    let failed = status("Trade confirmation failed...");
+    assert_eq!(told, [Told::Accepts(bo), Told::Withdraws(bo), failed]);
+    assert_eq!(hears(&mut alice), []);
+    test.server.wait(1);
+    assert_eq!(tell(&mut bob, agree()).await, accepted(bo, "Bo")[0]);
+}
+
+/// Both hear that the swap wasn't possible, and have to start again.
+fn nothing_swapped(player: &mut Player, received: Vec<Told>, text: &str) {
+    let told = [received, hears(player)].concat();
+    let expected = [status(text), Told::NobodyAccepts, Told::Resets(0)];
+    assert_eq!(told[told.len() - 3..], expected);
+}
+
+#[tokio::test]
+async fn nobody_trades_for_more_than_they_can_carry() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    // 3 × 150 units for each point of strength. An apple has 50.
+    let stats = test.store.inner.get_stats(bo).await.unwrap();
+    let strength = stats.unwrap_or_else(CharacterStats::new).attributes[0].base();
+    let mut fits = strength * 9;
+    while fits > 0 {
+        test.give_to("Bo", APPLE, fits.min(100)).await;
+        fits = fits.saturating_sub(100);
+    }
+    let apples = test.give(APPLE, 2).await;
+    let coin = test.give(PYREAL, 1).await;
+    let bobs_coin = test.give_to("Bo", PYREAL, 1).await;
+    let bobs_apples = test.give_to("Bo", APPLE, 2).await;
+    let before = (test.has().await, test.has_items(bo).await);
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.offer(&mut alice, &mut bob, [apples, bobs_coin]).await;
+    // Whoever agrees last, each hears who the problem is.
+    for alice_first in [true, false] {
+        if !alice_first {
+            test.offer(&mut alice, &mut bob, [apples, bobs_coin]).await;
+        }
+        let alices = accept(stamp, &[apples], &[bobs_coin]);
+        let bobs = accept(stamp, &[bobs_coin], &[apples]);
+        let (a, b) = if alice_first {
+            let a = tell(&mut alice, alices).await;
+            (a, tell(&mut bob, bobs).await)
+        } else {
+            let b = tell(&mut bob, bobs).await;
+            (tell(&mut alice, alices).await, b)
+        };
+        let text = "Bo is too encumbered to complete the trade!";
+        nothing_swapped(&mut alice, a, text);
+        let text = "You are too encumbered to complete the trade!";
+        nothing_swapped(&mut bob, b, text);
+    }
+    assert_eq!((test.has().await, test.has_items(bo).await), before);
+
+    // The same weight is fine, even if it's too much.
+    test.offer(&mut alice, &mut bob, [apples, bobs_apples])
+        .await;
+    alice.send(accept(stamp, &[apples], &[bobs_apples])).await;
+    bob.send(accept(stamp, &[bobs_apples], &[apples])).await;
+    assert_eq!(test.has().await, [(coin, 1, 0), (bobs_apples, 2, 0)]);
+}
+
+#[tokio::test]
+async fn both_need_room_but_what_they_give_makes_some() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let mine = test.give(PYREAL, 1).await;
+    let more = test.give(PYREAL, 1).await;
+    let mut bobs = 0;
+    for _ in 0..102 {
+        bobs = test.give_to("Bo", PYREAL, 1).await;
+    }
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(more)).await;
+    test.offer(&mut alice, &mut bob, [mine, bobs]).await;
+    bob.pushed();
+    let a = tell(&mut alice, accept(stamp, &[mine, more], &[bobs])).await;
+    let b = tell(&mut bob, accept(stamp, &[bobs], &[mine, more])).await;
+    let text = "Bo does not have enough free slots to complete the trade!";
+    nothing_swapped(&mut alice, a, text);
+    let text = "You do not have enough free slots to complete the trade!";
+    nothing_swapped(&mut bob, b, text);
+    assert_eq!(test.has().await, [(mine, 1, 0), (more, 1, 0)]);
+
+    test.offer(&mut alice, &mut bob, [mine, bobs]).await;
+    alice.send(accept(stamp, &[mine], &[bobs])).await;
+    bob.send(accept(stamp, &[bobs], &[mine])).await;
+    assert_eq!(test.has().await, [(more, 1, 0), (bobs, 1, 0)]);
+    assert_eq!(test.has_items(bo).await.len(), 102);
+}
+
+#[tokio::test]
+async fn a_failing_store_does_not_double_or_lose_anything() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    for failing in [&test.store.failing_items, &test.store.failing_moves] {
+        test.offer(&mut alice, &mut bob, [apples, bread]).await;
+        let a = tell(&mut alice, accept(stamp, &[apples], &[bread])).await;
+        failing.store(true, Ordering::Relaxed);
+        let b = tell(&mut bob, accept(stamp, &[bread], &[apples])).await;
+        failing.store(false, Ordering::Relaxed);
+        let text = "Trade confirmation failed...";
+        nothing_swapped(&mut alice, a, text);
+        nothing_swapped(&mut bob, b, text);
+        assert_eq!(test.has().await, [(apples, 5, 0)]);
+        assert_eq!(test.has_items(bo).await, [(bread, 4, 0)]);
+    }
+    // The store made the swap, but the server only heard that it failed.
+    test.offer(&mut alice, &mut bob, [apples, bread]).await;
+    alice.send(accept(stamp, &[apples], &[bread])).await;
+    test.store.lost_moves.store(true, Ordering::Relaxed);
+    let told = tell(&mut bob, accept(stamp, &[bread], &[apples])).await;
+    let done = [Told::TradeIsDone, Told::Resets(0)];
+    assert_eq!(told[told.len() - 2..], done);
+    assert_eq!(hears(&mut alice)[6..], done);
+    assert_eq!(test.has().await, [(bread, 4, 0)]);
+    assert_eq!(test.has_items(bo).await, [(apples, 5, 0)]);
+}
+
+/// Something else that they have changed between reading and writing it.
+#[tokio::test]
+async fn an_outdated_swap_is_planned_again() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let coins = test.give_to("Bo", PYREAL, 4).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.offer(&mut alice, &mut bob, [apples, bread]).await;
+    alice.send(accept(stamp, &[apples], &[bread])).await;
+    let earlier = inventory(&test, bo).await.split(coins, 0, 9, 1).unwrap().0;
+    *test.store.earlier_move.lock().unwrap() = Some((bo, earlier));
+    let told = tell(&mut bob, accept(stamp, &[bread], &[apples])).await;
+    assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+    assert_eq!(test.has().await, [(bread, 4, 0)]);
+    let has = [(apples, 5, 0), (coins, 3, 0), (coins + 1, 1, 0)];
+    assert_eq!(test.has_items(bo).await, has);
+
+    // But not if it was one of those that they trade.
+    test.offer(&mut alice, &mut bob, [bread, apples]).await;
+    let a = tell(&mut alice, accept(stamp, &[bread], &[apples])).await;
+    let earlier = inventory(&test, bo).await.split(apples, 0, 9, 1).unwrap().0;
+    *test.store.earlier_move.lock().unwrap() = Some((bo, earlier));
+    let b = tell(&mut bob, accept(stamp, &[apples], &[bread])).await;
+    nothing_swapped(&mut alice, a, "Trade confirmation failed...");
+    nothing_swapped(&mut bob, b, "Trade confirmation failed...");
+    assert_eq!(test.has().await, [(bread, 4, 0)]);
+}
+
+/// Nothing is swapped if the trade ended before the store starts to do it.
+#[tokio::test]
+async fn a_trade_can_end_while_the_store_is_busy() {
+    let [x, y, z] = SPAWN;
+    let far = stand_at(1, [x + 6.0, y, z]);
+    for (leaves, message) in [(false, close()), (false, far), (true, close())] {
+        let (test, mut alice, bo, mut bob) = two().await;
+        let apples = test.give(APPLE, 5).await;
+        let bread = test.give_to("Bo", BREAD, 4).await;
+        let stamp = start(&mut alice, &mut bob, bo).await;
+        test.offer(&mut alice, &mut bob, [apples, bread]).await;
+        bob.send(accept(stamp, &[bread], &[apples])).await;
+        alice.pushed();
+        let agreeing = alice.send(accept(stamp, &[apples], &[bread]));
+        // It has read what both have.
+        let agreeing = test.store.start_after(4, agreeing);
+        if leaves {
+            bob.start_log_off().await;
+        } else {
+            bob.send(message).await;
+        }
+        let mut heard = agreeing.await;
+        heard.extend(alice.pushed());
+        heard.retain(|(opcode, _)| *opcode == GAME_EVENT);
+        let mut ends = accepted(test.ari, "Ari")[0].to_vec();
+        ends.extend(ENDS);
+        assert_eq!(told(&heard), ends);
+        assert_eq!(test.has().await, [(apples, 5, 0)]);
+        assert_eq!(test.has_items(bo).await, [(bread, 4, 0)]);
+        let told = tell(&mut alice, offer(apples)).await;
+        assert_eq!(told.last(), cannot_offer(apples).last(), "it has ended");
+    }
+}
+
+/// While the swap is being stored, neither of them can change it.
+#[tokio::test]
+async fn nothing_changes_during_the_swap() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let coin = test.give_to("Bo", PYREAL, 1).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.offer(&mut alice, &mut bob, [apples, bread]).await;
+    bob.send(accept(stamp, &[bread], &[apples])).await;
+    bob.pushed();
+    let agreeing = tell(&mut alice, accept(stamp, &[apples], &[bread]));
+    let agreeing = test.store.start_after(4, agreeing);
+    assert_eq!(tell(&mut bob, reset()).await, accepted(test.ari, "Ari")[1]);
+    assert_eq!(tell(&mut bob, decline()).await, []);
+    assert_eq!(tell(&mut bob, offer(coin)).await, cannot_offer(coin));
+    let refused = Told::Refused(bread, WeenieError::TradeItemBeingTraded);
+    assert_eq!(tell(&mut bob, drop_item(bread)).await, [refused]);
+    let told = agreeing.await;
+    assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+    assert_eq!(test.has().await, [(bread, 4, 0)]);
+    assert_eq!(test.has_items(bo).await, [(apples, 5, 0), (coin, 1, 0)]);
+}
+
+/// Someone who left hears nothing, but still gets what was stored.
+#[tokio::test]
+async fn a_stored_swap_counts_even_if_someone_left() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    test.offer(&mut alice, &mut bob, [apples, bread]).await;
+    bob.send(accept(stamp, &[bread], &[apples])).await;
+    let agreeing = tell(&mut alice, accept(stamp, &[apples], &[bread]));
+    // It has read everything, and the swap starts.
+    let agreeing = test.store.start_after(5, agreeing);
+    drop(bob);
+    agreeing.await;
+    assert_eq!(test.has().await, [(bread, 4, 0)]);
+    assert_eq!(test.has_items(bo).await, [(apples, 5, 0)]);
+    alice.pushed();
+    let mut bob = test.server.enter("bob", bo).await;
+    alice.pushed();
+    bob.pushed();
+    test.server.wait(10);
+    start(&mut alice, &mut bob, bo).await;
+}

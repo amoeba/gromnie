@@ -22,6 +22,12 @@ const TITLE_CHANGES: (u32, f64) = (5, 5.0);
 /// TODO: undecided. This lets someone sort a pack by hand.
 const ITEM_MOVES: (u32, f64) = (30, 1.0);
 
+/// The same for offering items in a trade, and agreeing to it.
+///
+/// TODO: undecided. This lets someone offer the most that fits at once, as the
+/// client does with a whole pack.
+const TRADE_CHANGES: (u32, f64) = (60, 0.5);
+
 /// Update sequence numbers of an item.
 #[derive(Default)]
 pub(crate) struct ItemSequences {
@@ -150,6 +156,8 @@ pub(crate) struct FlowState {
     pub(crate) queries: Throttle,
     /// How often the player can move, merge, split, drop or pick up items.
     pub(crate) item_moves: Throttle,
+    /// How often the player can offer items in a trade, or agree to it.
+    pub(crate) trade_changes: Throttle,
     /// What the client was told about each item that changed.
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// Update sequence numbers of what all items weigh and are worth, by
@@ -201,6 +209,7 @@ impl FlowState {
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
             item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
+            trade_changes: Throttle::new(TRADE_CHANGES.0, TRADE_CHANGES.1),
             item_sequences: HashMap::new(),
             item_totals: HashMap::new(),
             roster: Vec::new(),

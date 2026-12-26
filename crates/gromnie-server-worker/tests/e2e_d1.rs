@@ -1282,13 +1282,31 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         assert!(run_on_d1(&persist, &to_friend).is_empty(), "only once");
         become_stacks(&[(new, 5)]).await;
         assert!(!has_new(owner).await && has_new(friend).await);
+        // They swap it for something else, unless one of the items has changed.
+        let other = {
+            let shard = rusqlite::Connection::open(&file).unwrap();
+            let sql = "INSERT INTO items (class, amount, owner) VALUES (258, 1, ?1) RETURNING id";
+            let id = shard.query_row(sql, [owner], |row| row.get::<_, u32>(0));
+            id.unwrap()
+        };
+        let theirs = inventory(&file, owner).await;
         let back = inventory(&file, friend).await;
-        let back = back.give(new, 5, owner, &inventory(&file, owner).await);
+        let back = back.trade(&[new], owner, &theirs, &[other]);
         let back = statements(friend, &back.unwrap().0);
-        assert_eq!(run_on_d1(&persist, &back).len(), 1);
+        set(4);
+        assert!(run_on_d1(&persist, &back).is_empty());
+        assert!(!has_new(owner).await && has_new(friend).await);
+        set(5);
+        assert_eq!(run_on_d1(&persist, &back).len(), 2);
         assert!(run_on_d1(&persist, &back).is_empty(), "only once");
-        become_stacks(&[(new, 5)]).await;
         assert!(has_new(owner).await && !has_new(friend).await);
+        let got = inventory(&file, friend).await;
+        assert!(got.items().iter().any(|item| item.id == other));
+        let shard = rusqlite::Connection::open(&file).unwrap();
+        let sql = "DELETE FROM items WHERE id = ?1";
+        assert_eq!(shard.execute(sql, [other]), Ok(1));
+        drop(shard);
+        become_stacks(&[(new, 5)]).await;
 
         // Items that are too old disappear, but not if someone has them again.
         let old = format!("'[{new}]'");

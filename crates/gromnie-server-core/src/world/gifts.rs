@@ -3,7 +3,7 @@
 //! The store makes the move. The world only says who can take part, and tells the
 //! one who got something.
 
-use super::{News, Presence, squelch};
+use super::{Delivery, News, Presence, Session, State, squelch};
 use crate::items::Item;
 
 /// Someone who's near enough to be given something.
@@ -16,12 +16,13 @@ pub(crate) struct Recipient {
 }
 
 /// Why someone can't be given anything.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum NoRecipient {
     /// The client doesn't see such a player, or they're leaving. This says the
     /// same about those who are too far away to be seen or don't exist.
     Unknown,
-    TooFar,
+    /// With their name.
+    TooFar(String),
 }
 
 /// What someone got, and what they have with it.
@@ -39,6 +40,20 @@ impl Presence {
     /// The player whom this one could give something now.
     pub(crate) fn recipient(&self, id: u32) -> Result<Recipient, NoRecipient> {
         let state = self.world().ok_or(NoRecipient::Unknown)?;
+        let session = self.neighbor(&state, id)?;
+        Ok(Recipient {
+            id,
+            name: session.avatar.name.clone(),
+            accepts: !session.refuses_gifts,
+        })
+    }
+
+    /// Another player who's near enough to deal with.
+    pub(super) fn neighbor<'a>(
+        &self,
+        state: &'a State,
+        id: u32,
+    ) -> Result<&'a Session, NoRecipient> {
         let giver = state.sessions.get(&self.character);
         let here = giver.ok_or(NoRecipient::Unknown)?.body.position();
         let known = self.seen.get(&id);
@@ -49,13 +64,9 @@ impl Presence {
         });
         let session = session.ok_or(NoRecipient::Unknown)?;
         if !here.can_reach(session.body.position()) {
-            return Err(NoRecipient::TooFar);
+            return Err(NoRecipient::TooFar(session.avatar.name.clone()));
         }
-        Ok(Recipient {
-            id,
-            name: session.avatar.name.clone(),
-            accepts: !session.refuses_gifts,
-        })
+        Ok(session)
     }
 
     /// Tell someone what this player gave them. They may have left since, and see
@@ -63,19 +74,18 @@ impl Presence {
     pub(crate) fn hand_over(&self, to: u32, gift: Gift) {
         let mut state = self.world.lock();
         if let Some(session) = state.sessions.get_mut(&to) {
-            session.gifts.push(gift);
-            session.tell_about_players();
+            session.deliver(Delivery::Gift(gift));
         }
     }
 
-    /// What others gave this player and the client doesn't know yet. `look` also
-    /// has those.
-    pub(crate) fn take_gifts(&self) -> Vec<Gift> {
+    /// What others did for this player and the client doesn't know yet. `look`
+    /// also has that.
+    pub(crate) fn take_deliveries(&self) -> Vec<Delivery> {
         let mut state = self.world();
         let sessions = state.as_mut().map(|state| &mut state.sessions);
         let session = sessions.and_then(|sessions| sessions.get_mut(&self.character));
         session
-            .map(|session| std::mem::take(&mut session.gifts))
+            .map(|session| std::mem::take(&mut session.deliveries))
             .unwrap_or_default()
     }
 

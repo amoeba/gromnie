@@ -275,6 +275,9 @@ pub struct CharacterStats {
     /// Whether the player doesn't want others to give them items.
     #[serde(default)]
     pub refuses_gifts: bool,
+    /// Whether nobody can ask the player to trade.
+    #[serde(default)]
+    pub ignores_trades: bool,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,

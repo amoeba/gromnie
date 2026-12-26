@@ -29,7 +29,7 @@ use crate::items::{Item, Move, ON_GROUND, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::world::ground::{OutOfReach, Turn};
-use crate::world::{Presence, World};
+use crate::world::{Delivery, Presence, World};
 
 // Which fields a PhysicsDesc has. asheron-rs has no names for them. These are
 // from ACE's PhysicsDescriptionFlag.cs.
@@ -291,6 +291,17 @@ impl Request {
         }
     }
 
+    /// Every item that it would change, and the pack that something goes into.
+    fn changes(&self) -> impl Iterator<Item = u32> {
+        let other = match self {
+            Self::Drop(_) | Self::SplitToGround(_) => None,
+            Self::Put(put) => Some(put.container_id.0),
+            Self::Merge(merge) => Some(merge.target_id.0),
+            Self::Split(split) => Some(split.container_id.0),
+        };
+        std::iter::once(self.item()).chain(other)
+    }
+
     fn drops(&self) -> bool {
         matches!(self, Self::Drop(_) | Self::SplitToGround(_))
     }
@@ -439,6 +450,9 @@ impl Connection {
         self.log(&format!(
             "Item move of {name} ({character_id}): {request:?}"
         ));
+        if request.changes().any(|id| self.is_traded(id)) {
+            return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
+        }
         match self.move_items(character_id, request).await {
             Ok(outputs) => outputs,
             Err(reason) => self.build_item_refusal(id, reason),
@@ -652,10 +666,10 @@ impl Connection {
             turn.finish((self.now_fn)(), &gone, new, spot, self.presence.as_mut());
         }
         // What others gave the player until now is part of the totals already.
-        let gifts = self.presence.as_ref().map(Presence::take_gifts);
+        let deliveries = self.presence.as_ref().map(Presence::take_deliveries);
         let mut outputs = Vec::new();
-        for gift in gifts.unwrap_or_default() {
-            outputs.extend(self.build_gift(gift));
+        for delivery in deliveries.unwrap_or_default() {
+            outputs.extend(self.build_delivery(delivery));
         }
         if burden != old_burden {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -665,6 +679,14 @@ impl Connection {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
         Ok((outputs, moved))
+    }
+
+    /// Tell the client what another player did for this one.
+    pub(super) fn build_delivery(&mut self, delivery: Delivery) -> Vec<Vec<u8>> {
+        match delivery {
+            Delivery::Gift(gift) => self.build_gift(gift),
+            Delivery::Trade(event) => self.build_trade_event(event),
+        }
     }
 
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
@@ -682,6 +704,13 @@ impl Connection {
                 Err(WeenieError::ActionCancelled)
             }
         }
+    }
+
+    /// Whether the player offers an item in a trade. Until that ends, it has to stay
+    /// as the other one saw it.
+    pub(super) fn is_traded(&self, item: u32) -> bool {
+        let presence = self.presence.as_ref();
+        presence.is_some_and(|presence| presence.offers(item))
     }
 
     pub(super) fn build_item_refusal(&mut self, item: u32, reason: WeenieError) -> Vec<Vec<u8>> {
@@ -748,7 +777,7 @@ impl Connection {
     }
 
     /// Tell the client which pack an item is in.
-    fn build_item_container(&mut self, item: u32, container: u32) -> Vec<Vec<u8>> {
+    pub(super) fn build_item_container(&mut self, item: u32, container: u32) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item).or_default().container;
         *sequence = sequence.wrapping_add(1);
         let payload = protocol::encode_message(&QualitiesUpdateInstanceId {
