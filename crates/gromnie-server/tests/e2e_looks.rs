@@ -39,12 +39,21 @@ fn files_that_arent_a_client_portal_are_refused() {
     let missing = dir.join("missing.dat");
     let (worked, said) = import(&dir, &[missing.as_os_str()]);
     assert!(!worked && said.contains("missing.dat"), "{said}");
-    for (name, contents) in [
-        ("empty.dat", Vec::new()),
-        ("zeros.dat", vec![0; 10_000]),
-        ("ones.dat", vec![0xFF; 10_000]),
-    ] {
-        let path = dir.join(name);
+    let with_blocks_of = |size: u32| {
+        let mut contents = vec![0; 10_000];
+        let header = [0x5442, size, 10_000, 1].map(u32::to_le_bytes);
+        contents[0x140..0x150].copy_from_slice(header.as_flattened());
+        contents
+    };
+    let mut files = vec![
+        ("empty.dat".to_string(), Vec::new()),
+        ("zeros.dat".to_string(), vec![0; 10_000]),
+        ("ones.dat".to_string(), vec![0xFF; 10_000]),
+    ];
+    // Each block starts with 4 bytes that say where the next one is.
+    files.extend((0..=4).map(|size| (format!("blocks-of-{size}.dat"), with_blocks_of(size))));
+    for (name, contents) in files {
+        let path = dir.join(&name);
         std::fs::write(&path, contents).unwrap();
         let (worked, said) = import(&dir, &[path.as_os_str()]);
         assert!(!worked && said.contains("couldn't read"), "{name}: {said}");
