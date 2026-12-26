@@ -964,6 +964,30 @@ async fn totals_are_right_if_a_swap_arrives_late() {
     assert_eq!(last_burden(&hears(&mut bob)), Some(&total));
 }
 
+/// Each message only counts what Bo heard about until then.
+#[tokio::test]
+async fn totals_change_with_each_swap_and_gift_before_a_move() {
+    for gift_first in [false, true] {
+        let (test, mut alice, mut bob, bo, [.., more], agree) = about_to_swap().await;
+        let cy = test.server.add("cat", "Cy").await;
+        let gift = test.give_to("Cy", BREAD, 2).await;
+        let mut cat = test.server.enter("cat", cy).await;
+        hears(&mut bob);
+        if gift_first {
+            tell(&mut cat, give(bo, gift, 2)).await;
+        }
+        tell(&mut alice, agree).await;
+        if !gift_first {
+            tell(&mut cat, give(bo, gift, 2)).await;
+        }
+        let mut told = tell(&mut bob, drop_item(more)).await;
+        told.retain(|told| matches!(told, Told::Burden(_)));
+        let first = if gift_first { 7 * 35 } else { 250 + 35 };
+        let burdens = [first, 250 + 3 * 35, 250 + 2 * 35];
+        assert_eq!(told, burdens.map(Told::Burden));
+    }
+}
+
 /// Bo hears at once about their own move, a swap that was stored later, and the
 /// gift of what they just gave away.
 #[tokio::test]

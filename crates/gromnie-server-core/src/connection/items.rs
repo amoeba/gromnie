@@ -140,11 +140,11 @@ impl Load {
     }
 
     /// So does removing one that isn't there.
-    pub(super) fn remove(&mut self, id: u32) {
+    fn remove(&mut self, id: u32) {
         self.0.remove(&id);
     }
 
-    pub(super) fn has(&self, id: u32) -> bool {
+    fn has(&self, id: u32) -> bool {
         self.0.contains_key(&id)
     }
 
@@ -749,6 +749,12 @@ impl Connection {
                 Some(item) if !self.flow.load.has(id) => load.add(item),
                 Some(_) => {}
             }
+        }
+        // Each is only counted when the client hears of it.
+        for delivery in received.deliveries.iter().rev() {
+            let (left, came) = delivery.changes();
+            came.iter().for_each(|item| self.flow.load.remove(item.id));
+            left.iter().for_each(|item| self.flow.load.add(item));
         }
         for delivery in received.deliveries {
             outputs.extend(self.build_delivery(delivery));

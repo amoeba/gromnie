@@ -126,7 +126,9 @@ impl Connection {
         if burdens[1] > burdens[0] && burdens[1] > self.max_burden(to.id).await? {
             return Err(too_much());
         }
-        // A lot can happen while the store is busy.
+        // A lot can happen while the store is busy. This is when the other player
+        // accepts the gift: if they turn gifts off or leave while it's stored, they
+        // still get it.
         let to = self.recipient(to.id)?;
         self.check_acceptance(&to, &label)?;
         if to.offers.contains(&new.container) {
