@@ -102,6 +102,7 @@ async fn several_things_can_be_bought_at_once() {
             Told::Burden(10 * 50 + 15),
             Told::Contains(apples, me, 0),
             Told::New(apples, me, 5),
+            Told::Holds(sack, vec![]),
             Told::ContainsPack(sack, me, 0),
             Told::New(sack, me, 1),
         ]

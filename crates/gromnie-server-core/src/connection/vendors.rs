@@ -6,7 +6,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use asheron_rs::enums::{GameEvent, PropertyInt, Sound, WeenieError};
+use asheron_rs::enums::{ContainerProperties, GameEvent, PropertyInt, Sound, WeenieError};
 use asheron_rs::gameactions::{VendorBuy, VendorSell};
 use asheron_rs::gameevents::{CommunicationTransientString, VendorVendorInfo};
 use asheron_rs::readers::ACDataType;
@@ -291,6 +291,10 @@ impl Connection {
         let mut outputs = Vec::new();
         for item in &exchange.given {
             let kind = container_type(item);
+            if kind == ContainerProperties::Container {
+                // Packs are sold empty.
+                outputs.extend(self.build_contents(item.id, &[]));
+            }
             outputs.extend(self.build_item_position(item.id, character_id, 0, kind));
             outputs.extend(self.build_objects(character_id, inventory, std::slice::from_ref(item)));
         }
