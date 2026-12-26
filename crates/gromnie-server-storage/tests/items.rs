@@ -1,5 +1,6 @@
 //! Items have to be kept the same way in every store.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gromnie_server_core::appearance::CharacterSetup;
@@ -7,7 +8,8 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{
-    Definition, FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, NewItem, Stack,
+    Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
+    NewItem, Position, Stack,
 };
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store, StoreError};
 use gromnie_server_storage::SqliteStore;
@@ -289,7 +291,7 @@ async fn characters_and_their_items_are_created_together() {
     let store = dir.open();
     let one_left = LAST_ITEM_ID - 1;
     let sql =
-        format!("INSERT INTO items (id, class, amount, owner) VALUES ({one_left}, {APPLE}, 1, 1)");
+        format!("INSERT INTO items (id, class, amount, owner) VALUES ({one_left}, {APPLE}, 1, 2)");
     dir.execute(&sql).unwrap();
     assert!(create(&store, "ari", "Ari", &STARTING).await.is_err());
     assert_eq!(store.list_characters("ari").await.unwrap().len(), 0);
@@ -485,6 +487,27 @@ async fn only_the_first_of_two_moves_is_made() {
     }
 }
 
+/// Even if someone has as many items as the character who planned it.
+#[tokio::test]
+async fn nobody_can_make_the_move_of_someone_else() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        for name in ["Ari", "Bo"] {
+            store.give(name, stack(APPLE, 5).await).unwrap();
+        }
+        let has = inventory(&*store, ari).await;
+        for planned in [
+            has.split(FIRST_ITEM_ID, 0, 0, 2).unwrap().0,
+            has.clone().drop(FIRST_ITEM_ID, spot(1.0)).unwrap().0,
+        ] {
+            assert_eq!(store.move_items(bo, &planned).await.unwrap(), None);
+            assert_eq!(inventory(&*store, ari).await.items(), has.items());
+            assert_eq!(store.ground_items().await.unwrap(), []);
+        }
+    }
+}
+
 /// Only one of the items isn't what the move was planned with, but the other must
 /// not change either.
 #[tokio::test]
@@ -530,17 +553,185 @@ async fn a_split_that_fails_takes_nothing() {
     assert_eq!(store.list_items(ari).await.unwrap(), before);
 }
 
-#[test]
-fn a_database_whose_items_are_not_in_packs_is_refused() {
-    let dir = TempDir::new("old");
-    drop(dir.open());
-    dir.execute("DROP TABLE items").unwrap();
-    dir.execute("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, class INTEGER NOT NULL, amount INTEGER NOT NULL, owner INTEGER NOT NULL)")
-        .unwrap();
-    let Err(error) = SqliteStore::open_file(&dir.0) else {
-        panic!("opened it");
+fn spot(meters: f32) -> Position {
+    Position::from_text(&format!("3991797797 {meters} 108 0.005 1 0")).unwrap()
+}
+
+/// What someone has, and that they can reach this item on the ground.
+async fn reaching(store: &dyn Store, owner: u32, row: &GroundRow) -> Inventory {
+    let mut has = inventory(store, owner).await;
+    let found = store.item_definitions(&[row.class]).await.unwrap();
+    let (item, spot) = row.item(&by_class(found)).unwrap();
+    has.reach_for(item, spot);
+    has
+}
+
+/// Two characters drop, take, split and merge whatever they want.
+#[tokio::test]
+async fn stores_agree_about_the_ground() {
+    let stores = stores();
+    let mut owners = [0; 2];
+    for store in &stores {
+        owners = [add(&**store, "Ari").await, add(&**store, "Bo").await];
+        for name in ["Ari", "Bo"] {
+            for (class, amount) in [(SACK, 1), (APPLE, 90), (APPLE, 50), (PYREAL, 9)] {
+                store.give(name, stack(class, amount).await).unwrap();
+            }
+        }
+    }
+    let mut number: u64 = 3;
+    let mut below = |limit: usize| {
+        number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
+        (number >> 33) as usize % limit
     };
-    assert!(error.to_string().contains("older version"), "{error}");
+    let mut done = [0; 5];
+    for _ in 0..4_000 {
+        let [memory, sqlite] = &stores;
+        let owner = owners[below(2)];
+        let on_ground = memory.ground_items().await.unwrap();
+        let has = inventory(&**memory, owner).await;
+        let carried: Vec<u32> = has.items().iter().map(|item| item.id).collect();
+        let other = *carried.get(below(carried.len().max(1))).unwrap_or(&0);
+        let (has, id) = match on_ground.get(below(on_ground.len() * 2 + 1)) {
+            Some(row) => (reaching(&**memory, owner, row).await, row.id),
+            None => (has, *carried.get(below(carried.len().max(1))).unwrap_or(&0)),
+        };
+        let container = [0, other][below(2)];
+        let [position, amount] = [below(9) as u32, below(20) as u32];
+        let kind = below(5);
+        let planned = match kind {
+            0 => has.put(id, container, position).map(|planned| planned.0),
+            1 => has.merge(id, other, amount).map(|planned| planned.0),
+            2 => {
+                let planned = has.split(id, container, position, amount);
+                planned.map(|planned| planned.0)
+            }
+            3 => has.drop(id, spot(amount as f32)).map(|planned| planned.0),
+            _ => {
+                let planned = has.split_to_ground(id, amount, spot(amount as f32));
+                planned.map(|planned| planned.0)
+            }
+        };
+        let Ok(planned) = planned else { continue };
+        let moved = memory.move_items(owner, &planned).await.unwrap();
+        assert!(moved.is_some());
+        assert_eq!(sqlite.move_items(owner, &planned).await.unwrap(), moved);
+        let mut totals = BTreeMap::new();
+        for owner in owners {
+            let records = memory.list_items(owner).await.unwrap();
+            assert_eq!(sqlite.list_items(owner).await.unwrap(), records);
+            for item in records {
+                *totals.entry(item.class).or_default() += item.amount;
+            }
+        }
+        let lying = memory.ground_items().await.unwrap();
+        assert_eq!(sqlite.ground_items().await.unwrap(), lying);
+        for item in lying {
+            *totals.entry(item.class).or_default() += item.amount;
+        }
+        let expected = [(SACK, 2), (APPLE, 280), (PYREAL, 18)];
+        assert_eq!(totals, BTreeMap::from(expected));
+        done[kind] += 1;
+    }
+    assert!(done.iter().all(|done| *done > 50), "{done:?}");
+}
+
+/// Both plan it while it's still there.
+#[tokio::test]
+async fn only_one_can_take_an_item() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        store.give("Ari", stack(APPLE, 7).await).unwrap();
+        let id = FIRST_ITEM_ID;
+        let drop = async |owner, meters| {
+            let has = inventory(&*store, owner).await;
+            let planned = has.drop(id, spot(meters)).unwrap().0;
+            let moved = store.move_items(owner, &planned).await.unwrap();
+            assert!(moved.is_some());
+            assert_eq!(store.move_items(owner, &planned).await.unwrap(), None);
+            assert_eq!(store.list_items(owner).await.unwrap(), []);
+        };
+        drop(ari, 1.0).await;
+        let on_ground = store.ground_items().await.unwrap();
+        let row = GroundRow {
+            id,
+            class: APPLE,
+            amount: 7,
+            location: spot(1.0).to_text(),
+        };
+        assert_eq!(on_ground, std::slice::from_ref(&row));
+
+        let aris = reaching(&*store, ari, &row).await;
+        let bos = reaching(&*store, bo, &row).await;
+        let all = |has: &Inventory| has.put(id, 0, 0).unwrap().0;
+        let some = |has: &Inventory| has.split(id, 0, 0, 3).unwrap().0;
+        assert!(store.move_items(bo, &all(&bos)).await.unwrap().is_some());
+        for (owner, planned) in [
+            (ari, all(&aris)),
+            (ari, some(&aris)),
+            (bo, all(&bos)),
+            (bo, some(&bos)),
+        ] {
+            assert_eq!(store.move_items(owner, &planned).await.unwrap(), None);
+        }
+        assert_eq!(store.ground_items().await.unwrap(), []);
+        assert_eq!(store.list_items(ari).await.unwrap(), []);
+        // It isn't on the ground, so it can't disappear from there.
+        store.remove_ground_items(&[id]).await.unwrap();
+        assert_eq!(store.list_items(bo).await.unwrap().len(), 1);
+
+        // It's on the ground again, but not where they saw it.
+        drop(bo, 2.0).await;
+        for planned in [all(&aris), some(&aris)] {
+            assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+        }
+        store.remove_ground_items(&[id, id + 1]).await.unwrap();
+        assert_eq!(store.ground_items().await.unwrap(), []);
+    }
+}
+
+/// An item is with someone or on the ground, and only there has it a location.
+#[tokio::test]
+async fn the_database_refuses_items_that_are_in_two_places() {
+    let dir = TempDir::new("two-places");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    for amount in [1, 2] {
+        store.give_item("Ari", stack(APPLE, amount).await).unwrap();
+    }
+    let has = inventory(&store, ari).await;
+    let planned = has.drop(FIRST_ITEM_ID, spot(1.0)).unwrap().0;
+    store.move_items(ari, &planned).await.unwrap().unwrap();
+    for change in [
+        format!("owner = {ari} WHERE owner = 1"),
+        "location = NULL WHERE owner = 1".into(),
+        "container = 0 WHERE owner = 1".into(),
+        format!("owner = 1 WHERE owner = {ari}"),
+        format!("location = '1 2 3' WHERE owner = {ari}"),
+        format!("container = 4294967295 WHERE owner = {ari}"),
+    ] {
+        let result = dir.execute(&format!("UPDATE items SET {change}"));
+        assert!(result.is_err(), "{change}");
+    }
+}
+
+#[test]
+fn a_database_from_before_packs_or_the_ground_is_refused() {
+    for columns in [
+        "",
+        ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let dir = TempDir::new("old");
+        drop(dir.open());
+        dir.execute("DROP TABLE items").unwrap();
+        dir.execute(&format!("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, class INTEGER NOT NULL, amount INTEGER NOT NULL, owner INTEGER NOT NULL{columns})"))
+            .unwrap();
+        let Err(error) = SqliteStore::open_file(&dir.0) else {
+            panic!("opened it");
+        };
+        assert!(error.to_string().contains("older version"), "{error}");
+    }
 }
 
 /// Its definitions have other columns, so this version couldn't use them.

@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+pub mod items;
 mod messages;
 
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
-use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -126,6 +127,8 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
+    /// Whether moves are made, but nobody hears about it.
+    pub lost_moves: AtomicBool,
     /// What another connection does right before the next move.
     pub earlier_move: Mutex<Option<Move>>,
     /// What everyone has besides their own items.
@@ -352,6 +355,14 @@ impl Store for FlakyStore {
         })
     }
 
+    fn ground_items(&self) -> StoreFuture<'_, Vec<GroundRow>> {
+        self.unless_failing(self.inner.ground_items())
+    }
+
+    fn remove_ground_items<'a>(&'a self, ids: &'a [u32]) -> StoreFuture<'a, ()> {
+        self.unless_failing(self.inner.remove_ground_items(ids))
+    }
+
     fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {
         if self.failing_moves.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -361,8 +372,12 @@ impl Store for FlakyStore {
             if let Some(earlier) = earlier {
                 assert!(self.inner.move_items(id, &earlier).await?.is_some());
             }
-            self.unless_failing(self.inner.move_items(id, planned))
-                .await
+            let moved = self.unless_failing(self.inner.move_items(id, planned));
+            let moved = moved.await?;
+            if self.lost_moves.load(Ordering::Relaxed) {
+                return Err(StoreError::new("connection lost"));
+            }
+            Ok(moved)
         })
     }
 

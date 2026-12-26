@@ -95,7 +95,7 @@ const MAX_TURN_SPEED: f32 = 1.5;
 /// A place that can exist. It's in a landblock, and either in one of its
 /// outdoor cells or in an indoor one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Position {
+pub struct Position {
     /// The landblock in the upper half, and the cell in the lower one.
     pub(crate) cell: u32,
     /// In meters from the landblock's southwest corner.
@@ -149,6 +149,31 @@ impl Position {
         })
     }
 
+    /// For the store. It has every digit that's needed to read back the same.
+    pub fn to_text(self) -> String {
+        let Self {
+            cell,
+            origin: [x, y, z],
+            heading: [w, turn],
+        } = self;
+        format!("{cell} {x} {y} {z} {w} {turn}")
+    }
+
+    /// `None` if there can't be such a position.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (cell, numbers) = text.split_once(' ')?;
+        let numbers: Result<Vec<f32>, _> = numbers.split(' ').map(str::parse).collect();
+        let [x, y, z, w, turn] = numbers.ok()?[..] else {
+            return None;
+        };
+        // `new` would round the heading again.
+        let position = Self::new(cell.parse().ok()?, [x, y, z], [w, 0.0, 0.0, turn])?;
+        Some(Self {
+            heading: [w, turn],
+            ..position
+        })
+    }
+
     fn is_indoors(&self) -> bool {
         self.cell & 0xFFFF >= 0x100
     }
@@ -170,7 +195,7 @@ impl Position {
         std::array::from_fn(|i| to[i] - from[i])
     }
 
-    fn distance(&self, other: &Self) -> f64 {
+    pub(crate) fn distance(&self, other: &Self) -> f64 {
         let [x, y, z] = self.offset_to(other);
         x.hypot(y).hypot(z)
     }
@@ -231,8 +256,10 @@ impl Position {
 
 /// How much faster a character with this many points in Run is than one with
 /// none, who runs 4 m/s. The retail client works it out like this, and so
-/// does GDLE. Carrying too much slows players down, but they can't carry
-/// anything here.
+/// does GDLE.
+///
+/// TODO: Carrying more than their capacity slows players down. The client knows
+/// that about its own character, but others see it run at full speed.
 fn run_rate(skill: u32) -> f32 {
     // Only at exactly 800. ACE does this from there up, but on retail servers,
     // better runners were slower than that.
@@ -642,6 +669,12 @@ impl Body {
         &self.state.position
     }
 
+    /// Where it stands, or stood before it jumped.
+    pub(crate) fn footing(&self) -> Position {
+        let jump = self.state.jump;
+        jump.map_or(self.state.position, |jump| jump.takeoff)
+    }
+
     pub(crate) fn announced(&self) -> &Position {
         &self.announced
     }
@@ -895,6 +928,22 @@ mod tests {
     }
 
     // These are messages of retail clients, from captures of January 2017.
+
+    #[test]
+    fn positions_are_the_same_after_they_were_stored() {
+        let odd = Position {
+            origin: [100.0 + 1.0 / 3.0, 119.999_99, -1e-7],
+            ..Position::SPAWN
+        };
+        for position in [Position::SPAWN, odd] {
+            assert_eq!(Position::from_text(&position.to_text()), Some(position));
+        }
+        for text in ["", "1", "1 2 3 4 5 6", "x 1 1 1 1 0", "3991797797 1 1 1 1"] {
+            assert_eq!(Position::from_text(text), None, "{text}");
+        }
+        let far = format!("{} 1 1 NaN 1 0", Position::SPAWN.cell);
+        assert_eq!(Position::from_text(&far), None);
+    }
 
     #[test]
     fn retail_move_to_state() {

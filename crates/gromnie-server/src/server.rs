@@ -139,7 +139,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
     let mut world_buf = vec![0u8; 65535];
     let mut reaper = tokio::time::interval(REAPER_INTERVAL);
     reaper.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut world_upkeep = std::pin::pin!(keep_world_current(&world, &*now));
+    let mut world_upkeep = std::pin::pin!(keep_world_current(&world, &*store, &*now));
 
     loop {
         let received = tokio::select! {
@@ -336,12 +336,19 @@ fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, l
 }
 
 /// Do what's due in the world, even if no client sends anything.
-async fn keep_world_current(world: &World, now: &(dyn Fn() -> f64 + Send + Sync)) -> Infallible {
+async fn keep_world_current(
+    world: &World,
+    store: &dyn Store,
+    now: &(dyn Fn() -> f64 + Send + Sync),
+) -> Infallible {
     let mut interval = tokio::time::interval(UPKEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
         world.expire(now());
+        if let Err(err) = world.clear_ground(store, now()).await {
+            warn!("couldn't remove old items from the ground: {err}");
+        }
     }
 }
 
@@ -369,6 +376,9 @@ mod tests {
     use gromnie_server_core::protocol::{
         build_c2s_fragment_packet, build_c2s_packet, parse_fragment,
     };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use gromnie_server_core::items::{GiveItem, Stack};
     use gromnie_server_core::store::{AddCharacter, MemoryStore};
 
     fn login_request(account: &str) -> Vec<u8> {
@@ -558,9 +568,38 @@ mod tests {
         };
         tokio::select! {
             () = latest => {}
-            never = keep_world_current(&ctx.world, &*ctx.now) => match never {},
+            never = keep_world_current(&ctx.world, &*ctx.store, &*ctx.now) => match never {},
             () = tokio::time::sleep(Duration::from_secs(3)) => panic!("not told"),
         }
+    }
+
+    #[tokio::test]
+    async fn dropped_items_disappear_after_ten_minutes() {
+        let store = Arc::new(MemoryStore::new());
+        let seconds = Arc::new(AtomicU64::new(1000));
+        let clock = seconds.clone();
+        let ctx = ConnectionCtx {
+            store: store.clone(),
+            now: Arc::new(move || clock.load(Ordering::Relaxed) as f64),
+            ..test_ctx(Duration::from_secs(60)).await
+        };
+        let client = Client::enter(&ctx, "dropper").await;
+        let mut apple = store.item_definitions(&[258]).await.unwrap();
+        let apple = Stack::new(apple.remove(0), 1).unwrap();
+        let GiveItem::Given(apple) = store.give_item("dropper", apple).unwrap() else {
+            panic!("not given");
+        };
+        client.action(0x1B, &apple.to_le_bytes()).await; // Drop it
+        assert_eq!(client.receive(0x19A).await, apple.to_le_bytes());
+        assert_eq!(store.ground_items().await.unwrap().len(), 1);
+
+        seconds.fetch_add(600, Ordering::Relaxed);
+        let deleted = tokio::select! {
+            deleted = client.receive(0xF747) => deleted,
+            never = keep_world_current(&ctx.world, &*ctx.store, &*ctx.now) => match never {},
+        };
+        assert_eq!(deleted[..4], apple.to_le_bytes());
+        assert_eq!(store.ground_items().await.unwrap(), []);
     }
 
     #[tokio::test]

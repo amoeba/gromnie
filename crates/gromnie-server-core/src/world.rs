@@ -22,6 +22,7 @@ use crate::appearance::CharacterSetup;
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::items::Item;
 use crate::moderation::{Accounts, Role};
 use crate::movement::{Body, Position, Sequences, Snapshot};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
@@ -31,6 +32,7 @@ use crate::time_played::Clock;
 
 mod examine;
 mod friends;
+pub(crate) mod ground;
 mod oaths;
 mod staff;
 
@@ -73,6 +75,8 @@ pub struct World {
     /// A panic can't leave a wrong value: it's false during changes, so the
     /// oaths would be loaded again.
     oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    /// The same for the items on the ground.
+    ground_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
 }
 
 /// What others see of a character.
@@ -92,7 +96,7 @@ pub(crate) enum News {
     Heard(Arc<Speech>),
     /// Someone sent this player a tell. It may have been this player.
     Told(Tell),
-    /// Players came, went or moved. Use `Presence::look` to find out who.
+    /// Players or items came, went or moved. Use `Presence::look` to find out who.
     Players,
     /// The player with this name tried to assess this one and failed.
     Assessed(String),
@@ -178,9 +182,12 @@ pub(crate) enum Sighting {
     Appeared(Avatar, Snapshot),
     Moved(u32, Changes),
     Left(u32),
+    ItemAppeared(Item, Position),
+    ItemLeft(u32),
 }
 
 struct State {
+    ground: ground::Ground,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -254,6 +261,7 @@ impl Default for World {
         Self {
             locks: friends::Locks::default(),
             state: Mutex::new(State {
+                ground: ground::Ground::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -272,6 +280,7 @@ impl Default for World {
             }),
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
         }
     }
 }
@@ -462,6 +471,7 @@ impl World {
             token,
             mailbox,
             seen: BTreeMap::new(),
+            seen_items: BTreeMap::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -561,6 +571,8 @@ pub(crate) struct Presence {
     /// The tokens of the characters that the client was told about, and what
     /// it was told last.
     seen: BTreeMap<u32, (u64, Sequences)>,
+    /// The same for the items on the ground.
+    seen_items: BTreeMap<u32, u64>,
     attempts: examine::Attempts,
 }
 
@@ -836,6 +848,10 @@ impl Presence {
             self.seen.insert(session.avatar.id, (session.token, told));
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
+        let items = state.ground.look(&here, &mut self.seen_items);
+        sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
+        let new = items.new.into_iter();
+        sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings
     }
 
@@ -926,6 +942,8 @@ mod tests {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Left(id) => format!("-{id}"),
+            Sighting::ItemAppeared(item, _) => format!("+{:x}", item.id),
+            Sighting::ItemLeft(id) => format!("-{id:x}"),
         };
         sightings.iter().map(name).collect()
     }

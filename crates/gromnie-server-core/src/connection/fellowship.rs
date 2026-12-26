@@ -157,7 +157,7 @@ impl Connection {
         }
     }
 
-    /// Show the client who came and who moved, and remove who left.
+    /// Show the client who and what came or moved, and remove who left.
     pub(super) fn build_sightings(&mut self) -> Vec<Vec<u8>> {
         let sightings = self.presence.as_mut().map(Presence::look);
         let mut outputs = Vec::new();
@@ -168,6 +168,8 @@ impl Connection {
                 }
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Left(id) => self.build_player_delete_object(id),
+                Sighting::ItemAppeared(item, spot) => self.build_ground_item(&item, spot),
+                Sighting::ItemLeft(id) => self.build_ground_item_gone(id),
             });
         }
         outputs

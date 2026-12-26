@@ -13,7 +13,7 @@ use std::pin::Pin;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::{self as item_store, Moved};
-use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem, definitions};
+use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
@@ -612,6 +612,32 @@ impl Store for D1Store {
             Ok(found
                 .filter_map(|row| serde_json::from_str(&row.definition).ok())
                 .collect())
+        })
+    }
+
+    fn ground_items(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<GroundRow>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(item_store::ground_items(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            result.results().map_err(err)
+        })
+    }
+
+    fn remove_ground_items<'a>(
+        &'a self,
+        ids: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let ids = serde_json::to_string(ids).map_err(err)?;
+            let stmt = self
+                .shard
+                .prepare(item_store::remove_ground_items(None))
+                .bind(&[JsValue::from_str(&ids)])
+                .map_err(err)?;
+            SendFuture::new(stmt.run()).await.map_err(err)?;
+            Ok(())
         })
     }
 

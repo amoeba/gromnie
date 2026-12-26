@@ -250,7 +250,7 @@ pub(crate) fn encode_player_create_object(
     // PhysicsState: IGNORE_COLLISION | GRAVITY | EDGE_SLIDE.
     const PHYSICS_STATE: u32 = 0x10 | 0x400 | 0x40_0000;
     write_u32s(&mut out, &[physics_flags, PHYSICS_STATE]);
-    write_position(&mut out, state);
+    write_position(&mut out, &state.position);
     // MotionId, SoundId, PhysicsScriptId, SetupId.
     write_u32s(
         &mut out,

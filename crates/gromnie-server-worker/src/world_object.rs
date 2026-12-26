@@ -5,7 +5,8 @@
 //! relays its client's datagrams over a WebSocket, one per binary message.
 //! Unlike a call per datagram, that lets the server send first.
 //!
-//! The world is only in memory. When the object restarts, the WebSockets
+//! The world is only in memory, but for what characters are and have, and what
+//! lies on the ground. When the object restarts, the WebSockets
 //! close, and the clients have to log in again.
 
 use std::panic::AssertUnwindSafe;
@@ -91,12 +92,12 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
 
 /// Run one client's connection until its socket closes.
 async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> Result<()> {
-    let mut connection = Connection::new(now, |msg| console_log!("{}", msg), store)
+    let mut connection = Connection::new(now, |msg| console_log!("{}", msg), store.clone())
         .with_world(world.clone())
         // Cloudflare only gives most plans one UDP port, and a second one would
         // be a separate flow that can't share this connection.
         .without_world_port();
-    let result = relay_datagrams(socket, &mut connection, &world).await;
+    let result = relay_datagrams(socket, &mut connection, &world, &*store).await;
     connection.close().await;
     result
 }
@@ -105,6 +106,7 @@ async fn relay_datagrams(
     socket: &WebSocket,
     connection: &mut Connection,
     world: &World,
+    store: &dyn Store,
 ) -> Result<()> {
     let mut events = socket.events()?;
     // Each connection does this for the whole world, so that no timer keeps the
@@ -122,7 +124,11 @@ async fn relay_datagrams(
             },
             pushes = connection.next_push() => pushes,
             () = &mut upkeep => {
-                world.keep_current(now());
+                if world.keep_current(now())
+                    && let Err(err) = world.clear_ground(store, now()).await
+                {
+                    console_log!("gromnie-server: couldn't clear the ground: {err}");
+                }
                 upkeep.set(Delay::from(UPKEEP_INTERVAL));
                 Vec::new()
             }
