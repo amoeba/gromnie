@@ -5,10 +5,10 @@
 //! the commands, reconnection and scene snapshots that only this loop has.
 //!
 //! Consumers interact through [`ClientHandle`], which exposes channels and a
-//! [`Scene`] watch. It deliberately exposes no `Arc<RwLock<Client>>`: callers
-//! that need direct access (the scripting host) keep their own clone of the
-//! arc they already hold, and new callers are pushed toward channels, which
-//! avoids contending on a lock that this loop holds across `recv_packet`.
+//! [`Scene`] watch. The scripting host has a [`ClientLink`](super::ClientLink)
+//! instead, which also works before the loop starts. Neither exposes the
+//! `Arc<RwLock<Client>>`, because this loop holds that lock across
+//! `recv_packet`: waiting for it is slow, and trying to get it mostly fails.
 //!
 //! Note the module name: this is not `loop.rs`, since `loop` is a keyword.
 
