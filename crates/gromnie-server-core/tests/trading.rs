@@ -221,11 +221,12 @@ async fn nobody_can_ask_all_the_time() {
     // Another character of theirs has to wait, too, but Bo doesn't.
     drop(alice);
     test.server.wait(1);
-    let mut alice = test.play().await;
+    let al = test.server.add("alice", "Al").await;
+    let mut alice = test.server.enter("alice", al).await;
     alice.pushed();
     bob.pushed();
     assert_eq!(tell(&mut alice, open(bo)).await, refused);
-    let told = tell(&mut bob, open(test.ari)).await;
+    let told = tell(&mut bob, open(al)).await;
     assert!(matches!(told[..], [Told::TradeStarts(..)]), "{told:?}");
     tell(&mut bob, close()).await;
     alice.pushed();
