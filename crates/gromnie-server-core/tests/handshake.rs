@@ -173,3 +173,18 @@ async fn garbage_and_wrong_passwords_take_no_room() {
     assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
     assert!(handshake.take_connection().is_none());
 }
+
+/// Not even together with a refused login.
+#[tokio::test]
+async fn a_malformed_login_does_not_end_the_handshake() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    let mut handshake = handshake(&server);
+    let wrong = PacketSealer::default().seal(&login_request_with("player", "wrong"));
+    let malformed = PacketSealer::default().seal(&packet(0x0001_0000, &[0xFF; 8]));
+    handshake.handle_datagram(&wrong).await;
+    let answer = handshake.handle_datagram(&login("player")).await;
+    assert!(handshake.handle_datagram(&malformed).await.is_empty());
+    assert!(handshake.take_connection().is_none());
+    assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
+}

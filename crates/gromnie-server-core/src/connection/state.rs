@@ -41,7 +41,7 @@ impl Phase {
     }
 }
 
-/// How the client logged in, for if it does that again.
+/// How the client logged in, or tried to, for if it does that again.
 pub(crate) struct Credentials {
     pub(crate) account: String,
     pub(crate) password: String,

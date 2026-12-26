@@ -58,6 +58,9 @@ impl Connection {
         let flags = packet.header.flags;
         match self.flow.phase {
             Phase::AwaitLogin if flags == PacketHeaderFlags::LOGIN_REQUEST => {
+                if ParsedLoginRequest::parse(datagram).is_none() {
+                    return self.drop_datagram("malformed login");
+                }
                 Admission::Accepted(packet)
             }
             Phase::AwaitConnectResponse if flags == PacketHeaderFlags::CONNECT_RESPONSE => {
@@ -129,6 +132,7 @@ impl Connection {
         Admission::Answered(credentials.reply.clone())
     }
 
+    /// Whether this is the connection for `login`, even if it was refused.
     pub(crate) fn is_logged_in_as(&self, login: &ParsedLoginRequest) -> bool {
         self.flow.credentials.as_ref().is_some_and(|known| {
             login.account == known.account && login.password.as_ref() == Some(&known.password)

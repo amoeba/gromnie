@@ -16,6 +16,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use gromnie_server_core::Connection;
 use gromnie_server_core::handshake::Handshake;
+use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::World;
 use tokio::sync::OnceCell;
@@ -42,6 +43,11 @@ const WORLD_INTERVAL: Duration = Duration::from_millis(500);
 /// could keep us waiting forever.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How many logins are checked at once, and how often after that, in seconds.
+/// Each takes about 40 ms, and everyone in the world has to wait. So without
+/// this, someone who sends lots of them could stop it.
+const LOGIN_CHECKS: (u32, f64) = (20, 0.1);
+
 fn now() -> f64 {
     Date::now().as_millis() as f64 / 1000.0
 }
@@ -52,14 +58,19 @@ pub struct WorldObject {
     world: Arc<World>,
     /// A panic can't leave this half set, so it's fine to use after one.
     store: AssertUnwindSafe<OnceCell<Arc<dyn Store>>>,
+    /// After a panic, nobody can log in until the object restarts at worst.
+    passwords: AssertUnwindSafe<Arc<Passwords>>,
 }
 
 impl DurableObject for WorldObject {
     fn new(_state: State, env: Env) -> Self {
+        let (burst, interval) = LOGIN_CHECKS;
+        let passwords = Passwords::inline().with_pace(burst, interval, now);
         Self {
             env,
             world: Arc::new(World::new()),
             store: AssertUnwindSafe(OnceCell::new()),
+            passwords: AssertUnwindSafe(Arc::new(passwords)),
         }
     }
 
@@ -75,9 +86,10 @@ impl DurableObject for WorldObject {
         let WebSocketPair { client, server } = WebSocketPair::new()?;
         relay::accept(&server)?;
         let world = self.world.clone();
+        let passwords = self.passwords.clone();
         // This socket keeps the object in memory, and the world with it.
         spawn_local(async move {
-            if let Err(err) = serve(&server, store, world).await {
+            if let Err(err) = serve(&server, store, world, passwords).await {
                 console_log!("gromnie-server: connection failed: {err}");
             }
             // It may already be closed.
@@ -100,13 +112,19 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
 }
 
 /// Run one client's connection until its socket closes.
-async fn serve(socket: &WebSocket, store: Arc<dyn Store>, world: Arc<World>) -> Result<()> {
+async fn serve(
+    socket: &WebSocket,
+    store: Arc<dyn Store>,
+    world: Arc<World>,
+    passwords: Arc<Passwords>,
+) -> Result<()> {
     let mut events = socket.events()?;
     let connect = {
         let world = world.clone();
         move || {
             Connection::new(now, |msg| console_log!("{}", msg), store.clone())
                 .with_world(world.clone())
+                .with_passwords(passwords.clone())
                 // Cloudflare only gives most plans one UDP port, and a second
                 // one would be a separate flow that can't share this
                 // connection.

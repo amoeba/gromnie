@@ -36,6 +36,16 @@ its D1 and on-disk storage experimental, so back that directory up.
 
 If you don't need Cloudflare's runtime, the native `gromnie-server` is simpler.
 
+## Passwords
+
+Passwords are stored as Argon2id hashes. Each login makes one, which takes about
+40 ms of CPU time and holds up everyone else in the world for as long.
+
+Older versions stored passwords as plain text, and this one refuses to use their
+databases. To start over, delete the databases for accounts (`gromnie-auth`) and
+characters (`gromnie-shard`) and create them again, as in `wrangler.toml`. On
+your own machine, delete `data` instead.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this

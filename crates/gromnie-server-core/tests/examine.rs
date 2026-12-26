@@ -120,7 +120,7 @@ const DECEPTION: u32 = 20;
 #[tokio::test]
 async fn players_see_what_the_real_game_showed() {
     let server = Server::new();
-    server.store.create_account("a", "pw", 0.0).await.unwrap();
+    register(&*server.store, "a").await;
     // A Lugian woman
     let setup = CharacterSetup::from_raw(8, 2);
     let added = server.store.add_character("a", "Ari", setup, 0.0).await;
@@ -187,7 +187,7 @@ async fn players_can_examine_themselves() {
 #[tokio::test]
 async fn an_olthoi_is_not_human() {
     let server = Server::new();
-    server.store.create_account("a", "pw", 0.0).await.unwrap();
+    register(&*server.store, "a").await;
     for (name, heritage) in [("Ari", 12), ("Bo", 13)] {
         let setup = CharacterSetup::from_raw(heritage, 1);
         let added = server.store.add_character("a", name, setup, 0.0).await;
