@@ -21,11 +21,11 @@ A mechanic that isn't listed is **undecided**.
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
-| Tells | Tells by name, and to the selected player | |
+| Tells | Tells by name, and to the selected player; the client can reply to the last one | |
 | Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
 | Squelches | By character, by account and for everyone; offline players too | |
 | AFK | AFK mode and message | |
-| Fellowships | Create, recruit, dismiss, quit, leader, openness, chat | Updates for a single member |
+| Fellowships | Create, recruit, dismiss, quit, leader, openness, chat; members who join and vitals that are raised show up for the others | |
 | Attribute training | Spend experience on attributes and vitals | |
 | Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. Others see everyone run as fast as their Run skill allows | |
 | Recall commands | All of them go to the spawn point | |

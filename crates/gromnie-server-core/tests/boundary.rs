@@ -124,13 +124,13 @@ async fn connection_replies_are_asheron_packets() {
             .await,
     );
     let added = store.add_character("boundary", "Hero", CharacterSetup::default(), 0.0);
-    assert_eq!(added.await.unwrap(), AddCharacter::Added(1));
+    assert_eq!(added.await.unwrap(), AddCharacter::Added(0x5000_0001));
     replies.extend(connection.handle_datagram(&connect_response(1)).await);
     replies.extend(connection.handle_datagram(&fragment(0xF7E6, &[])).await);
     replies.extend(connection.handle_datagram(&fragment(0xF7C8, &[])).await);
     replies.extend(
         connection
-            .handle_datagram(&enter_world(1, "boundary"))
+            .handle_datagram(&enter_world(0x5000_0001, "boundary"))
             .await,
     );
 

@@ -1639,6 +1639,7 @@ dependencies = [
  "gromnie-client",
  "gromnie-events",
  "gromnie-server-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",

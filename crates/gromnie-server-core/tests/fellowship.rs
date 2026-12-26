@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::enums::Channel;
+use asheron_rs::enums::{Channel, FellowUpdateType};
 use asheron_rs::gameevents::{
-    CommunicationChannelBroadcast, FellowshipFullUpdate, LoginPlayerDescription,
+    CommunicationChannelBroadcast, FellowshipFullUpdate, FellowshipUpdateFellow,
+    LoginPlayerDescription,
 };
 use asheron_rs::readers::{ACDataType, read_string, read_u32, read_wstring};
 use asheron_rs::types::{Fellowship, ObjectId};
@@ -162,6 +163,7 @@ fn channel_chat(channel: u32, context: u32, text: &str, claimed_speaker: u32) ->
 #[derive(Clone, Debug, PartialEq)]
 enum Seen {
     Full(Box<Fellowship>),
+    Fellow(Box<FellowshipUpdateFellow>),
     UpdateDone,
     Quit(u32),
     Dismiss(u32),
@@ -311,6 +313,7 @@ impl Inbox {
             0x2BE => Seen::Full(Box::new(
                 FellowshipFullUpdate::read(&mut reader).unwrap().fellowship,
             )),
+            0x2C0 => Seen::Fellow(Box::new(FellowshipUpdateFellow::read(&mut reader).unwrap())),
             0x1C9 => Seen::UpdateDone,
             0xA3 => Seen::Quit(read_u32(&mut reader).unwrap()),
             0xA4 => Seen::Dismiss(read_u32(&mut reader).unwrap()),
@@ -393,6 +396,10 @@ impl Server {
 
     fn wait(&self, seconds: u64) {
         self.now.fetch_add(seconds, Ordering::Relaxed);
+    }
+
+    fn now(&self) -> f64 {
+        self.now.load(Ordering::Relaxed) as f64
     }
 
     fn connect(&self) -> Connection {
@@ -529,6 +536,12 @@ impl Player {
         }
     }
 
+    /// Put experience into a vital.
+    async fn train(&mut self, vital: u32, amount: u32) -> Vec<Seen> {
+        let data = [vital, amount].map(u32::to_le_bytes).concat();
+        self.send(game_action(0x44, &data)).await
+    }
+
     /// A game action whose data is one number.
     async fn act(&mut self, opcode: u32, value: u32) -> Vec<Seen> {
         self.send(game_action(opcode, &value.to_le_bytes())).await
@@ -553,7 +566,7 @@ impl Player {
     async fn join(&mut self, inviter: &mut Player) {
         let context = self.invited_by(inviter).await;
         only_update(&self.answer(context, true).await);
-        only_update(&inviter.pushed());
+        assert_eq!(joined(&inviter.pushed()), self.id);
     }
 
     async fn invited_by(&mut self, inviter: &mut Player) -> u32 {
@@ -595,8 +608,32 @@ async fn fellowship_of_three(server: &Server) -> [Player; 3] {
     leader.create("Roadhouse").await;
     second.join(&mut leader).await;
     third.join(&mut leader).await;
-    only_update(&second.pushed());
+    assert_eq!(joined(&second.pushed()), third.id);
     [leader, second, third]
+}
+
+/// The ID of the player who joined, which is all that `seen` is about.
+fn joined(seen: &[Seen]) -> u32 {
+    match seen {
+        [Seen::Fellow(update)] if update.update_type == FellowUpdateType::FullUpdate => {
+            update.object_id.0
+        }
+        other => panic!("expected that someone joined: {other:?}"),
+    }
+}
+
+/// The updates about vitals in `seen`, which has nothing else: whose they are,
+/// and their maximums.
+fn vitals(seen: &[Seen]) -> Vec<(u32, [u32; 3])> {
+    let updates = seen.iter().map(|seen| match seen {
+        Seen::Fellow(update) if update.update_type == FellowUpdateType::UpdateVitals => {
+            let fellow = &update.fellow;
+            let maximums = [fellow.max_health, fellow.max_stamina, fellow.max_mana];
+            (update.object_id.0, maximums)
+        }
+        other => panic!("expected vitals: {other:?}"),
+    });
+    updates.collect()
 }
 
 fn member_ids(fellowship: &Fellowship) -> Vec<u32> {
@@ -678,7 +715,7 @@ async fn players_join_by_accepting_an_invitation() {
     let seen = friend.answer(context, true).await;
     assert_eq!(member_ids(only_update(&seen)), [leader.id, friend.id]);
     assert_eq!(only_update(&seen).leader_id, ObjectId(leader.id));
-    assert_eq!(leader.pushed(), seen);
+    assert_eq!(joined(&leader.pushed()), friend.id);
 
     // An invitation works once.
     assert_eq!(friend.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
@@ -785,7 +822,7 @@ async fn two_players_cannot_both_take_the_last_place() {
         second.answer(second_context, true).await,
         [Seen::Error(FULL)]
     );
-    assert_eq!(leader.pushed(), seen);
+    assert_eq!(joined(&leader.pushed()), first.id);
     assert_eq!(leader.recruit(second.id).await, [Seen::Error(FULL)]);
 }
 
@@ -1092,6 +1129,109 @@ async fn updates_have_current_vitals() {
     assert_eq!((fellow.max_health, fellow.max_stamina), (57, 61));
 }
 
+/// Whoever joins gets all of the fellowship, and the others only get the new
+/// member.
+#[tokio::test]
+async fn fellows_are_told_who_joined() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut second = server.enter("second").await;
+    let mut third = server.enter("third").await;
+    third.train(HEALTH, 100).await;
+    leader.create("Roadhouse").await;
+    second.join(&mut leader).await;
+
+    let context = third.invited_by(&mut leader).await;
+    let seen = third.answer(context, true).await;
+    let [Seen::Full(fellowship)] = &seen[..] else {
+        panic!("{seen:?}");
+    };
+    let ids = [leader.id, second.id, third.id];
+    assert_eq!(member_ids(fellowship), ids);
+
+    let seen = leader.pushed();
+    assert_eq!(second.pushed(), seen);
+    let [Seen::Fellow(update)] = &seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(update.object_id, ObjectId(third.id));
+    assert_eq!(update.update_type, FellowUpdateType::FullUpdate);
+    assert_eq!(update.fellow, fellowship.members.table[&update.object_id]);
+    assert_eq!(update.fellow.max_health, 56);
+}
+
+const HEALTH: u32 = 1;
+
+/// Only clients that show the fellowship panel need vitals.
+#[tokio::test]
+async fn open_panels_show_vitals_that_were_raised() {
+    let server = Server::new();
+    let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
+    let mut outsider = server.enter("outsider").await;
+    for player in [&mut second, &mut third, &mut outsider] {
+        player.act(UPDATE_REQUEST, 1).await;
+    }
+    third.act(UPDATE_REQUEST, 0).await;
+
+    // The player can be watching, too.
+    second.train(HEALTH, 100).await;
+    let raised = [(second.id, [56, 60, 60])];
+    assert_eq!(vitals(&second.pushed()), raised);
+    for player in [&mut leader, &mut third, &mut outsider] {
+        assert_eq!(player.pushed(), []);
+    }
+
+    // Endurance is part of two of them.
+    let train_endurance = [2u32, 110].map(u32::to_le_bytes).concat();
+    leader.send(game_action(0x45, &train_endurance)).await;
+    assert_eq!(vitals(&second.pushed()), [(leader.id, [56, 61, 60])]);
+    // Strength isn't part of any.
+    server.wait(60);
+    let train_strength = [1u32, 110].map(u32::to_le_bytes).concat();
+    leader.send(game_action(0x45, &train_strength)).await;
+    assert_eq!(second.pushed(), []);
+
+    // Someone who left doesn't watch anymore, and isn't watched.
+    second.act(QUIT, 0).await;
+    second.pushed();
+    leader.act(UPDATE_REQUEST, 1).await;
+    leader.pushed();
+    leader.train(HEALTH, 100).await;
+    second.train(HEALTH, 100).await;
+    assert_eq!(second.pushed(), []);
+    assert_eq!(vitals(&leader.pushed()).len(), 1);
+}
+
+/// Otherwise, a client could make the server send eight others an update for
+/// each of its messages.
+#[tokio::test]
+async fn raising_vitals_again_and_again_sends_few_updates() {
+    let server = Server::new();
+    let [mut leader, mut second, _third] = fellowship_of_three(&server).await;
+    leader.act(UPDATE_REQUEST, 1).await;
+    for _ in 0..10 {
+        second.train(HEALTH, 100).await;
+    }
+    let first = vitals(&leader.pushed());
+    assert_eq!(first, [(second.id, [56, 60, 60])]);
+
+    // The rest comes a little later, all at once.
+    server.wait(4);
+    server.world.expire(server.now());
+    assert_eq!(leader.pushed(), []);
+    server.wait(1);
+    server.world.expire(server.now());
+    let last = vitals(&leader.pushed());
+    assert_eq!(last.len(), 1);
+    let seen = leader.act(UPDATE_REQUEST, 1).await;
+    let health = only_update(&seen).members.table[&ObjectId(second.id)].max_health;
+    assert_eq!(last, [(second.id, [health, 60, 60])]);
+    assert!(health > 56);
+    server.wait(60);
+    server.world.expire(server.now());
+    assert_eq!(leader.pushed(), []);
+}
+
 #[tokio::test]
 async fn nothing_works_before_entering_the_world() {
     let server = Server::new();
@@ -1251,7 +1391,7 @@ async fn tells_by_id_do_not_say_who_exists() {
     let offline = gone.id;
     drop(gone);
     sender.pushed();
-    for target in [offline, 0, 999, 0x5000_0001, u32::MAX] {
+    for target in [offline, 0, 999, 0x5000_0999, u32::MAX] {
         assert_eq!(
             sender.tell_id(target, "Psst").await,
             [Seen::Error(CHARACTER_NOT_AVAILABLE)],

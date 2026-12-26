@@ -47,7 +47,7 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Friends list | Action | `SocialRemoveFriend`, `SocialAddFriend`, `SocialClearFriends` |
 | Friends list | Event | `SocialFriendsUpdate` |
 | Fellowships | Action | `FellowshipCreate`, `FellowshipQuit`, `FellowshipDismiss`, `FellowshipRecruit`, `FellowshipUpdateRequest`, `FellowshipAssignNewLeader`, `FellowshipChangeFellowOpeness`, `CharacterConfirmationResponse`, `CommunicationChannelBroadcast` |
-| Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
+| Fellowships | Event | `FellowshipQuit`, `FellowshipDismiss`, `FellowshipFellowUpdateDone`, `FellowshipFullUpdate`, `FellowshipUpdateFellow`, `FellowshipDisband`, `CharacterConfirmationRequest`, `CharacterConfirmationDone`, `CommunicationChannelBroadcast` |
 | Allegiances | Action | `AllegianceSwearAllegiance`, `AllegianceBreakAllegiance`, `AllegianceUpdateRequest`, `AllegianceAllegianceInfoRequest`, `AllegianceQueryAllegianceName`, `AllegianceClearAllegianceName`, `AllegianceSetAllegianceName`, `AllegianceSetAllegianceOfficer`, `AllegianceSetAllegianceOfficerTitle`, `AllegianceListAllegianceOfficerTitles`, `AllegianceClearAllegianceOfficerTitles`, `AllegianceDoAllegianceLockAction`, `AllegianceSetAllegianceApprovedVassal`, `AllegianceAllegianceChatGag`, `AllegianceSetMotd`, `AllegianceQueryMotd`, `AllegianceClearMotd`, `AllegianceBreakAllegianceBoot`, `AllegianceAllegianceChatBoot`, `AllegianceAddAllegianceBan`, `AllegianceRemoveAllegianceBan`, `AllegianceListAllegianceBans`, `AllegianceRemoveAllegianceOfficer`, `AllegianceListAllegianceOfficers`, `AllegianceClearAllegianceOfficers` |
 | Allegiances | Event | `AllegianceAllegianceUpdate`, `AllegianceAllegianceUpdateDone`, `AllegianceAllegianceLoginNotificationEvent`, `AllegianceAllegianceInfoResponseEvent` |
 | Allegiances | S2C | `QualitiesPrivateUpdateInt` |
@@ -81,7 +81,7 @@ their poses and gestures are part of `MovementMoveToState` and
 | Sessions | Event | `CharacterReturnPing` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
-| Fellowships | Event | `FellowshipUpdateFellow`, `FellowshipFellowStatsDone` |
+| Fellowships | Event | `FellowshipFellowStatsDone` |
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
 | System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |
 | Local chat | S2C | `CommunicationHearRangedSpeech` |

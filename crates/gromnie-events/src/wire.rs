@@ -7,10 +7,13 @@ use std::io::Cursor;
 use asheron_rs::enums::{GameEvent, PositionFlags};
 use asheron_rs::gameevents::{
     CommunicationChannelBroadcast, FellowshipDismiss, FellowshipFullUpdate, FellowshipQuit,
+    FellowshipUpdateFellow,
 };
 use asheron_rs::messages::s2c::{MovementPositionAndMovementEvent, MovementPositionEvent};
 use asheron_rs::readers::{ACDataType, ACReader, read_f32, read_string, read_u16, read_u32};
-use asheron_rs::types::{Fellowship, MovementData, ObjectId, Origin, PositionPack, Vector3};
+use asheron_rs::types::{
+    Fellow, Fellowship, MovementData, ObjectId, Origin, PositionPack, Vector3,
+};
 
 use crate::protocol_events::{FellowInfo, FellowshipInfo, GameEventMsg};
 
@@ -112,24 +115,26 @@ fn read_payload<T: ACDataType>(cursor: &mut Cursor<&[u8]>) -> Result<T, String> 
     T::read(cursor).map_err(parse_error)
 }
 
+fn fellow_info(id: ObjectId, fellow: Fellow) -> FellowInfo {
+    FellowInfo {
+        id: id.0,
+        name: fellow.name,
+        level: fellow.level,
+        xp_cached: fellow.xp_cached,
+        lum_cached: fellow.lum_cached,
+        max_health: fellow.max_health,
+        max_stamina: fellow.max_stamina,
+        max_mana: fellow.max_mana,
+        current_health: fellow.current_health,
+        current_stamina: fellow.current_stamina,
+        current_mana: fellow.current_mana,
+        share_loot: fellow.share_loot,
+    }
+}
+
 fn fellowship_info(fellowship: Fellowship) -> FellowshipInfo {
     let members = fellowship.members.table.into_iter();
-    let mut members: Vec<FellowInfo> = members
-        .map(|(id, fellow)| FellowInfo {
-            id: id.0,
-            name: fellow.name,
-            level: fellow.level,
-            xp_cached: fellow.xp_cached,
-            lum_cached: fellow.lum_cached,
-            max_health: fellow.max_health,
-            max_stamina: fellow.max_stamina,
-            max_mana: fellow.max_mana,
-            current_health: fellow.current_health,
-            current_stamina: fellow.current_stamina,
-            current_mana: fellow.current_mana,
-            share_loot: fellow.share_loot,
-        })
-        .collect();
+    let mut members: Vec<FellowInfo> = members.map(|(id, f)| fellow_info(id, f)).collect();
     members.sort_by_key(|member| member.id);
     let departed = fellowship.recently_departed.table.into_iter();
     FellowshipInfo {
@@ -157,6 +162,13 @@ pub fn parse_game_event_msg(event: GameEvent, payload: &[u8]) -> Result<GameEven
         GameEvent::FellowshipFullUpdate => GameEventMsg::FellowshipUpdated {
             fellowship: fellowship_info(read_payload::<FellowshipFullUpdate>(cursor)?.fellowship),
         },
+        GameEvent::FellowshipUpdateFellow => {
+            let update = read_payload::<FellowshipUpdateFellow>(cursor)?;
+            GameEventMsg::FellowshipMemberUpdated {
+                member: fellow_info(update.object_id, update.fellow),
+                update_type: update.update_type as u32,
+            }
+        }
         GameEvent::FellowshipQuit => GameEventMsg::FellowshipMemberQuit {
             member_id: read_payload::<FellowshipQuit>(cursor)?.object_id.0,
         },
@@ -446,6 +458,38 @@ mod tests {
                 parse(event.clone(), &payload[..len]).is_err(),
                 "{len} bytes"
             );
+        }
+    }
+
+    #[test]
+    fn decodes_an_update_about_one_member() {
+        let stats = words(&[0x5000_0001, 1, 2, 80, 103, 104, 105, 6, 7, 8, 2]);
+        let payload = [stats, string(b"Ari"), words(&[3])].concat();
+        let event = GameEvent::FellowshipUpdateFellow;
+        let member = FellowInfo {
+            id: 0x5000_0001,
+            name: "Ari".to_string(),
+            level: 80,
+            xp_cached: 1,
+            lum_cached: 2,
+            max_health: 103,
+            max_stamina: 104,
+            max_mana: 105,
+            current_health: 6,
+            current_stamina: 7,
+            current_mana: 8,
+            share_loot: true,
+        };
+        let update_type = 3;
+        assert_eq!(
+            parse(event.clone(), &payload),
+            debug(GameEventMsg::FellowshipMemberUpdated {
+                member,
+                update_type
+            })
+        );
+        for len in 0..payload.len() {
+            assert!(parse(event.clone(), &payload[..len]).is_err());
         }
     }
 

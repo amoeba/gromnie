@@ -48,6 +48,12 @@ use crate::moderation::{Record, Report, Role, Sanctions};
 /// until they're removed.
 pub const MAX_CHARACTERS: usize = 11;
 
+/// The IDs that characters can have, which is the range of ACE's player GUIDs.
+/// The client only takes someone for a player if their ID is in it. Otherwise it
+/// doesn't let the player reply to their tells, for example.
+pub const FIRST_CHARACTER_ID: u32 = 0x5000_0001;
+pub const LAST_CHARACTER_ID: u32 = 0x5FFF_FFFF;
+
 /// Any error surfaced by a storage adapter.
 #[derive(Debug, Clone)]
 pub struct StoreError {
@@ -59,6 +65,10 @@ impl StoreError {
         Self {
             message: message.into(),
         }
+    }
+
+    pub(crate) fn no_ids_left() -> Self {
+        Self::new("no character IDs are left")
     }
 }
 
@@ -222,7 +232,8 @@ pub trait Store: Send + Sync + 'static {
     /// Add a character with its stats to `account`, unless any account has one
     /// with this name. Case doesn't matter. An account can have
     /// `MAX_CHARACTERS`. The checks and both insertions have to be atomic. IDs
-    /// are never used again.
+    /// are from `FIRST_CHARACTER_ID` to `LAST_CHARACTER_ID`, and never used
+    /// again. It's an error if none are left.
     fn create_character<'a>(
         &'a self,
         account: &'a str,
@@ -590,7 +601,8 @@ impl Store for MemoryStore {
             // between accounts.
             let characters = guard.values().flat_map(|s| &s.characters);
             let highest = characters.clone().map(|c| c.id).max().unwrap_or(0);
-            let id = highest.max(*lock(&self.last_removed)?) + 1;
+            let highest = highest.max(*lock(&self.last_removed)?);
+            let id = FIRST_CHARACTER_ID.max(highest + 1);
             let name_in_use = { characters }.any(|c| c.name.eq_ignore_ascii_case(name));
             let Some(stored) = guard.get_mut(account) else {
                 return Ok(AddCharacter::NoAccount);
@@ -600,6 +612,9 @@ impl Store for MemoryStore {
             }
             if name_in_use {
                 return Ok(AddCharacter::NameInUse);
+            }
+            if id > LAST_CHARACTER_ID {
+                return Err(StoreError::no_ids_left());
             }
             stored.characters.push(CharacterRecord {
                 id,
@@ -994,5 +1009,23 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>> {
         Box::pin(async move { Ok(lock(&self.moderation)?.recent_reports()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn no_more_characters_can_be_added_once_all_ids_are_used() {
+        let store = MemoryStore::new();
+        *lock(&store.last_removed).unwrap() = LAST_CHARACTER_ID - 1;
+        store.create_account("one", "pw", 0.0).await.unwrap();
+        let add = |name| store.add_character("one", name, CharacterSetup::default(), 0.0);
+        let added = add("Ari").await.unwrap();
+        assert_eq!(added, AddCharacter::Added(LAST_CHARACTER_ID));
+        let error = add("Bo").await.unwrap_err().to_string();
+        assert_eq!(error, "no character IDs are left");
+        assert_eq!(add("Ari").await.unwrap(), AddCharacter::NameInUse);
     }
 }

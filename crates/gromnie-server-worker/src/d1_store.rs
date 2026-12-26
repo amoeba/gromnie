@@ -17,8 +17,8 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MAX_CHARACTERS, MemberRecord, Oath, Store, StoreError, WorldInfo,
-    add_time_played_sql, auth_schema, shard_schema, world_schema,
+    FriendRecord, MemberRecord, Oath, Store, StoreError, WorldInfo, add_time_played_sql,
+    auth_schema, shard_schema, world_schema,
 };
 use worker::{
     Env,
@@ -167,6 +167,7 @@ impl D1Store {
     }
 
     /// Apply the canonical schemas to all three databases (idempotent).
+    /// Fails if the characters have IDs from an older version.
     pub async fn migrate(&self) -> Result<(), StoreError> {
         SendFuture::new(self.auth.exec(&auth_schema(None)))
             .await
@@ -177,7 +178,12 @@ impl D1Store {
         SendFuture::new(self.world.exec(&world_schema(None)))
             .await
             .map_err(err)?;
-        Ok(())
+        let wrong = self.shard.prepare(shard_sql::count_wrong_ids(None));
+        let wrong: Option<u32> = SendFuture::new(wrong.first(Some("count")))
+            .await
+            .map_err(err)?;
+        let wrong = wrong.ok_or_else(|| StoreError::new("a count returned nothing"))?;
+        shard_sql::check_ids(wrong)
     }
 
     /// Run a statement on the shard database for its effect.
@@ -356,17 +362,13 @@ impl Store for D1Store {
             }
             let stmt = self
                 .shard
-                .prepare(shard_sql::count_characters(None))
-                .bind(&[JsValue::from_str(account)])
+                .prepare(shard_sql::why_not_added(None))
+                .bind(&[JsValue::from_str(account), JsValue::from_str(name)])
                 .map_err(err)?;
-            let count: Option<usize> = SendFuture::new(stmt.first(Some("count")))
+            let reason: Option<String> = SendFuture::new(stmt.first(Some("reason")))
                 .await
                 .map_err(err)?;
-            Ok(if count.unwrap_or(0) >= MAX_CHARACTERS {
-                AddCharacter::AccountFull
-            } else {
-                AddCharacter::NameInUse
-            })
+            shard_sql::not_added(&reason.unwrap_or_default())
         })
     }
 
