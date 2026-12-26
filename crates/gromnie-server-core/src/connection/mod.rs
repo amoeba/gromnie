@@ -12,6 +12,7 @@
 
 mod admission;
 mod allegiance;
+mod books;
 mod builders;
 mod character_deletion;
 mod character_info;

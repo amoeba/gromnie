@@ -38,6 +38,8 @@ are listed under World entry and Seeing players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents` |
+| Books and inscriptions | Action | `InventoryUseEvent`, `WritingBookPageData` |
+| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse`, `ItemUseDone` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
 | Local chat | S2C | `CommunicationHearSpeech`, `CommunicationHearEmote`, `CommunicationHearSoulEmote` |
 | Tells | Action | `CommunicationTalkDirectByName`, `CommunicationTalkDirect` |
@@ -102,6 +104,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
+| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage`, `WritingSetInscription` |
+| Books and inscriptions | Event | `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `ItemGetInscriptionResponse` |
 | Admin and moderation | C2S | `AdminSendAdminGetServerVersion` |
 | Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
@@ -120,13 +124,11 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Crafting | Action | `InventoryCreateTinkeringTool` |
 | Crafting | Event | `InventorySalvageOperationsResultData` |
-| Books and inscriptions | Action | `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookData`, `WritingBookDeletePage`, `WritingBookPageData`, `WritingSetInscription` |
-| Books and inscriptions | Event | `WritingBookOpen`, `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `WritingBookPageDataResponse`, `ItemGetInscriptionResponse` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryUseEvent`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
+| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
 | Items and inventory | S2C | `ItemParentEvent`, `InventoryPickupEvent` |
-| Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemServerSaysMoveItem`, `ItemUseDone`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemServerSaysMoveItem`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |

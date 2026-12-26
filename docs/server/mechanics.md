@@ -41,6 +41,7 @@ A mechanic that isn't listed is **undecided**.
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 | Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart from that, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal and Sack so far | Data for more kinds of items, as those are temporary; the starting items that retail gave each profession; how fast players may move items (undecided: 30 at once, then 1 a second) |
+| Books and inscriptions | Reading: players can open a book that they carry, and turn its pages. What books say is in the database, the same for everyone. The only one so far is Guide to Chat, and only the operator can hand it out | Writing in books; inscribing items; more books; reading books that lie on the ground or hang on hooks |
 
 ## Out
 
@@ -55,7 +56,6 @@ A mechanic that isn't listed is **undecided**.
 | Player trade | Trade windows between players |
 | Vendors | Buying and selling |
 | Crafting | Tinkering and salvage |
-| Books and inscriptions | Reading and writing books, inscribing items |
 | Death and PvP | Corpses, looting permissions, player killer status |
 | Monsters and NPCs | AI, spawns, dialogue |
 | Quests and contracts | Quest progress, the contract tracker |

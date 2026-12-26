@@ -10,7 +10,7 @@ use asheron_rs::enums::{
     GameAction, GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::gameactions::{
-    CommunicationChannelBroadcast, CommunicationTalkDirect, ItemAppraise,
+    CommunicationChannelBroadcast, CommunicationTalkDirect, InventoryUseEvent, ItemAppraise,
 };
 use asheron_rs::messages::{
     c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
@@ -159,6 +159,8 @@ pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
 pub const GAME_ACTION_PUT_ITEM_IN_CONTAINER: u32 = action_opcode!(InventoryPutItemInContainer);
 pub const GAME_ACTION_MERGE_STACKS: u32 = action_opcode!(InventoryStackableMerge);
 pub const GAME_ACTION_SPLIT_STACK: u32 = action_opcode!(InventoryStackableSplitToContainer);
+pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
+pub const GAME_ACTION_BOOK_PAGE: u32 = action_opcode!(WritingBookPageData);
 
 pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
 pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);
@@ -1356,6 +1358,12 @@ pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
 pub(crate) fn parse_appraise(action_data: &[u8]) -> Option<u32> {
     let appraise = ItemAppraise::read(&mut Cursor::new(action_data)).ok()?;
     Some(appraise.object_id.0)
+}
+
+/// Parse `InventoryUseEvent`: what to use.
+pub(crate) fn parse_use(action_data: &[u8]) -> Option<u32> {
+    let event = InventoryUseEvent::read(&mut Cursor::new(action_data)).ok()?;
+    Some(event.object_id.0)
 }
 
 /// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for

@@ -52,10 +52,12 @@ pub struct Definition {
     pub max_stack: u16,
     /// How many items fit in it, if it's a pack.
     pub items_capacity: Option<u8>,
+    /// How many pages it can have, if it's a book. What's on them is in `books`.
+    pub max_pages: Option<u8>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 19] = [
+const COLUMNS: [(&str, Column); 20] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -75,6 +77,7 @@ const COLUMNS: [(&str, Column); 19] = [
     ("burden", Column::Number),
     ("max_stack", Column::Amount),
     ("items_capacity", Column::OptionalCapacity),
+    ("max_pages", Column::OptionalCapacity),
 ];
 
 #[derive(Clone, Copy)]
@@ -149,6 +152,7 @@ impl Definition {
             self.burden.to_string(),
             self.max_stack.to_string(),
             number(self.items_capacity.map(Into::into)),
+            number(self.max_pages.map(Into::into)),
         ];
         values.join(", ")
     }
@@ -156,7 +160,7 @@ impl Definition {
 
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017.
-pub(crate) fn temporary() -> [Definition; 4] {
+pub(crate) fn temporary() -> [Definition; 5] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -177,6 +181,7 @@ pub(crate) fn temporary() -> [Definition; 4] {
         burden: 50,
         max_stack: 100,
         items_capacity: None,
+        max_pages: None,
     };
     [
         food(258, "Apple", None, 0x1049, 0x0200_00EB),
@@ -212,6 +217,24 @@ pub(crate) fn temporary() -> [Definition; 4] {
             max_stack: 1,
             items_capacity: Some(24),
             ..food(166, "Sack", None, 0x1A82, 0x0200_0181)
+        },
+        // Retail's had 12 pages.
+        Definition {
+            kind: ItemType::WRITABLE.bits(),
+            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::BOOK).bits(),
+            use_radius: Some(0.3),
+            scale: Some(1.22),
+            value: 0,
+            burden: 5,
+            max_stack: 1,
+            max_pages: Some(12),
+            ..food(
+                29328,
+                "Guide to Chat",
+                Some("Guides to Chat"),
+                0x12D5,
+                0x0200_0153,
+            )
         },
     ]
 }

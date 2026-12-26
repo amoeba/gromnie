@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::{GameAction, PacketHeaderFlags};
+use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -1242,6 +1242,43 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         );
         become_stacks(&[(new, 5)]).await;
     }
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// What's in books is in the world database, line breaks included.
+#[tokio::test]
+async fn worker_d1_opens_books() {
+    if !gate() {
+        return;
+    }
+
+    const GUIDE: u32 = 29328;
+    const BOOK: u32 = 0x8000_0100;
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-books",
+        std::process::id()
+    ));
+    let (port, http) = (free_udp_port(), free_http_port());
+    let mut worker = WorkerGuard::new("books", port, http, &persist, "books");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(port, "ari", "Ari").await);
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let sql = "INSERT INTO items (id, class, amount, owner) SELECT ?1, ?2, 1, id FROM characters";
+    assert_eq!(shard.execute(sql, [BOOK, GUIDE]), Ok(1));
+
+    let pages = MemoryStore::new().book_pages(GUIDE).await.unwrap();
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let use_item = GameAction::InventoryUseEvent as u32;
+    client.send(0xF7B1, &words(&[0, use_item, BOOK]));
+    let open = GameEvent::WritingBookOpen as u32;
+    client.wait_for(&words(&[open, BOOK, 12, 12, 1000, pages.len() as u32]));
+    let ask = GameAction::WritingBookPageData as u32;
+    client.send(0xF7B1, &words(&[0, ask, BOOK, 1]));
+    let (heading, _) = pages[1].text.split_at(40);
+    assert!(heading.contains('\n'));
+    client.wait_for(heading.as_bytes());
+    drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
 

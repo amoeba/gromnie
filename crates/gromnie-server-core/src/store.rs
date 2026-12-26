@@ -41,6 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::items::books::{self, Page};
 use crate::items::store::{Items, Moved};
 use crate::items::{Definition, GiveItem, ItemRecord, Move, NewItem, Stack, definitions};
 use crate::moderation::store::{self as moderation_store, Tables};
@@ -304,6 +305,12 @@ pub trait Store: Send + Sync + 'static {
         classes: &'a [u32],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>>;
 
+    /// What's in books of this class, page by page.
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>>;
+
     /// Move, merge or split items that a character has, completely or not at
     /// all. Returns `None` without doing anything if what they have isn't
     /// exactly what the move was planned with. This has to be atomic, so that no
@@ -519,8 +526,9 @@ pub fn world_schema(prefix: Option<&str>) -> String {
         None => "world_info".to_string(),
     };
     let items = definitions::schema(prefix);
+    let books = books::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books}"
     )
 }
 
@@ -795,6 +803,13 @@ impl Store for MemoryStore {
         let all = definitions::temporary().into_iter();
         let wanted = all.filter(|definition| classes.contains(&definition.class));
         Box::pin(std::future::ready(Ok(wanted.collect())))
+    }
+
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(std::future::ready(Ok(books::temporary(class))))
     }
 
     fn move_items<'a>(
