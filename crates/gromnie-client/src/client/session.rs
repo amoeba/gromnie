@@ -13,6 +13,8 @@ pub struct ConnectionState {
     pub seed: u32,
     /// The keys for the checksums of our packets, one for each sequence number.
     pub keys: Isaac,
+    /// When the last ConnectResponse was sent. None once the server answered it.
+    pub unanswered_since: Option<Instant>,
 }
 
 /// Account credentials
