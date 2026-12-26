@@ -13,8 +13,9 @@ use asheron_rs::network::crypto::Isaac;
 /// The sequence number of the first packet with an encrypted checksum.
 pub(crate) const FIRST_SEQUENCE: u32 = 2;
 
-/// How many packets in a row can get lost. This limits how many keys a made-up
-/// sequence number can make us work out, which happens once.
+/// How far a sequence number can be ahead of the newest one. So one packet fewer
+/// than this can get lost in a row. It limits how many keys a made-up number can
+/// make us work out, which happens once.
 const AHEAD: u32 = 2048;
 
 /// How late a packet can be, in packets that were sent after it. Clients send
@@ -118,6 +119,23 @@ mod tests {
             assert!(!window.use_up(sequence + AHEAD, 0xBAD));
             assert!(window.unused.len() <= (BEHIND + AHEAD) as usize);
         }
+    }
+
+    #[test]
+    fn a_packet_can_only_be_so_far_ahead() {
+        let mut window = PacketKeys::new(SEED);
+        let all: Vec<_> = keys(AHEAD + 1).collect();
+        let (newest, first_key) = all[0];
+        assert!(window.use_up(newest, first_key));
+        let mut other = PacketKeys::new(SEED);
+        assert!(other.use_up(newest, first_key));
+
+        let (sequence, key) = all[AHEAD as usize];
+        assert_eq!(sequence, newest + AHEAD);
+        assert!(window.use_up(sequence, key));
+
+        let (sequence, key) = keys(AHEAD + 2).next_back().unwrap();
+        assert!(!other.use_up(sequence, key));
     }
 
     #[test]

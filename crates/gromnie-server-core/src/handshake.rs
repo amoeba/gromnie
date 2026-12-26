@@ -48,15 +48,22 @@ impl Handshake {
             }
             return answer;
         }
-        for index in 0..self.logins.len() {
-            let answer = self.logins[index].handle_datagram(datagram).await;
-            if self.logins[index].trusts_sender() {
+        let mut answers = Vec::new();
+        let mut index = 0;
+        while let Some(connection) = self.logins.get_mut(index) {
+            // A moderator may have ended it. Then this is what the client is
+            // told, whoever the datagram is from.
+            answers.extend(connection.handle_datagram(datagram).await);
+            if connection.trusts_sender() {
                 self.done = self.logins.remove(index);
                 self.logins.clear();
-                return answer;
+            } else if connection.is_over() {
+                self.logins.remove(index);
+            } else {
+                index += 1;
             }
         }
-        Vec::new()
+        answers
     }
 
     /// The client's connection, once it's clear which one that is.

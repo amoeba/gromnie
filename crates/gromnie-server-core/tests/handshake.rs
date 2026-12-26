@@ -10,6 +10,7 @@ use common::*;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::handshake::{Handshake, MAX_LOGINS};
 use gromnie_server_core::moderation::Role;
+use gromnie_server_core::protocol::{OPCODE_LOGIN_ACCOUNT_BOOTED, parse_fragment};
 use gromnie_server_core::store::MemoryStore;
 
 const DDD_RESPONSE: u32 = 0xF7E6;
@@ -99,6 +100,36 @@ async fn a_player_who_was_booted_while_waiting_can_log_in_again() {
     let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
     assert!(!handshake.handle_datagram(&response).await.is_empty());
     assert!(handshake.take_connection().is_some());
+}
+
+/// The client may go on with the handshake instead of repeating its login.
+#[tokio::test]
+async fn a_player_who_was_booted_while_waiting_is_told() {
+    let store = Arc::new(MemoryStore::new());
+    let server = Arc::new(Server::with_store(store.clone()));
+    server.add("player", "Ari").await;
+    let mo = server.add("staff", "Mo").await;
+    assert!(store.set_role("staff", Role::Moderator).unwrap());
+    let mut moderator = server.enter("staff", mo).await;
+    let mut handshake = handshake(&server);
+    handshake.handle_datagram(&login("before")).await;
+    let answer = handshake.handle_datagram(&login("player")).await;
+    let after = handshake.handle_datagram(&login("after")).await;
+
+    moderator.send(talk("@boot Ari")).await;
+    let mut player = server.connect("player");
+    player.sealer.receive(&answer[0]);
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    let booted = handshake.handle_datagram(&response).await;
+    let codes: Vec<_> = booted.iter().filter_map(|d| parse_fragment(d)).collect();
+    assert!(
+        matches!(codes[..], [(_, OPCODE_LOGIN_ACCOUNT_BOOTED, _)]),
+        "{codes:?}"
+    );
+    assert!(handshake.take_connection().is_none());
+    assert!(handshake.handle_datagram(&response).await.is_empty());
+    // The others are still waiting.
+    assert_eq!(handshake.handle_datagram(&login("after")).await, after);
 }
 
 #[tokio::test]
