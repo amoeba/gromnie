@@ -1276,11 +1276,12 @@ pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
     read_u32(&mut Cursor::new(action_data)).ok()
 }
 
-/// Parse `ItemAppraise`: the ID of what to examine, or 0 for nothing.
+/// Parse `CharacterFinishBarber`: what the character should look like.
 pub(crate) fn parse_finish_barber(action_data: &[u8]) -> Option<CharacterFinishBarber> {
     CharacterFinishBarber::read(&mut Cursor::new(action_data)).ok()
 }
 
+/// Parse `ItemAppraise`: the ID of what to examine, or 0 for nothing.
 pub(crate) fn parse_appraise(action_data: &[u8]) -> Option<u32> {
     let appraise = ItemAppraise::read(&mut Cursor::new(action_data)).ok()?;
     Some(appraise.object_id.0)

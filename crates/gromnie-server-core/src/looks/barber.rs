@@ -165,6 +165,7 @@ impl LookTable {
             };
             looks.map_or(nothing, |looks| garment(looks).clone())
         };
+        let shades = self.hair_colors.first()?;
         let first = Looks {
             eyes: 0,
             nose: 0,
@@ -172,8 +173,8 @@ impl LookTable {
             hair_style: 0,
             hair_color: 0,
             eye_color: 0,
-            skin_hue: Some(Hue::of_place(0, 1)),
-            hair_hue: Some(Hue::of_place(0, 1)),
+            skin_hue: Some(Hue::of_place(0, self.skins.len())),
+            hair_hue: Some(Hue::of_place(0, shades.len())),
             hat: clothes(|looks| &looks.hat),
             shirt: clothes(|looks| &looks.shirt),
             trousers: clothes(|looks| &looks.trousers),
@@ -348,6 +349,16 @@ mod tests {
             let form = table.form(&new, setup).unwrap();
             assert_eq!(table.restyle(&first, &form, setup), Some(new));
         }
+    }
+
+    #[test]
+    fn a_new_look_has_the_first_of_everything() {
+        let setup = setup(HeritageGroup::Aluvian, Gender::Male);
+        let table = table(vec![hair(1, None), hair(2, None)]);
+        let form = table.form(&looks(&table, setup), setup).unwrap();
+        let palettes = (form.skin_palette, form.hair_palette, form.eyes_palette);
+        assert_eq!(palettes, (10, 40, 70));
+        assert_eq!((form.head.model, form.eyes.0), (1, 80));
     }
 
     #[test]

@@ -53,7 +53,8 @@ const ENTRIES: (u32, f64) = (5, 10.0);
 /// The same for deleting and restoring characters. It's enough to delete all of
 /// them at once.
 const DELETIONS: (u32, f64) = (15, 10.0);
-/// The same for going to the barber. Everyone near is told about each new look.
+/// The same for going to the barber, whether or not anything changes there. That
+/// reads the store, and everyone near is told about a new look.
 const HAIRCUTS: (u32, f64) = (3, 20.0);
 /// The same for asking others whether one may swear allegiance to them.
 const OFFERS: (u32, f64) = (5, 10.0);
@@ -934,10 +935,10 @@ impl Presence {
 
     /// Show everyone near what the character looks like now. Returns the number of
     /// the change, unless another connection plays the character now.
-    pub(crate) fn restyle(&self, now: f64, look: Option<Arc<Look>>) -> Option<u16> {
+    pub(crate) fn restyle(&self, now: f64, look: Arc<Look>) -> Option<u16> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        session.avatar.appearance.look = look;
+        session.avatar.appearance.look = Some(look);
         let number = session.body.change_look();
         state.announce(self.character, now);
         Some(number)

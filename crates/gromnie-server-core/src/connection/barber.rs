@@ -25,6 +25,7 @@ const NO_BARBER: &str = "The barber isn't available, as this server has no looks
 const NOT_NOW: &str = "The barber isn't here right now. Try again.";
 const REFUSED: &str = "The barber can't do that.";
 const NOT_SAVED: &str = "Your new look couldn't be saved. Try again.";
+const NOT_SHOWN: &str = "Your new look is saved, but it can't be shown.";
 
 impl Connection {
     /// Show the client's barber, with what the character looks like now. The
@@ -97,11 +98,14 @@ impl Connection {
         };
         self.log(&format!("New look of {name} ({id})"));
 
-        let look = self.load_look(setup, Some(&new)).await;
-        let appearance = Appearance { setup, look };
+        let Some(look) = self.look_from(&table, setup, &new).await else {
+            return self.build_textbox_string(NOT_SHOWN);
+        };
         let now = (self.now_fn)();
-        let look = appearance.look.clone();
-        let restyled = self.presence.as_ref().and_then(|p| p.restyle(now, look));
+        let presence = self.presence.as_ref();
+        let restyled = presence.and_then(|p| p.restyle(now, look.clone()));
+        let look = Some(look);
+        let appearance = Appearance { setup, look };
         let Some(number) = restyled else {
             return Vec::new();
         };

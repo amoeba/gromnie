@@ -19,7 +19,17 @@ impl Connection {
     ) -> Option<Arc<Look>> {
         let looks = looks?;
         let table = self.load_look_table(setup).await.ok()??;
-        let clothes = self.load_clothes(&table, looks).await;
+        self.look_from(&table, setup, looks).await
+    }
+
+    /// The same, with what players can choose from already loaded.
+    pub(super) async fn look_from(
+        &self,
+        table: &LookTable,
+        setup: CharacterSetup,
+        looks: &Looks,
+    ) -> Option<Arc<Look>> {
+        let clothes = self.load_clothes(table, looks).await;
         let look = table.look(looks, setup, &clothes);
         if look.is_none() {
             let (id, _) = self.actor_identity();

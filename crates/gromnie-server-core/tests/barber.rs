@@ -298,6 +298,17 @@ async fn looks_cant_change_all_the_time() {
 }
 
 #[tokio::test]
+async fn a_visit_counts_even_if_nothing_changes() {
+    let mut shop = Shop::new(CHOICE).await;
+    for _ in 0..3 {
+        assert_eq!(started(&shop.open().await), FORM);
+    }
+    assert_eq!(text(&shop.open().await), TOO_OFTEN);
+    shop.server.wait(20);
+    assert_eq!(started(&shop.open().await), FORM);
+}
+
+#[tokio::test]
 async fn a_look_that_isnt_saved_isnt_shown() {
     let mut shop = Shop::new(CHOICE).await;
     shop.open().await;
@@ -306,6 +317,20 @@ async fn a_look_that_isnt_saved_isnt_shown() {
     assert_eq!(shop.watcher.pushed(), []);
     shop.store.failing_saves.store(false, Ordering::Relaxed);
     assert_eq!(started(&shop.open().await), FORM);
+}
+
+#[tokio::test]
+async fn a_saved_look_is_shown_even_if_the_tables_cant_be_read_again() {
+    let mut shop = Shop::new(CHOICE).await;
+    shop.open().await;
+    // It reads the tables and the stats, and then waits to save.
+    let finishing = shop
+        .store
+        .start_after(2, shop.player.send(finish(NEW_FORM)));
+    shop.store.failing_looks.store(true, Ordering::Relaxed);
+    let (_, own, _) = changed(&finishing.await);
+    assert_eq!(shown(&own), new_look());
+    assert_eq!(changed(&shop.watcher.pushed()).1, own);
 }
 
 #[tokio::test]
@@ -426,7 +451,9 @@ async fn characters_without_a_look_can_get_one() {
     };
     let mut shop = Shop::new(wrong).await;
     let start = started(&shop.open().await);
-    assert_eq!(start[1], 0x0100_0400, "the first of everything");
+    // The first of everything
+    assert_eq!(start[1], 0x0100_0400);
+    assert_eq!(start[10..13], [0x0400_0100, 0x0400_0200, 0x0400_0300]);
     let (_, own, _) = changed(&shop.finish(NEW_FORM).await);
     assert_eq!(shown(&own).0.len(), 3, "it keeps its clothes");
 }
