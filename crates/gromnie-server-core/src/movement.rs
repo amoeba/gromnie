@@ -118,18 +118,9 @@ pub struct Position {
 }
 
 impl Position {
-    /// Where everyone enters the world: an outdoor landcell in a flat,
-    /// object-free retail landblock (`client_cell_1.dat` 0xEDEEFFFF: all 81
-    /// terrain cells are SandYellow with height byte 0 and HasObjects=0). Its
-    /// 3x3 neighbours are also flat sand, so the client can stream and render
-    /// a flat plane from its local cell/portal DATs without DDD patches. 0x25
-    /// is cell (4,4), so the matching landblock-local origin is (108, 108);
-    /// height 0 maps to z=0.0 in the region height table.
-    pub(crate) const SPAWN: Self = Self {
-        cell: 0xEDEE_0025,
-        origin: [108.0, 108.0, 0.005],
-        heading: [0.945327, 0.326123],
-    };
+    /// A place for tests, where nearly every character starts.
+    #[cfg(test)]
+    pub(crate) const HOLTBURG: Self = crate::towns::StartingTown::Holtburg.position();
 
     /// `rotation` is a quaternion: W, X, Y, Z.
     pub(crate) fn new(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Option<Self> {
@@ -402,10 +393,11 @@ impl Snapshot {
     }
 }
 
-impl Default for Snapshot {
-    fn default() -> Self {
+impl Snapshot {
+    /// Someone who stands still at `position`.
+    pub(crate) fn at(position: Position) -> Self {
         Self {
-            position: Position::SPAWN,
+            position,
             motion: Motion::default(),
             run_rate: 1.0,
             jump: None,
@@ -638,6 +630,8 @@ pub(crate) enum Correction {
 #[derive(Debug)]
 pub(crate) struct Body {
     state: Snapshot,
+    /// Where it entered the world, and where recalls take it.
+    pub(crate) home: Position,
     /// How fast it runs from its next motion on, as a factor.
     pub(crate) run_rate: f32,
     /// Where it was when others were last told about it.
@@ -687,15 +681,16 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    /// The body of a character that enters the world, hidden.
-    pub(crate) fn enter(now: f64) -> Self {
+    /// The body of a character that enters the world at `home`, hidden.
+    pub(crate) fn enter(now: f64, home: Position) -> Self {
         Self {
             state: Snapshot {
                 hidden: true,
-                ..Snapshot::default()
+                ..Snapshot::at(home)
             },
+            home,
             run_rate: 1.0,
-            announced: Position::SPAWN,
+            announced: home,
             has_news: false,
             travel: Budget::new(MAX_SPEED, MAX_SPEED * LAG),
             fall: Budget::new(MAX_FALL_SPEED, MAX_FALL_SPEED * LAG),
@@ -711,9 +706,9 @@ impl Body {
                 number: 0,
             },
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
-            told: Position::SPAWN,
+            told: home,
             loading: true,
-            loading_at: Position::SPAWN,
+            loading_at: home,
             loading_since: now,
             has_loaded: false,
             flashes: Budget::new(FLASH_RATE, FLASH_BURST),
@@ -1066,7 +1061,7 @@ mod tests {
 
     /// The body of a character whose client has loaded the world.
     fn loaded_body() -> Body {
-        let mut body = Body::enter(0.0);
+        let mut body = Body::enter(0.0, Position::HOLTBURG);
         body.finish_loading();
         body
     }
@@ -1076,7 +1071,7 @@ mod tests {
             kind,
             gestures: Vec::new(),
             sequence,
-            position: Position::new(Position::SPAWN.cell, origin, [1.0, 0.0, 0.0, 0.0]),
+            position: Position::new(Position::HOLTBURG.cell, origin, [1.0, 0.0, 0.0, 0.0]),
             instance: INSTANCE_SEQUENCE,
             teleport: 0,
             force_position: 0,
@@ -1089,16 +1084,16 @@ mod tests {
     #[test]
     fn positions_are_the_same_after_they_were_stored() {
         let odd = Position {
-            origin: [100.0 + 1.0 / 3.0, 119.999_99, -1e-7],
-            ..Position::SPAWN
+            origin: [80.0 + 1.0 / 3.0, 19.999_99, -1e-7],
+            ..Position::HOLTBURG
         };
-        for position in [Position::SPAWN, odd] {
+        for position in [Position::HOLTBURG, odd] {
             assert_eq!(Position::from_text(&position.to_text()), Some(position));
         }
         for text in ["", "1", "1 2 3 4 5 6", "x 1 1 1 1 0", "3991797797 1 1 1 1"] {
             assert_eq!(Position::from_text(text), None, "{text}");
         }
-        let far = format!("{} 1 1 NaN 1 0", Position::SPAWN.cell);
+        let far = format!("{} 1 1 NaN 1 0", Position::HOLTBURG.cell);
         assert_eq!(Position::from_text(&far), None);
     }
 
@@ -1261,12 +1256,12 @@ mod tests {
         let mut body = loaded_body();
         body.follow(
             10.0,
-            &report(1, Kind::Jump([0.0, 5.0, 5.0]), Position::SPAWN.origin),
+            &report(1, Kind::Jump([0.0, 5.0, 5.0]), Position::HOLTBURG.origin),
         );
         let others = body.state.sequences;
         let mut last = body.own_position;
         for i in 2..5u8 {
-            let answer = body.follow(9.0 + f64::from(i), &airborne(i.into(), 109.0));
+            let answer = body.follow(9.0 + f64::from(i), &airborne(i.into(), 85.0));
             let Some(Correction::Unneeded(told)) = answer else {
                 panic!("{answer:?}");
             };
@@ -1284,27 +1279,27 @@ mod tests {
     fn airborne(sequence: u32, x: f32) -> Report {
         Report {
             airborne: true,
-            ..report(sequence, Kind::Position, [x, 108.0, 5.0])
+            ..report(sequence, Kind::Position, [x, 7.1, 99.0])
         }
     }
 
     #[test]
     fn a_position_in_a_jump_is_only_told_after_a_while() {
         let mut body = loaded_body();
-        body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 0.0]));
+        body.follow(10.0, &report(1, Kind::Position, [85.0, 7.1, 94.0]));
         let jump = Kind::Jump([0.0, 5.0, 5.0]);
         // Long after the last position
-        body.follow(50.0, &report(2, jump, [109.0, 108.0, 0.0]));
+        body.follow(50.0, &report(2, jump, [85.0, 7.1, 94.0]));
         let told = body.state.sequences.position;
-        body.follow(50.1, &airborne(3, 110.0));
+        body.follow(50.1, &airborne(3, 86.0));
         assert_eq!(body.state.sequences.position, told);
-        assert_eq!(body.position().origin[0], 110.0, "but the server knows");
-        body.follow(55.0, &airborne(4, 111.0));
+        assert_eq!(body.position().origin[0], 86.0, "but the server knows");
+        body.follow(55.0, &airborne(4, 87.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
-        body.follow(55.1, &airborne(5, 112.0));
+        body.follow(55.1, &airborne(5, 88.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(2));
         // Landing in the same place
-        body.follow(55.2, &report(6, Kind::Position, [112.0, 108.0, 5.0]));
+        body.follow(55.2, &report(6, Kind::Position, [88.0, 7.1, 99.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(3));
     }
 
@@ -1312,9 +1307,9 @@ mod tests {
     fn a_runner_who_never_jumps_has_no_old_position_to_tell() {
         let mut body = loaded_body();
         for i in 1..=70_000u32 {
-            let x = if i % 2 == 0 { 109.0 } else { 110.0 };
+            let x = if i % 2 == 0 { 85.0 } else { 86.0 };
             let now = f64::from(i);
-            body.follow(now, &report(i, Kind::Position, [x, 108.0, 0.0]));
+            body.follow(now, &report(i, Kind::Position, [x, 7.1, 94.0]));
             let age = body
                 .state
                 .sequences
@@ -1327,11 +1322,11 @@ mod tests {
     #[test]
     fn a_fall_without_a_jump_is_told_at_once() {
         let mut body = loaded_body();
-        body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 5.0]));
+        body.follow(10.0, &report(1, Kind::Position, [85.0, 7.1, 99.0]));
         let told = body.state.sequences.position;
-        body.follow(10.2, &airborne(2, 110.0));
+        body.follow(10.2, &airborne(2, 86.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
-        body.follow(10.4, &airborne(3, 111.0));
+        body.follow(10.4, &airborne(3, 87.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(2));
     }
 
@@ -1342,14 +1337,11 @@ mod tests {
             charging_jump: true,
             ..Motion::default()
         };
-        body.follow(
-            10.0,
-            &report(1, Kind::Motion(charging), [108.0, 108.0, 0.0]),
-        );
+        body.follow(10.0, &report(1, Kind::Motion(charging), [84.0, 7.1, 94.0]));
         assert!(body.state.motion.charging_jump);
         let jump = Kind::Jump([0.0, 5.0, 5.0]);
-        body.follow(11.0, &report(2, jump, [108.0, 108.0, 0.0]));
-        body.follow(12.0, &report(3, Kind::Position, [109.0, 108.0, 0.0]));
+        body.follow(11.0, &report(2, jump, [84.0, 7.1, 94.0]));
+        body.follow(12.0, &report(3, Kind::Position, [85.0, 7.1, 94.0]));
         assert!(!body.state.motion.charging_jump);
     }
 
@@ -1361,7 +1353,7 @@ mod tests {
             charging_jump: true,
             ..Motion::default()
         };
-        let here = Position::SPAWN.origin;
+        let here = Position::HOLTBURG.origin;
         body.follow(10.0, &report(1, Kind::Motion(charging), here));
         let told = body.state.sequences;
         body.has_news = false;
@@ -1375,13 +1367,13 @@ mod tests {
     fn a_jump_after_standing_still_is_not_interrupted() {
         let mut body = loaded_body();
         let jump = Kind::Jump([0.0, 5.0, 5.0]);
-        body.follow(10.0, &report(0, Kind::Position, [108.0, 108.0, 0.0]));
-        body.follow(100.0, &report(1, jump, [108.0, 108.0, 0.0]));
+        body.follow(10.0, &report(0, Kind::Position, [84.0, 7.1, 94.0]));
+        body.follow(100.0, &report(1, jump, [84.0, 7.1, 94.0]));
         let told = body.state.sequences.position;
-        body.follow(101.0, &airborne(2, 109.0));
+        body.follow(101.0, &airborne(2, 85.0));
         assert_eq!(body.state.sequences.position, told);
         assert!(body.state.jump.is_some());
-        body.follow(101.5, &report(3, Kind::Position, [110.0, 108.0, 0.0]));
+        body.follow(101.5, &report(3, Kind::Position, [86.0, 7.1, 94.0]));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
         assert_eq!(body.state.jump, None, "it's over");
     }
@@ -1389,7 +1381,7 @@ mod tests {
     #[test]
     fn a_report_from_before_a_jump_does_not_end_it() {
         let mut body = loaded_body();
-        let here = Position::SPAWN.origin;
+        let here = Position::HOLTBURG.origin;
         body.follow(10.0, &report(5, Kind::Jump([0.0, 5.0, 5.0]), here));
         let jumping = body.state;
         body.follow(10.1, &report(3, Kind::Position, here));
@@ -1404,10 +1396,10 @@ mod tests {
     #[test]
     fn a_clock_that_goes_back_does_not_delay_news() {
         let mut body = loaded_body();
-        let here = Position::SPAWN.origin;
+        let here = Position::HOLTBURG.origin;
         body.follow(100.0, &report(1, Kind::Jump([0.0, 5.0, 5.0]), here));
         let told = body.state.sequences.position;
-        body.follow(50.0, &airborne(2, 109.0));
+        body.follow(50.0, &airborne(2, 85.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
 
         let running = Motion {
@@ -1420,7 +1412,7 @@ mod tests {
         assert!(!body.has_news(100.1), "it's too early to run on");
         assert!(body.has_news(50.0));
 
-        body.teleport(100.0, Position::SPAWN);
+        body.teleport(100.0, Position::HOLTBURG);
         let correction = body.follow(50.0, &report(5, Kind::Position, here));
         assert!(matches!(correction, Some(Correction::Teleport { .. })));
     }
@@ -1430,9 +1422,9 @@ mod tests {
         let mut body = loaded_body();
         let mut told = Vec::new();
         for i in 0..12u8 {
-            let x = 110.0 + f32::from(i);
+            let x = 86.0 + f32::from(i);
             let jump = Kind::Jump([0.0, 5.0, 5.0]);
-            body.follow(f64::from(i), &report(i.into(), jump, [x, 108.0, 0.0]));
+            body.follow(f64::from(i), &report(i.into(), jump, [x, 7.1, 94.0]));
             if body.state.jump.unwrap().needs_position == body.state.sequences.position {
                 told.push(i);
             }
@@ -1440,9 +1432,9 @@ mod tests {
         assert_eq!(told, [5, 10]);
         // Nor does it make the last jump's silence any longer.
         let sequence = body.state.sequences.position;
-        body.follow(14.4, &airborne(12, 122.0));
+        body.follow(14.4, &airborne(12, 98.0));
         assert_eq!(body.state.sequences.position, sequence);
-        body.follow(14.6, &airborne(13, 123.0));
+        body.follow(14.6, &airborne(13, 99.0));
         assert_eq!(body.state.sequences.position, sequence.wrapping_add(1));
     }
 
@@ -1456,14 +1448,14 @@ mod tests {
 
     #[test]
     fn a_character_is_hidden_until_its_client_has_loaded() {
-        let mut body = Body::enter(100.0);
+        let mut body = Body::enter(100.0, Position::HOLTBURG);
         assert!(body.state().hidden);
         let told = |hidden, number| Visibility { hidden, number };
         assert_eq!(body.finish_loading(), Some(told(false, 1)));
         assert!(!body.state().hidden);
         assert_eq!(body.finish_loading(), None);
 
-        let correction = body.teleport(200.0, Position::SPAWN);
+        let correction = body.teleport(200.0, Position::HOLTBURG);
         let Correction::Teleport { state, visibility } = correction else {
             panic!("{correction:?}");
         };
@@ -1473,7 +1465,7 @@ mod tests {
 
     #[test]
     fn hiding_ends_after_a_while() {
-        let mut body = Body::enter(100.0);
+        let mut body = Body::enter(100.0, Position::HOLTBURG);
         body.show_if_overdue(129.9);
         assert!(body.state().hidden);
         body.show_if_overdue(130.0);
@@ -1482,18 +1474,18 @@ mod tests {
         assert_eq!(body.take_visibility(), None);
         // Its client never said that it loaded, so this can't be used to stay
         // hidden.
-        body.teleport(200.0, Position::SPAWN);
+        body.teleport(200.0, Position::HOLTBURG);
         assert!(!body.state().hidden);
         body.finish_loading();
-        body.teleport(300.0, Position::SPAWN);
+        body.teleport(300.0, Position::HOLTBURG);
         assert!(body.state().hidden);
         // Neither can teleporting again.
-        body.teleport(320.0, Position::SPAWN);
+        body.teleport(320.0, Position::HOLTBURG);
         body.show_if_overdue(330.0);
         assert!(!body.state().hidden);
 
         // If the clock is set back, it doesn't take longer.
-        let mut body = Body::enter(100.0);
+        let mut body = Body::enter(100.0, Position::HOLTBURG);
         body.show_if_overdue(99.0);
         assert!(!body.state().hidden);
     }
@@ -1502,12 +1494,12 @@ mod tests {
     fn a_client_that_missed_a_teleport_is_told_what_state_it_is_in() {
         for loaded in [false, true] {
             let mut body = loaded_body();
-            body.teleport(100.0, Position::SPAWN);
+            body.teleport(100.0, Position::HOLTBURG);
             if loaded {
                 body.finish_loading();
             }
             let before = body.own_visibility;
-            let late = report(1, Kind::Position, Position::SPAWN.origin);
+            let late = report(1, Kind::Position, Position::HOLTBURG.origin);
             let correction = body.follow(110.0, &late);
             let Some(Correction::Teleport { visibility, .. }) = correction else {
                 panic!("{correction:?}");

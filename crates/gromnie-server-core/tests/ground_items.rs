@@ -310,16 +310,16 @@ async fn items_appear_when_someone_comes_near() {
     let [_, y, z] = SPAWN;
     // Lost from sight at 216 m, and seen again at 192 m
     let steps = [
-        (48.0, None),
-        (-12.0, None),
-        (-72.0, None),
-        (-107.0, None),
-        (-109.0, Some(Told::Vanishes(apples))),
-        (-85.0, None),
-        (-83.0, Some(Told::Appears(apples, 5, SPAWN))),
-        (-23.0, None),
-        (37.0, None),
-        (108.0, None),
+        (24.0, None),
+        (-36.0, None),
+        (-96.0, None),
+        (-131.0, None),
+        (-133.0, Some(Told::Vanishes(apples))),
+        (-109.0, None),
+        (-107.0, Some(Told::Appears(apples, 5, SPAWN))),
+        (-47.0, None),
+        (13.0, None),
+        (84.0, None),
     ];
     for (number, (x, sees)) in steps.into_iter().enumerate() {
         test.server.wait(10);

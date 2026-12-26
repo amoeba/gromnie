@@ -173,6 +173,7 @@ fn chargen_payload_with_setup(
     payload.extend_from_slice(&55u32.to_le_bytes());
     payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
+    payload.extend_from_slice(&[0; 4 * 4]); // Town, admin, envoy, checksum
     payload
 }
 
@@ -1129,7 +1130,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     );
     assert_eq!(
         obj.physics_description.position.unwrap().landcell.0,
-        0xEDEE_0025
+        0xA9B4_0019
     );
     assert_eq!(obj.physics_description.object_instance_sequence, 1);
 
@@ -1144,7 +1145,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         .expect("MovementPositionEvent reply");
     let payload = protocol::parse_fragment(position_packet).unwrap().2;
     assert_eq!(&payload[4..8], &0x4u32.to_le_bytes(), "grounded flag");
-    assert_eq!(&payload[8..12], &0xEDEE_0025u32.to_le_bytes());
+    assert_eq!(&payload[8..12], &0xA9B4_0019u32.to_le_bytes());
     assert_eq!(
         u16::from_le_bytes(payload[40..42].try_into().unwrap()),
         obj.physics_description.object_instance_sequence,

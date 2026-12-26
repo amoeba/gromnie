@@ -177,7 +177,7 @@ impl Connection {
         outputs
     }
 
-    /// Take the character to the spawn point. Returns what the client is
+    /// Take the character to the town where it started. Returns what the client is
     /// told.
     pub(super) fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         let (id, actor_name) = self.actor_identity();
@@ -327,7 +327,7 @@ mod tests {
                 server_control: 2,
                 ..Sequences::default()
             },
-            ..Snapshot::default()
+            ..Snapshot::at(Position::HOLTBURG)
         };
         let mut expected = vec![7, 0, 0, 0, 1, 0, 6, 0, 2, 0, 1, 0, 0, 0, 0x3D, 0];
         let still = [&expected[..], &[0; 4]].concat();

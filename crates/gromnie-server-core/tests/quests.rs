@@ -225,8 +225,8 @@ async fn an_npc_does_not_take_what_it_does_not_want() {
 async fn an_impossible_request_is_refused() {
     let far = NpcRecord {
         id: tomas().id + 1,
-        y: 108.0 + 5.5,
-        x: 108.0,
+        y: 7.1 + 5.5,
+        x: 84.0,
         ..tomas()
     };
     let hidden = NpcRecord {

@@ -184,13 +184,13 @@ impl Presence {
         shown
     }
 
-    /// Take the character to the spawn point. Returns what to tell the
+    /// Take the character to the town where it started. Returns what to tell the
     /// client, unless another connection plays the character now.
     pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
-        let correction = session.body.teleport(now, Position::SPAWN);
+        let correction = session.body.teleport(now, session.body.home);
         let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told
         // later. It's no more than the client asked for.
