@@ -17,6 +17,7 @@ use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
@@ -123,6 +124,10 @@ pub struct FlakyStore {
     pub failing_oaths: AtomicBool,
     /// Only for reading what characters can look like.
     pub failing_looks: AtomicBool,
+    /// Only for reading what characters have.
+    pub failing_items: AtomicBool,
+    /// What everyone has besides their own items.
+    pub stray_items: Mutex<Vec<ItemRecord>>,
     stuck: AtomicBool,
     /// How many uses still work while it's stuck.
     uses_left: AtomicUsize,
@@ -323,6 +328,15 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.break_oath(vassal, patron))
     }
 
+    fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
+        if self.failing_items.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        let strays = self.stray_items.lock().unwrap().clone();
+        let items = self.unless_failing(self.inner.list_items(id));
+        Box::pin(async move { Ok([items.await?, strays].concat()) })
+    }
+
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
         self.unless_failing(self.inner.list_friends(id))
     }
@@ -381,6 +395,11 @@ impl Server {
 
     pub fn wait(&self, seconds: u64) {
         self.now.fetch_add(seconds, Ordering::Relaxed);
+    }
+
+    /// Set the clock back, as hosts can.
+    pub fn set_back(&self, seconds: u64) {
+        self.now.fetch_sub(seconds, Ordering::Relaxed);
     }
 
     /// Give `account` a character, and return its ID.

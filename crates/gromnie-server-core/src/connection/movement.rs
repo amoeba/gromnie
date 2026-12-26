@@ -9,8 +9,7 @@ use asheron_rs::types::{
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::movement::{
-    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
-    Snapshot,
+    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Report, Sequences, Sidestep, Snapshot,
 };
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
@@ -163,7 +162,7 @@ impl Connection {
             let kind = match correction {
                 Correction::Unneeded(_) => None,
                 Correction::PullBack(_) => Some("pulled back"),
-                Correction::Teleport(_) => Some("teleported again"),
+                Correction::Teleport { .. } => Some("teleported again"),
             };
             if let Some(kind) = kind {
                 self.log(&format!("MOVEMENT_CORRECTED {name} ({id}): {kind}"));
@@ -197,8 +196,11 @@ impl Connection {
             Correction::Unneeded(state) | Correction::PullBack(state) => {
                 self.build_position(id, &state)
             }
-            Correction::Teleport(state) => {
+            Correction::Teleport { state, visibility } => {
                 let mut outputs = self.build_effects_player_teleport(state.sequences.teleport);
+                // The client shows an effect while it's hidden, and waits for
+                // the end of that.
+                outputs.extend(self.build_visibility(id, visibility));
                 outputs.extend(self.build_position(id, &state));
                 outputs
             }
@@ -229,20 +231,9 @@ impl Connection {
         mut state: Snapshot,
     ) -> Vec<Vec<u8>> {
         let id = avatar.id;
-        let movement = state.sequences.movement;
-        // From anywhere else, the jump would go too far.
-        let place = |position: &Position| (position.cell, position.origin);
-        let jump = state
-            .jump
-            .filter(|jump| place(&jump.takeoff) == place(&state.position));
-        let first = jump.map_or(movement, |jump| jump.movement_sequence);
-        let changes = Changes {
-            state,
-            position: false,
-            jump: jump.is_some(),
-            motion: state.motion != Motion::default() && (jump.is_none() || first != movement),
-            gestures: Default::default(),
-        };
+        let changes = Changes::on_arrival(&state);
+        let jump = state.jump.filter(|_| changes.jump);
+        let first = jump.map_or(state.sequences.movement, |jump| jump.movement_sequence);
         // The client only accepts these if they're newer than the character.
         if changes.jump {
             state.sequences.vector = state.sequences.vector.wrapping_sub(1);
@@ -259,6 +250,7 @@ impl Connection {
     pub(super) fn build_changes(&mut self, id: u32, changes: Changes) -> Vec<Vec<u8>> {
         let Changes {
             state,
+            visibility,
             position,
             jump,
             motion,
@@ -266,6 +258,9 @@ impl Connection {
         } = changes;
         let mut outputs = Vec::new();
         let jump = state.jump.filter(|_| jump);
+        if let Some(visibility) = visibility {
+            outputs.extend(self.build_visibility(id, visibility));
+        }
         if position {
             // The client works out the rest of the jump from its start.
             let from = jump.map_or(state.position, |jump| jump.takeoff);

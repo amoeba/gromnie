@@ -2,13 +2,15 @@
 
 use asheron_rs::types::PackedMotionCommand;
 
-use super::{Presence, Session, State};
-use crate::movement::{Correction, Position, Report, Sequences, Snapshot};
+use super::{Presence, Session, State, VANISHING_TIME};
+use crate::movement::{Correction, Motion, Position, Report, Sequences, Snapshot, Visibility};
 
 /// What to tell a client about a character that it sees already.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Changes {
     pub(crate) state: Snapshot,
+    /// Whether it's hidden, if that changed.
+    pub(crate) visibility: Option<Visibility>,
     pub(crate) position: bool,
     pub(crate) jump: bool,
     pub(crate) motion: bool,
@@ -18,18 +20,30 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    /// What's new in `state` for someone who knows about `told`.
-    pub(super) fn since(told: &Sequences, state: &Snapshot) -> Option<Self> {
+    /// What's new in `state` for someone who knows about `told` and
+    /// `visibility`.
+    pub(super) fn since(
+        told: &Sequences,
+        visibility: Visibility,
+        state: &Snapshot,
+    ) -> Option<Self> {
         let new = &state.sequences;
         let jump = state.jump.filter(|_| new.vector != told.vector);
         // A jump replaces the motions before it.
         let motion = match jump {
-            Some(jump) => jump.movement_sequence != new.movement,
+            Some(jump) => state.motion_goes_with(&jump),
             None => new.movement != told.movement,
         };
+        // Clients keep a position for when the character is on the ground, so
+        // it would go back to the start of the jump after it.
+        let is_held_back = jump.is_some_and(|jump| {
+            let missed = jump.needs_position.wrapping_sub(told.position);
+            !(1..0x8000).contains(&missed)
+        });
         let changes = Self {
             state: *state,
-            position: new.position != told.position,
+            visibility: (state.hidden != visibility.hidden).then(|| visibility.next(state.hidden)),
+            position: new.position != told.position && !is_held_back,
             jump: jump.is_some(),
             motion,
             gestures: state.gestures.since_split_at(
@@ -37,13 +51,71 @@ impl Changes {
                 jump.map_or(told.gestures, |jump| jump.gestures),
             ),
         };
-        (changes.position || changes.jump || changes.motion).then_some(changes)
+        let Self {
+            visibility,
+            position,
+            jump,
+            motion,
+            ..
+        } = changes;
+        (visibility.is_some() || position || jump || motion).then_some(changes)
+    }
+
+    /// What to tell someone who sees the character for the first time, after
+    /// where it is.
+    pub(crate) fn on_arrival(state: &Snapshot) -> Self {
+        // From anywhere else, the jump would go too far.
+        let place = |position: &Position| (position.cell, position.origin);
+        let jump = state
+            .jump
+            .filter(|jump| place(&jump.takeoff) == place(&state.position));
+        Self {
+            state: *state,
+            visibility: None,
+            position: false,
+            jump: jump.is_some(),
+            motion: match jump {
+                Some(jump) => state.motion_goes_with(&jump) && state.motion != Motion::default(),
+                None => state.motion != Motion::default(),
+            },
+            gestures: Default::default(),
+        }
+    }
+
+    /// What someone knows after hearing this. A motion that had to wait for
+    /// the jump is still new to them, and so are gestures without a motion.
+    pub(super) fn told(&self) -> Sequences {
+        let mut told = self.state.sequences;
+        if self.motion {
+            return told;
+        }
+        let gestures = self.gestures[1].len() as u16;
+        told.gestures = told.gestures.wrapping_sub(gestures);
+        let waits = gestures > 0 || self.state.motion != Motion::default();
+        if let Some(jump) = self.state.jump.filter(|_| self.jump && waits) {
+            told.movement = jump.movement_sequence;
+        }
+        told
     }
 }
 
 impl State {
     /// Tell others about whoever moved too often for it to be told at once.
+    /// Also stop hiding those who have been hidden for too long, and remove
+    /// those who were teleported away.
     pub(super) fn announce_all(&mut self, now: f64) {
+        for session in self.sessions.values_mut() {
+            session.body.show_if_overdue(now);
+            // It's never further ahead, unless the clock was set back.
+            let is_early = |at: f64| at > now && at <= now + VANISHING_TIME;
+            let is_due = session.look_again_at.is_some_and(|at| !is_early(at));
+            if is_due {
+                session.look_again_at = None;
+            }
+            if is_due || session.body.owes_visibility() {
+                session.tell_about_players();
+            }
+        }
         let characters: Vec<u32> = self.sessions.keys().copied().collect();
         for character in characters {
             self.announce(character, now);
@@ -95,8 +167,21 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         let correction = session.body.follow(now, report);
+        if session.body.owes_visibility() {
+            session.tell_about_players();
+        }
         state.announce(self.character, now);
         correction
+    }
+
+    /// The client has loaded the place where its character is. Returns what to
+    /// tell it, unless that's no news.
+    pub(crate) fn finish_loading(&self, now: f64) -> Option<Visibility> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let shown = session.body.finish_loading();
+        state.announce(self.character, now);
+        shown
     }
 
     /// Take the character to the spawn point. Returns what to tell the
@@ -104,10 +189,20 @@ impl Presence {
     pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
+        let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
         let correction = session.body.teleport(now, Position::SPAWN);
+        let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told
         // later. It's no more than the client asked for.
         session.tell_about_players();
+        if is_hidden && !was_hidden {
+            for other in state.sessions.values_mut() {
+                let here = *other.body.position();
+                if here.can_see(&from, true) && !here.can_see(&to, true) {
+                    other.left_behind_by.insert(self.character);
+                }
+            }
+        }
         state.announce(self.character, now);
         Some(correction)
     }

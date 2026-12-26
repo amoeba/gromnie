@@ -42,6 +42,7 @@
 //! deleting and restoring characters, and how long a character has been played
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
+//! Characters carry the items that the operator gave them (`items`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -74,6 +75,7 @@ mod examine;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod items;
 pub mod looks;
 pub mod moderation;
 mod movement;
