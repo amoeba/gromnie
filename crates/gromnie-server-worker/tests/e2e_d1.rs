@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags};
+use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags, S2CMessage};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -1423,6 +1423,7 @@ async fn worker_d1_keeps_inscriptions() {
     let mut worker = WorkerGuard::new("inscriptions", port, http, &persist, "inscriptions");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     drop(enter(port, "ari", "Ari").await);
+    drop(enter(port, "bo", "Bo").await);
     let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
     let sql = "INSERT INTO items (id, class, amount, owner) VALUES (?1, ?2, 1, ?3)";
     assert_eq!(shard.execute(sql, [ITEM, SACK, FIRST_ID]), Ok(1));
@@ -1437,6 +1438,20 @@ async fn worker_d1_keeps_inscriptions() {
         client.send(0xF7B1, &words(&[0, examine, ITEM]));
         client.wait_for(text.as_bytes());
     }
+
+    // It goes along when the sack is given away, and stays the writer's.
+    let bo = FIRST_ID + 1;
+    let friend = SkillClient::connect_as(port, "bo");
+    friend.enter_as("bo", bo);
+    client.wait_for(&words(&[S2CMessage::ItemCreateObject as u32, bo]));
+    let give = GameAction::InventoryGiveObjectRequest as u32;
+    client.send(0xF7B1, &words(&[0, give, bo, ITEM, 1]));
+    client.wait_for(b"You give Bo Sack.");
+    friend.wait_for(b"Ari gives you Sack.");
+    let set = [words(&[0, inscribe, ITEM]), string_bytes("Bo's")].concat();
+    friend.send(0xF7B1, &set);
+    friend.send(0xF7B1, &words(&[0, examine, ITEM]));
+    friend.wait_for(b"It's\nmine");
     drop(worker);
 
     // workerd without wrangler can't run this.
