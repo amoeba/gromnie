@@ -198,11 +198,11 @@ impl Connection {
             Correction::Unneeded(state) | Correction::PullBack(state) => {
                 self.build_position(id, &state)
             }
-            Correction::Teleport { state, loaded } => {
+            Correction::Teleport { state, visibility } => {
                 let mut outputs = self.build_effects_player_teleport(state.sequences.teleport);
                 // The client shows an effect while it's hidden, and waits for
                 // the end of that.
-                outputs.extend(self.build_visibility(id, &state, !loaded));
+                outputs.extend(self.build_visibility(id, visibility));
                 outputs.extend(self.build_position(id, &state));
                 outputs
             }
@@ -243,7 +243,7 @@ impl Connection {
         let first = jump.map_or(movement, |jump| jump.movement_sequence);
         let changes = Changes {
             state,
-            visibility: false,
+            visibility: None,
             position: false,
             jump: jump.is_some(),
             motion: state.motion != Motion::default() && (jump.is_none() || first != movement),
@@ -273,8 +273,8 @@ impl Connection {
         } = changes;
         let mut outputs = Vec::new();
         let jump = state.jump.filter(|_| jump);
-        if visibility {
-            outputs.extend(self.build_visibility(id, &state, state.hidden));
+        if let Some(visibility) = visibility {
+            outputs.extend(self.build_visibility(id, visibility));
         }
         if position {
             // The client works out the rest of the jump from its start.

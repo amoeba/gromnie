@@ -299,8 +299,6 @@ pub(crate) struct Sequences {
     pub(crate) teleport: u16,
     pub(crate) server_control: u16,
     pub(crate) force_position: u16,
-    /// Whether the character is hidden.
-    pub(crate) state: u16,
     /// How many gestures there were. It isn't in any message.
     pub(crate) gestures: u16,
 }
@@ -314,6 +312,24 @@ pub(crate) struct Jump {
     pub(crate) movement_sequence: u16,
     /// How many gestures there were before it.
     pub(crate) gestures: u16,
+}
+
+/// What a client is told about whether a character is hidden. Each client gets
+/// its own numbers, as not all of them are told every time. They ignore
+/// anything that isn't newer than the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Visibility {
+    pub(crate) hidden: bool,
+    /// 0 is for how the character first appears.
+    pub(crate) number: u16,
+}
+
+impl Visibility {
+    /// What to tell the client next.
+    pub(crate) fn next(self, hidden: bool) -> Self {
+        let number = self.number.wrapping_add(1);
+        Self { hidden, number }
+    }
 }
 
 /// What can be told about a character.
@@ -557,8 +573,12 @@ pub(crate) enum Correction {
     Unneeded(Snapshot),
     /// It has to go back to this position.
     PullBack(Snapshot),
-    /// It was teleported here, and has to load the place, unless it's `loaded`.
-    Teleport { state: Snapshot, loaded: bool },
+    /// It was teleported here. It's hidden for its client until that has loaded
+    /// the place.
+    Teleport {
+        state: Snapshot,
+        visibility: Visibility,
+    },
 }
 
 /// A character's body: where it is, and what it's allowed to do next.
@@ -585,9 +605,9 @@ pub(crate) struct Body {
     /// The number of the last position that its own client was told. Others
     /// aren't told as often, so theirs are numbered separately.
     own_position: u16,
-    /// The same for whether it's hidden, which its own client is told each time
-    /// it's teleported.
-    own_visibility: u16,
+    /// What its own client was told last about whether it's hidden. That's each
+    /// time it's teleported.
+    own_visibility: Visibility,
     answers: Budget,
     /// The position that others know about, or will.
     told: Position,
@@ -627,7 +647,10 @@ impl Body {
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             own_position: 0,
-            own_visibility: 0,
+            own_visibility: Visibility {
+                hidden: true,
+                number: 0,
+            },
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
             told: Position::SPAWN,
             jumped_at: f64::NEG_INFINITY,
@@ -829,7 +852,6 @@ impl Body {
         bump(&mut sequences.server_control);
         if std::mem::take(&mut self.has_loaded) && self.flashes.spend(now, 1.0) {
             self.state.hidden = true;
-            bump(&mut self.state.sequences.state);
         }
         // Teleporting again doesn't give anyone more time to be hidden.
         if !std::mem::replace(&mut self.loading, true) {
@@ -843,24 +865,16 @@ impl Body {
     /// Tell the client that it was teleported. It needs a new number for the
     /// state each time, or it would ignore that.
     fn teleported(&mut self) -> Correction {
-        let mut state = self.own_state();
-        state.sequences.state = self.next_visibility();
+        self.own_visibility = self.own_visibility.next(self.loading);
         Correction::Teleport {
-            state,
-            loaded: !self.loading,
+            state: self.own_state(),
+            visibility: self.own_visibility,
         }
-    }
-
-    /// The number of the next thing that the client is told about whether its
-    /// character is hidden.
-    fn next_visibility(&mut self) -> u16 {
-        bump(&mut self.own_visibility);
-        self.own_visibility
     }
 
     /// The client has loaded the place where its character is. Returns what to
     /// tell it, unless that's no news.
-    pub(crate) fn finish_loading(&mut self) -> Option<Snapshot> {
+    pub(crate) fn finish_loading(&mut self) -> Option<Visibility> {
         self.has_loaded = true;
         if self.loading {
             self.show();
@@ -881,12 +895,7 @@ impl Body {
     fn show(&mut self) {
         self.loading = false;
         self.owes_visibility = true;
-        // Others may not have seen it hide. Their numbers mustn't go up for
-        // that: clients take one that's much higher than the last for old.
-        if std::mem::take(&mut self.state.hidden) {
-            bump(&mut self.state.sequences.state);
-            self.has_news = true;
-        }
+        self.has_news |= std::mem::take(&mut self.state.hidden);
     }
 
     /// Whether the client has to be told that its character isn't hidden
@@ -895,13 +904,12 @@ impl Body {
         self.owes_visibility
     }
 
-    /// The state to tell the client, if it has to be told that its character
-    /// isn't hidden anymore. After this, it doesn't.
-    pub(crate) fn take_visibility(&mut self) -> Option<Snapshot> {
+    /// What to tell the client, if it has to be told that its character isn't
+    /// hidden anymore. After this, it doesn't.
+    pub(crate) fn take_visibility(&mut self) -> Option<Visibility> {
         std::mem::take(&mut self.owes_visibility).then(|| {
-            let mut state = self.state;
-            state.sequences.state = self.next_visibility();
-            state
+            self.own_visibility = self.own_visibility.next(false);
+            self.own_visibility
         })
     }
 
@@ -1272,18 +1280,17 @@ mod tests {
     fn a_character_is_hidden_until_its_client_has_loaded() {
         let mut body = Body::enter(100.0);
         assert!(body.state().hidden);
-        assert_eq!(body.state().sequences.state, 0);
-        let shown = body.finish_loading().unwrap();
-        assert!(!shown.hidden);
-        assert_eq!(shown.sequences.state, 1);
+        let told = |hidden, number| Visibility { hidden, number };
+        assert_eq!(body.finish_loading(), Some(told(false, 1)));
+        assert!(!body.state().hidden);
         assert_eq!(body.finish_loading(), None);
 
         let correction = body.teleport(200.0, Position::SPAWN);
-        let Correction::Teleport { state, loaded } = correction else {
+        let Correction::Teleport { state, visibility } = correction else {
             panic!("{correction:?}");
         };
-        assert!(state.hidden && !loaded);
-        assert_eq!(state.sequences.state, 2);
+        assert!(state.hidden);
+        assert_eq!(visibility, told(true, 2));
     }
 
     #[test]
@@ -1321,14 +1328,13 @@ mod tests {
             if loaded {
                 body.finish_loading();
             }
-            let before = body.state().sequences.state;
+            let before = body.own_visibility;
             let late = report(1, Kind::Position, Position::SPAWN.origin);
             let correction = body.follow(110.0, &late);
-            let Some(Correction::Teleport { state, loaded: is }) = correction else {
+            let Some(Correction::Teleport { visibility, .. }) = correction else {
                 panic!("{correction:?}");
             };
-            assert_eq!(is, loaded);
-            assert_eq!(state.sequences.state, before + 1);
+            assert_eq!(visibility, before.next(!loaded));
         }
     }
 }

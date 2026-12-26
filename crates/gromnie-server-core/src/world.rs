@@ -22,7 +22,7 @@ use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::moderation::{Accounts, Role};
-use crate::movement::{Body, Position, Sequences, Snapshot};
+use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
@@ -181,11 +181,11 @@ pub(crate) enum TellError {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
     /// The player's own character isn't hidden anymore.
-    Shown(Snapshot),
+    Shown(Visibility),
     Appeared(Avatar, Snapshot),
     Moved(u32, Changes),
     /// Someone was teleported away. They're `Left` once the effect is over.
-    Vanished(u32, Snapshot),
+    Vanished(u32, Visibility),
     Left(u32),
 }
 
@@ -563,8 +563,7 @@ struct Seen {
     token: u64,
     /// What it was told last.
     told: Sequences,
-    /// Whether it was told that the character is hidden.
-    hidden: bool,
+    visibility: Visibility,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
 }
@@ -821,15 +820,16 @@ impl Presence {
             let is_near = body.is_some_and(|body| here.can_see(&body.position, true));
             match (body, seen.gone_at) {
                 (Some(body), None) if is_near => {
-                    if let Some(changes) = Changes::since(&seen.told, seen.hidden, body) {
-                        sightings.push(Sighting::Moved(*id, changes));
+                    if let Some(changes) = Changes::since(&seen.told, seen.visibility, body) {
                         seen.told = body.sequences;
-                        seen.hidden = body.hidden;
+                        seen.visibility = changes.visibility.unwrap_or(seen.visibility);
+                        sightings.push(Sighting::Moved(*id, changes));
                     }
                     true
                 }
-                (Some(body), None) if left_behind_by.contains(id) => {
-                    sightings.push(Sighting::Vanished(*id, *body));
+                (Some(_), None) if left_behind_by.contains(id) => {
+                    let hidden = seen.visibility.next(true);
+                    sightings.push(Sighting::Vanished(*id, hidden));
                     seen.gone_at = Some(now + VANISHING_TIME);
                     true
                 }
@@ -863,7 +863,10 @@ impl Presence {
             let seen = Seen {
                 token: session.token,
                 told: body.sequences,
-                hidden: body.hidden,
+                visibility: Visibility {
+                    hidden: body.hidden,
+                    number: 0,
+                },
                 gone_at: None,
             };
             self.seen.insert(session.avatar.id, seen);

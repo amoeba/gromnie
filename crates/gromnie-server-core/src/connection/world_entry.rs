@@ -254,7 +254,7 @@ pub(crate) fn encode_player_create_object(
     for sequence in [
         sequences.position,
         sequences.movement,
-        sequences.state,
+        0, // State, see `Visibility`
         sequences.vector,
         sequences.teleport,
         sequences.server_control,

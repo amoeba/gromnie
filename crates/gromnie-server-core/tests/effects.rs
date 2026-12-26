@@ -209,7 +209,7 @@ async fn every_recall_hides_the_player_until_it_has_loaded() {
         assert_eq!(state_numbers(&received), [3]);
         let received = watcher.pushed();
         assert_eq!(effects(&received), [State(id, VISIBLE)]);
-        assert_eq!(state_numbers(&received), [3]);
+        assert_eq!(state_numbers(&received), [2]);
     }
 }
 
@@ -245,7 +245,9 @@ async fn those_left_behind_see_players_vanish_who_load_at_once() {
     watcher.pushed();
     act(&mut player, RECALL, &[]).await;
     act(&mut player, LOGIN_COMPLETE, &[]).await;
-    assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
+    let received = watcher.pushed();
+    assert_eq!(effects(&received), [State(id, HIDDEN)]);
+    assert_eq!(state_numbers(&received), [1], "the first since it appeared");
     wait(&server, 4);
     assert_eq!(watcher.pushed(), []);
     wait(&server, 1);
@@ -440,7 +442,7 @@ async fn recalls_that_others_do_not_see_leave_no_gap_in_the_numbers() {
     let server = Server::new();
     let (mut player, id, mut watcher) = two(&server).await;
     act(&mut player, RECALL, &[]).await;
-    assert_eq!(state_numbers(&watcher.pushed()), [2]);
+    assert_eq!(state_numbers(&watcher.pushed()), [1]);
     // The player's own client is told each time.
     for number in 3..100 {
         let received = act(&mut player, RECALL, &[]).await;
@@ -448,7 +450,12 @@ async fn recalls_that_others_do_not_see_leave_no_gap_in_the_numbers() {
     }
     let received = act(&mut player, LOGIN_COMPLETE, &[]).await;
     assert_eq!(state_numbers(&received), [100]);
-    assert_eq!(state_numbers(&watcher.pushed()), [3]);
+    assert_eq!(state_numbers(&watcher.pushed()), [2]);
+
+    // Nor do those that this watcher heard of too late.
+    act(&mut player, RECALL, &[]).await;
+    act(&mut player, LOGIN_COMPLETE, &[]).await;
+    assert_eq!(state_numbers(&watcher.pushed()), []);
 
     // Nor do those after the player was hidden too often.
     wait(&server, 100);
@@ -465,7 +472,7 @@ async fn recalls_that_others_do_not_see_leave_no_gap_in_the_numbers() {
     let received = watcher.pushed();
     assert_eq!(effects(&received), [State(id, HIDDEN)]);
     told.extend(state_numbers(&received));
-    let expected: Vec<u16> = (4..).take(told.len()).collect();
+    let expected: Vec<u16> = (3..).take(told.len()).collect();
     assert_eq!(told, expected);
 }
 

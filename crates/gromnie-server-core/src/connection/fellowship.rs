@@ -172,15 +172,15 @@ impl Connection {
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
-                Sighting::Shown(state) => {
+                Sighting::Shown(shown) => {
                     let (id, _) = self.actor_identity();
-                    self.build_visibility(id, &state, false)
+                    self.build_visibility(id, shown)
                 }
                 Sighting::Appeared(Avatar { id, name, setup }, state) => {
                     self.build_appearance(id, &name, setup, state)
                 }
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
-                Sighting::Vanished(id, state) => self.build_visibility(id, &state, true),
+                Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),
                 Sighting::Left(id) => self.build_player_delete_object(id),
             });
         }

@@ -3,14 +3,14 @@
 use asheron_rs::types::PackedMotionCommand;
 
 use super::{Presence, Session, State, VANISHING_TIME};
-use crate::movement::{Correction, Position, Report, Sequences, Snapshot};
+use crate::movement::{Correction, Position, Report, Sequences, Snapshot, Visibility};
 
 /// What to tell a client about a character that it sees already.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Changes {
     pub(crate) state: Snapshot,
-    /// Whether it's hidden, or not anymore.
-    pub(crate) visibility: bool,
+    /// Whether it's hidden, if that changed.
+    pub(crate) visibility: Option<Visibility>,
     pub(crate) position: bool,
     pub(crate) jump: bool,
     pub(crate) motion: bool,
@@ -20,9 +20,13 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    /// What's new in `state` for someone who knows about `told`, and whether
-    /// the character was `hidden` then.
-    pub(super) fn since(told: &Sequences, hidden: bool, state: &Snapshot) -> Option<Self> {
+    /// What's new in `state` for someone who knows about `told` and
+    /// `visibility`.
+    pub(super) fn since(
+        told: &Sequences,
+        visibility: Visibility,
+        state: &Snapshot,
+    ) -> Option<Self> {
         let new = &state.sequences;
         let jump = state.jump.filter(|_| new.vector != told.vector);
         // A jump replaces the motions before it.
@@ -32,7 +36,7 @@ impl Changes {
         };
         let changes = Self {
             state: *state,
-            visibility: state.hidden != hidden,
+            visibility: (state.hidden != visibility.hidden).then(|| visibility.next(state.hidden)),
             position: new.position != told.position,
             jump: jump.is_some(),
             motion,
@@ -48,7 +52,7 @@ impl Changes {
             motion,
             ..
         } = changes;
-        (visibility || position || jump || motion).then_some(changes)
+        (visibility.is_some() || position || jump || motion).then_some(changes)
     }
 }
 
@@ -129,7 +133,7 @@ impl Presence {
 
     /// The client has loaded the place where its character is. Returns what to
     /// tell it, unless that's no news.
-    pub(crate) fn finish_loading(&self, now: f64) -> Option<Snapshot> {
+    pub(crate) fn finish_loading(&self, now: f64) -> Option<Visibility> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         let shown = session.body.finish_loading();

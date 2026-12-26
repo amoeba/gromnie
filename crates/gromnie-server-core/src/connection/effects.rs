@@ -9,7 +9,7 @@ use asheron_rs::messages::s2c::{EffectsPlayScriptType, EffectsSoundEvent, ItemSe
 use asheron_rs::types::ObjectId;
 
 use super::Connection;
-use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
+use crate::movement::{INSTANCE_SEQUENCE, Visibility};
 use crate::protocol::{
     OPCODE_EFFECTS_PLAY_SCRIPT_TYPE, OPCODE_EFFECTS_SOUND_EVENT, OPCODE_ITEM_SET_STATE,
     encode_message,
@@ -38,20 +38,15 @@ impl Connection {
         let (id, _) = self.actor_identity();
         let now = (self.now_fn)();
         let shown = self.presence.as_ref().and_then(|p| p.finish_loading(now));
-        shown.map_or_else(Vec::new, |state| self.build_visibility(id, &state, false))
+        shown.map_or_else(Vec::new, |shown| self.build_visibility(id, shown))
     }
 
-    pub(super) fn build_visibility(
-        &mut self,
-        id: u32,
-        state: &Snapshot,
-        hidden: bool,
-    ) -> Vec<Vec<u8>> {
+    pub(super) fn build_visibility(&mut self, id: u32, visibility: Visibility) -> Vec<Vec<u8>> {
         let payload = encode_message(&ItemSetState {
             object_id: ObjectId(id),
-            new_state: physics_state(hidden),
+            new_state: physics_state(visibility.hidden),
             object_instance_sequence: INSTANCE_SEQUENCE,
-            object_state_sequence: state.sequences.state,
+            object_state_sequence: visibility.number,
         });
         self.build_object_message(OPCODE_ITEM_SET_STATE, &payload)
     }
