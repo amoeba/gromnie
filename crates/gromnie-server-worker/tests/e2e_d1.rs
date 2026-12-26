@@ -22,7 +22,7 @@ use gromnie_events::{
 };
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
-use gromnie_server_core::items::{ItemRecord, store as item_store};
+use gromnie_server_core::items::{ItemRecord, Move, store as item_store};
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -1032,19 +1032,36 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
 
     // workerd without wrangler has no way to run SQL from outside.
     if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
-        let statements = plan_merge(&file, owner, newest, new, 2).await;
+        let has = inventory(&file, owner).await;
+        let merge = statements(owner, &has.merge(newest, new, 2).unwrap().0);
+        let split = statements(owner, &has.split(new, 0, 0, 1).unwrap().0);
+        let set = |amount: u32| {
+            let sql = format!("UPDATE items SET amount = {amount} WHERE id = {new}");
+            let shard = rusqlite::Connection::open(&file).unwrap();
+            assert_eq!(shard.execute(&sql, []), Ok(1));
+        };
+        // Only one of the two rows of the merge isn't what it was planned with,
+        // but neither may change.
+        set(4);
+        for planned in [&merge, &split] {
+            assert!(run_on_d1(&persist, planned).is_empty());
+            become_stacks(&[(new, 4), (newest, 2)]).await;
+        }
+        set(3);
         let both = [new, newest].map(|id| serde_json::json!({ "id": id }));
-        assert_eq!(run_on_d1(&persist, &statements), both);
+        assert_eq!(run_on_d1(&persist, &merge), both);
         become_stacks(&[(new, 5)]).await;
-        // It was planned with what's no longer there.
-        assert!(run_on_d1(&persist, &statements).is_empty());
+        assert!(
+            run_on_d1(&persist, &merge).is_empty(),
+            "it was made already"
+        );
         become_stacks(&[(new, 5)]).await;
     }
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// The statements for a merge, planned with what's in the database now.
-async fn plan_merge(file: &Path, owner: u32, from: u32, to: u32, amount: u32) -> String {
+/// What a character has in the database now.
+async fn inventory(file: &Path, owner: u32) -> Inventory {
     let shard = rusqlite::Connection::open(file).unwrap();
     let mut stmt = shard.prepare(&item_store::list_items(None)).unwrap();
     let records = stmt.query_map([owner], |row| {
@@ -1061,8 +1078,12 @@ async fn plan_merge(file: &Path, owner: u32, from: u32, to: u32, amount: u32) ->
     let found = MemoryStore::new().item_definitions(&classes).await.unwrap();
     let (inventory, wrong) = Inventory::new(records, &by_class(found));
     assert_eq!(wrong, []);
-    let (planned, _) = inventory.merge(from, to, amount).unwrap();
-    let [before, changed] = item_store::move_parameters(&planned);
+    inventory
+}
+
+/// What the store runs for a move, with the parameters in it.
+fn statements(owner: u32, planned: &Move) -> String {
+    let [before, changed] = item_store::move_parameters(planned);
     let sql = item_store::move_items(None).join("; ");
     sql.replace("?1", &owner.to_string())
         .replace("?2", &format!("'{before}'"))

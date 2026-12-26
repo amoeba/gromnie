@@ -19,6 +19,8 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
 use common::*;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::store::Store;
 
@@ -453,6 +455,33 @@ async fn nothing_moves_if_it_cannot_be_stored() {
         failing.store(false, Ordering::Relaxed);
         assert_eq!(test.has().await, before);
     }
+}
+
+/// Something else changes one of the two stacks between reading and writing them.
+/// Then the merge must not touch the other, and the client has to be told.
+#[tokio::test]
+async fn an_outdated_move_is_refused_completely() {
+    let test = Test::new().await;
+    let from = test.give(APPLE, 5).await;
+    let to = test.give(APPLE, 6).await;
+    let mut alice = test.play().await;
+
+    let records = test.store.inner.list_items(test.ari).await.unwrap();
+    let found = test.store.inner.item_definitions(&[APPLE]).await.unwrap();
+    let (has, _) = Inventory::new(records, &by_class(found));
+    let earlier = has.split(from, 0, 9, 2).unwrap().0;
+    *test.store.earlier_move.lock().unwrap() = Some(earlier);
+    assert_eq!(
+        tell(&mut alice, merge(from, to, 5)).await,
+        [Told::Refused(from, WeenieError::ActionCancelled)]
+    );
+    let records = test.store.inner.list_items(test.ari).await.unwrap();
+    let amounts: Vec<_> = records.iter().map(|item| (item.id, item.amount)).collect();
+    assert_eq!(amounts, [(from, 3), (to, 6), (to + 1, 2)]);
+
+    // Asking again works, with what's there now.
+    let told = tell(&mut alice, merge(from, to, 3)).await;
+    assert!(!told.iter().any(|told| matches!(told, Told::Refused(..))));
 }
 
 /// Someone who isn't in the world can't move anything.

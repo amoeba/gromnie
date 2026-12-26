@@ -126,6 +126,8 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
+    /// What another connection does right before the next move.
+    pub earlier_move: Mutex<Option<Move>>,
     /// What everyone has besides their own items.
     pub stray_items: Mutex<Vec<ItemRecord>>,
     /// Classes without a definition.
@@ -354,7 +356,14 @@ impl Store for FlakyStore {
         if self.failing_moves.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
-        self.unless_failing(self.inner.move_items(id, planned))
+        let earlier = self.earlier_move.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(earlier) = earlier {
+                assert!(self.inner.move_items(id, &earlier).await?.is_some());
+            }
+            self.unless_failing(self.inner.move_items(id, planned))
+                .await
+        })
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

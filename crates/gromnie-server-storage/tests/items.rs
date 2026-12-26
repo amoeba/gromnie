@@ -485,6 +485,34 @@ async fn only_the_first_of_two_moves_is_made() {
     }
 }
 
+/// Only one of the items isn't what the move was planned with, but the other must
+/// not change either.
+#[tokio::test]
+async fn a_move_with_one_outdated_item_changes_nothing() {
+    let dir = TempDir::new("outdated");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    for amount in [5, 6] {
+        store.give_item("Ari", stack(APPLE, amount).await).unwrap();
+    }
+    let [a, b] = [FIRST_ITEM_ID, FIRST_ITEM_ID + 1];
+    for outdated in [a, b] {
+        let has = inventory(&store, ari).await;
+        let moves = [
+            has.merge(a, b, 5).unwrap().0,
+            has.merge(a, b, 1).unwrap().0,
+            has.split(a, 0, 0, 1).unwrap().0,
+        ];
+        let sql = format!("UPDATE items SET amount = amount + 1 WHERE id = {outdated}");
+        dir.execute(&sql).unwrap();
+        let now = store.list_items(ari).await.unwrap();
+        for planned in moves {
+            assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+            assert_eq!(store.list_items(ari).await.unwrap(), now);
+        }
+    }
+}
+
 /// If there's no ID for the new stack, the old one has to stay as it is.
 #[tokio::test]
 async fn a_split_that_fails_takes_nothing() {
