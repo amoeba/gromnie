@@ -92,8 +92,6 @@ impl World {
 /// What came of using something.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Used {
-    /// The player did this too often.
-    TooOften,
     /// The player sees nothing with that ID that can be used. This says the same
     /// about what's out of sight, or doesn't exist.
     Nothing,
@@ -110,16 +108,21 @@ impl Presence {
         sees.then(|| npc.clone())
     }
 
-    /// Use something that the client named. Returns `None` if another connection
-    /// plays the character now.
-    pub(crate) fn use_object(&self, now: f64, target: u32) -> Option<Used> {
+    /// Whether the account may use something now. If so, that counts as one use,
+    /// whatever it is. Returns `None` if another connection plays the character
+    /// now.
+    pub(crate) fn allow_use(&self, now: f64) -> Option<bool> {
         let mut state = self.world()?;
-        let session = state.sessions.get(&self.character)?;
-        let here = *session.body.position();
-        let account = session.account.clone();
-        if !state.uses.allow(now, &account) {
-            return Some(Used::TooOften);
-        }
+        let account = state.sessions.get(&self.character)?.account.clone();
+        Some(state.uses.allow(now, &account))
+    }
+
+    /// Use something in the world that the client named, once
+    /// [`allow_use`](Self::allow_use) says so. Returns `None` if another
+    /// connection plays the character now.
+    pub(crate) fn use_object(&self, target: u32) -> Option<Used> {
+        let state = self.world()?;
+        let here = *state.sessions.get(&self.character)?.body.position();
         Some(match self.npc_in_sight(&here, target) {
             None => Used::Nothing,
             Some(npc) if !here.can_reach(&npc.position) => Used::TooFar,

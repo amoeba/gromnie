@@ -25,7 +25,7 @@ use super::Connection;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::store::Moved;
-use crate::items::{Item, Move, ON_GROUND, definitions};
+use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::world::ground::{OutOfReach, Turn};
@@ -381,15 +381,22 @@ impl Connection {
         let mut outputs = self.build_objects(character_id, inventory, &main);
         for pack in main.iter().filter(|item| item.stack.capacity().is_some()) {
             let contents: Vec<Item> = inventory.contents(pack.id).cloned().collect();
-            let list = protocol::encode_message(&ItemOnViewContents {
-                container_id: ObjectId(pack.id),
-                items: content_profile(contents.iter()),
-            });
-            let event = GameEvent::ItemOnViewContents as u32;
-            outputs.extend(self.build_ordered_game_event(character_id, event, &list));
+            outputs.extend(self.build_contents(pack.id, &contents));
             outputs.extend(self.build_objects(character_id, inventory, &contents));
         }
         outputs
+    }
+
+    /// What's in a pack. The client can't put anything in a pack that it got
+    /// without this.
+    pub(super) fn build_contents(&mut self, pack: u32, contents: &[Item]) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let list = protocol::encode_message(&ItemOnViewContents {
+            container_id: ObjectId(pack),
+            items: content_profile(contents.iter()),
+        });
+        let event = GameEvent::ItemOnViewContents as u32;
+        self.build_ordered_game_event(character_id, event, &list)
     }
 
     fn build_objects(
@@ -500,7 +507,11 @@ impl Connection {
         match request {
             Request::Drop(drop) => {
                 let ObjectId(id) = drop.object_id;
-                let spot = self.footing()?;
+                let position = self.footing()?;
+                let spot = Spot {
+                    position,
+                    since: now,
+                };
                 let planned = inventory.clone().drop(id, spot);
                 let (planned, item) = planned.map_err(reason)?;
                 let changed = self.change_items(turn, max_burden, &inventory, &planned);
@@ -511,11 +522,15 @@ impl Connection {
                 });
                 let event = GameEvent::ItemServerSaysMoveItem as u32;
                 outputs.extend(self.build_ordered_game_event(character_id, event, &dropped));
-                outputs.extend(self.build_item_spot(id, &spot));
+                outputs.extend(self.build_item_spot(id, &spot.position));
                 Ok(outputs)
             }
             Request::SplitToGround(split) => {
-                let spot = self.footing()?;
+                let position = self.footing()?;
+                let spot = Spot {
+                    position,
+                    since: now,
+                };
                 let planned =
                     inventory
                         .clone()
@@ -525,7 +540,7 @@ impl Connection {
                 let (mut outputs, moved) = changed.await?;
                 new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
                 outputs.extend(self.build_stack_size(&left));
-                outputs.extend(self.build_ground_item(&new, spot));
+                outputs.extend(self.build_ground_item(&new, spot.position));
                 Ok(outputs)
             }
             Request::Put(put) => {
@@ -540,6 +555,10 @@ impl Connection {
                 let kind = item.map_or(ContainerProperties::None, container_type);
                 // Retail had another order for each.
                 if from_ground {
+                    if kind == ContainerProperties::Container {
+                        // Only empty ones can be on the ground.
+                        outputs.extend(self.build_contents(id, &[]));
+                    }
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));
@@ -649,7 +668,7 @@ impl Connection {
         let drops = max_burden.is_none();
         if let (Some(turn), Some(spot)) = (&turn, &planned.spot)
             && drops
-            && !turn.has_room(spot)
+            && !turn.has_room(&spot.position)
         {
             return Err(WeenieError::BadDrop);
         }
@@ -663,7 +682,7 @@ impl Connection {
                 .map(|item| item.id)
                 .collect();
             let new = lying(&inventory.after(planned, moved.new_id));
-            turn.finish((self.now_fn)(), &gone, new, spot, self.presence.as_mut());
+            turn.finish(&gone, new, spot, self.presence.as_mut());
         }
         // What others gave the player until now is part of the totals already.
         let deliveries = self.presence.as_ref().map(Presence::take_deliveries);

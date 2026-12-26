@@ -12,8 +12,11 @@ use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::GroundRow;
-use gromnie_server_core::store::Store;
+use gromnie_server_core::npcs::temporary;
+use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::world::World;
+
+const USE: u32 = GameAction::InventoryUseEvent as u32;
 
 /// How long items stay on the ground, in seconds.
 const LASTS: u64 = 600;
@@ -121,6 +124,52 @@ async fn others_see_a_dropped_item_and_can_take_it() {
     assert_eq!(hears(&mut alice), [Told::Appears(apples, 5, SPAWN)]);
     assert_eq!(tell(&mut alice, put(apples, test.ari, 0)).await.len(), 4);
     assert_eq!(hears(&mut bob), [Told::Vanishes(apples)]);
+}
+
+/// Players see both, and can't confuse the server with the wrong one.
+#[tokio::test]
+async fn items_lie_near_npcs() {
+    let mut test = Test::new().await;
+    let [npc, _] = temporary();
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_npcs(vec![npc.clone()]);
+    test.store = Arc::new(store);
+    test.server = Server::with_store(test.store.clone());
+    test.ari = test.server.add("alice", "Ari").await;
+    let apples = test.give(APPLE, 5).await;
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(apples)).await;
+    alice.pushed();
+
+    // Someone who arrives later sees both, once.
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.log_in("bob").await;
+    let received = bob.enter(bo).await;
+    let shown = |id: u32| {
+        let objects = received
+            .iter()
+            .filter(|(opcode, _)| *opcode == CREATE_OBJECT);
+        objects
+            .filter(|(_, payload)| payload[..4] == id.to_le_bytes())
+            .count()
+    };
+    assert_eq!([shown(npc.id), shown(apples)], [1, 1]);
+
+    // Nobody can take the NPC, and it isn't a pack either.
+    let requests = [
+        put(npc.id, bo, 0),
+        put(apples, npc.id, 0),
+        drop_item(npc.id),
+    ];
+    for (number, request) in requests.into_iter().enumerate() {
+        let told = tell(&mut bob, request).await;
+        assert!(refusal(&told).is_some(), "request {number}: {told:?}");
+    }
+    // Using what lies there does nothing.
+    bob.send(game_action(USE, &apples.to_le_bytes())).await;
+    assert_eq!(test.on_ground().await, [(apples, 5)]);
+    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
+    assert_eq!(hears(&mut alice), [Told::Vanishes(apples)]);
 }
 
 #[tokio::test]
@@ -367,7 +416,16 @@ async fn an_empty_pack_can_be_dropped() {
     let sack = test.give(SACK, 1).await;
     let mut alice = test.play().await;
     assert_eq!(tell(&mut alice, drop_item(sack)).await.len(), 4);
-    assert_eq!(alice.send(put(sack, test.ari, 0)).await.len(), 4);
+    assert_eq!(
+        tell(&mut alice, put(sack, test.ari, 0)).await,
+        [
+            Told::Burden(15),
+            Told::Holds(sack, vec![]),
+            Told::ContainsPack(sack, test.ari, 0),
+            Told::Taken(sack),
+            Told::ContainerIs(sack, test.ari),
+        ]
+    );
     assert_eq!(test.has().await, [(sack, 1, 0)]);
 }
 
@@ -509,26 +567,57 @@ async fn nobody_can_take_what_they_have_not_seen() {
     assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
 }
 
+/// A restart doesn't give them more time. Otherwise, a world that only runs for a
+/// few minutes at once would fill up.
 #[tokio::test]
 async fn items_are_still_there_after_a_restart() {
     let mut test = Test::new().await;
-    let apples = test.give(APPLE, 5).await;
+    let first = test.give(APPLE, 5).await;
+    let second = test.give(BREAD, 5).await;
+    let third = test.give(PYREAL, 5).await;
     let mut alice = test.play().await;
-    tell(&mut alice, drop_item(apples)).await;
+    tell(&mut alice, drop_item(first)).await;
+    test.server.wait(100);
+    tell(&mut alice, drop_item(second)).await;
+    tell(&mut alice, drop_item(third)).await;
     test.restart();
     drop(alice);
-    test.server.wait(LASTS * 2);
+    test.server.wait(LASTS - 100);
 
+    // The time of the first is up, so nobody sees it again.
     let mut alice = test.server.log_in("alice").await;
     let received = items_only(alice.enter(test.ari).await);
-    assert_eq!(told(&received), [Told::Appears(apples, 5, SPAWN)]);
+    let appears = [(second, 5, SPAWN), (third, 5, SPAWN)];
+    let appears = appears.map(|(id, amount, spot)| Told::Appears(id, amount, spot));
+    assert_eq!(told(&received), appears);
+    assert_eq!(test.on_ground().await, [(second, 5), (third, 5)]);
+    assert_eq!(tell(&mut alice, put(second, test.ari, 0)).await.len(), 4);
+
+    test.server.wait(99);
     test.clean_up().await;
-    assert_eq!(
-        test.on_ground().await,
-        [(apples, 5)],
-        "its time starts again"
-    );
-    assert_eq!(tell(&mut alice, put(apples, test.ari, 0)).await.len(), 4);
+    assert_eq!(test.on_ground().await, [(third, 5)]);
+    test.server.wait(1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, []);
+    assert_eq!(hears(&mut alice), [Told::Vanishes(third)]);
+}
+
+/// What's left of a stack doesn't stay longer because someone took a part.
+#[tokio::test]
+async fn taking_some_of_a_stack_gives_it_no_more_time() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 9).await;
+    let more = test.give(APPLE, 1).await;
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(apples)).await;
+    test.server.wait(LASTS - 1);
+    tell(&mut alice, split(apples, test.ari, 0, 2)).await;
+    tell(&mut alice, merge(apples, more, 3)).await;
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, [(apples, 4)]);
+    test.server.wait(1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, []);
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::Page;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -1349,6 +1350,10 @@ impl Store for FlakyStore {
 
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
         self.inner.item_definitions(classes)
+    }
+
+    fn book_pages(&self, class: u32) -> StoreFuture<'_, Vec<Page>> {
+        self.inner.book_pages(class)
     }
 
     fn ground_items(&self) -> StoreFuture<'_, Vec<GroundRow>> {

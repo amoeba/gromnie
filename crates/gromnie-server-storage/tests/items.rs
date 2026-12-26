@@ -5,11 +5,12 @@ use std::path::PathBuf;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::Page;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{
     Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
-    NewItem, Position, Stack,
+    NewItem, Position, Spot, Stack,
 };
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store, StoreError};
 use gromnie_server_storage::SqliteStore;
@@ -17,6 +18,7 @@ use gromnie_server_storage::SqliteStore;
 const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
 const SACK: u32 = 166;
+const GUIDE: u32 = 29328;
 
 /// A store that the operator can put items in.
 trait Operated: Store {
@@ -303,7 +305,7 @@ async fn characters_and_their_items_are_created_together() {
 async fn all_stores_have_the_same_definitions() {
     for store in stores() {
         assert_eq!(definition(&*store, 1).await, None);
-        for class in [SACK, APPLE, 259, PYREAL] {
+        for class in [SACK, APPLE, 259, PYREAL, GUIDE] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
             assert_eq!(definition(&*store, class).await, expected);
@@ -374,6 +376,7 @@ async fn the_database_refuses_definitions_that_cannot_be() {
         "max_stack = 0",
         "max_stack = 65536",
         "items_capacity = 256",
+        "max_pages = 256",
         "temporary = 2",
     ] {
         let sql = format!("UPDATE item_definitions SET {change} WHERE class = 258");
@@ -553,8 +556,13 @@ async fn a_split_that_fails_takes_nothing() {
     assert_eq!(store.list_items(ari).await.unwrap(), before);
 }
 
-fn spot(meters: f32) -> Position {
-    Position::from_text(&format!("3991797797 {meters} 108 0.005 1 0")).unwrap()
+fn spot(meters: f32) -> Spot {
+    let position = Position::from_text(&format!("3991797797 {meters} 108 0.005 1 0"));
+    Spot {
+        position: position.unwrap(),
+        // Not a whole number, as clocks aren't either
+        since: 1_766_757_000.123 + f64::from(meters),
+    }
 }
 
 /// What someone has, and that they can reach this item on the ground.
@@ -674,7 +682,8 @@ async fn only_one_can_take_an_item() {
             id,
             class: APPLE,
             amount: 7,
-            location: spot(1.0).to_text(),
+            location: spot(1.0).position.to_text(),
+            dropped_at: spot(1.0).since,
         };
         assert_eq!(on_ground, std::slice::from_ref(&row));
 
@@ -822,6 +831,9 @@ async fn the_database_refuses_items_that_are_in_two_places() {
         format!("owner = {ari} WHERE owner = 1"),
         "location = NULL WHERE owner = 1".into(),
         "container = 0 WHERE owner = 1".into(),
+        "dropped_at = NULL WHERE owner = 1".into(),
+        "dropped_at = 'now' WHERE owner = 1".into(),
+        format!("dropped_at = 1.5 WHERE owner = {ari}"),
         format!("owner = 1 WHERE owner = {ari}"),
         format!("location = '1 2 3' WHERE owner = {ari}"),
         format!("container = 4294967295 WHERE owner = {ari}"),
@@ -836,6 +848,7 @@ fn a_database_from_before_packs_or_the_ground_is_refused() {
     for columns in [
         "",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0",
+        ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1)",
     ] {
         let dir = TempDir::new("old");
         drop(dir.open());
@@ -871,4 +884,74 @@ async fn a_world_database_with_other_columns_is_refused() {
     let store = dir.open();
     let ari = store.list_characters("ari").await.unwrap()[0].id;
     assert_eq!(inventory(&store, ari).await.items().len(), STARTING.len());
+}
+
+#[tokio::test]
+async fn all_stores_have_the_same_books() {
+    let expected = MemoryStore::new().book_pages(GUIDE).await.unwrap();
+    assert!(expected.iter().any(|page| page.text.contains('\n')));
+    for store in stores() {
+        assert_eq!(store.book_pages(GUIDE).await.unwrap(), expected);
+        assert_eq!(store.book_pages(APPLE).await.unwrap(), []);
+        let guide = definition(&*store, GUIDE).await.unwrap();
+        assert!(expected.len() <= guide.max_pages.unwrap().into());
+    }
+}
+
+#[tokio::test]
+async fn temporary_pages_are_corrected_until_there_are_others() {
+    let dir = TempDir::new("pages");
+    drop(dir.open());
+    let execute = |sql: &str| dir.execute_in("world.db", sql).unwrap();
+    execute("UPDATE book_pages SET text = 'Old' WHERE page = 0");
+    execute("DELETE FROM book_pages WHERE page = 1");
+    for (class, page) in [(GUIDE, 9), (APPLE, 0)] {
+        execute(&format!(
+            "INSERT INTO book_pages (class, page, text, temporary) VALUES ({class}, {page}, 'Gone', 1)"
+        ));
+    }
+    let expected = MemoryStore::new().book_pages(GUIDE).await.unwrap();
+    let store = dir.open();
+    assert_eq!(store.book_pages(GUIDE).await.unwrap(), expected);
+    assert_eq!(store.book_pages(APPLE).await.unwrap(), []);
+    drop(store);
+
+    // The operator's book has fewer pages, and they aren't numbered in a row.
+    execute("DELETE FROM book_pages WHERE page = 0");
+    execute(&format!(
+        "INSERT INTO book_pages (class, page, author, text) VALUES ({GUIDE}, 7, 'Me', 'Second'), ({GUIDE}, 0, '', 'First')"
+    ));
+    let page = |author: &str, text: &str| Page {
+        author: author.into(),
+        text: text.into(),
+    };
+    for _ in 0..2 {
+        let pages = dir.open().book_pages(GUIDE).await.unwrap();
+        assert_eq!(pages, [page("", "First"), page("Me", "Second")]);
+    }
+}
+
+#[tokio::test]
+async fn the_database_refuses_pages_that_do_not_fit() {
+    let dir = TempDir::new("bad-pages");
+    drop(dir.open());
+    let set = |change: &str| {
+        let sql = format!("UPDATE book_pages SET {change} WHERE page = 0");
+        dir.execute_in("world.db", &sql)
+    };
+    for change in [
+        "class = -1",
+        "page = 256",
+        "page = 1", // There is one
+        "author = NULL",
+        "author = x'00'",
+        "text = NULL",
+        "text = x'00'",
+        "temporary = 2",
+    ] {
+        assert!(set(change).is_err(), "{change}");
+    }
+    let long = |length: usize| format!("text = '{}'", "é".repeat(length));
+    assert!(set(&long(1001)).is_err());
+    assert_eq!(set(&long(1000)), Ok(1));
 }

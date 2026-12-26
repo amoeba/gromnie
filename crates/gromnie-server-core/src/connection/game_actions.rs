@@ -16,10 +16,9 @@ use crate::items::STARTING_ITEMS;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
-use crate::protocol::GAME_ACTION_USE;
 use crate::protocol::{
     GAME_ACTION_ACCEPT_TRADE, GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_TO_TRADE,
-    GAME_ACTION_APPRAISE, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_APPRAISE, GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
     GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
@@ -40,7 +39,7 @@ use crate::protocol::{
     GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_SPLIT_TO_GROUND,
     GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
-    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, OPCODE_COMMUNICATION_HEAR_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
     name_of_game_action_opcode,
@@ -742,6 +741,10 @@ impl Connection {
                 | GAME_ACTION_DECLINE_TRADE) => {
                     outputs.extend(self.handle_trade(opcode, &action.action_data).await);
                 }
+                GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),
+                GAME_ACTION_BOOK_PAGE => {
+                    outputs.extend(self.handle_page_request(&action.action_data).await);
+                }
                 GAME_ACTION_SET_DISPLAY_TITLE => {
                     outputs.extend(self.handle_set_title(&action.action_data).await);
                 }
@@ -759,7 +762,6 @@ impl Connection {
                     outputs.extend(answer.await);
                 }
                 GAME_ACTION_APPRAISE => outputs.extend(self.handle_examine(&action.action_data)),
-                GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data)),
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }

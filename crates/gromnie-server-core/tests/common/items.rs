@@ -9,8 +9,9 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameevents::{
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
-    ItemServerSaysContainId, ItemServerSaysMoveItem, TradeAcceptTrade, TradeAddToTrade,
-    TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
+    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, TradeAcceptTrade,
+    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
+    TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
@@ -97,6 +98,8 @@ pub enum Told {
     /// The player's own item now lies there.
     Lies(u32, [f32; 3]),
     Dropped(u32),
+    /// What's in a pack. Without this, the client can't put anything in it.
+    Holds(u32, Vec<u32>),
     /// The player has it now, so it isn't in the world anymore.
     Taken(u32),
     /// An item disappeared from the world.
@@ -205,6 +208,11 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if event == GameEvent::ItemServerSaysMoveItem as u32 {
             return Told::Dropped(read::<ItemServerSaysMoveItem>(&payload[12..]).object_id.0);
+        }
+        if event == GameEvent::ItemOnViewContents as u32 {
+            let list: ItemOnViewContents = read(&payload[12..]);
+            let items = list.items.list.iter().map(|item| item.object_id.0);
+            return Told::Holds(list.container_id.0, items.collect());
         }
         if event == GameEvent::CommunicationWeenieErrorWithString as u32 {
             let error: CommunicationWeenieErrorWithString = read(&payload[12..]);

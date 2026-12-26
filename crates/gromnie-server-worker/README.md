@@ -71,10 +71,11 @@ wrangler d1 execute gromnie-shard --remote --command \
   "INSERT INTO items (class, amount, owner) SELECT 258, 5, id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1"
 ```
 
-The items so far are Apple (258), Bread (259), Pyreal (273) and Sack (166). A
-stack has at most 100 apples or loaves, or 25,000 pyreals, and sacks don't
-stack. The main pack has room for 7 packs and 102 other items. This command
-doesn't check any of that. For the native server, it's
+The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166) and
+Guide to Chat (29328), a book. A stack has at most 100 apples or loaves, or
+25,000 pyreals; sacks and books don't stack. The main pack has room for 7 packs
+and 102 other items. This command doesn't check any of that. For the native
+server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
 
 What kinds of items there are is in the `item_definitions` table of the
@@ -82,6 +83,11 @@ What kinds of items there are is in the `item_definitions` table of the
 which corrects them when it starts, and adds them again if they're gone. To change
 one for good, also set `temporary` to 0. Players don't see items that have no
 definition, but keep them, and see them again once there is one.
+
+What books say is in `book_pages`, in the same database: a row for each page, with
+the `class` of the book. Pages have at most 1000 characters. Once a book has a
+page of yours, with `temporary` = 0, the pages that came with the server are
+removed from it.
 
 ## NPCs
 

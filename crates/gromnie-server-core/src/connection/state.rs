@@ -28,6 +28,9 @@ const ITEM_MOVES: (u32, f64) = (30, 1.0);
 /// client does with a whole pack.
 const TRADE_CHANGES: (u32, f64) = (60, 0.5);
 
+/// The same for turning the pages of books. Each one reads the database.
+const BOOK_READS: (u32, f64) = (30, 0.5);
+
 /// Update sequence numbers of an item.
 #[derive(Default)]
 pub(crate) struct ItemSequences {
@@ -158,6 +161,8 @@ pub(crate) struct FlowState {
     pub(crate) item_moves: Throttle,
     /// How often the player can offer items in a trade, or agree to it.
     pub(crate) trade_changes: Throttle,
+    /// How often the player can turn a page.
+    pub(crate) book_reads: Throttle,
     /// What the client was told about each item that changed.
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// Update sequence numbers of what all items weigh and are worth, by
@@ -210,6 +215,7 @@ impl FlowState {
             queries: Throttle::new(QUERIES.0, QUERIES.1),
             item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
             trade_changes: Throttle::new(TRADE_CHANGES.0, TRADE_CHANGES.1),
+            book_reads: Throttle::new(BOOK_READS.0, BOOK_READS.1),
             item_sequences: HashMap::new(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
