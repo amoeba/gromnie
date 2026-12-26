@@ -1134,6 +1134,7 @@ impl Connection {
 mod tests {
     use std::io::Cursor;
 
+    use asheron_rs::enums::{CombatUse, CoverageMask};
     use asheron_rs::messages::s2c::ItemCreateObject;
     use asheron_rs::readers::ACDataType;
 
@@ -1153,6 +1154,9 @@ mod tests {
             icon_underlay: Some(0x11),
             items_capacity: Some(24),
             scale: Some(1.5),
+            slots: Some(EquipMask::HEAD.bits()),
+            coverage: Some(CoverageMask::HEAD.bits()),
+            combat_use: Some(CombatUse::Shield as u8),
             ..apple
         };
         let item = Item {
@@ -1181,6 +1185,9 @@ mod tests {
         assert_eq!(weenie.stack_size, Some(2));
         assert_eq!(weenie.burden, Some(150));
         assert_eq!(weenie.items_capacity, Some(24));
+        assert_eq!(weenie.valid_slots, Some(EquipMask::HEAD));
+        assert_eq!(weenie.priority, Some(CoverageMask::HEAD));
+        assert_eq!(weenie.combat_use, Some(CombatUse::Shield));
         assert_eq!(weenie.container_id, Some(ObjectId(7)));
     }
 
