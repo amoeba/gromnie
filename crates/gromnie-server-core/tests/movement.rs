@@ -373,6 +373,7 @@ impl Server {
             force: 0,
             origin: SPAWN,
             rotation: SPAWN_ROTATION,
+            confirmed: 0,
         };
         player.send(login_request(account)).await;
         let characters = self.store.list_characters(account).await.unwrap();
@@ -416,6 +417,9 @@ struct Player {
     /// outside of it.
     origin: [f32; 3],
     rotation: [f32; 4],
+    /// How many times the server said that the player is where the client
+    /// says, without moving it.
+    confirmed: usize,
 }
 
 impl Player {
@@ -424,11 +428,22 @@ impl Player {
         read_messages(&mut self.known, replies)
     }
 
+    /// Returns what the client is told, except for confirmations.
     async fn act(&mut self, opcode: u32, data: &[u8]) -> Vec<Seen> {
         self.sequence += 1;
         let mut payload = [self.sequence, opcode].map(u32::to_le_bytes).concat();
         payload.extend_from_slice(data);
-        self.send(message(0xF7B1, &payload)).await
+        let mut seen = self.send(message(0xF7B1, &payload)).await;
+        let before = seen.len();
+        seen.retain(|seen| !self.is_confirmation(seen));
+        self.confirmed += before - seen.len();
+        seen
+    }
+
+    fn is_confirmation(&self, seen: &Seen) -> bool {
+        let mut place = self.place();
+        place.rotation = place.rotation.map(rounded);
+        *seen == Seen::At(self.id, place)
     }
 
     fn pushed(&mut self) -> Vec<Seen> {
@@ -554,6 +569,70 @@ async fn others_see_a_player_run_and_stop() {
     runner.press(Keys::default()).await;
     let stops = Seen::Moves(runner.id, Moves::default());
     assert_eq!(watcher.pushed(), [stops]);
+}
+
+/// The retail client slows its character down from 10 m after the last position
+/// that the server sent, and stops it after 50 m.
+#[tokio::test]
+async fn a_client_is_told_that_its_character_got_where_it_says() {
+    let server = Server::new();
+    let [mut runner, _other] = server.two().await;
+    for step in 1..=40 {
+        runner.run(&server, 12.5).await;
+        assert_eq!(runner.confirmed, step);
+    }
+    // A client that keeps changing direction doesn't send other reports.
+    for step in 41..=80 {
+        server.wait(0.9);
+        runner.origin[1] += 10.0;
+        assert_eq!(runner.press(RUNNING).await, []);
+        assert_eq!(runner.confirmed, step);
+    }
+    // Running into a wall counts as distance too.
+    server.wait(10.0);
+    runner.press(Keys::default()).await;
+    assert_eq!(runner.confirmed, 81);
+}
+
+#[tokio::test]
+async fn a_client_that_was_pulled_back_can_go_on() {
+    let server = Server::new();
+    let [mut runner, _other] = server.two().await;
+    runner.origin[0] += 1000.0;
+    runner.report().await;
+    assert_eq!(runner.confirmed, 0, "it isn't there");
+    // It answers from where it was put.
+    runner.force = 1;
+    runner.origin = SPAWN;
+    assert_eq!(runner.report().await, []);
+    assert_eq!(runner.confirmed, 1);
+}
+
+#[tokio::test]
+async fn a_flood_of_reports_gets_few_answers() {
+    let server = Server::new();
+    let [mut spammer, _other] = server.two().await;
+    for _ in 0..500 {
+        spammer.press(RUNNING).await;
+        spammer.report().await;
+    }
+    assert!((1..=10).contains(&spammer.confirmed));
+
+    // A second is enough to get answers again.
+    server.wait(1.0);
+    spammer.confirmed = 0;
+    spammer.report().await;
+    assert_eq!(spammer.confirmed, 1);
+
+    // This client accepts every correction before it gets it.
+    server.wait(10.0);
+    spammer.origin[0] += 1000.0;
+    let mut answers = 0;
+    for _ in 0..1000 {
+        answers += spammer.report().await.len();
+        spammer.force += 1;
+    }
+    assert!((1..=10).contains(&answers), "{answers}");
 }
 
 #[tokio::test]
@@ -1239,6 +1318,7 @@ async fn replayed_and_foreign_messages_are_ignored() {
     player.origin[0] += 5.0;
     player.report().await;
     watcher.pushed();
+    assert_eq!(player.confirmed, 2);
 
     let latest = (player.sequence, player.origin);
     for sequence in [old, latest.0] {
@@ -1255,6 +1335,7 @@ async fn replayed_and_foreign_messages_are_ignored() {
     let data = [player.position(), stamps].concat();
     player.act(AUTONOMOUS_POSITION, &data).await;
     assert_eq!(watcher.pushed(), []);
+    assert_eq!(player.confirmed, 2, "nothing about ignored messages");
 
     player.report().await;
     assert_eq!(watcher.pushed(), [Seen::At(player.id, player.place())]);
@@ -1610,6 +1691,7 @@ async fn truncated_messages_are_ignored() {
     let data = [motion, player.stamps(Some(1))].concat();
     assert_eq!(player.act(MOVE_TO_STATE, &data).await, []);
     assert_eq!(watcher.pushed(), []);
+    assert_eq!(player.confirmed, 0);
 }
 
 #[tokio::test]

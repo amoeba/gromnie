@@ -66,6 +66,10 @@ const GESTURE_RATE: f64 = 1.0;
 const GESTURE_BURST: f64 = 5.0;
 /// How long to wait before telling a client its position again, in seconds.
 const CORRECTION_INTERVAL: f64 = 2.0;
+/// How often a client is told where its own character is, per second. The
+/// retail server did it 2.2 to 2.6 times a second while someone moved.
+const ANSWER_RATE: f64 = 5.0;
+const ANSWER_BURST: f64 = 5.0;
 /// How long others aren't told where a jumping character is. Their clients
 /// work it out from the jump, and a position would interrupt it. The highest
 /// jump takes 4.3 seconds.
@@ -529,6 +533,10 @@ impl Budget {
 /// What to tell a client about its own character.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Correction {
+    /// It's where the client says. The retail client has to be told: it slows
+    /// down 10 m after the last position from the server and stops after 50 m,
+    /// or 5 and 20 m indoors. This doesn't move it.
+    Unneeded(Snapshot),
     /// It has to go back to this position.
     PullBack(Snapshot),
     /// It missed that it was teleported here.
@@ -556,6 +564,10 @@ pub(crate) struct Body {
     /// The number of the last report of each kind.
     last_reports: [Option<u32>; 3],
     corrected_at: f64,
+    /// The number of the last position that its own client was told. Others
+    /// aren't told as often, so theirs are numbered separately.
+    own_position: u16,
+    answers: Budget,
     /// The position that others know about, or will.
     told: Position,
     /// When it jumped last.
@@ -577,6 +589,8 @@ impl Default for Body {
             last_gesture: 0,
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
+            own_position: 0,
+            answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
             told: Position::SPAWN,
             jumped_at: f64::NEG_INFINITY,
         }
@@ -615,11 +629,11 @@ impl Body {
             }
             // The last message may have been lost.
             self.corrected_at = now;
-            bump(&mut self.state.sequences.position);
+            let state = self.own_state();
             return Some(if teleported {
-                Correction::Teleport(self.state)
+                Correction::Teleport(state)
             } else {
-                Correction::PullBack(self.state)
+                Correction::PullBack(state)
             });
         }
         let Some(position) = report.position.filter(|to| self.can_go_to(now, to)) else {
@@ -627,7 +641,8 @@ impl Body {
             self.stop();
             bump(&mut self.state.sequences.position);
             bump(&mut self.state.sequences.force_position);
-            return Some(Correction::PullBack(self.state));
+            // Without an answer now, there's one after `CORRECTION_INTERVAL`.
+            return self.answer(now).map(Correction::PullBack);
         };
         if position != self.state.position {
             self.state.position = position;
@@ -658,7 +673,20 @@ impl Body {
             }
             Kind::Jump(velocity) => self.jump(now, velocity),
         }
-        None
+        self.answer(now).map(Correction::Unneeded)
+    }
+
+    /// What to tell the client about its own character.
+    fn own_state(&mut self) -> Snapshot {
+        bump(&mut self.own_position);
+        let mut state = self.state;
+        state.sequences.position = self.own_position;
+        state
+    }
+
+    /// The same, unless the client was told too often.
+    fn answer(&mut self, now: f64) -> Option<Snapshot> {
+        self.answers.spend(now, 1.0).then(|| self.own_state())
     }
 
     /// Make the gestures that are new, unless there are too many.
@@ -753,7 +781,7 @@ impl Body {
         bump(&mut sequences.position);
         bump(&mut sequences.teleport);
         bump(&mut sequences.server_control);
-        Correction::Teleport(self.state)
+        Correction::Teleport(self.own_state())
     }
 
     /// Whether others should be told about the character now. If so, whoever
@@ -947,6 +975,31 @@ mod tests {
         }
         let motion = Kind::Motion(Motion::default());
         assert!(body.is_next(&report(0, motion, [1.0; 3])));
+    }
+
+    #[test]
+    fn a_client_is_told_its_position_without_being_moved() {
+        let mut body = Body::default();
+        body.follow(
+            10.0,
+            &report(1, Kind::Jump([0.0, 5.0, 5.0]), Position::SPAWN.origin),
+        );
+        let others = body.state.sequences;
+        let mut last = body.own_position;
+        for i in 2..5u8 {
+            let answer = body.follow(9.0 + f64::from(i), &airborne(i.into(), 109.0));
+            let Some(Correction::Unneeded(told)) = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(told.position, *body.position());
+            assert_eq!(told.sequences.position, last.wrapping_add(1));
+            assert_eq!(
+                (told.sequences.teleport, told.sequences.force_position),
+                (0, 0)
+            );
+            last = told.sequences.position;
+        }
+        assert_eq!(body.state.sequences, others, "not news for others");
     }
 
     fn airborne(sequence: u32, x: f32) -> Report {

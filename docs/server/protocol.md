@@ -54,7 +54,7 @@ The server handles or sends these today, as far as the mechanic needs them.
 | Attribute training | Action | `TrainTrainAttribute`, `TrainTrainAttribute2nd` |
 | Attribute training | S2C | `QualitiesPrivateUpdateInt64`, `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateAttribute2nd` |
 | Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementJump` |
-| Movement | S2C | `MovementSetObjectMovement`, `MovementVectorUpdate` |
+| Movement | S2C | `MovementPositionEvent`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
 | Titles | Action | `SocialSetDisplayCharacterTitle` |
 | Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle` |
 | Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |

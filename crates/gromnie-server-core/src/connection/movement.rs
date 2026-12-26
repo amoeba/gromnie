@@ -162,10 +162,13 @@ impl Connection {
         if let Some(correction) = correction {
             let (id, name) = self.actor_identity();
             let kind = match correction {
-                Correction::PullBack(_) => "pulled back",
-                Correction::Teleport(_) => "teleported again",
+                Correction::Unneeded(_) => None,
+                Correction::PullBack(_) => Some("pulled back"),
+                Correction::Teleport(_) => Some("teleported again"),
             };
-            self.log(&format!("MOVEMENT_CORRECTED {name} ({id}): {kind}"));
+            if let Some(kind) = kind {
+                self.log(&format!("MOVEMENT_CORRECTED {name} ({id}): {kind}"));
+            }
             outputs.extend(self.build_correction(correction));
         }
         outputs.extend(self.drain_mailbox());
@@ -188,11 +191,13 @@ impl Connection {
         outputs
     }
 
-    /// Put the client's own character where the server has it.
+    /// Tell the client where the server has its own character.
     fn build_correction(&mut self, correction: Correction) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         match correction {
-            Correction::PullBack(state) => self.build_position(id, &state),
+            Correction::Unneeded(state) | Correction::PullBack(state) => {
+                self.build_position(id, &state)
+            }
             Correction::Teleport(state) => {
                 let mut outputs = self.build_effects_player_teleport(state.sequences.teleport);
                 outputs.extend(self.build_position(id, &state));
