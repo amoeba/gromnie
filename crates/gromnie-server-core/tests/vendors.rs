@@ -6,9 +6,8 @@ mod common;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use asheron_rs::enums::{GameAction, GameEvent, ItemType, S2CMessage, WeenieError};
-use asheron_rs::gameevents::{ItemSetAppraiseInfo, ItemUseDone, VendorVendorInfo};
-use asheron_rs::messages::s2c::CharacterServerSaysAttemptFailed;
+use asheron_rs::enums::{GameAction, GameEvent, ItemType};
+use asheron_rs::gameevents::{ItemSetAppraiseInfo, VendorVendorInfo};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1};
 use common::allegiance::{TEXT, events, words};
@@ -22,10 +21,6 @@ const EXAMINE: u32 = GameAction::ItemAppraise as u32;
 const USED: u32 = GameEvent::ItemUseDone as u32;
 const TOLD: u32 = GameEvent::CommunicationHearDirectSpeech as u32;
 const EXAMINED: u32 = GameEvent::ItemSetAppraiseInfo as u32;
-const BUY: u32 = GameAction::VendorBuy as u32;
-const SELL: u32 = GameAction::VendorSell as u32;
-const REASON: u32 = GameEvent::CommunicationTransientString as u32;
-const FAILED: u32 = S2CMessage::CharacterServerSaysAttemptFailed as u32;
 const SHOP: u32 = GameEvent::VendorVendorInfo as u32;
 
 const APPLE: u32 = 258;
@@ -187,30 +182,6 @@ async fn a_shop_that_is_too_far_away_does_not_open() {
     assert_eq!(events(&received, SHOP).len(), 0);
     let text = only(&received, TEXT);
     assert!(text.windows(7).any(|part| part == b"too far"));
-}
-
-/// The client can't use anything until it's told that this is over. The answer is
-/// what retail servers sent when they refused a sale.
-#[tokio::test]
-async fn buying_and_selling_is_refused_with_an_answer() {
-    let vendor = vendor();
-    let (server, mut ari) = enter(vec![vendor.clone()]).await;
-    let me = server.store.list_characters("Ari").await.unwrap()[0].id;
-    let before = server.store.list_items(me).await.unwrap();
-    let request = words(&[vendor.id, 1, 1, 0x7F00_0000, 0]);
-    for (action, data) in [(BUY, &request[..]), (SELL, &request[..16]), (BUY, &[1])] {
-        let received = ari.send(game_action(action, data)).await;
-        let kinds: Vec<[u8; 4]> = received
-            .iter()
-            .map(|(_, payload)| payload[8..12].try_into().unwrap())
-            .collect();
-        assert_eq!(kinds, [REASON, FAILED, USED].map(u32::to_le_bytes));
-        let failed: CharacterServerSaysAttemptFailed = read(&events(&received, FAILED)[0]);
-        assert_eq!((failed.object_id.0, failed.reason), (me, WeenieError::None));
-        let done: ItemUseDone = read(&events(&received, USED)[0]);
-        assert_eq!(done.failure_type, WeenieError::None);
-    }
-    assert_eq!(server.store.list_items(me).await.unwrap(), before);
 }
 
 /// As for the items that players carry, there's nothing more to see yet. But the

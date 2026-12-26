@@ -53,10 +53,15 @@ impl Connection {
 
     /// The sound for a player who raised something. Others don't hear it.
     pub(super) fn build_raise_sound(&mut self) -> Vec<Vec<u8>> {
+        self.build_sound(Sound::RaiseTrait)
+    }
+
+    /// A sound from the player's character that only the player hears.
+    pub(super) fn build_sound(&mut self, sound_type: Sound) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let payload = encode_message(&EffectsSoundEvent {
             object_id: ObjectId(id),
-            sound_type: Sound::RaiseTrait,
+            sound_type,
             volume: 1.0,
         });
         self.build_object_message(OPCODE_EFFECTS_SOUND_EVENT, &payload)
