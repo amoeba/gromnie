@@ -100,6 +100,10 @@ println!("loop exited: {exit:?}");
 `handle.shutdown()`, an explicit `client.disconnect()`, an unrecoverable
 error, or an external signal. It returns the `LoopExit`.
 
+Before it returns, your handlers have 5 seconds to finish the events that are
+still waiting. After that, `run()` drops the rest and logs a warning. So don't
+rely on a slow handler to see the last events, such as the disconnect.
+
 `client.handle()` returns a cloneable `ClientControls` with:
 
 - `shutdown()` — ask the loop to stop
