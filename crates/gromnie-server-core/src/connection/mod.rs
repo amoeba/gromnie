@@ -15,6 +15,7 @@ mod builders;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod effects;
 mod fellowship;
 mod friends;
 mod game_actions;
@@ -585,8 +586,9 @@ impl Connection {
                         // its friends from when this list was made.
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         let account = self.flow.account.clone().unwrap_or_default();
-                        let presence = self.world.enter(fellow, setup, account, stats.clone());
-                        let friends = presence.meet_friends((self.now_fn)(), friends);
+                        let now = (self.now_fn)();
+                        let presence = self.world.enter(now, fellow, setup, account, stats.clone());
+                        let friends = presence.meet_friends(now, friends);
                         presence.serve_as(self.flow.role);
                         self.presence = Some(presence);
                         self.count_time();
@@ -617,7 +619,10 @@ impl Connection {
                             parsed_enter.character_id,
                             &name,
                             setup,
-                            &Snapshot::default(),
+                            &Snapshot {
+                                hidden: true,
+                                ..Snapshot::default()
+                            },
                         ));
                         outputs.extend(
                             self.build_position(parsed_enter.character_id, &Snapshot::default()),

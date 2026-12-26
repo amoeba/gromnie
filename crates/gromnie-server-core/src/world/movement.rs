@@ -7,6 +7,8 @@ use crate::movement::{Correction, Position, Report, Sequences, Snapshot};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Changes {
     pub(crate) state: Snapshot,
+    /// Whether it's hidden, or not anymore.
+    pub(crate) visibility: bool,
     pub(crate) position: bool,
     pub(crate) jump: bool,
     pub(crate) motion: bool,
@@ -24,17 +26,34 @@ impl Changes {
         };
         let changes = Self {
             state: *state,
+            visibility: new.state != told.state,
             position: new.position != told.position,
             jump: jump.is_some(),
             motion,
         };
-        (changes.position || changes.jump || changes.motion).then_some(changes)
+        let Self {
+            visibility,
+            position,
+            jump,
+            motion,
+            ..
+        } = changes;
+        (visibility || position || jump || motion).then_some(changes)
     }
 }
 
 impl State {
     /// Tell others about whoever moved too often for it to be told at once.
+    /// Also stop hiding those who have been hidden for too long, and remove
+    /// those who were teleported away.
     pub(super) fn announce_all(&mut self, now: f64) {
+        for session in self.sessions.values_mut() {
+            session.body.show_if_overdue(now);
+            if session.look_again_at.is_some_and(|at| at <= now) {
+                session.look_again_at = None;
+                session.tell_about_players();
+            }
+        }
         let characters: Vec<u32> = self.sessions.keys().copied().collect();
         for character in characters {
             self.announce(character, now);
@@ -88,6 +107,16 @@ impl Presence {
         let correction = session.body.follow(now, report);
         state.announce(self.character, now);
         correction
+    }
+
+    /// The client has loaded the place where its character is. Returns what to
+    /// tell it, unless that's no news.
+    pub(crate) fn finish_loading(&self, now: f64) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let shown = session.body.finish_loading();
+        state.announce(self.character, now);
+        shown
     }
 
     /// Take the character to the spawn point. Returns what to tell the

@@ -54,6 +54,9 @@ const OFFERS: (u32, f64) = (5, 10.0);
 const LOOKUPS: (u32, f64) = (20, 0.5);
 /// The same for changing how an allegiance is run.
 const ORDERS: (u32, f64) = (10, 5.0);
+/// How long clients keep someone who was teleported away, in seconds, so that
+/// they can show the effect. In the captures, it's 5.05 on average.
+const VANISHING_TIME: f64 = 5.0;
 
 pub struct World {
     state: Mutex<State>,
@@ -85,6 +88,8 @@ pub(crate) enum News {
     Heard(Arc<Speech>),
     /// Someone sent this player a tell. It may have been this player.
     Told(Tell),
+    /// Someone near reached the maximum of something.
+    Fireworks(u32),
     /// Players came, went or moved. Use `Presence::look` to find out who.
     Players,
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
@@ -168,6 +173,8 @@ pub(crate) enum TellError {
 pub(crate) enum Sighting {
     Appeared(Avatar, Snapshot),
     Moved(u32, Changes),
+    /// Someone was teleported away. They're `Left` once the effect is over.
+    Vanished(u32, Snapshot),
     Left(u32),
 }
 
@@ -220,6 +227,8 @@ struct Session {
     /// Whether `News::Players` already waits in the mailbox. One is enough,
     /// however many players come and go.
     has_players_news: bool,
+    /// When to look for players again, even if there's no news.
+    look_again_at: Option<f64>,
     friends: friends::Friends,
     /// Whether friends are told that the player isn't here.
     appears_offline: bool,
@@ -355,13 +364,14 @@ impl World {
     /// If it already is in the world, that session ends.
     pub(crate) fn enter(
         self: &Arc<Self>,
+        now: f64,
         fellow: Fellow,
         setup: CharacterSetup,
         account: String,
         stats: CharacterStats,
     ) -> Presence {
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
-        let mut body = Body::default();
+        let mut body = Body::enter(now);
         body.run_rate = stats.run_rate();
         let character = fellow.id;
         let mut state = self.lock();
@@ -406,6 +416,7 @@ impl World {
                 clock,
                 mailbox: sender,
                 has_players_news: false,
+                look_again_at: None,
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
@@ -519,9 +530,17 @@ pub(crate) struct Presence {
     /// Proves that this is still the connection that plays the character.
     token: u64,
     mailbox: mpsc::Receiver<News>,
-    /// The tokens of the characters that the client was told about, and what
-    /// it was told last.
-    seen: BTreeMap<u32, (u64, Sequences)>,
+    /// The characters that the client was told about.
+    seen: BTreeMap<u32, Seen>,
+}
+
+/// What a client knows about another character.
+struct Seen {
+    token: u64,
+    /// What it was told last.
+    told: Sequences,
+    /// When to remove a character that was teleported away.
+    gone_at: Option<f64>,
 }
 
 impl Presence {
@@ -754,7 +773,7 @@ impl Presence {
     }
 
     /// What changed since the last time in what this character sees.
-    pub(crate) fn look(&mut self) -> Vec<Sighting> {
+    pub(crate) fn look(&mut self, now: f64) -> Vec<Sighting> {
         let mut state = self.world.lock();
         let Some(session) = state
             .sessions
@@ -766,21 +785,41 @@ impl Presence {
         session.has_players_news = false;
         let here = *session.body.position();
         let mut sightings = Vec::new();
-        self.seen.retain(|id, (token, told)| {
+        self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
-            let session = state.sessions.get(id).filter(|session| {
-                session.token == *token && here.can_see(session.body.position(), true)
-            });
-            let Some(session) = session else {
-                sightings.push(Sighting::Left(*id));
-                return false;
-            };
-            if let Some(changes) = Changes::since(told, session.body.state()) {
-                sightings.push(Sighting::Moved(*id, changes));
-                *told = changes.state.sequences;
+            let session = state.sessions.get(id);
+            let session = session.filter(|session| session.token == seen.token);
+            let body = session.map(|session| session.body.state());
+            let is_near = body.is_some_and(|body| here.can_see(&body.position, true));
+            match (body, seen.gone_at) {
+                (Some(body), None) if is_near => {
+                    if let Some(changes) = Changes::since(&seen.told, body) {
+                        sightings.push(Sighting::Moved(*id, changes));
+                        seen.told = body.sequences;
+                    }
+                    true
+                }
+                (Some(body), None) if body.hidden && body.sequences.state != seen.told.state => {
+                    sightings.push(Sighting::Vanished(*id, *body));
+                    seen.gone_at = Some(now + VANISHING_TIME);
+                    true
+                }
+                // The minimum is for a clock that was set back.
+                (Some(_), Some(gone_at)) if !is_near && now < gone_at => {
+                    seen.gone_at = Some(gone_at.min(now + VANISHING_TIME));
+                    true
+                }
+                _ => {
+                    sightings.push(Sighting::Left(*id));
+                    false
+                }
             }
-            true
         });
+        let vanishing = self.seen.values().filter_map(|seen| seen.gone_at);
+        let look_again_at = vanishing.min_by(f64::total_cmp);
+        if let Some(session) = state.sessions.get_mut(&self.character) {
+            session.look_again_at = look_again_at;
+        }
         let mut arrivals: Vec<&Session> = state
             .sessions
             .iter()
@@ -791,11 +830,36 @@ impl Presence {
         arrivals.sort_by_key(|session| session.token);
         for session in arrivals {
             let body = *session.body.state();
-            self.seen
-                .insert(session.avatar.id, (session.token, body.sequences));
+            let seen = Seen {
+                token: session.token,
+                told: body.sequences,
+                gone_at: None,
+            };
+            self.seen.insert(session.avatar.id, seen);
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
         sightings
+    }
+
+    /// Let those who are near see that the character reached the maximum of
+    /// something. Someone with a lot of events waiting misses it.
+    pub(crate) fn celebrate(&self) {
+        if let Some(state) = self.world()
+            && let Some(celebrated) = state.sessions.get(&self.character)
+        {
+            for (id, session) in &state.sessions {
+                let here = session.body.position();
+                if *id != self.character && here.can_see(celebrated.body.position(), true) {
+                    session.chat(News::Fireworks(self.character));
+                }
+            }
+        }
+    }
+
+    /// Whether the client knows this character, and that it's near.
+    pub(crate) fn sees(&self, character: u32) -> bool {
+        let seen = self.seen.get(&character);
+        seen.is_some_and(|seen| seen.gone_at.is_none())
     }
 
     /// Wait for the next event. It's safe to cancel this. Returns `None` if
@@ -852,7 +916,7 @@ mod tests {
             setup_id,
             ..CharacterSetup::default()
         };
-        world.enter(fellow, setup, String::new(), CharacterStats::new())
+        world.enter(0.0, fellow, setup, String::new(), CharacterStats::new())
     }
 
     fn online(world: &World) -> usize {
@@ -874,6 +938,7 @@ mod tests {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::Moved(id, _) => format!("{id}"),
+            Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),
         };
         sightings.iter().map(name).collect()
@@ -890,12 +955,12 @@ mod tests {
             .collect();
         others.truncate(3); // The others leave before anyone looks
         assert_eq!(watcher.try_next(), Some(News::Players));
-        assert_eq!(names(&watcher.look()), ["+2", "+3", "+4"]);
+        assert_eq!(names(&watcher.look(0.0)), ["+2", "+3", "+4"]);
         assert_eq!(watcher.try_next(), None);
 
         others.remove(1);
         assert_eq!(watcher.try_next(), Some(News::Players));
-        assert_eq!(names(&watcher.look()), ["-3"]);
+        assert_eq!(names(&watcher.look(0.0)), ["-3"]);
     }
 
     #[test]
@@ -911,7 +976,7 @@ mod tests {
             news.push(event);
         }
         assert!(news.contains(&News::Players), "{news:?}");
-        assert_eq!(names(&watcher.look()), ["+2"]);
+        assert_eq!(names(&watcher.look(0.0)), ["+2"]);
     }
 
     #[test]
@@ -961,11 +1026,11 @@ mod tests {
         let world = Arc::new(World::new());
         let mut watcher = enter(&world, fellow(1), 0);
         let mut old = enter(&world, fellow(2), 0);
-        assert_eq!(names(&watcher.look()), ["+2"]);
+        assert_eq!(names(&watcher.look(0.0)), ["+2"]);
         let mut new = enter(&world, fellow(2), 0);
-        assert_eq!(names(&watcher.look()), ["-2", "+2"]);
-        assert_eq!(names(&old.look()), [""; 0]);
-        assert_eq!(names(&new.look()), ["+1"]);
+        assert_eq!(names(&watcher.look(0.0)), ["-2", "+2"]);
+        assert_eq!(names(&old.look(0.0)), [""; 0]);
+        assert_eq!(names(&new.look(0.0)), ["+1"]);
     }
 
     #[test]

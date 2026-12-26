@@ -65,6 +65,18 @@ const ANSWER_BURST: f64 = 5.0;
 /// jump takes 4.3 seconds.
 const AIRBORNE_SILENCE: f64 = 4.5;
 
+/// How many recalls others see at once, and how many more per second. Without
+/// casting time, someone could otherwise fill everyone's screen with them.
+const FLASH_BURST: f64 = 3.0;
+const FLASH_RATE: f64 = 0.1;
+/// How long others can't see someone whose client is still loading, in seconds.
+/// In the captures, 99% of clients were done after 16. This is only for those
+/// who never say that they are.
+const MAX_HIDDEN: f64 = 30.0;
+/// How far someone who's hidden can go before others see them, in meters. A
+/// client that's loading doesn't go anywhere.
+const HIDDEN_RANGE: f64 = 1.0;
+
 /// The number of a character's incarnation. Nothing changes it yet.
 pub(crate) const INSTANCE_SEQUENCE: u16 = 1;
 
@@ -276,6 +288,8 @@ pub(crate) struct Sequences {
     pub(crate) teleport: u16,
     pub(crate) server_control: u16,
     pub(crate) force_position: u16,
+    /// Whether the character is hidden.
+    pub(crate) state: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,6 +311,9 @@ pub(crate) struct Snapshot {
     /// see the new speed with the next motion, like in retail.
     pub(crate) run_rate: f32,
     pub(crate) jump: Option<Jump>,
+    /// Whether others can't see the character, as its client is still loading.
+    /// Clients show an effect when this begins, and when it ends.
+    pub(crate) hidden: bool,
     pub(crate) sequences: Sequences,
 }
 
@@ -307,6 +324,7 @@ impl Default for Snapshot {
             motion: Motion::default(),
             run_rate: 1.0,
             jump: None,
+            hidden: false,
             sequences: Sequences::default(),
         }
     }
@@ -528,8 +546,8 @@ pub(crate) enum Correction {
     Unneeded(Snapshot),
     /// It has to go back to this position.
     PullBack(Snapshot),
-    /// It missed that it was teleported here.
-    Teleport(Snapshot),
+    /// It was teleported here, and has to load the place, unless it's `loaded`.
+    Teleport { state: Snapshot, loaded: bool },
 }
 
 /// A character's body: where it is, and what it's allowed to do next.
@@ -558,12 +576,23 @@ pub(crate) struct Body {
     told: Position,
     /// When it jumped last.
     jumped_at: f64,
+    /// Whether its client has yet to load the place where it is.
+    loading: bool,
+    /// Where and since when it's hidden, if it is.
+    hidden_at: Position,
+    hidden_since: f64,
+    /// How many more times it can be hidden.
+    flashes: Budget,
 }
 
-impl Default for Body {
-    fn default() -> Self {
+impl Body {
+    /// The body of a character that enters the world, hidden.
+    pub(crate) fn enter(now: f64) -> Self {
         Self {
-            state: Snapshot::default(),
+            state: Snapshot {
+                hidden: true,
+                ..Snapshot::default()
+            },
             run_rate: 1.0,
             announced: Position::SPAWN,
             has_news: false,
@@ -577,6 +606,10 @@ impl Default for Body {
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
             told: Position::SPAWN,
             jumped_at: f64::NEG_INFINITY,
+            loading: true,
+            hidden_at: Position::SPAWN,
+            hidden_since: now,
+            flashes: Budget::new(FLASH_RATE, FLASH_BURST),
         }
     }
 }
@@ -613,11 +646,10 @@ impl Body {
             }
             // The last message may have been lost.
             self.corrected_at = now;
-            let state = self.own_state();
             return Some(if teleported {
-                Correction::Teleport(state)
+                self.teleported()
             } else {
-                Correction::PullBack(state)
+                Correction::PullBack(self.own_state())
             });
         }
         let Some(position) = report.position.filter(|to| self.can_go_to(now, to)) else {
@@ -631,6 +663,9 @@ impl Body {
         if position != self.state.position {
             self.state.position = position;
             self.has_news = true;
+            if self.state.hidden && position.distance(&self.hidden_at) > HIDDEN_RANGE {
+                self.show();
+            }
         }
         let landed = !report.airborne && self.state.jump.take().is_some();
         if landed {
@@ -749,7 +784,49 @@ impl Body {
         bump(&mut sequences.position);
         bump(&mut sequences.teleport);
         bump(&mut sequences.server_control);
-        Correction::Teleport(self.own_state())
+        // Someone whose client never finishes loading isn't hidden again.
+        if !self.loading && self.flashes.spend(now, 1.0) {
+            self.state.hidden = true;
+            self.hidden_at = to;
+            self.hidden_since = now;
+        }
+        self.loading = true;
+        self.teleported()
+    }
+
+    /// Tell the client that it was teleported. It needs a new number for the
+    /// state each time, or it would ignore that.
+    fn teleported(&mut self) -> Correction {
+        bump(&mut self.state.sequences.state);
+        Correction::Teleport {
+            state: self.own_state(),
+            loaded: !self.loading,
+        }
+    }
+
+    /// The client has loaded the place where its character is. Returns what to
+    /// tell it, unless that's no news.
+    pub(crate) fn finish_loading(&mut self) -> Option<Snapshot> {
+        if !std::mem::take(&mut self.loading) {
+            return None;
+        }
+        self.show();
+        Some(self.state)
+    }
+
+    /// Stop hiding the character if it has been for too long.
+    pub(crate) fn show_if_overdue(&mut self, now: f64) {
+        // Hosts' clocks can be set back.
+        let is_due = !(0.0..MAX_HIDDEN).contains(&(now - self.hidden_since));
+        if self.state.hidden && is_due {
+            self.show();
+        }
+    }
+
+    fn show(&mut self) {
+        self.state.hidden = false;
+        bump(&mut self.state.sequences.state);
+        self.has_news = true;
     }
 
     /// Whether others should be told about the character now. If so, whoever
@@ -774,6 +851,13 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// The body of a character whose client has loaded the world.
+    fn loaded_body() -> Body {
+        let mut body = Body::enter(0.0);
+        body.finish_loading();
+        body
     }
 
     fn report(sequence: u32, kind: Kind, origin: [f32; 3]) -> Report {
@@ -933,7 +1017,7 @@ mod tests {
 
     #[test]
     fn sequence_numbers_can_wrap() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         for sequence in [u32::MAX - 1, u32::MAX, 0, 1] {
             assert!(body.is_next(&report(sequence, Kind::Position, [1.0; 3])));
         }
@@ -946,7 +1030,7 @@ mod tests {
 
     #[test]
     fn a_client_is_told_its_position_without_being_moved() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         body.follow(
             10.0,
             &report(1, Kind::Jump([0.0, 5.0, 5.0]), Position::SPAWN.origin),
@@ -978,7 +1062,7 @@ mod tests {
 
     #[test]
     fn a_position_in_a_jump_is_only_told_after_a_while() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 0.0]));
         let jump = Kind::Jump([0.0, 5.0, 5.0]);
         // Long after the last position
@@ -998,7 +1082,7 @@ mod tests {
 
     #[test]
     fn a_fall_without_a_jump_is_told_at_once() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 5.0]));
         let told = body.state.sequences.position;
         body.follow(10.2, &airborne(2, 110.0));
@@ -1009,7 +1093,7 @@ mod tests {
 
     #[test]
     fn a_jump_ends_the_charging() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         let charging = Motion {
             charging_jump: true,
             ..Motion::default()
@@ -1027,7 +1111,7 @@ mod tests {
 
     #[test]
     fn a_refused_jump_ends_the_charging_for_others_too() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         assert!(body.jumps.spend(10.0, JUMP_BURST));
         let charging = Motion {
             charging_jump: true,
@@ -1045,7 +1129,7 @@ mod tests {
 
     #[test]
     fn a_jump_after_standing_still_is_not_interrupted() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         let jump = Kind::Jump([0.0, 5.0, 5.0]);
         body.follow(10.0, &report(0, Kind::Position, [108.0, 108.0, 0.0]));
         body.follow(100.0, &report(1, jump, [108.0, 108.0, 0.0]));
@@ -1060,7 +1144,7 @@ mod tests {
 
     #[test]
     fn a_report_from_before_a_jump_does_not_end_it() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         let here = Position::SPAWN.origin;
         body.follow(10.0, &report(5, Kind::Jump([0.0, 5.0, 5.0]), here));
         let jumping = body.state;
@@ -1075,7 +1159,7 @@ mod tests {
 
     #[test]
     fn a_clock_that_goes_back_does_not_delay_news() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         let here = Position::SPAWN.origin;
         body.follow(100.0, &report(1, Kind::Jump([0.0, 5.0, 5.0]), here));
         let told = body.state.sequences.position;
@@ -1084,12 +1168,12 @@ mod tests {
 
         body.teleport(100.0, Position::SPAWN);
         let correction = body.follow(50.0, &report(3, Kind::Position, here));
-        assert!(matches!(correction, Some(Correction::Teleport(_))));
+        assert!(matches!(correction, Some(Correction::Teleport { .. })));
     }
 
     #[test]
     fn jumping_again_and_again_does_not_hide_anyone() {
-        let mut body = Body::default();
+        let mut body = loaded_body();
         for i in 0..10u8 {
             let told = body.state.sequences.position;
             let x = 110.0 + f32::from(i);
@@ -1105,5 +1189,60 @@ mod tests {
         assert!(budget.spend(100.0, 2.0));
         assert!(!budget.spend(50.0, 1.0));
         assert!(budget.spend(51.0, 1.0));
+    }
+
+    #[test]
+    fn a_character_is_hidden_until_its_client_has_loaded() {
+        let mut body = Body::enter(100.0);
+        assert!(body.state().hidden);
+        assert_eq!(body.state().sequences.state, 0);
+        let shown = body.finish_loading().unwrap();
+        assert!(!shown.hidden);
+        assert_eq!(shown.sequences.state, 1);
+        assert_eq!(body.finish_loading(), None);
+
+        let correction = body.teleport(200.0, Position::SPAWN);
+        let Correction::Teleport { state, loaded } = correction else {
+            panic!("{correction:?}");
+        };
+        assert!(state.hidden && !loaded);
+        assert_eq!(state.sequences.state, 2);
+    }
+
+    #[test]
+    fn hiding_ends_after_a_while() {
+        let mut body = Body::enter(100.0);
+        body.show_if_overdue(129.9);
+        assert!(body.state().hidden);
+        body.show_if_overdue(130.0);
+        assert!(!body.state().hidden);
+        // Its client is still loading, so this can't be used to stay hidden.
+        body.teleport(200.0, Position::SPAWN);
+        assert!(!body.state().hidden);
+        assert!(body.finish_loading().is_some(), "the client has to know");
+
+        // If the clock is set back, it doesn't take longer.
+        let mut body = Body::enter(100.0);
+        body.show_if_overdue(99.0);
+        assert!(!body.state().hidden);
+    }
+
+    #[test]
+    fn a_client_that_missed_a_teleport_is_told_what_state_it_is_in() {
+        for loaded in [false, true] {
+            let mut body = loaded_body();
+            body.teleport(100.0, Position::SPAWN);
+            if loaded {
+                body.finish_loading();
+            }
+            let before = body.state().sequences.state;
+            let late = report(1, Kind::Position, Position::SPAWN.origin);
+            let correction = body.follow(110.0, &late);
+            let Some(Correction::Teleport { state, loaded: is }) = correction else {
+                panic!("{correction:?}");
+            };
+            assert_eq!(is, loaded);
+            assert_eq!(state.sequences.state, before + 1);
+        }
     }
 }

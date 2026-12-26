@@ -15,6 +15,7 @@ use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
 use super::allegiance::to_client_options;
+use super::effects::physics_state;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::movement::write_position;
 use super::skills::write_skill_table;
@@ -231,9 +232,8 @@ pub(crate) fn encode_player_create_object(
     const PHYSICS_FLAGS: u32 = 0x0001 | 0x0002 | 0x0800 | 0x1000 | 0x8000;
     const OBJ_SCALE: u32 = 0x0080;
     let physics_flags = PHYSICS_FLAGS | scale.map_or(0, |_| OBJ_SCALE);
-    // PhysicsState: IGNORE_COLLISION | GRAVITY | EDGE_SLIDE.
-    const PHYSICS_STATE: u32 = 0x10 | 0x400 | 0x40_0000;
-    write_u32s(&mut out, &[physics_flags, PHYSICS_STATE]);
+    let physics_state = physics_state(state.hidden).bits();
+    write_u32s(&mut out, &[physics_flags, physics_state]);
     write_position(&mut out, state);
     // MotionId, SoundId, PhysicsScriptId, SetupId.
     write_u32s(
@@ -252,7 +252,7 @@ pub(crate) fn encode_player_create_object(
     for sequence in [
         sequences.position,
         sequences.movement,
-        0, // State
+        sequences.state,
         sequences.vector,
         sequences.teleport,
         sequences.server_control,
