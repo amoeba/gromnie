@@ -337,5 +337,5 @@ Character creation establishes the player's appearance setup:
   imported what players can choose from (`looks/tables.rs`). Without that, it's
   empty and the client shows the basic body model.
 
-The clothes are only part of the look. Nobody can wear items yet, and there are no objects in the world other than
-players.
+The clothes are only part of the look. Nobody can wear items yet, and there are
+no objects in the world other than players.
