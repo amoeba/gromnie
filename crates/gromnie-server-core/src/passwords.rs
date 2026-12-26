@@ -134,6 +134,11 @@ fn verify(password: &str, hash: &str) -> Result<bool, StoreError> {
     if hash.salt.is_none() || length != Some(Params::DEFAULT_OUTPUT_LEN) {
         return Err(damaged("it's incomplete"));
     }
+    // argon2 would accept any kind that it knows.
+    let version = Some(Version::V0x13.into());
+    if hash.algorithm != Algorithm::Argon2id.ident() || hash.version != version {
+        return Err(damaged("we don't make this kind"));
+    }
     match Argon2::default().verify_password(password.as_bytes(), &hash) {
         Ok(()) => Ok(true),
         Err(HashError::PasswordInvalid) => Ok(false),
@@ -164,6 +169,21 @@ mod tests {
     fn a_hash_that_cannot_be_read_is_an_error() {
         for hash in ["", "pw", "$argon2id$"] {
             assert!(verify("pw", hash).is_err(), "{hash}");
+        }
+    }
+
+    #[test]
+    fn a_hash_of_another_kind_is_an_error() {
+        let hash = hash("pw").unwrap();
+        for (ours, other) in [
+            ("$argon2id$", "$argon2i$"),
+            ("$argon2id$", "$argon2d$"),
+            ("$v=19$", "$v=16$"),
+            ("$v=19$", "$"),
+        ] {
+            let changed = hash.replacen(ours, other, 1);
+            assert_ne!(changed, hash);
+            assert!(verify("pw", &changed).is_err(), "{changed}");
         }
     }
 
