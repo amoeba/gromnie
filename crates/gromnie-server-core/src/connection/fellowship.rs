@@ -169,10 +169,13 @@ impl Connection {
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
+            News::Offered { from, gift } => {
+                self.build_textbox_string(&format!("{from} tries to give you {gift}."))
+            }
         }
     }
 
-    /// Show the client who came and who moved, and remove who left.
+    /// Show the client who and what came or moved, and remove who left.
     pub(super) fn build_sightings(&mut self) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
         let sightings = self.presence.as_mut().map(|presence| presence.look(now));
@@ -191,6 +194,9 @@ impl Connection {
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),
                 Sighting::Left(id) => self.build_player_delete_object(id),
+                Sighting::ItemAppeared(item, spot) => self.build_ground_item(&item, spot),
+                Sighting::ItemLeft(id) => self.build_ground_item_gone(id),
+                Sighting::Received(gift) => self.build_gift(gift),
             });
         }
         outputs

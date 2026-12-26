@@ -4,166 +4,17 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::io::Cursor;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{
-    ContainerProperties, GameAction, GameEvent, PropertyInstanceId, S2CMessage, WeenieError,
-};
-use asheron_rs::gameevents::{ItemOnViewContents, ItemServerSaysContainId, LoginPlayerDescription};
-use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, ItemCreateObject, ItemServerSaysRemove, ItemUpdateStackSize,
-    QualitiesUpdateInstanceId,
-};
-use asheron_rs::readers::ACDataType;
+use asheron_rs::enums::{ContainerProperties, GameAction, GameEvent, WeenieError};
+use asheron_rs::gameevents::{ItemOnViewContents, LoginPlayerDescription};
+use asheron_rs::messages::s2c::ItemCreateObject;
 use asheron_rs::types::ObjectId;
+use common::items::*;
 use common::*;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
-use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::store::Store;
-
-// Class IDs
-const SACK: u32 = 166;
-const APPLE: u32 = 258;
-const BREAD: u32 = 259;
-
-struct Test {
-    server: Server,
-    store: Arc<FlakyStore>,
-    ari: u32,
-}
-
-impl Test {
-    async fn new() -> Self {
-        let store = Arc::new(FlakyStore::default());
-        let server = Server::with_store(store.clone());
-        let ari = server.add("alice", "Ari").await;
-        Self { server, store, ari }
-    }
-
-    async fn give_to(&self, name: &str, class: u32, amount: u32) -> u32 {
-        let mut found = self.store.inner.item_definitions(&[class]).await.unwrap();
-        let item = Stack::new(found.remove(0), amount).unwrap();
-        match self.store.inner.give_item(name, item).unwrap() {
-            GiveItem::Given(id) => id,
-            other => panic!("couldn't give it: {other:?}"),
-        }
-    }
-
-    async fn give(&self, class: u32, amount: u32) -> u32 {
-        self.give_to("Ari", class, amount).await
-    }
-
-    async fn play(&self) -> Player {
-        self.server.enter("alice", self.ari).await
-    }
-
-    /// Everything Ari has: ID, amount, and the pack that it's in or 0.
-    async fn has(&self) -> Vec<(u32, u32, u32)> {
-        let items = self.store.inner.list_items(self.ari).await.unwrap();
-        let mut items: Vec<_> = items
-            .iter()
-            .map(|item| (item.id, item.amount, item.container))
-            .collect();
-        items.sort();
-        items
-    }
-}
-
-fn read<T: ACDataType>(payload: &[u8]) -> T {
-    let mut reader = Cursor::new(payload);
-    let value = T::read(&mut reader).unwrap();
-    assert_eq!(reader.position(), payload.len() as u64);
-    value
-}
-
-/// What the server told the client, in short.
-#[derive(Debug, PartialEq)]
-enum Told {
-    ContainerIs(u32, u32),
-    /// Item, container and place.
-    Contains(u32, u32, u32),
-    /// The same for a pack, which has its place among the other packs.
-    ContainsPack(u32, u32, u32),
-    /// Item, amount and value.
-    Size(u32, u32, u32),
-    Gone(u32),
-    /// Item, container and amount.
-    New(u32, u32, u16),
-    Refused(u32, WeenieError),
-}
-
-fn told(received: &[Received]) -> Vec<Told> {
-    let one = |(opcode, payload): &Received| {
-        let is = |message: S2CMessage| *opcode == message as u32;
-        if is(S2CMessage::QualitiesUpdateInstanceId) {
-            let update: QualitiesUpdateInstanceId = read(payload);
-            assert_eq!(update.key, PropertyInstanceId::Container);
-            return Told::ContainerIs(update.object_id.0, update.value.0);
-        }
-        if is(S2CMessage::ItemUpdateStackSize) {
-            let update: ItemUpdateStackSize = read(payload);
-            return Told::Size(update.object_id.0, update.amount, update.new_value);
-        }
-        if is(S2CMessage::ItemServerSaysRemove) {
-            return Told::Gone(read::<ItemServerSaysRemove>(payload).object_id.0);
-        }
-        if is(S2CMessage::ItemCreateObject) {
-            let item: ItemCreateObject = read(payload);
-            let about = item.weenie_description;
-            let container = about.container_id.unwrap().0;
-            return Told::New(item.object_id.0, container, about.stack_size.unwrap());
-        }
-        assert_eq!(*opcode, GAME_EVENT);
-        let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
-        if event == GameEvent::ItemServerSaysContainId as u32 {
-            let contain: ItemServerSaysContainId = read(&payload[12..]);
-            let told = match contain.container_type {
-                ContainerProperties::None => Told::Contains,
-                ContainerProperties::Container => Told::ContainsPack,
-                other => panic!("unexpected container type: {other:?}"),
-            };
-            return told(
-                contain.object_id.0,
-                contain.container_id.0,
-                contain.slot_index,
-            );
-        }
-        assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
-        let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
-        Told::Refused(failed.object_id.0, failed.reason)
-    };
-    received.iter().map(one).collect()
-}
-
-fn action(action: GameAction, numbers: &[u32]) -> Vec<u8> {
-    let data: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
-    game_action(action as u32, &data)
-}
-
-fn put(item: u32, container: u32, place: u32) -> Vec<u8> {
-    action(
-        GameAction::InventoryPutItemInContainer,
-        &[item, container, place],
-    )
-}
-
-fn merge(from: u32, to: u32, amount: u32) -> Vec<u8> {
-    action(GameAction::InventoryStackableMerge, &[from, to, amount])
-}
-
-fn split(stack: u32, container: u32, place: u32, amount: u32) -> Vec<u8> {
-    action(
-        GameAction::InventoryStackableSplitToContainer,
-        &[stack, container, place, amount],
-    )
-}
-
-async fn tell(player: &mut Player, message: Vec<u8>) -> Vec<Told> {
-    told(&player.send(message).await)
-}
 
 /// What the player has when they enter the world: the main pack in order, and
 /// then each side pack with its contents.
@@ -502,7 +353,7 @@ async fn an_outdated_move_is_refused_completely() {
     let found = test.store.inner.item_definitions(&[APPLE]).await.unwrap();
     let (has, _) = Inventory::new(records, &by_class(found));
     let earlier = has.split(from, 0, 9, 2).unwrap().0;
-    *test.store.earlier_move.lock().unwrap() = Some(earlier);
+    *test.store.earlier_move.lock().unwrap() = Some((test.ari, earlier));
     assert_eq!(
         tell(&mut alice, merge(from, to, 5)).await,
         [Told::Refused(from, WeenieError::ActionCancelled)]

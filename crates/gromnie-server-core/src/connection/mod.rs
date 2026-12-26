@@ -13,6 +13,7 @@
 mod admission;
 mod allegiance;
 mod barber;
+mod books;
 mod builders;
 mod character_deletion;
 mod character_info;
@@ -22,6 +23,7 @@ mod examine;
 mod fellowship;
 mod friends;
 mod game_actions;
+mod gifts;
 mod items;
 mod log_off;
 mod looks;
@@ -37,6 +39,7 @@ mod world_entry;
 
 use admission::Admission;
 use game_actions::OPEN_CHANNELS;
+use items::Load;
 use moderation::Refusal;
 use state::{Credentials, FlowState, Mistake, Phase};
 
@@ -617,6 +620,7 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        self.flow.load = Load::new(items.items());
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
@@ -637,6 +641,7 @@ impl Connection {
                         // If this changes before the player is in the world,
                         // the first standing says so.
                         let knows_oaths = self.load_oaths().await;
+                        self.load_ground().await;
                         self.load_npcs().await;
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(

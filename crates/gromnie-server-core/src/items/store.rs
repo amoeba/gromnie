@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use super::moves::ChangedItem;
+use super::moves::{ChangedItem, Recipient};
 use super::{
-    FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move,
-    NewItem, Stack, definitions,
+    FIRST_ITEM_ID, GROUND, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
+    MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, definitions,
 };
 use crate::store::StoreError;
 
@@ -30,12 +30,15 @@ pub(super) fn table(prefix: Option<&str>, name: &str) -> String {
 /// nobody as its owner. The other checks keep out rows that a store couldn't
 /// read, as one of those would hide everything that its owner has. A new item is
 /// the last one in the main pack.
+///
+/// Only items on the ground have a location and a time when they were dropped, and
+/// nobody has those.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let [items, sequence] = ["items", "sqlite_sequence"].map(|name| table(prefix, name));
     let before = FIRST_ITEM_ID - 1;
     let max = u32::MAX;
     format!(
-        "CREATE TABLE IF NOT EXISTS {items} (id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN {FIRST_ITEM_ID} AND {LAST_ITEM_ID} OR (id = {before} AND owner = 0)), class INTEGER NOT NULL CHECK (typeof(class) = 'integer' AND class BETWEEN 0 AND {max}), amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount BETWEEN 1 AND {max}), owner INTEGER NOT NULL, container INTEGER NOT NULL DEFAULT 0 CHECK (typeof(container) = 'integer' AND container BETWEEN 0 AND {max}), place INTEGER NOT NULL DEFAULT {max} CHECK (typeof(place) = 'integer' AND place BETWEEN 0 AND {max})); CREATE INDEX IF NOT EXISTS {items}_by_owner ON items (owner); INSERT INTO {items} (id, class, amount, owner) SELECT {before}, 0, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM {sequence} WHERE name = 'items'); DELETE FROM {items} WHERE id = {before};"
+        "CREATE TABLE IF NOT EXISTS {items} (id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN {FIRST_ITEM_ID} AND {LAST_ITEM_ID} OR (id = {before} AND owner = 0)), class INTEGER NOT NULL CHECK (typeof(class) = 'integer' AND class BETWEEN 0 AND {max}), amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount BETWEEN 1 AND {max}), owner INTEGER NOT NULL, container INTEGER NOT NULL DEFAULT 0 CHECK (typeof(container) = 'integer' AND container BETWEEN 0 AND {max}), place INTEGER NOT NULL DEFAULT {max} CHECK (typeof(place) = 'integer' AND place BETWEEN 0 AND {max}), location TEXT CHECK ((owner = {GROUND}) = (location IS NOT NULL) AND (owner = {GROUND}) = (container = {ON_GROUND})), dropped_at REAL CHECK ((owner = {GROUND}) = (dropped_at IS NOT NULL) AND typeof(dropped_at) IN ('real', 'null'))); CREATE INDEX IF NOT EXISTS {items}_by_owner ON items (owner); INSERT INTO {items} (id, class, amount, owner) SELECT {before}, 0, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM {sequence} WHERE name = 'items'); DELETE FROM {items} WHERE id = {before};"
     )
 }
 
@@ -44,7 +47,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 pub fn count_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'items' AND sql LIKE '% container INTEGER %'"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %'"
     )
 }
 
@@ -54,7 +57,7 @@ pub fn check_table(count: u32) -> Result<(), StoreError> {
         return Ok(());
     }
     Err(StoreError::new(
-        "the shard database is from an older version: its items aren't in packs. Delete that database to start with an empty one",
+        "the shard database is from an older version: its items can't be in packs or on the ground. Delete that database to start with an empty one",
     ))
 }
 
@@ -97,10 +100,28 @@ pub fn new_items(items: &[NewItem]) -> String {
     format!("[{}]", items.collect::<Vec<_>>().join(","))
 }
 
+/// Selects the fields of `GroundRow`, in their order.
+pub fn ground_items(prefix: Option<&str>) -> String {
+    let items = table(prefix, "items");
+    format!(
+        "SELECT id, class, amount, location, dropped_at FROM {items} WHERE owner = {GROUND} ORDER BY id"
+    )
+}
+
+/// Parameter: the IDs, as a JSON array. Items that aren't on the ground anymore
+/// stay.
+pub fn remove_ground_items(prefix: Option<&str>) -> String {
+    let items = table(prefix, "items");
+    format!(
+        "DELETE FROM {items} WHERE owner = {GROUND} AND id IN (SELECT value FROM json_each(?1))"
+    )
+}
+
 /// Statements that have to run in one transaction, in this order. Parameters of
-/// the first: the character's ID and what `move_parameters` returns. It changes
+/// the first: what `move_parameters` returns. It changes
 /// everything or nothing, and returns the `id` of each item that changed. It
-/// does nothing if the character doesn't have exactly what they had before.
+/// does nothing if someone who takes part doesn't have exactly what they had before, or
+/// if an item isn't where it was on the ground.
 ///
 /// An item that's gone gets nobody as its owner. The second statement removes
 /// those, and has no parameters. So even if it did run alone, nothing that
@@ -108,42 +129,74 @@ pub fn new_items(items: &[NewItem]) -> String {
 pub fn move_items(prefix: Option<&str>) -> [String; 2] {
     let items = table(prefix, "items");
     let field = |index| format!("json_extract(value, '$[{index}]')");
-    let [id, class, amount, container, place, gone] = [0, 1, 2, 3, 4, 5].map(field);
+    let [id, class, amount, container, place, location, since, owner] =
+        [0, 1, 2, 3, 4, 5, 6, 7].map(field);
     [
         format!(
-            "INSERT INTO {items} (id, class, amount, container, place, owner) SELECT {id}, {class}, {amount}, {container}, {place}, CASE WHEN {gone} THEN 0 ELSE ?1 END FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner = ?1) = json_array_length(?2) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = ?1 AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, owner = excluded.owner RETURNING id"
+            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id"
         ),
         format!("DELETE FROM {items} WHERE owner = 0"),
     ]
 }
 
-/// What the character had before and what changes, as JSON. It's all numbers.
-pub fn move_parameters(planned: &Move) -> [String; 2] {
-    let before = planned.before.iter().map(|item| {
-        let ItemRecord {
-            id,
-            class,
-            amount,
-            container,
-            place,
-        } = item;
-        format!("[{id},{class},{amount},{container},{place}]")
-    });
+/// Who takes part, what there was before and what changes, as JSON. It's all
+/// numbers, except for the locations.
+pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
+    // The location, and since when it's there.
+    let spot = planned.spot;
+    let spot = spot.map(|spot| format!("\"{}\",{}", spot.position.to_text(), spot.since));
+    let location = |container| match (container, &spot) {
+        (ON_GROUND, Some(spot)) => spot.clone(),
+        _ => "null,null".into(),
+    };
+    let row = |id: Option<u32>, class, amount, container, place, owner| {
+        let id = id.map_or("null".into(), |id: u32| id.to_string());
+        let location = location(container);
+        format!("[{id},{class},{amount},{container},{place},{location},{owner}]")
+    };
+    let had = |item: &ItemRecord, owner| {
+        let owner = owner_of(item.container, owner);
+        row(
+            Some(item.id),
+            item.class,
+            item.amount,
+            item.container,
+            item.place,
+            owner,
+        )
+    };
+    let before = planned.before.iter().map(|item| had(item, character_id));
+    let to = planned.to.iter();
+    let theirs = to.flat_map(|to| to.before.iter().map(|item| had(item, to.id)));
     let changed = planned.changed.iter().map(|item| {
-        let id = item.id.map_or("null".into(), |id| id.to_string());
-        // The table has no items with an amount of 0, not even for a moment.
-        let amount = item.amount.max(1);
-        let gone = u32::from(item.amount == 0);
         let ChangedItem {
-            class,
-            container,
-            place,
-            ..
-        } = item;
-        format!("[{id},{class},{amount},{container},{place},{gone}]")
+            id, class, place, ..
+        } = *item;
+        // The table has no items with an amount of 0, not even for a moment, and
+        // nobody has a location.
+        if item.amount == 0 {
+            return row(id, class, 1, 0, place, 0);
+        }
+        let owner = owner_of(item.container, planned.owner(character_id, item));
+        row(id, class, item.amount, item.container, place, owner)
     });
     let json = |rows: Vec<String>| format!("[{}]", rows.join(","));
-    [json(before.collect()), json(changed.collect())]
+    let to = planned.to.iter().map(|to| to.id);
+    let owners = std::iter::once(character_id).chain(to);
+    [
+        json(owners.map(|id| id.to_string()).collect()),
+        json(before.chain(theirs).collect()),
+        json(changed.collect()),
+    ]
+}
+
+/// Who has an item in this container of `character`.
+fn owner_of(container: u32, character: u32) -> u32 {
+    if container == ON_GROUND {
+        GROUND
+    } else {
+        character
+    }
 }
 
 /// What came of a move, from the IDs that the first statement of `move_items`
@@ -159,6 +212,8 @@ pub fn moved(planned: &Move, ids: &[u32]) -> Option<Moved> {
 #[derive(Debug, Default)]
 pub(crate) struct Items {
     items: BTreeMap<u32, (u32, ItemRecord)>,
+    /// Where those are that lie on the ground.
+    locations: BTreeMap<u32, (String, f64)>,
     /// How many there ever were.
     created: u32,
 }
@@ -167,6 +222,33 @@ impl Items {
     pub(crate) fn list(&self, owner: u32) -> Vec<ItemRecord> {
         let items = self.items.values().filter(|(other, _)| *other == owner);
         items.map(|(_, item)| *item).collect()
+    }
+
+    pub(crate) fn on_ground(&self) -> Vec<GroundRow> {
+        let row = |item: ItemRecord| {
+            let (location, dropped_at) = self.locations.get(&item.id)?.clone();
+            Some(GroundRow {
+                id: item.id,
+                class: item.class,
+                amount: item.amount,
+                location,
+                dropped_at,
+            })
+        };
+        self.list(GROUND).into_iter().filter_map(row).collect()
+    }
+
+    pub(crate) fn remove_from_ground(&mut self, ids: &[u32]) {
+        for id in ids {
+            if self
+                .items
+                .get(id)
+                .is_some_and(|(owner, _)| *owner == GROUND)
+            {
+                self.items.remove(id);
+                self.locations.remove(id);
+            }
+        }
     }
 
     pub(crate) fn give(&mut self, owner: u32, stack: Stack) -> Result<GiveItem, StoreError> {
@@ -230,28 +312,51 @@ impl Items {
         owner: u32,
         planned: &Move,
     ) -> Result<Option<Moved>, StoreError> {
+        let spot = planned.spot;
+        let spot = spot.map(|spot| (spot.position.to_text(), spot.since));
         let mut before = planned.before.clone();
         before.sort_by_key(|item| item.id);
-        if self.list(owner) != before {
+        let (lying, carried): (Vec<_>, Vec<_>) = before
+            .into_iter()
+            .partition(|item| item.container == ON_GROUND);
+        let is_there = |item: &ItemRecord| {
+            self.items.get(&item.id) == Some(&(GROUND, *item))
+                && self.locations.get(&item.id).map(|at| &at.0) == spot.as_ref().map(|at| &at.0)
+        };
+        let has_all = |to: &Recipient| {
+            let mut before = to.before.clone();
+            before.sort_by_key(|item| item.id);
+            to.id != owner && self.list(to.id) == before
+        };
+        if self.list(owner) != carried
+            || !lying.iter().all(is_there)
+            || !planned.to.iter().all(has_all)
+        {
             return Ok(None);
         }
         // First, as it's the only thing that can fail.
         let has_new = planned.changed.iter().any(|item| item.id.is_none());
         let new_id = has_new.then(|| self.next_id()).transpose()?;
-        for &ChangedItem {
-            id,
-            class,
-            amount,
-            container,
-            place,
-        } in &planned.changed
-        {
+        for change in &planned.changed {
+            let ChangedItem {
+                id,
+                class,
+                amount,
+                container,
+                place,
+                ..
+            } = *change;
             let Some(id) = id.or(new_id) else {
                 continue;
             };
+            self.locations.remove(&id);
             if amount == 0 {
                 self.items.remove(&id);
                 continue;
+            }
+            let owner = owner_of(container, planned.owner(owner, change));
+            if let Some(spot) = spot.clone().filter(|_| owner == GROUND) {
+                self.locations.insert(id, spot);
             }
             let item = ItemRecord {
                 id,

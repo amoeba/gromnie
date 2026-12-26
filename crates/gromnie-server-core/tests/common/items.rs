@@ -1,0 +1,266 @@
+//! Players who move their items around, and what the server tells them about it.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use asheron_rs::enums::{
+    ChatFragmentType, ContainerProperties, GameAction, GameEvent, PropertyInstanceId, PropertyInt,
+    S2CMessage, WeenieError, WeenieErrorWithString,
+};
+use asheron_rs::gameevents::{
+    CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
+    ItemServerSaysMoveItem,
+};
+use asheron_rs::messages::s2c::{
+    CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
+    ItemCreateObject, ItemDeleteObject, ItemServerSaysRemove, ItemUpdateStackSize,
+    MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
+};
+use asheron_rs::readers::ACDataType;
+use gromnie_server_core::items::{GiveItem, Stack};
+use gromnie_server_core::store::Store;
+
+use super::*;
+
+// Class IDs
+pub const SACK: u32 = 166;
+pub const APPLE: u32 = 258;
+pub const BREAD: u32 = 259;
+pub const PYREAL: u32 = 273;
+
+pub struct Test {
+    pub server: Server,
+    pub store: Arc<FlakyStore>,
+    pub ari: u32,
+}
+
+impl Test {
+    pub async fn new() -> Self {
+        let store = Arc::new(FlakyStore::default());
+        let server = Server::with_store(store.clone());
+        let ari = server.add("alice", "Ari").await;
+        Self { server, store, ari }
+    }
+
+    pub async fn give_to(&self, name: &str, class: u32, amount: u32) -> u32 {
+        let mut found = self.store.inner.item_definitions(&[class]).await.unwrap();
+        let item = Stack::new(found.remove(0), amount).unwrap();
+        match self.store.inner.give_item(name, item).unwrap() {
+            GiveItem::Given(id) => id,
+            other => panic!("couldn't give it: {other:?}"),
+        }
+    }
+
+    pub async fn give(&self, class: u32, amount: u32) -> u32 {
+        self.give_to("Ari", class, amount).await
+    }
+
+    pub async fn play(&self) -> Player {
+        self.server.enter("alice", self.ari).await
+    }
+
+    /// Everything Ari has: ID, amount, and the pack that it's in or 0.
+    pub async fn has(&self) -> Vec<(u32, u32, u32)> {
+        let items = self.store.inner.list_items(self.ari).await.unwrap();
+        let mut items: Vec<_> = items
+            .iter()
+            .map(|item| (item.id, item.amount, item.container))
+            .collect();
+        items.sort();
+        items
+    }
+}
+
+pub fn read<T: ACDataType>(payload: &[u8]) -> T {
+    let mut reader = Cursor::new(payload);
+    let value = T::read(&mut reader).unwrap();
+    assert_eq!(reader.position(), payload.len() as u64);
+    value
+}
+
+/// What the server told the client, in short.
+#[derive(Debug, PartialEq)]
+pub enum Told {
+    ContainerIs(u32, u32),
+    /// Item, container and place.
+    Contains(u32, u32, u32),
+    /// The same for a pack, which has its place among the other packs.
+    ContainsPack(u32, u32, u32),
+    /// Item, amount and value.
+    Size(u32, u32, u32),
+    Gone(u32),
+    /// Item, container and amount.
+    New(u32, u32, u16),
+    /// Item, amount, and where it lies in the spawn point's landblock.
+    Appears(u32, u16, [f32; 3]),
+    /// The player's own item now lies there.
+    Lies(u32, [f32; 3]),
+    Dropped(u32),
+    /// What's in a pack. Without this, the client can't put anything in it.
+    Holds(u32, Vec<u32>),
+    /// The player has it now, so it isn't in the world anymore.
+    Taken(u32),
+    /// An item disappeared from the world.
+    Vanishes(u32),
+    Burden(i32),
+    Coins(i32),
+    Refused(u32, WeenieError),
+    /// The reason, and whom it's about.
+    Error(WeenieErrorWithString, String),
+    Text(String),
+}
+
+pub fn told(received: &[Received]) -> Vec<Told> {
+    let one = |(opcode, payload): &Received| {
+        let is = |message: S2CMessage| *opcode == message as u32;
+        if is(S2CMessage::QualitiesUpdateInstanceId) {
+            let update: QualitiesUpdateInstanceId = read(payload);
+            assert_eq!(update.key, PropertyInstanceId::Container);
+            return Told::ContainerIs(update.object_id.0, update.value.0);
+        }
+        if is(S2CMessage::ItemUpdateStackSize) {
+            let update: ItemUpdateStackSize = read(payload);
+            return Told::Size(update.object_id.0, update.amount, update.new_value);
+        }
+        if is(S2CMessage::ItemServerSaysRemove) {
+            return Told::Gone(read::<ItemServerSaysRemove>(payload).object_id.0);
+        }
+        if is(S2CMessage::ItemCreateObject) {
+            let item: ItemCreateObject = read(payload);
+            let id = item.object_id.0;
+            let about = item.weenie_description;
+            let amount = about.stack_size.unwrap_or(1);
+            return match (about.container_id, item.physics_description.position) {
+                (Some(container), None) => Told::New(id, container.0, amount),
+                (None, Some(position)) => {
+                    assert_eq!(position.landcell.0 >> 16, SPAWN_CELL >> 16);
+                    let place = position.frame.origin;
+                    Told::Appears(id, amount, [place.x, place.y, place.z])
+                }
+                other => panic!("an item can't be in both or neither: {other:?}"),
+            };
+        }
+        if is(S2CMessage::MovementPositionEvent) {
+            let update: MovementPositionEvent = read(payload);
+            assert_eq!(update.position.origin.landcell.0 >> 16, SPAWN_CELL >> 16);
+            let place = update.position.origin.location;
+            return Told::Lies(update.object_id.0, [place.x, place.y, place.z]);
+        }
+        if is(S2CMessage::InventoryPickupEvent) {
+            return Told::Taken(read::<InventoryPickupEvent>(payload).object_id.0);
+        }
+        if is(S2CMessage::ItemDeleteObject) {
+            return Told::Vanishes(read::<ItemDeleteObject>(payload).object_id.0);
+        }
+        if is(S2CMessage::QualitiesPrivateUpdateInt) {
+            let update: QualitiesPrivateUpdateInt = read(payload);
+            return match update.key {
+                PropertyInt::EncumbranceVal => Told::Burden(update.value),
+                PropertyInt::CoinValue => Told::Coins(update.value),
+                other => panic!("{other:?}"),
+            };
+        }
+        if is(S2CMessage::CommunicationTextboxString) {
+            let text: CommunicationTextboxString = read(payload);
+            assert_eq!(text.type_, ChatFragmentType::Default);
+            return Told::Text(text.text);
+        }
+        assert_eq!(*opcode, GAME_EVENT);
+        let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+        if event == GameEvent::ItemServerSaysContainId as u32 {
+            let contain: ItemServerSaysContainId = read(&payload[12..]);
+            let told = match contain.container_type {
+                ContainerProperties::None => Told::Contains,
+                ContainerProperties::Container => Told::ContainsPack,
+                other => panic!("unexpected container type: {other:?}"),
+            };
+            return told(
+                contain.object_id.0,
+                contain.container_id.0,
+                contain.slot_index,
+            );
+        }
+        if event == GameEvent::ItemServerSaysMoveItem as u32 {
+            return Told::Dropped(read::<ItemServerSaysMoveItem>(&payload[12..]).object_id.0);
+        }
+        if event == GameEvent::ItemOnViewContents as u32 {
+            let list: ItemOnViewContents = read(&payload[12..]);
+            let items = list.items.list.iter().map(|item| item.object_id.0);
+            return Told::Holds(list.container_id.0, items.collect());
+        }
+        if event == GameEvent::CommunicationWeenieErrorWithString as u32 {
+            let error: CommunicationWeenieErrorWithString = read(&payload[12..]);
+            return Told::Error(error.type_, error.text);
+        }
+        assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
+        let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
+        Told::Refused(failed.object_id.0, failed.reason)
+    };
+    received.iter().map(one).collect()
+}
+
+pub fn action(action: GameAction, numbers: &[u32]) -> Vec<u8> {
+    let data: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+    game_action(action as u32, &data)
+}
+
+pub fn put(item: u32, container: u32, place: u32) -> Vec<u8> {
+    action(
+        GameAction::InventoryPutItemInContainer,
+        &[item, container, place],
+    )
+}
+
+pub fn merge(from: u32, to: u32, amount: u32) -> Vec<u8> {
+    action(GameAction::InventoryStackableMerge, &[from, to, amount])
+}
+
+pub fn split(stack: u32, container: u32, place: u32, amount: u32) -> Vec<u8> {
+    action(
+        GameAction::InventoryStackableSplitToContainer,
+        &[stack, container, place, amount],
+    )
+}
+
+pub async fn tell(player: &mut Player, message: Vec<u8>) -> Vec<Told> {
+    told(&player.send(message).await)
+}
+
+pub fn drop_item(item: u32) -> Vec<u8> {
+    action(GameAction::InventoryDropItem, &[item])
+}
+
+pub fn split_to_ground(stack: u32, amount: u32) -> Vec<u8> {
+    action(GameAction::InventoryStackableSplitTo3D, &[stack, amount])
+}
+
+/// Give some of a stack, or all of it, to someone.
+pub fn give(to: u32, item: u32, amount: u32) -> Vec<u8> {
+    action(GameAction::InventoryGiveObjectRequest, &[to, item, amount])
+}
+
+pub const SPAWN_CELL: u32 = 0xEDEE_0025;
+pub const SPAWN: [f32; 3] = [108.0, 108.0, 0.005];
+
+/// Say that the character is at `origin` now, which can be in the landblock to the
+/// west. `number` has to be higher than in the last one.
+pub fn stand_at(number: u32, mut origin: [f32; 3]) -> Vec<u8> {
+    let mut block = SPAWN_CELL >> 16;
+    if origin[0] < 0.0 {
+        origin[0] += 192.0;
+        block -= 0x100;
+    }
+    let [x, y] = [origin[0], origin[1]].map(|v| (v / 24.0) as u32);
+    let cell = block << 16 | (x * 8 + y + 1);
+    let mut data = cell.to_le_bytes().to_vec();
+    for value in origin.into_iter().chain([1.0, 0.0, 0.0, 0.0]) {
+        data.extend(value.to_le_bytes());
+    }
+    // Instance, server control, teleport and force position, and then whether it's on
+    // the ground
+    data.extend([1u16, 0, 0, 0].map(u16::to_le_bytes).concat());
+    data.extend([1, 0, 0, 0]);
+    let kind = GameAction::MovementAutonomousPosition as u32;
+    let payload = [&number.to_le_bytes()[..], &kind.to_le_bytes(), &data[..]].concat();
+    message(0xF7B1, &payload)
+}

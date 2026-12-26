@@ -12,8 +12,9 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::{self, Page};
 use gromnie_server_core::items::store::{self as item_store, Moved};
-use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem, definitions};
+use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::LookTable;
@@ -164,6 +165,11 @@ struct NpcRow {
 #[derive(serde::Deserialize)]
 struct DefinitionRow {
     definition: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PageRow {
+    page: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -638,6 +644,45 @@ impl Store for D1Store {
         })
     }
 
+    fn book_pages(
+        &self,
+        class: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .world
+                .prepare(books::list(None))
+                .bind(&[JsValue::from_f64(class.into())])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<PageRow> = result.results().map_err(err)?;
+            rows.iter()
+                .map(|row| serde_json::from_str(&row.page).map_err(err))
+                .collect()
+        })
+    }
+
+    fn ground_items(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<GroundRow>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(item_store::ground_items(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            result.results().map_err(err)
+        })
+    }
+
+    fn remove_ground_items<'a>(
+        &'a self,
+        ids: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let ids = serde_json::to_string(ids).map_err(err)?;
+            let sql = item_store::remove_ground_items(None);
+            SendFuture::new(self.run_on_shard(&sql, &[ids.into()])).await
+        })
+    }
+
     fn move_items<'a>(
         &'a self,
         character_id: u32,
@@ -645,12 +690,8 @@ impl Store for D1Store {
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let statements = {
-                let [before, changed] = item_store::move_parameters(planned);
-                let params = [
-                    JsValue::from_f64(character_id.into()),
-                    before.into(),
-                    changed.into(),
-                ];
+                let params = item_store::move_parameters(character_id, planned);
+                let params: [JsValue; 3] = params.map(Into::into);
                 let [change, clean_up] = item_store::move_items(None);
                 let change = self.shard.prepare(change).bind(&params).map_err(err)?;
                 vec![change, self.shard.prepare(clean_up)]
