@@ -374,15 +374,41 @@ async fn players_can_craft_all_the_time() {
         assert_eq!(answer[0], Claps(test.ari, clap));
         assert!(answer.contains(&Done(WeenieError::None)), "{answer:?}");
     }
-    // It doesn't count towards the limits for other things either.
+}
+
+/// Each clap brings back one move and one use, so crafting mustn't take them.
+#[tokio::test]
+async fn crafting_does_not_count_towards_other_limits() {
+    let test = Test::new().await;
+    let flour = test.give(FLOUR, 9).await;
+    let water = test.give(WATER, 9).await;
+    let mut ari = test.play().await;
     let [orla, _] = temporary();
-    let used = ari.send(action(GameAction::InventoryUseEvent, &[orla.id]));
-    assert_eq!(read_answers(&used.await), [Done(WeenieError::None)]);
-    let dough = test.has().await[0].0;
-    assert!(!matches!(
-        tell(&mut ari, put(dough, test.ari, 0)).await[..],
-        [Told::Refused(..)]
-    ));
+    let use_orla = || action(GameAction::InventoryUseEvent, &[orla.id]);
+    let busy = Done(WeenieError::YoureTooBusy);
+    let can_move = async |ari: &mut Player| {
+        let told = tell(ari, put(flour, test.ari, 0)).await;
+        !matches!(told[..], [Told::Refused(..)])
+    };
+    let can_use = async |ari: &mut Player| {
+        let received = ari.send(use_orla()).await;
+        let last = received.last().cloned();
+        !read_answers(last.as_slice()).contains(&busy)
+    };
+    let mut done = [0, 0];
+    while can_move(&mut ari).await {
+        done[0] += 1;
+    }
+    while can_use(&mut ari).await {
+        done[1] += 1;
+    }
+    assert_eq!(done, [30, 5]);
+
+    assert_eq!(craft(&mut ari, flour, water).await.len(), 7);
+    assert!(can_move(&mut ari).await);
+    assert!(can_use(&mut ari).await);
+    assert!(!can_move(&mut ari).await, "only one");
+    assert!(!can_use(&mut ari).await, "only one");
 }
 
 #[tokio::test]

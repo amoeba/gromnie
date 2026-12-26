@@ -22,6 +22,10 @@ use crate::recipes::Recipe;
 /// table of characters (0x09000001 in client_portal.dat) has 30 frames, and shows 30
 /// a second. In the captures, the rest came 1.05 seconds after the clap (the median
 /// of 277).
+///
+/// TODO: undecided: whether anything interrupts it. As in ACE, nothing does. Retail
+/// answered 10 of 48,739 uses with `CraftAnimationFailed` instead, most of them right
+/// after the character arrived from a portal.
 const CLAP_TIME: f64 = 1.0;
 
 /// What a player uses on what, while their character claps.
