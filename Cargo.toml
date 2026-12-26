@@ -45,7 +45,7 @@ license = "MIT"
 # The commit of amoeba/asheron-rs#67, for the values of poses. Once that's merged,
 # use `branch = "main"` again. The release workflow fails until this is a
 # crates.io version.
-asheron-rs = { git = "https://github.com/amoeba/asheron-rs", rev = "d137e03a44f6baa51f0ddaa536b8f06c3dfa343d" }
+asheron-rs = { git = "https://github.com/amoeba/asheron-rs", rev = "52abd6dcfb063ad8cf9847aac2abd0986054bf3a" }
 anyhow = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
