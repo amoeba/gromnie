@@ -341,8 +341,19 @@ async fn someone_who_was_replaced_changes_nothing() {
     let finishing = shop.store.start(shop.player.send(finish(NEW_FORM)));
     let mut other = shop.server.log_in("Bones").await;
     assert!(entered(&other.enter(shop.id).await));
-    assert!(!opcodes(&finishing.await).contains(&OBJ_DESC_EVENT));
+    let received = opcodes(&finishing.await);
+    assert!(!received.contains(&OBJ_DESC_EVENT));
+    assert!(!received.contains(&TEXTBOX_STRING), "it's not about saving");
     assert_eq!(stored(&shop.server, shop.id).await, before);
+}
+
+#[tokio::test]
+async fn the_barber_doesnt_open_for_someone_who_was_replaced() {
+    let mut shop = Shop::new(CHOICE).await;
+    let opening = shop.store.start(shop.player.send(talk("@barber")));
+    let mut other = shop.server.log_in("Bones").await;
+    assert!(entered(&other.enter(shop.id).await));
+    assert!(!opcodes(&opening.await).contains(&GAME_EVENT));
 }
 
 #[tokio::test]

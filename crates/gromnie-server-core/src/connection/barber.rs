@@ -56,6 +56,9 @@ impl Connection {
         let Some(form) = looks.and_then(|looks| table.form(&looks, setup)) else {
             return self.build_textbox_string(NO_BARBER);
         };
+        if !self.has_character() {
+            return Vec::new();
+        }
         self.flow.at_barber = true;
         let payload = encode_message(&CharacterStartBarber::from(form));
         self.build_ordered_game_event(id, GameEvent::CharacterStartBarber as u32, &payload)
@@ -94,7 +97,8 @@ impl Connection {
                 self.log(&format!("BARBER_REFUSED {name} ({id}): {message:?}"));
                 return self.build_textbox_string(REFUSED);
             }
-            None => return self.build_textbox_string(NOT_SAVED),
+            None if self.has_character() => return self.build_textbox_string(NOT_SAVED),
+            None => return Vec::new(),
         };
         self.log(&format!("New look of {name} ({id})"));
 
