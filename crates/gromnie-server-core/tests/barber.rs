@@ -357,6 +357,21 @@ async fn the_barber_doesnt_open_for_someone_who_was_replaced() {
 }
 
 #[tokio::test]
+async fn someone_who_was_replaced_doesnt_hear_that_the_store_failed() {
+    let mut shop = Shop::new(CHOICE).await;
+    for message in [talk("@barber"), finish(NEW_FORM)] {
+        shop.open().await;
+        let sending = shop.store.start(shop.player.send(message));
+        let mut other = shop.server.log_in("Bones").await;
+        assert!(entered(&other.enter(shop.id).await));
+        shop.store.failing.store(true, Ordering::Relaxed);
+        assert!(!opcodes(&sending.await).contains(&TEXTBOX_STRING));
+        shop.store.failing.store(false, Ordering::Relaxed);
+        shop.player = other;
+    }
+}
+
+#[tokio::test]
 async fn the_barber_does_nothing_for_someone_who_logs_off() {
     let mut shop = Shop::new(CHOICE).await;
     let before = stored(&shop.server, shop.id).await;
@@ -451,6 +466,16 @@ async fn empyreans_can_walk_instead_of_floating() {
     let object = object(&received, shop.id).unwrap();
     assert_eq!(object.physics_description.motion_id.unwrap().0, EARTHBOUND);
 
+    // Someone who entered without a look floats, whatever is stored.
+    shop.player.log_off().await;
+    shop.server.wait(60);
+    shop.store.failing_looks.store(true, Ordering::Relaxed);
+    shop.player = shop.server.enter("Bones", shop.id).await;
+    shop.store.failing_looks.store(false, Ordering::Relaxed);
+    assert_eq!(started(&shop.open().await), form);
+    assert_eq!(motion(&shop.finish(form).await), EARTHBOUND);
+
+    shop.open().await;
     form[OPTION] = 0;
     assert_eq!(motion(&shop.finish(form).await), FLOATING);
 }

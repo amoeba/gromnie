@@ -35,26 +35,26 @@ impl Connection {
         let allowed = self.presence.as_ref().and_then(|p| p.may_get_haircut(now));
         match allowed {
             None => return Vec::new(),
-            Some(false) => return self.build_textbox_string(TOO_OFTEN),
+            Some(false) => return self.say_at_barber(TOO_OFTEN),
             Some(true) => {}
         }
         let (id, _) = self.actor_identity();
         let setup = self.flow.character_setup;
         let table = match self.load_look_table(setup).await {
             Ok(Some(table)) => table,
-            Ok(None) => return self.build_textbox_string(NO_BARBER),
-            Err(()) => return self.build_textbox_string(NOT_NOW),
+            Ok(None) => return self.say_at_barber(NO_BARBER),
+            Err(()) => return self.say_at_barber(NOT_NOW),
         };
         let looks = match self.store.get_stats(id).await {
             Ok(stats) => stats.and_then(|stats| stats.looks),
             Err(err) => {
                 self.log(&format!("STORE_ERROR get_stats({id}): {err}"));
-                return self.build_textbox_string(NOT_NOW);
+                return self.say_at_barber(NOT_NOW);
             }
         };
         let looks = table.valid_looks(looks.as_ref(), setup);
         let Some(form) = looks.and_then(|looks| table.form(&looks, setup)) else {
-            return self.build_textbox_string(NO_BARBER);
+            return self.say_at_barber(NO_BARBER);
         };
         if !self.has_character() {
             return Vec::new();
@@ -79,31 +79,32 @@ impl Connection {
         let form = Form::from(&message);
         let setup = self.flow.character_setup;
         let Ok(table) = self.load_look_table(setup).await else {
-            return self.build_textbox_string(NOT_SAVED);
+            return self.say_at_barber(NOT_SAVED);
         };
         let Some(table) = table else {
-            return self.build_textbox_string(NO_BARBER);
+            return self.say_at_barber(NO_BARBER);
         };
-        // `train` doesn't change anything for someone who's replaced meanwhile.
+        // `train` doesn't change anything for someone who's replaced meanwhile. As
+        // with everything that it stores, someone who's replaced right while it
+        // does shows what was there before until they enter the world again.
         let restyled = self.train(id, |stats| {
             let old = table.valid_looks(stats.looks.as_ref(), setup)?;
             let new = table.restyle(&old, &form, setup)?;
             stats.looks = Some(new.clone());
-            Some((old, new))
+            Some(new)
         });
-        let (old, new) = match restyled.await {
-            Some((_, Some(looks))) => looks,
+        let new = match restyled.await {
+            Some((_, Some(new))) => new,
             Some((_, None)) => {
                 self.log(&format!("BARBER_REFUSED {name} ({id}): {message:?}"));
-                return self.build_textbox_string(REFUSED);
+                return self.say_at_barber(REFUSED);
             }
-            None if self.has_character() => return self.build_textbox_string(NOT_SAVED),
-            None => return Vec::new(),
+            None => return self.say_at_barber(NOT_SAVED),
         };
         self.log(&format!("New look of {name} ({id})"));
 
         let Some(look) = self.look_from(&table, setup, &new).await else {
-            return self.build_textbox_string(NOT_SHOWN);
+            return self.say_at_barber(NOT_SHOWN);
         };
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
@@ -113,12 +114,20 @@ impl Connection {
         let Some(number) = restyled else {
             return Vec::new();
         };
-        let mut outputs = Vec::new();
-        if old.without_effect != new.without_effect {
-            outputs.extend(self.build_motion_table(&appearance));
-        }
+        // The client may have another one than what was stored, if the look
+        // couldn't be loaded when the character entered.
+        let mut outputs = self.build_motion_table(&appearance);
         outputs.extend(self.build_look(id, &appearance, number));
         outputs
+    }
+
+    /// Tell the player something, unless another connection plays the character
+    /// now.
+    fn say_at_barber(&mut self, text: &str) -> Vec<Vec<u8>> {
+        match self.has_character() {
+            true => self.build_textbox_string(text),
+            false => Vec::new(),
+        }
     }
 
     /// Tell the client how its character moves now, if the heritage has more than
