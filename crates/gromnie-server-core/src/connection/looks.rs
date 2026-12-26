@@ -32,10 +32,12 @@ impl Connection {
         let Ok(table) = self.load_look_table(setup).await else {
             return Vec::new();
         };
-        self.flow.look_is_outdated = false;
         let look = match (table, looks) {
             (Some(table), Some(looks)) => self.look_from(&table, setup, &looks).await,
-            _ => None,
+            _ => {
+                self.flow.look_is_outdated = false;
+                None
+            }
         };
         let Some(look) = look else {
             return Vec::new();
@@ -59,7 +61,6 @@ impl Connection {
         let mut outputs = Vec::new();
         if self.is_in_world() {
             let (id, _) = self.actor_identity();
-            self.flow.look_is_outdated = true;
             if let Some(items) = self.load_items(id).await {
                 outputs = self.change_clothes(items.items()).await;
             }
@@ -113,16 +114,19 @@ impl Connection {
     }
 
     /// What the character wears, in the order that it's put on. It goes without
-    /// what can't be loaded.
+    /// what can't be loaded, and then the look stays outdated. Don't wait for
+    /// anything between this and showing the look.
     async fn load_clothes(&mut self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
         let worn = clothing::dress(table.outfit(looks), &self.flow.clothes);
         if worn.is_empty() {
+            self.flow.look_is_outdated = false;
             return Vec::new();
         }
         let ids = worn.iter().map(|worn| worn.clothing_id).collect();
-        let clothing = self.store.clothing(ids).await.unwrap_or_else(|err| {
+        let clothing = self.store.clothing(ids).await;
+        self.flow.look_is_outdated = clothing.is_err();
+        let clothing = clothing.unwrap_or_else(|err| {
             self.log(&format!("STORE_ERROR clothing: {err}"));
-            self.flow.look_is_outdated = true;
             Default::default()
         });
         let clothes = worn.into_iter();

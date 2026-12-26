@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{EquipMask, ItemType};
-use common::items::{CAP, DAGGER, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear};
+use common::items::{
+    APPLE, CAP, DAGGER, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear,
+};
 use common::looks::{
     CAP_MODEL, CHEST, CHOICE, Choice, DRESSED, HEAD, LEG, OBJ_DESC_EVENT, SHIRT_MODEL, changed,
     create, look, server, shown, tables,
@@ -218,4 +220,67 @@ async fn swapped_clothes_come_off() {
         assert_eq!(shown(&changed(&test.watcher.pushed()).1).0, [HAIR]);
         assert!(test.player.pushed().is_empty());
     }
+}
+
+/// How often a player was told about a look.
+fn looks(received: &[Received]) -> usize {
+    let opcodes = opcodes(received).into_iter();
+    opcodes.filter(|opcode| *opcode == OBJ_DESC_EVENT).count()
+}
+
+impl Dressing {
+    /// The player offers this to the watcher, who agrees. Returns what the player
+    /// has to say.
+    async fn offer(&mut self, item: u32) -> Vec<u8> {
+        let watcher = self.store.find("Watcher").await;
+        let started = told(&self.player.send(open(watcher)).await);
+        let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+            panic!("{started:?}");
+        };
+        self.player.send(offer(item)).await;
+        self.watcher.pushed();
+        self.server.wait(2);
+        self.watcher.send(accept(*stamp, &[], &[item])).await;
+        self.player.pushed();
+        accept(*stamp, &[item], &[])
+    }
+}
+
+#[tokio::test]
+async fn a_swapped_weapon_does_not_change_the_look() {
+    let mut test = Dressing::new(CHOICE).await;
+    let dagger = test.give(DAGGER).await;
+    test.keep(wear(dagger, EquipMask::MELEE_WEAPON)).await;
+    let agree = test.offer(dagger).await;
+    test.keep(agree).await;
+    let received = [test.player.pushed(), test.watcher.pushed()].concat();
+    assert_eq!(looks(&received), 0);
+    let left = test.store.inner.list_items(test.id).await.unwrap();
+    assert!(left.iter().all(|item| item.id != dagger), "it was swapped");
+}
+
+/// A move of the player brings the news of the swap, so it also changes the look.
+#[tokio::test]
+async fn swapped_clothes_come_off_only_once() {
+    let mut test = Dressing::new(CHOICE).await;
+    let [cap, apple] = [test.give(CAP).await, test.give(APPLE).await];
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    let watcher = test.store.find("Watcher").await;
+    let started = told(&test.player.send(open(watcher)).await);
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    test.player.send(offer(cap)).await;
+    test.server.wait(2);
+    test.player.send(accept(*stamp, &[cap], &[])).await;
+    test.watcher.pushed();
+    // The watcher agrees while the player's move is being stored.
+    let moving = test.player.send(put(apple, test.id, 0));
+    let moving = test.store.start_after(3, moving);
+    test.watcher.send(accept(*stamp, &[], &[cap])).await;
+    let mut received = moving.await;
+    received.extend(test.player.pushed());
+    assert_eq!(looks(&received), 1);
+    assert_eq!(shown(&changed(&received).1).0, [HAIR]);
+    assert_eq!(looks(&test.watcher.pushed()), 1);
 }

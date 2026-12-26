@@ -11,7 +11,7 @@ use asheron_rs::enums::{EquipMask, PropertyDataId};
 use asheron_rs::gameevents::CharacterStartBarber;
 use asheron_rs::messages::s2c::QualitiesPrivateUpdateDataId;
 use asheron_rs::readers::ACDataType;
-use common::items::{CAP, wear};
+use common::items::{APPLE, CAP, drop_item, wear};
 use common::looks::*;
 use common::*;
 use gromnie_server_core::looks::Looks;
@@ -538,4 +538,20 @@ async fn worn_items_stay_on_at_the_barber() {
     assert_eq!(parts, [(HEAD, CAP_MODEL)]);
     assert_eq!(palettes[1..], new_look().1, "the rest is new");
     assert_eq!(changed(&shop.watcher.pushed()).1, own);
+}
+
+/// The barber shows clothes that couldn't be shown before, so nothing else has to.
+#[tokio::test]
+async fn the_barber_makes_up_for_clothes_that_failed_to_load() {
+    let mut shop = Shop::new(CHOICE).await;
+    let cap = shop.store.give("Bones", CAP, 1).await;
+    let apple = shop.store.give("Bones", APPLE, 1).await;
+    shop.store.failing_clothing.store(true, Ordering::Relaxed);
+    shop.player.send(wear(cap, EquipMask::HEAD)).await;
+    shop.store.failing_clothing.store(false, Ordering::Relaxed);
+    shop.open().await;
+    let received = shop.player.send(finish(NEW_FORM)).await;
+    assert_eq!(shown(&changed(&received).1).0, [(HEAD, CAP_MODEL)]);
+    let received = shop.player.send(drop_item(apple)).await;
+    assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
 }
