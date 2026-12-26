@@ -334,7 +334,7 @@ mod tests {
     fn enter(world: &Arc<World>, id: u32, friends: &[u32]) -> Presence {
         let stats = CharacterStats::new();
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
-        let presence = world.enter(fellow, CharacterSetup::default(), String::new(), stats);
+        let presence = world.enter(0.0, fellow, CharacterSetup::default(), String::new(), stats);
         let friends = friends.iter().map(|id| FriendRecord {
             id: *id,
             name: format!("Player {id}"),
