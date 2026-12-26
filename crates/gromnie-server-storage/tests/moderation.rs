@@ -2,11 +2,14 @@
 //! every store.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::moderation::{Action, Record, Report, Role, Sanction};
 use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
+
+type SetRole = Box<dyn Fn(&str, Role) -> bool>;
 
 struct TempDir(PathBuf);
 
@@ -31,11 +34,31 @@ impl Drop for TempDir {
     }
 }
 
-fn stores() -> [Box<dyn Store>; 2] {
-    [
-        Box::new(SqliteStore::in_memory().unwrap()),
-        Box::new(MemoryStore::new()),
-    ]
+/// A store of each kind, and how the operator gives roles in it. Mo is a
+/// moderator.
+async fn stores_with_roles() -> [(Arc<dyn Store>, SetRole); 2] {
+    let sqlite = Arc::new(SqliteStore::in_memory().unwrap());
+    let memory = Arc::new(MemoryStore::new());
+    let (in_sqlite, in_memory) = (sqlite.clone(), memory.clone());
+    let stores: [(Arc<dyn Store>, SetRole); 2] = [
+        (
+            sqlite,
+            Box::new(move |account, role| in_sqlite.set_role(account, role).unwrap()),
+        ),
+        (
+            memory,
+            Box::new(move |account, role| in_memory.set_role(account, role).unwrap()),
+        ),
+    ];
+    for (store, set_role) in &stores {
+        store.create_account("mo", "pw", 0.0).await.unwrap();
+        assert!(set_role("mo", Role::Moderator));
+    }
+    stores
+}
+
+async fn stores() -> [Arc<dyn Store>; 2] {
+    stores_with_roles().await.map(|(store, _)| store)
 }
 
 fn record(at: f64, action: Action, until: Option<f64>, reason: &str) -> Record {
@@ -64,17 +87,15 @@ fn report(account: &str, at: f64) -> Report {
 
 #[tokio::test]
 async fn sanctions_are_kept_until_they_are_lifted() {
-    for store in stores() {
+    for store in stores().await {
         let gag = record(1.0, Action::Gag, Some(10.5), "it's rude");
         let ban = record(2.0, Action::Ban, Some(20.0), "");
-        store.moderate(&gag).await.unwrap();
-        store.moderate(&ban).await.unwrap();
+        assert!(store.moderate(Role::Moderator, &gag).await.unwrap());
+        assert!(store.moderate(Role::Moderator, &ban).await.unwrap());
         let forever = record(3.0, Action::Ban, None, "again");
-        store.moderate(&forever).await.unwrap();
-        store
-            .moderate(&record(4.0, Action::Boot, None, ""))
-            .await
-            .unwrap();
+        assert!(store.moderate(Role::Moderator, &forever).await.unwrap());
+        let boot = record(4.0, Action::Boot, None, "");
+        assert!(store.moderate(Role::Moderator, &boot).await.unwrap());
 
         let sanctions = store.get_sanctions("bob").await.unwrap();
         let sanction = |until, reason: &str| {
@@ -90,16 +111,74 @@ async fn sanctions_are_kept_until_they_are_lifted() {
 
         for action in [Action::Unban, Action::Ungag] {
             let lift = record(5.0, action, None, "");
-            store.moderate(&lift).await.unwrap();
+            assert!(store.moderate(Role::Moderator, &lift).await.unwrap());
         }
         let sanctions = store.get_sanctions("bob").await.unwrap();
         assert_eq!(sanctions, Default::default());
     }
 }
 
+/// The server checks this too, but a lot can change until the store does it.
+#[tokio::test]
+async fn the_store_only_does_what_the_moderator_may() {
+    use Role::{Admin, Moderator, Player};
+    for (store, set_role) in stores_with_roles().await {
+        for account in ["ada", "bob"] {
+            store.create_account(account, "pw", 0.0).await.unwrap();
+        }
+        set_role("ada", Admin);
+        let gag = record(1.0, Action::Gag, None, "");
+        let is_gagged = async || store.get_sanctions("bob").await.unwrap().gag.is_some();
+        for (as_role, moderator, target, may) in [
+            (Moderator, Player, Player, false),
+            (Moderator, Role::Advocate, Player, false),
+            (Moderator, Moderator, Moderator, false),
+            (Moderator, Moderator, Admin, false),
+            // They got a higher role, but need another login for that.
+            (Moderator, Admin, Moderator, false),
+            (Admin, Moderator, Player, false),
+            (Admin, Admin, Admin, false),
+            (Moderator, Moderator, Player, true),
+            (Moderator, Moderator, Role::Advocate, true),
+            (Moderator, Admin, Player, true),
+            (Admin, Admin, Moderator, true),
+        ] {
+            set_role("mo", moderator);
+            set_role("bob", target);
+            let case = format!("{as_role:?}, {moderator:?}, {target:?}");
+            assert_eq!(store.moderate(as_role, &gag).await.unwrap(), may, "{case}");
+            assert_eq!(is_gagged().await, may, "{case}");
+            if may {
+                let ungag = record(1.0, Action::Ungag, None, "");
+                assert!(store.moderate(as_role, &ungag).await.unwrap());
+            }
+        }
+
+        set_role("mo", Moderator);
+        set_role("bob", Player);
+        for (impose, lift) in [(Action::Ban, Action::Unban), (Action::Gag, Action::Ungag)] {
+            let by_ada = |action, until| Record {
+                moderator_account: "ada".into(),
+                account: "mo".into(),
+                ..record(0.0, action, until, "")
+            };
+            for (until, may) in [(None, false), (Some(1.5), false), (Some(1.0), true)] {
+                let impose = by_ada(impose, until);
+                assert!(store.moderate(Admin, &impose).await.unwrap());
+                assert_eq!(store.moderate(Moderator, &gag).await.unwrap(), may);
+                assert_eq!(is_gagged().await, may);
+                // Nor can they lift anything.
+                let ungag = record(1.0, Action::Ungag, None, "");
+                assert_eq!(store.moderate(Moderator, &ungag).await.unwrap(), may);
+            }
+            assert!(store.moderate(Admin, &by_ada(lift, None)).await.unwrap());
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_account_only_keeps_its_latest_reports() {
-    for store in stores() {
+    for store in stores().await {
         store.add_report(&report("ann", 0.0)).await.unwrap();
         for at in 1..=50 {
             store.add_report(&report("eve", at.into())).await.unwrap();
@@ -117,7 +196,7 @@ async fn an_account_only_keeps_its_latest_reports() {
 /// ever were.
 #[tokio::test]
 async fn nobody_can_push_out_the_reports_of_others() {
-    for store in stores() {
+    for store in stores().await {
         store.add_report(&report("ann", 0.0)).await.unwrap();
         for at in 1..=1100 {
             store.add_report(&report("eve", at.into())).await.unwrap();
@@ -132,6 +211,8 @@ async fn nobody_can_push_out_the_reports_of_others() {
 async fn the_log_and_all_reports_are_limited() {
     let dir = TempDir::new("limits");
     let store = SqliteStore::open_file(&dir.0).unwrap();
+    store.create_account("mo", "pw", 0.0).await.unwrap();
+    assert!(store.set_role("mo", Role::Moderator).unwrap());
     // As if a lot had happened
     dir.auth()
         .execute_batch(
@@ -140,7 +221,7 @@ async fn the_log_and_all_reports_are_limited() {
         )
         .unwrap();
     let kick = record(1.0, Action::Boot, None, "");
-    store.moderate(&kick).await.unwrap();
+    assert!(store.moderate(Role::Moderator, &kick).await.unwrap());
     store.add_report(&report("ann", 1.0)).await.unwrap();
     for (table, expected) in [
         ("moderation_log", (10_000, 2)),
@@ -154,9 +235,11 @@ async fn the_log_and_all_reports_are_limited() {
     }
 
     let store = MemoryStore::new();
+    store.create_account("mo", "pw", 0.0).await.unwrap();
+    assert!(store.set_role("mo", Role::Moderator).unwrap());
     for at in 0..10_001 {
         let kick = record(at.into(), Action::Boot, None, "");
-        store.moderate(&kick).await.unwrap();
+        assert!(store.moderate(Role::Moderator, &kick).await.unwrap());
     }
     let log = store.moderation_log().unwrap();
     assert_eq!((log.len(), log[0].at), (10_000, 1.0));
@@ -167,11 +250,13 @@ async fn the_log_and_all_reports_are_limited() {
 async fn a_change_that_cannot_be_logged_does_not_happen() {
     let dir = TempDir::new("atomic");
     let store = SqliteStore::open_file(&dir.0).unwrap();
+    store.create_account("mo", "pw", 0.0).await.unwrap();
+    assert!(store.set_role("mo", Role::Moderator).unwrap());
     dir.auth()
         .execute_batch("DROP TABLE moderation_log;")
         .unwrap();
     let ban = record(1.0, Action::Ban, None, "");
-    assert!(store.moderate(&ban).await.is_err());
+    assert!(store.moderate(Role::Moderator, &ban).await.is_err());
     let sanctions = store.get_sanctions("bob").await.unwrap();
     assert_eq!(sanctions, Default::default());
 }

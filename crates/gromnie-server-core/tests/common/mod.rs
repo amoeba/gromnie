@@ -325,8 +325,8 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.get_sanctions(account))
     }
 
-    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
-        self.unless_failing(self.inner.moderate(record))
+    fn moderate<'a>(&'a self, role: Role, record: &'a Record) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.inner.moderate(role, record))
     }
 
     fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {

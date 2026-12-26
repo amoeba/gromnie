@@ -48,7 +48,9 @@ use gromnie_server_core::store::{
     FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
     add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
 };
-use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params_from_iter,
+};
 
 /// The alias of the shard database.
 const SHARD: Option<&str> = Some("shard");
@@ -149,12 +151,20 @@ impl SqliteStore {
         self.data_dir.as_deref()
     }
 
-    /// Apply the canonical schema to all three databases. Idempotent. Fails
-    /// before it changes anything if the accounts are from a version that didn't
-    /// hash passwords. Also fails if the characters or items are from an older
-    /// version.
+    /// Apply the canonical schema to all three databases. Idempotent. If
+    /// it fails, such as for databases from an older version, nothing changes.
     pub fn migrate(&self) -> Result<(), StoreError> {
-        let conn = self.lock()?;
+        let mut conn = self.lock()?;
+        // One transaction, as each commit waits for the disk several times.
+        // Immediate, so that it waits if a running server is writing.
+        let transaction = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        self.migrate_in(&transaction)?;
+        transaction.commit().map_err(err)
+    }
+
+    fn migrate_in(&self, conn: &Transaction<'_>) -> Result<(), StoreError> {
         let mut old_accounts = conn.prepare(&old_accounts_sql(DATABASE)).map_err(err)?;
         if old_accounts.exists([]).map_err(err)? {
             let path = self.data_dir.as_ref().map(|dir| dir.join("auth.db"));
@@ -293,11 +303,13 @@ impl SqliteStore {
     }
 
     /// Run all of `statements`, or none.
-    fn run(&self, statements: Vec<Statement>) -> Result<(), StoreError> {
+    /// Returns whether the first statement changed something.
+    fn run(&self, statements: Vec<Statement>) -> Result<bool, StoreError> {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        execute_all(&transaction, statements)?;
-        transaction.commit().map_err(err)
+        let is_changed = execute_all(&transaction, statements)?;
+        transaction.commit().map_err(err)?;
+        Ok(is_changed)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
@@ -310,14 +322,16 @@ impl SqliteStore {
 fn execute_all(
     transaction: &Transaction<'_>,
     statements: Vec<Statement>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
+    let mut first = None;
     for (sql, values) in statements {
         let values = values.into_iter().map(parameter);
-        transaction
+        let changed = transaction
             .execute(&sql, params_from_iter(values))
             .map_err(err)?;
+        first.get_or_insert(changed);
     }
-    Ok(())
+    Ok(first.is_some_and(|changed| changed > 0))
 }
 
 /// The alias of the database with accounts and what moderators do.
@@ -1254,16 +1268,20 @@ impl Store for SqliteStore {
 
     fn moderate<'a>(
         &'a self,
+        role: Role,
         record: &'a Record,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.run(moderation_store::moderate(DATABASE, record)) })
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.run(moderation_store::moderate(DATABASE, role, record)) })
     }
 
     fn add_report<'a>(
         &'a self,
         report: &'a Report,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.run(moderation_store::add_report(DATABASE, report)) })
+        Box::pin(async move {
+            self.run(moderation_store::add_report(DATABASE, report))?;
+            Ok(())
+        })
     }
 
     fn recent_reports(

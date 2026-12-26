@@ -1517,7 +1517,7 @@ async fn everyone_in_the_world_gets_channel_chat() {
     let mut speaker = server.enter("speaker").await;
     let mut listener = server.enter("listener").await;
     let mut early = server.log_in("early").await;
-    let long = "é日".repeat(500); // Takes several fragments
+    let long = "é日".repeat(120); // Takes several fragments
     for (channel, text) in [(2, "Hello"), (3, "WTS"), (4, "LFG"), (5, &long)] {
         // The speaker can't pretend to be someone else.
         let line = channel_chat(channel, 7, text, listener.id);
@@ -1535,21 +1535,47 @@ async fn everyone_in_the_world_gets_channel_chat() {
     }
 }
 
+/// The retail client doesn't show longer ones. It counts UTF-16 units.
+#[tokio::test]
+async fn long_channel_lines_are_cut_at_255() {
+    let server = Server::new();
+    let mut speaker = server.enter("speaker").await;
+    let mut listener = server.enter("listener").await;
+    let almost = "a".repeat(254);
+    for (said, expected) in [
+        ("é".repeat(255), "é".repeat(255)),
+        ("é".repeat(256), "é".repeat(255)),
+        ("日".repeat(1001), "日".repeat(255)),
+        // This takes two units, so there's no room for it.
+        (format!("{almost}😀"), almost),
+        (format!("{}b", " ".repeat(255)), String::new()),
+    ] {
+        speaker.send(channel_chat(2, 1, &said, 0)).await;
+        let line = Seen::Channel(2, speaker.id, "speaker".into(), expected.clone());
+        let heard = if expected.is_empty() {
+            vec![]
+        } else {
+            vec![line]
+        };
+        assert_eq!(
+            listener.pushed(),
+            heard,
+            "{} units",
+            said.encode_utf16().count()
+        );
+    }
+}
+
 #[tokio::test]
 async fn channel_chat_has_rules() {
     let server = Server::new();
     let mut speaker = server.enter("speaker").await;
     let mut listener = server.enter("listener").await;
-    let long = "a".repeat(1001);
     let text = |text: &str| Seen::Text(text.into());
     let done = Seen::ChannelDone(1);
 
     let mut say = async |channel, text| speaker.send(channel_chat(channel, 1, text, 0)).await;
     assert_eq!(say(2, " ").await, slice::from_ref(&done));
-    assert_eq!(
-        say(2, &long).await,
-        [text("That message is too long."), done.clone()]
-    );
     // An allegiance's, a society's, the Olthoi's, and none at all.
     for channel in [1, 6, 7, 10, 0, 11, u32::MAX] {
         assert_eq!(

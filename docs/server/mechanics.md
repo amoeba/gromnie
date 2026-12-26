@@ -22,7 +22,7 @@ A mechanic that isn't listed is **undecided**.
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
-| Chat channels | General, Trade, LFG, Roleplay; joining and leaving | |
+| Chat channels | General, Trade, LFG, Roleplay; joining and leaving. Lines are cut at 255 UTF-16 units (an emoji takes two), here and in allegiance chat, as the client doesn't show longer ones | |
 | Squelches | By character, by account and for everyone; offline players too | |
 | AFK | AFK mode and message | |
 | Fellowships | Create, recruit, dismiss, quit, leader, openness, chat; members who join and vitals that are raised show up for the others | |

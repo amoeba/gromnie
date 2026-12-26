@@ -178,6 +178,13 @@ impl Login {
         gag.filter(|gag| gag.is_active(now))
     }
 
+    /// Whether a moderator ended this connection and it doesn't know yet.
+    pub(crate) fn is_ended(&self) -> bool {
+        let state = self.accounts.lock();
+        let entry = state.entries.get(&self.token);
+        entry.is_none_or(|entry| matches!(entry.order, Some(Order::End(_))))
+    }
+
     pub(crate) fn take_order(&self) -> Option<Order> {
         self.accounts
             .lock()

@@ -4,7 +4,9 @@ use asheron_rs::gameevents::{
     AllegianceAllegianceInfoResponseEvent, AllegianceAllegianceUpdate,
     CommunicationChannelBroadcast,
 };
+use asheron_rs::readers::read_wstring;
 use asheron_rs::types::{AllegianceData, AllegianceProfile};
+use asheron_rs::writers::write_wstring;
 
 use super::*;
 
@@ -107,10 +109,9 @@ pub fn heard(received: &[Received]) -> Vec<(u32, String, String, u32)> {
         *opcode == TURBINE_CHAT && word(payload, 4) == 1 // An event
     });
     let wide = |data: &[u8]| {
-        let length = usize::from(data[0]);
-        let units = data[1..1 + 2 * length].chunks(2);
-        let units: Vec<u16> = units.map(|u| u16::from_le_bytes([u[0], u[1]])).collect();
-        (String::from_utf16(&units).unwrap(), 1 + 2 * length)
+        let mut reader = Cursor::new(data);
+        let text = read_wstring(&mut reader).unwrap();
+        (text, reader.position() as usize)
     };
     chat.map(|(_, payload)| {
         let body = &payload[36..];
@@ -242,13 +243,20 @@ impl Player {
 
     pub async fn say(&mut self, room: u32, text: &str) -> Vec<Received> {
         let mut body = words(&[7, 2, 2, room]);
-        body.push(text.len() as u8);
-        body.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut wide = Cursor::new(Vec::new());
+        write_wstring(&mut wide, text).unwrap();
+        body.extend(wide.into_inner());
         body.extend(words(&[12, 0, 0, 1]));
         let size = body.len() as u32;
         let header = words(&[size + 32, 3, 2, 1, 0, 1, 0, 0, size]);
-        self.send(message(TURBINE_CHAT, &[header, body].concat()))
-            .await
+        let data = [words(&[TURBINE_CHAT]), header, body].concat();
+        let parts: Vec<&[u8]> = data.chunks(448).collect(); // Each in its own packet
+        let mut received = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            let part = fragment(parts.len() as u16, index as u16, part);
+            received.extend(self.send(packet(4, &part)).await);
+        }
+        received
     }
 
     pub async fn broadcast(&mut self, channel: u32, text: &str) -> Vec<Received> {

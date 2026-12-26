@@ -481,5 +481,30 @@ fn a_database_with_another_schema_is_refused() {
         .unwrap();
     drop(other);
     gromnie_server_storage::SqliteStore::open_file(&dir).unwrap_err();
+    // Nor are there half of the tables.
+    for (name, expected) in [("auth", 0), ("shard", 1), ("world", 0)] {
+        let file = rusqlite::Connection::open(dir.join(format!("{name}.db"))).unwrap();
+        let sql = "SELECT COUNT(*) FROM sqlite_schema";
+        let count = file.query_row(sql, [], |row| row.get::<_, u32>(0));
+        assert_eq!(count, Ok(expected), "{name}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each commit waits for the disk, several times. With one per table, starting
+/// new servers took up to half a minute on slow disks.
+#[test]
+fn a_new_database_is_made_in_one_commit() {
+    let dir = std::env::temp_dir().join(format!("gromnie-commits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(gromnie_server_storage::SqliteStore::open_file(&dir).unwrap());
+    let commits = ["auth", "shard", "world"].map(|name| {
+        let file = std::fs::read(dir.join(format!("{name}.db"))).unwrap();
+        // The file change counter, at offset 24 in the header (SQLite's file
+        // format, 1.3.7).
+        u32::from_be_bytes(file[24..28].try_into().unwrap())
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    // The other one checks that the file can be written.
+    assert_eq!(commits, [2; 3]);
 }

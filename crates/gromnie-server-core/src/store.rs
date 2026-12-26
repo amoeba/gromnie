@@ -538,10 +538,16 @@ pub trait Store: Send + Sync + 'static {
 
     /// Change an account's sanctions as `record` says and log that, completely
     /// or not at all. Only the latest records are kept.
+    ///
+    /// Returns `false`, and changes nothing, unless the moderator's account has
+    /// at least `role`, the other account has less, and the moderator is neither
+    /// banned nor gagged at that time. This has to be checked in the same
+    /// transaction. `role` is `Moderator` or `Admin`.
     fn moderate<'a>(
         &'a self,
+        role: Role,
         record: &'a Record,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Keep a report. Only the latest are kept, and even fewer by one account.
     fn add_report<'a>(
@@ -1349,12 +1355,10 @@ impl Store for MemoryStore {
 
     fn moderate<'a>(
         &'a self,
+        role: Role,
         record: &'a Record,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
-        Box::pin(async move {
-            lock(&self.moderation)?.moderate(record);
-            Ok(())
-        })
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.moderation)?.moderate(role, record)) })
     }
 
     fn add_report<'a>(
