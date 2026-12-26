@@ -519,6 +519,18 @@ fn trade_trade_failure_game_handler(
     );
 }
 
+/// The retail client empties the trade window too, and ACE forgets what's offered.
+fn trade_clear_trade_acceptance_game_handler(
+    client: &mut Client,
+    message: &RawMessage,
+    object_id: u32,
+    sequence: u32,
+    tx: &EventSender,
+) {
+    client.clear_trade_items();
+    parse_game_event_message(client, message, object_id, sequence, tx);
+}
+
 /// Decode a game event with `gromnie_events::wire`, because asheron-rs rejects
 /// types and codes that it doesn't know, and emit it as a typed event.
 fn wire_decoded_game_handler(
@@ -905,6 +917,7 @@ pub const ALL_GAME_EVENT_OPCODES: &[GameEvent] = &[
     GameEvent::FellowshipQuit,
     GameEvent::FellowshipDismiss,
     GameEvent::WritingBookOpen,
+    GameEvent::WritingBookModifyPageResponse,
     GameEvent::WritingBookAddPageResponse,
     GameEvent::WritingBookDeletePageResponse,
     GameEvent::WritingBookPageDataResponse,
@@ -1034,6 +1047,10 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::WritingBookOpen => GameEventCoverage::Parsed(parse_game_event_message),
 
+        GameEvent::WritingBookModifyPageResponse => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
+
         GameEvent::WritingBookAddPageResponse => {
             GameEventCoverage::Parsed(parse_game_event_message)
         }
@@ -1142,7 +1159,9 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::TradeTradeFailure => GameEventCoverage::Typed(trade_trade_failure_game_handler),
 
-        GameEvent::TradeClearTradeAcceptance => GameEventCoverage::Parsed(parse_game_event_message),
+        GameEvent::TradeClearTradeAcceptance => {
+            GameEventCoverage::Parsed(trade_clear_trade_acceptance_game_handler)
+        }
 
         GameEvent::HouseHouseProfile => GameEventCoverage::Parsed(parse_game_event_message),
 
@@ -1368,7 +1387,7 @@ mod tests {
         assert_complete("C2S", &c2s);
 
         assert_eq!(s2c.len(), 93, "expected all protocol.xml S2C opcodes");
-        assert_eq!(game.len(), 100, "expected all protocol.xml game events");
+        assert_eq!(game.len(), 101, "expected all protocol.xml game events");
         assert_eq!(c2s.len(), 15, "expected all protocol.xml C2S opcodes");
     }
 
@@ -1422,7 +1441,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!((game_typed, game_parsed, game_ignored), (24, 76, 0));
+        assert_eq!((game_typed, game_parsed, game_ignored), (24, 77, 0));
 
         let c2s_typed = ALL_C2S_OPCODES
             .iter()

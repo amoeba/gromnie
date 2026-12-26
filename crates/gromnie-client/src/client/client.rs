@@ -717,6 +717,14 @@ impl Client {
             ))));
     }
 
+    /// Nobody offers anything anymore, but the trade stays open.
+    pub(crate) fn clear_trade_items(&mut self) {
+        if let Some(trade) = &mut self.pending_trade {
+            trade.items.clear();
+            trade.partner_items.clear();
+        }
+    }
+
     /// Get a reference to cached pending trade data (needed by scripting host to build AcceptTrade)
     pub fn pending_trade(&self) -> Option<&PendingTradeState> {
         self.pending_trade.as_ref()
@@ -2108,10 +2116,7 @@ impl GameEventHandler<TradeDeclineTradeEvent> for Client {
 impl GameEventHandler<TradeResetTradeEvent> for Client {
     fn handle(&mut self, _event: TradeResetTradeEvent) {
         info!(target: "net", "Trade reset");
-        if let Some(trade) = &mut self.pending_trade {
-            trade.items.clear();
-            trade.partner_items.clear();
-        }
+        self.clear_trade_items();
     }
 }
 
@@ -2159,6 +2164,7 @@ mod tests {
     use crate::client::event_queue::{EventReceiver, event_queue};
     use crate::client::message_handlers::parse_boot_reason;
     use crate::transport::TransportFuture;
+    use asheron_rs::gameevents::TradeClearTradeAcceptance;
     use asheron_rs::message::GameEventMessage;
     use asheron_rs::types::ObjectId;
 
@@ -2900,14 +2906,49 @@ mod tests {
             GameEventType::TradeRemoveFromTrade,
         );
         assert!(ids(&trade.partner_items).is_empty());
-        let reset = TradeResetTradeEvent {
-            object_id: ObjectId(0),
-        };
-        let trade = hear(
-            GameEventMessage::TradeResetTrade(reset),
-            GameEventType::TradeResetTrade,
-        );
-        assert!(ids(&trade.items).is_empty());
+    }
+
+    /// When a swap fails, servers may only say that nobody agrees anymore. The items
+    /// are gone from the window then too.
+    #[tokio::test]
+    async fn the_server_can_take_everything_out_of_a_trade() {
+        for (event, event_type) in [
+            (
+                GameEventMessage::TradeResetTrade(TradeResetTradeEvent {
+                    object_id: ObjectId(0),
+                }),
+                GameEventType::TradeResetTrade,
+            ),
+            (
+                GameEventMessage::TradeClearTradeAcceptance(TradeClearTradeAcceptance {}),
+                GameEventType::TradeClearTradeAcceptance,
+            ),
+        ] {
+            let (mut client, mut event_rx) = trading_client().await;
+            for (id, side) in [
+                (0x8000_0001, TradeSide::Self_),
+                (0x8000_0002, TradeSide::Partner),
+            ] {
+                let added = TradeAddToTrade {
+                    object_id: ObjectId(id),
+                    side,
+                    slot: 0,
+                };
+                client.handle_message(game_event_wire_message(
+                    GameEventMessage::TradeAddToTrade(added),
+                    GameEventType::TradeAddToTrade,
+                ));
+            }
+            let trade = client.pending_trade().unwrap().accept().contents;
+            assert_eq!((trade.items.count, trade.partner_items.count), (1, 1));
+            while event_rx.try_recv().is_ok() {}
+
+            client.handle_message(game_event_wire_message(event, event_type.clone()));
+            let trade = client.pending_trade().unwrap().accept().contents;
+            let left = (trade.items.count, trade.partner_items.count);
+            assert_eq!(left, (0, 0), "{event_type:?}");
+            assert!(event_rx.try_recv().is_ok(), "scripts hear of it");
+        }
     }
 
     /// Retail servers and ACE keep the trade open after these, and players go on to
