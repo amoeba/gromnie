@@ -136,9 +136,40 @@ impl World {
 
 impl State {
     fn is_talking(&self, now: f64, npc: u32) -> bool {
-        // If the clock went back a lot, it doesn't count anymore.
-        let left = self.talking.get(&npc).map(|until| until - now);
-        left.is_some_and(|left| left > 0.0 && left <= MAX_DURATION)
+        match self.talking.get(&npc) {
+            None => false,
+            Some(None) => true,
+            // If the clock went back a lot, it doesn't count anymore.
+            Some(Some(until)) => {
+                let left = until - now;
+                left > 0.0 && left <= MAX_DURATION
+            }
+        }
+    }
+}
+
+/// Keeps everyone else from giving an NPC something. If this is dropped before
+/// `until` is called, the NPC is free again.
+#[must_use]
+pub(crate) struct Talking {
+    world: Arc<World>,
+    npc: u32,
+    is_known: bool,
+}
+
+impl Talking {
+    /// The item is stored, and the NPC talks until then.
+    pub(crate) fn until(mut self, end: f64) {
+        self.world.lock().talking.insert(self.npc, Some(end));
+        self.is_known = true;
+    }
+}
+
+impl Drop for Talking {
+    fn drop(&mut self) {
+        if !self.is_known {
+            self.world.lock().talking.remove(&self.npc);
+        }
     }
 }
 
@@ -189,26 +220,22 @@ impl Presence {
         self.world().is_some_and(|state| state.is_talking(now, npc))
     }
 
-    /// Keep everyone from giving this NPC something for that many seconds, unless
-    /// it's busy already. Returns whether it wasn't.
+    /// Keep everyone else from giving this NPC something. Returns `None` if it's
+    /// busy already.
     ///
     /// In retail captures, NPCs also refused what others gave them while they
     /// talked to someone.
-    pub(crate) fn start_talk(&self, now: f64, npc: u32, seconds: f64) -> bool {
-        let Some(mut state) = self.world() else {
-            return false;
-        };
-        let is_free = !state.is_talking(now, npc);
-        if is_free {
-            state.talking.insert(npc, now + seconds);
+    pub(crate) fn start_talk(&self, now: f64, npc: u32) -> Option<Talking> {
+        let mut state = self.world()?;
+        if state.is_talking(now, npc) {
+            return None;
         }
-        is_free
-    }
-
-    /// The NPC took nothing after all.
-    pub(crate) fn end_talk(&self, npc: u32) {
-        // Also if another connection plays the character now
-        self.world.lock().talking.remove(&npc);
+        state.talking.insert(npc, None);
+        Some(Talking {
+            world: self.world.clone(),
+            npc,
+            is_known: false,
+        })
     }
 
     /// Use something in the world that the client named, once

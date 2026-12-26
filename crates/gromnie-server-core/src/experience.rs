@@ -327,6 +327,19 @@ impl CharacterStats {
         leveled
     }
 
+    /// What they were before the last `amount` of experience, with the level that it
+    /// raised.
+    pub(crate) fn without_experience(&self, amount: u64) -> Self {
+        let mut before = self.clone();
+        before.total_experience = self.total_experience.saturating_sub(amount);
+        before.available_experience = self.available_experience.saturating_sub(amount);
+        // A level that experience didn't give doesn't go away with it either.
+        if self.level == level_for(self.total_experience) {
+            before.level = level_for(before.total_experience);
+        }
+        before
+    }
+
     /// Put experience into the attribute at `index` (0..6), all of it or none.
     /// Returns how many ranks that gained.
     pub fn train_attribute(&mut self, index: usize, amount: u32) -> Result<u32, RaiseError> {
@@ -401,5 +414,24 @@ mod tests {
         }
         assert_eq!(LEVEL_EXPERIENCE[0], 0);
         assert!(LEVEL_EXPERIENCE.is_sorted_by(|a, b| a < b));
+    }
+    #[test]
+    fn experience_can_be_left_out_again() {
+        let mut stats = CharacterStats {
+            level: level_for(1000),
+            total_experience: 1000,
+            available_experience: 300,
+            ..Default::default()
+        };
+        let before = stats.clone();
+        assert!(stats.gain_experience(5000));
+        assert_eq!(stats.without_experience(0), stats);
+        assert_eq!(stats.without_experience(5000), before);
+        // It can be spent already.
+        stats.available_experience = 100;
+        assert_eq!(stats.without_experience(5000).available_experience, 0);
+        // An operator gave this level.
+        stats.level = 100;
+        assert_eq!(stats.without_experience(5000).level, 100);
     }
 }

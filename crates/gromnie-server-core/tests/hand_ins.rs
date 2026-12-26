@@ -254,6 +254,108 @@ async fn experience_can_raise_the_level() {
     );
 }
 
+/// Each reward is shown when the NPC gives it, though all are stored at once.
+#[tokio::test]
+async fn several_rewards_are_shown_one_after_the_other() {
+    let mut npc = wanting(APPLE, 200);
+    let more = EmoteRecord {
+        step: 3,
+        amount: 1577,
+        ..npc.emotes[1].clone()
+    };
+    npc.emotes.push(more);
+    for is_failing in [false, true] {
+        let (test, mut ari, apples) = ready(npc.clone()).await;
+        tell(&mut ari, give(npc.id, apples, 1)).await;
+        assert_eq!(test.experience().await, 2777);
+        test.store.failing.store(is_failing, Ordering::Relaxed);
+        assert_eq!(
+            test.after(1, &mut ari),
+            [
+                Told::Experience(1200),
+                Told::Unspent(1200),
+                text("You've earned 200 experience."),
+            ]
+        );
+        let received = test.after(1, &mut ari);
+        assert_eq!(
+            received[..3],
+            [Told::Experience(2777), Told::Unspent(2777), Told::Level(3)]
+        );
+        let earned = text("You've earned 1,577 experience.");
+        assert_eq!(received.last(), Some(&earned));
+    }
+}
+
+/// The same if two NPCs do it at once.
+#[tokio::test]
+async fn rewards_of_two_npcs_are_shown_one_after_the_other() {
+    let first = wanting(APPLE, 200);
+    let mut second = NpcRecord {
+        id: first.id + 1,
+        ..wanting(APPLE, 1577)
+    };
+    second.emotes[1].delay = 2.0;
+    for is_failing in [false, true] {
+        // The one with the longer pause can be the first or the last.
+        for order in [[first.id, second.id], [second.id, first.id]] {
+            let test = Test::with_npcs(vec![first.clone(), second.clone()]).await;
+            let apples = test.give(APPLE, 5).await;
+            let mut ari = test.play().await;
+            for npc in order {
+                tell(&mut ari, give(npc, apples, 1)).await;
+            }
+            assert_eq!(test.experience().await, 2777);
+            test.store.failing.store(is_failing, Ordering::Relaxed);
+            let received = test.after(1, &mut ari);
+            assert_eq!(received[..2], [Told::Experience(1200), Told::Unspent(1200)]);
+            assert_eq!(received.len(), 3, "{received:?}");
+            let received = test.after(1, &mut ari);
+            assert_eq!(received[..2], [Told::Experience(2777), Told::Unspent(2777)]);
+            assert_eq!(received[2], Told::Level(3));
+        }
+    }
+}
+
+/// The pauses start when the item is stored, however long that takes.
+#[tokio::test]
+async fn a_slow_store_does_not_shorten_the_pauses() {
+    let (test, mut ari, apples) = ready(wanting(APPLE, 200)).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let theirs = test.give_to("Bo", APPLE, 1).await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let npc = wanting(APPLE, 200);
+    let refused = busy(&npc, theirs);
+    // That Bo is there
+    ari.pushed();
+
+    let request = ari.send(give(npc.id, apples, 1));
+    let waiting = test.store.start_after(3, request);
+    test.server.wait(5);
+    assert_eq!(tell(&mut bob, give(npc.id, theirs, 1)).await, refused);
+    let received = told(&waiting.await);
+    assert_eq!(received.last(), Some(&Told::Says(npc.id, "Thanks!".into())));
+    assert!(test.after(0, &mut ari).is_empty());
+    assert_eq!(tell(&mut bob, give(npc.id, theirs, 1)).await, refused);
+    assert_eq!(test.after(1, &mut ari).len(), 3);
+    let received = tell(&mut bob, give(npc.id, theirs, 1)).await;
+    assert!(received.contains(&Told::Gone(theirs)), "{received:?}");
+}
+
+/// Such as when a player's connection ends while the store is busy.
+#[tokio::test]
+async fn a_request_that_ends_early_does_not_keep_an_npc_busy() {
+    let (test, mut ari, apples) = ready(wanting(APPLE, 200)).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let theirs = test.give_to("Bo", APPLE, 1).await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let npc = flinrala().id;
+    let request = ari.send(give(npc, apples, 1));
+    drop(test.store.start_after(3, request));
+    let received = tell(&mut bob, give(npc, theirs, 1)).await;
+    assert!(received.contains(&Told::Gone(theirs)), "{received:?}");
+}
+
 #[tokio::test]
 async fn an_npc_does_not_take_what_it_does_not_want() {
     let quiet = NpcRecord {

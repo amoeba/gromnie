@@ -300,8 +300,9 @@ struct State {
     examinations: Throttle,
     /// By account.
     uses: Throttle,
-    /// NPCs who took something, and when they're done with it.
-    talking: HashMap<u32, f64>,
+    /// NPCs who take something, and when they're done with it. `None` is while it's
+    /// being stored: see `npcs::Talking`.
+    talking: HashMap<u32, Option<f64>>,
     /// By account.
     haircuts: Throttle,
     /// By account.

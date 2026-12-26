@@ -677,7 +677,7 @@ pub struct MemoryStore {
     looks: Arc<Mutex<ImportedLooks>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
-    /// By character and quest. Lock it after `stats` and before `items`.
+    /// By ID.
     npcs: Arc<Vec<NpcRecord>>,
     monsters: Arc<Vec<MonsterRecord>>,
     placements: Arc<Vec<PlacementRecord>>,

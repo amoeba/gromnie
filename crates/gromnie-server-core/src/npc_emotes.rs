@@ -82,12 +82,17 @@ impl Wanted {
     }
 
     pub(crate) fn experience(&self) -> u64 {
-        let given = self.steps.iter().map(|step| match step.action {
-            Action::Experience(amount) => u64::from(amount),
-            Action::Tell(_) => 0,
-        });
-        given.sum()
+        experience(&self.steps)
     }
+}
+
+/// How much experience these give.
+pub(crate) fn experience<'a>(steps: impl IntoIterator<Item = &'a Step>) -> u64 {
+    let given = steps.into_iter().map(|step| match step.action {
+        Action::Experience(amount) => u64::from(amount),
+        Action::Tell(_) => 0,
+    });
+    given.sum()
 }
 
 impl EmoteRecord {
