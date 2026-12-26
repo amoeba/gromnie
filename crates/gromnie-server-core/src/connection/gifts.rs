@@ -119,7 +119,6 @@ impl Connection {
         let had = theirs.items();
         let has = [had, std::slice::from_ref(&new)].concat();
         let burdens = [had, &has].map(|items| total_burden(items.iter()));
-        let coins = [had, &has].map(total_coins);
         if burdens[1] > burdens[0] && burdens[1] > self.max_burden(to.id).await? {
             return Err(too_much());
         }
@@ -138,33 +137,25 @@ impl Connection {
             }
         }
         outputs.extend(self.build_textbox_string(&format!("You give {} {label}.", to.name)));
-        let changed = |[before, after]: [i32; 2]| (before != after).then_some(after);
         if let Some(presence) = &self.presence {
-            let gift = Gift {
-                from: name,
-                item: new,
-                burden: changed(burdens),
-                coins: changed(coins),
-            };
-            presence.hand_over(to.id, gift);
+            let (from, item) = (name, new);
+            presence.hand_over(to.id, Gift { from, item });
         }
         Ok(outputs)
     }
 
     /// Another player gave this one something.
     pub(super) fn build_gift(&mut self, gift: Gift) -> Vec<Vec<u8>> {
-        let Gift {
-            from,
-            item,
-            burden,
-            coins,
-        } = gift;
+        let Gift { from, item } = gift;
         let (character_id, _) = self.actor_identity();
         let mut outputs = Vec::new();
-        if let Some(burden) = burden {
+        self.flow.load.add(&item);
+        if item.stack.burden() > 0 {
+            let burden = self.flow.load.burden();
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
-        if let Some(coins) = coins {
+        if total_coins(std::slice::from_ref(&item)) > 0 {
+            let coins = self.flow.load.coins();
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
         let text = format!("{from} gives you {}.", item.stack.label());

@@ -1,5 +1,6 @@
 //! Telling the client about the items that its character has, and moving them.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
@@ -105,13 +106,50 @@ pub(super) fn total_burden<'a>(items: impl Iterator<Item = &'a Item>) -> i32 {
     total(burdens(items))
 }
 
-/// How much all of the coins are worth. The client shows it next to a stack of
-/// them.
-pub(super) fn total_coins(items: &[Item]) -> i32 {
+/// How much each stack of coins is worth.
+fn coins(items: &[Item]) -> impl Iterator<Item = u32> {
     let coins = items
         .iter()
         .filter(|item| item.stack.definition.kind == ItemType::MONEY.bits());
-    total(coins.map(|item| item.stack.value()))
+    coins.map(|item| item.stack.value())
+}
+
+/// How much all of the coins are worth. The client shows it next to a stack of
+/// them.
+pub(super) fn total_coins(items: &[Item]) -> i32 {
+    total(coins(items))
+}
+
+/// The burden and worth in coins of each item that the player carries, by ID, as
+/// far as their client knows. News of a gift can arrive after news of what was
+/// stored later, so it only brings the item, not what everything weighs then.
+#[derive(Debug, Default)]
+pub(crate) struct Load(BTreeMap<u32, (u32, u32)>);
+
+impl Load {
+    pub(super) fn new(items: &[Item]) -> Self {
+        let mut load = Self::default();
+        items.iter().for_each(|item| load.add(item));
+        load
+    }
+
+    /// Adding an item again changes nothing.
+    pub(super) fn add(&mut self, item: &Item) {
+        let coins = coins(std::slice::from_ref(item)).sum();
+        self.0.insert(item.id, (item.stack.burden(), coins));
+    }
+
+    pub(super) fn has(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    pub(super) fn burden(&self) -> i32 {
+        total(self.0.values().map(|(burden, _)| *burden))
+    }
+
+    pub(super) fn coins(&self) -> i32 {
+        total(self.0.values().map(|(_, coins)| *coins))
+    }
 }
 
 /// Where an item is, as the client is told.
@@ -647,8 +685,7 @@ impl Connection {
         let before = carried(inventory.items());
         // The ID doesn't matter yet.
         let after = carried(&inventory.after(planned, Some(0)));
-        let [old_burden, burden] = [&before, &after].map(|items| total_burden(items.iter()));
-        if max_burden.is_some_and(|max| burden > max) {
+        if max_burden.is_some_and(|max| total_burden(after.iter()) > max) {
             return Err(WeenieError::YouAreTooEncumbered);
         }
         let drops = max_burden.is_none();
@@ -662,8 +699,7 @@ impl Connection {
             turn.start();
         }
         let moved = self.store_move(character_id, planned).await?;
-        // What others gave the player until now is part of the totals already. The
-        // move may put a gift on the ground, so this comes first.
+        // The move may put a gift on the ground, so gifts come first.
         let received = self.presence.as_mut().map(Presence::take_gifts);
         let received = received.unwrap_or_default();
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
@@ -678,14 +714,21 @@ impl Connection {
         for id in received.left_ground {
             outputs.extend(self.build_ground_item_gone(id));
         }
+        self.flow.load = Load::new(&before);
+        let mut load = Load::new(&carried(&inventory.after(planned, moved.new_id)));
         for gift in received.gifts {
+            // Otherwise the move knew about it, and may have changed it.
+            if !self.flow.load.has(gift.item.id) {
+                load.add(&gift.item);
+            }
             outputs.extend(self.build_gift(gift));
         }
-        if burden != old_burden {
+        let old = std::mem::replace(&mut self.flow.load, load);
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
-        let coins = total_coins(&after);
-        if coins != total_coins(&before) {
+        if coins != old.coins() {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
         Ok((outputs, moved))

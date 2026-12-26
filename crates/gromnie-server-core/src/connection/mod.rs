@@ -39,6 +39,7 @@ mod world_entry;
 
 use admission::Admission;
 use game_actions::OPEN_CHANNELS;
+use items::Load;
 use moderation::Refusal;
 use state::{Credentials, FlowState, Mistake, Phase};
 
@@ -619,6 +620,7 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        self.flow.load = Load::new(items.items());
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",
