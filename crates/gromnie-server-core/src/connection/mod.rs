@@ -314,7 +314,7 @@ impl Connection {
             outputs.push(self.build_echo_response(client_time));
         }
 
-        let Some(fragments) = packet.fragments else {
+        let Some(mut fragments) = packet.fragments else {
             // Pings without a message: the client sends these in every phase.
             let pings = PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ECHO_REQUEST;
             if packet.header.flags.intersects(pings) {
@@ -331,6 +331,10 @@ impl Connection {
             outputs.extend(self.handle_message(datagram, None).await);
             return outputs;
         };
+        // Clients number their messages, but often don't put them in a packet in
+        // that order. In the retail captures, one that moves a shortcut can say
+        // where it is now before it says that the slot is empty.
+        fragments.sort_by_key(|fragment| (fragment.sequence, fragment.index));
         for fragment in fragments {
             let id = fragment.id;
             if let Some(message) = self.fragments.add(fragment) {

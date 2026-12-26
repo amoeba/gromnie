@@ -4,7 +4,10 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::future::Future;
+use std::pin::pin;
 use std::sync::atomic::Ordering;
+use std::task::{Context, Waker};
 
 use asheron_rs::enums::{GameAction, GameEvent};
 use asheron_rs::gameactions::{CharacterAddShortCut, CharacterRemoveShortCut};
@@ -176,6 +179,31 @@ async fn shortcuts_follow_moves() {
     assert_eq!(shortcuts, Some(vec![(2, more), (6, bread)]));
 }
 
+/// One packet with these messages, the last one first. Retail clients often don't
+/// put them in order either. Their numbers have it.
+fn in_one_packet(messages: &[Vec<u8>]) -> Vec<u8> {
+    const HEADER: usize = 20;
+    let mut body = Vec::new();
+    for (index, message) in messages.iter().enumerate().rev() {
+        body.extend((index as u32 + 1).to_le_bytes());
+        body.extend(&message[HEADER + 4..]);
+    }
+    packet(4, &body)
+}
+
+#[tokio::test]
+async fn messages_in_a_packet_have_an_order() {
+    let test = Test::new().await;
+    let some = test.give(APPLE, 5).await;
+    let more = test.give(APPLE, 3).await;
+    let (mut player, _) = test.enter_again().await;
+    change(&mut player, [add(4, some)]).await;
+    let merging = [merge(some, more, 5), remove(4), add(4, more)];
+    assert_eq!(player.send(in_one_packet(&merging)).await.len(), 2);
+    assert_eq!(test.has().await, [(more, 8, 0)]);
+    assert_eq!(test.enter_again().await.1, Some(vec![(4, more)]));
+}
+
 #[tokio::test]
 async fn shortcuts_can_only_change_so_often() {
     let test = Test::new().await;
@@ -208,6 +236,25 @@ async fn whoever_was_replaced_cannot_change_shortcuts() {
     old.send(add(2, apples)).await;
     drop((old, new));
     assert_eq!(test.enter_again().await.1, Some(vec![(1, apples)]));
+}
+
+#[tokio::test]
+async fn whoever_is_replaced_while_the_store_is_busy_changes_nothing() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    for (message, slot) in [(add(2, apples), 1), (remove(1), 3)] {
+        let mut old = test.play().await;
+        test.store.hanging_stats.store(true, Ordering::Relaxed);
+        let mut late = pin!(old.send(message));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(late.as_mut().poll(&mut context).is_pending());
+        test.store.hanging_stats.store(false, Ordering::Relaxed);
+        let mut new = test.play().await;
+        change(&mut new, [add(slot, apples)]).await;
+        assert_eq!(late.await, []);
+        drop(new);
+        assert_eq!(test.enter_again().await.1, Some(vec![(slot, apples)]));
+    }
 }
 
 #[tokio::test]
