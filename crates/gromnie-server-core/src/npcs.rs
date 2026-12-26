@@ -26,10 +26,10 @@ pub const FIRST_NPC_ID: u32 = 0x7000_0000;
 pub const LAST_NPC_ID: u32 = 0x7EFF_FFFF;
 
 /// The client can't get a higher class than this.
-const MAX_CLASS: u32 = 0x7FFF_FFFF;
+pub(crate) const MAX_CLASS: u32 = 0x7FFF_FFFF;
 /// The longest name and template in bytes. It's twice as long as names of
 /// characters can be.
-const MAX_NAME_LENGTH: usize = 64;
+pub(crate) const MAX_NAME_LENGTH: usize = 64;
 
 /// An NPC as it's stored: a row of `npc_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -197,6 +197,7 @@ pub(crate) const CLASS: Column = Column::Number(0, MAX_CLASS);
 const LENGTH: Column = Column::Real(-10_000, 10_000);
 
 /// The columns of both tables, apart from `temporary`. The first is the key.
+/// Monsters are placed in the same way.
 const DEFINITIONS: [(&str, Column); 8] = [
     ("class", CLASS),
     ("name", Column::Name),
@@ -207,7 +208,7 @@ const DEFINITIONS: [(&str, Column); 8] = [
     ("health", ANY),
     ("greeting", Column::Text),
 ];
-const PLACEMENTS: [(&str, Column); 8] = [
+pub(crate) const PLACEMENTS: [(&str, Column); 8] = [
     ("id", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
     ("class", CLASS),
     ("cell", ANY),

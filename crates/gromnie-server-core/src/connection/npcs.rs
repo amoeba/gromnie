@@ -18,7 +18,8 @@ use asheron_rs::types::{
 
 use super::Connection;
 use crate::appearance::body_for;
-use crate::movement::INSTANCE_SEQUENCE;
+use crate::looks::tables::plain_description;
+use crate::movement::{INSTANCE_SEQUENCE, Position};
 use crate::npcs::Npc;
 use crate::protocol;
 use crate::world::{Tell, Used};
@@ -29,6 +30,7 @@ const SETUP: u32 = 0x1;
 const MOTION_TABLE: u32 = 0x2;
 const SCALE: u32 = 0x80;
 const SOUND_TABLE: u32 = 0x800;
+const EFFECT_TABLE: u32 = 0x1000;
 const POSITION: u32 = 0x8000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
@@ -49,20 +51,38 @@ const RADIUS: f32 = 3.0;
 /// Retail didn't say how much NPCs can carry.
 const UNKNOWN_CAPACITY: u8 = 0xFF;
 
+/// What differs between the creatures that the server runs, for the client.
+pub(super) struct Creature<'a> {
+    pub(super) id: u32,
+    pub(super) class: u32,
+    pub(super) name: &'a str,
+    pub(super) icon: u32,
+    pub(super) looks: ObjDesc,
+    pub(super) setup: u32,
+    pub(super) motions: u32,
+    pub(super) sounds: u32,
+    pub(super) effects: Option<u32>,
+    pub(super) scale: Option<f32>,
+    pub(super) position: &'a Position,
+    pub(super) state: PhysicsState,
+    pub(super) behavior: ObjectDescriptionFlag,
+    pub(super) useability: Usable,
+    pub(super) use_radius: Option<f32>,
+    pub(super) radar: RadarBehavior,
+    /// `None` if the client can tell from the rest.
+    pub(super) radar_color: Option<RadarColor>,
+}
+
 /// TODO: They're all bare, because their definitions don't say anything about
 /// looks and clothes yet.
 fn describe(npc: &Npc) -> ItemCreateObject {
     let body = body_for(npc.setup.heritage_group, npc.setup.gender);
-    let scale = body.scale();
-    let [x, y, z] = npc.position.origin;
-    let [facing_w, facing_z] = npc.position.heading;
     let mut state = PhysicsState::REPORT_COLLISION
         | PhysicsState::IGNORE_COLLISION
         | PhysicsState::GRAVITY
         | PhysicsState::REPORT_COLLISION_AS_ENVIRONMENT;
-    let mut header = ITEMS_CAPACITY | CONTAINERS_CAPACITY | USABLE | USE_RADIUS | RADAR_BEHAVIOR;
     let mut behavior = ObjectDescriptionFlag::STUCK;
-    let mut blip_color = None;
+    let mut radar_color = None;
     // As retail did, in the captures from WintersEbb. If a player drops an item on
     // a vendor, the client uses the vendor to sell it. So only vendors can have
     // that flag, or nobody could give the others anything. It also makes them
@@ -71,29 +91,50 @@ fn describe(npc: &Npc) -> ItemCreateObject {
         behavior |= ObjectDescriptionFlag::VENDOR;
     } else {
         state |= PhysicsState::EDGE_SLIDE;
-        header |= RADAR_COLOR;
-        blip_color = Some(RadarColor::Yellow);
+        radar_color = Some(RadarColor::Yellow);
     }
+    describe_creature(Creature {
+        id: npc.id,
+        class: npc.class,
+        name: &npc.name,
+        icon: ICON,
+        looks: plain_description(),
+        setup: npc.setup.setup_id,
+        motions: body.motion_table_id,
+        sounds: body.sound_table_id,
+        effects: None,
+        scale: body.scale(),
+        position: &npc.position,
+        state,
+        behavior,
+        useability: Usable::SOURCE_REMOTE,
+        use_radius: Some(RADIUS),
+        radar: RadarBehavior::ShowAlways,
+        radar_color,
+    })
+}
+
+pub(super) fn describe_creature(creature: Creature) -> ItemCreateObject {
+    let Creature { effects, scale, .. } = creature;
+    let when = |there: bool, flag: u32| if there { flag } else { 0 };
+    let [x, y, z] = creature.position.origin;
+    let [facing_w, facing_z] = creature.position.heading;
     ItemCreateObject {
-        object_id: ObjectId(npc.id),
-        object_description: ObjDesc {
-            version: 0x11,
-            palette_count: 0,
-            texture_count: 0,
-            model_count: 0,
-            palette: None,
-            subpalettes: Vec::new(),
-            tm_changes: Vec::new(),
-            ap_changes: Vec::new(),
-        },
+        object_id: ObjectId(creature.id),
+        object_description: creature.looks,
         physics_description: PhysicsDesc {
-            flags: SETUP | MOTION_TABLE | SOUND_TABLE | POSITION | scale.map_or(0, |_| SCALE),
-            state,
+            flags: SETUP
+                | MOTION_TABLE
+                | SOUND_TABLE
+                | POSITION
+                | when(effects.is_some(), EFFECT_TABLE)
+                | when(scale.is_some(), SCALE),
+            state: creature.state,
             movement_buffer: None,
             autonomous: None,
             animation_frame: None,
             position: Some(WirePosition {
-                landcell: LandcellId(npc.position.cell),
+                landcell: LandcellId(creature.position.cell),
                 frame: Frame {
                     origin: Vector3 { x, y, z },
                     orientation: Quaternion {
@@ -104,10 +145,10 @@ fn describe(npc: &Npc) -> ItemCreateObject {
                     },
                 },
             }),
-            motion_id: Some(DataId(body.motion_table_id)),
-            sound_id: Some(DataId(body.sound_table_id)),
-            physics_script_id: None,
-            setup_id: Some(DataId(npc.setup.setup_id)),
+            motion_id: Some(DataId(creature.motions)),
+            sound_id: Some(DataId(creature.sounds)),
+            physics_script_id: effects.map(DataId),
+            setup_id: Some(DataId(creature.setup)),
             parent_id: None,
             parent_location: None,
             children: None,
@@ -131,20 +172,25 @@ fn describe(npc: &Npc) -> ItemCreateObject {
             object_instance_sequence: INSTANCE_SEQUENCE,
         },
         weenie_description: PublicWeenieDesc {
-            header,
-            name: npc.name.clone(),
-            weenie_class_id: PackedDWORD(npc.class),
-            icon: PackedDWORD(ICON),
+            header: ITEMS_CAPACITY
+                | CONTAINERS_CAPACITY
+                | USABLE
+                | RADAR_BEHAVIOR
+                | when(creature.use_radius.is_some(), USE_RADIUS)
+                | when(creature.radar_color.is_some(), RADAR_COLOR),
+            name: creature.name.to_string(),
+            weenie_class_id: PackedDWORD(creature.class),
+            icon: PackedDWORD(creature.icon),
             type_: ItemType::CREATURE,
-            behavior,
+            behavior: creature.behavior,
             header2: None,
             plural_name: None,
             items_capacity: Some(UNKNOWN_CAPACITY),
             container_capacity: Some(UNKNOWN_CAPACITY),
             ammunition_type: None,
             value: None,
-            useability: Some(Usable::SOURCE_REMOTE),
-            use_radius: Some(RADIUS),
+            useability: Some(creature.useability),
+            use_radius: creature.use_radius,
             target_type: None,
             effects: None,
             combat_use: None,
@@ -157,8 +203,8 @@ fn describe(npc: &Npc) -> ItemCreateObject {
             valid_slots: None,
             slot: None,
             priority: None,
-            blip_color,
-            radar_enum: Some(RadarBehavior::ShowAlways),
+            blip_color: creature.radar_color,
+            radar_enum: Some(creature.radar),
             physics_script: None,
             workmanship: None,
             burden: None,

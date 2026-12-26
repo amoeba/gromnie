@@ -1,0 +1,116 @@
+//! Showing monsters to the client, and how healthy they and others are.
+//!
+//! All of this is what retail servers sent in January 2017. In the captures from
+//! WintersEbb, about 330 kinds of monsters looked the same to the client, apart
+//! from what's in `Monster`.
+
+use asheron_rs::enums::{GameEvent, ObjectDescriptionFlag, PhysicsState, RadarBehavior, Usable};
+use asheron_rs::gameevents::CombatQueryHealthResponse;
+use asheron_rs::messages::s2c::ItemCreateObject;
+use asheron_rs::types::{ObjDesc, ObjectId, Subpalette};
+
+use super::Connection;
+use super::npcs::{Creature, describe_creature};
+use crate::looks::tables::{plain_description, without_type};
+use crate::monsters::Monster;
+use crate::protocol;
+
+fn looks(monster: &Monster) -> ObjDesc {
+    let plain = plain_description();
+    let Some([base_palette, palette]) = monster.colors else {
+        return plain;
+    };
+    // Retail sent 0 and 0 for monsters in one color. It replaces all of the
+    // palette.
+    let dye = Subpalette {
+        palette: without_type(palette),
+        offset: 0,
+        num_colors: 0,
+    };
+    ObjDesc {
+        palette_count: 1,
+        palette: Some(without_type(base_palette)),
+        subpalettes: vec![dye],
+        ..plain
+    }
+}
+
+/// Unlike retail, this leaves out how it moves, as it only stands still.
+fn describe(monster: &Monster) -> ItemCreateObject {
+    describe_creature(Creature {
+        id: monster.id,
+        class: monster.class,
+        name: &monster.name,
+        icon: monster.icon,
+        looks: looks(monster),
+        setup: monster.setup,
+        motions: monster.motions,
+        sounds: monster.sounds,
+        effects: Some(monster.effects),
+        // Retail left it out for those that are as big as their setup.
+        scale: Some(monster.scale).filter(|scale| *scale != 1.0),
+        position: &monster.position,
+        state: PhysicsState::REPORT_COLLISION | PhysicsState::GRAVITY,
+        behavior: ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE,
+        useability: Usable::SOURCE_UNUSABLE,
+        use_radius: None,
+        // Some kinds were always on the radar, not only while they moved.
+        radar: RadarBehavior::ShowMovement,
+        radar_color: None,
+    })
+}
+
+impl Connection {
+    /// Have the world know its monsters. As with NPCs, the next player to enter
+    /// tries again if that fails.
+    pub(super) async fn load_monsters(&self) {
+        match self.world.load_monsters(&*self.store).await {
+            Ok(problems) => problems.iter().for_each(|problem| self.log(problem)),
+            Err(err) => self.log(&format!("STORE_ERROR monsters: {err}")),
+        }
+    }
+
+    pub(super) fn build_monster(&mut self, monster: &Monster) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&describe(monster));
+        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+    }
+
+    /// Tell the client how healthy someone is. Retail didn't answer about anyone
+    /// that the player couldn't see either.
+    pub(super) fn handle_query_health(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(target) = protocol::parse_query_health(action_data) else {
+            self.log(&format!(
+                "UNPARSEABLE_QUERY_HEALTH size={}",
+                action_data.len()
+            ));
+            return Vec::new();
+        };
+        // The client asks this when nothing is selected.
+        if target == 0 {
+            return Vec::new();
+        }
+        let presence = self.presence.as_ref();
+        let Some(health) = presence.and_then(|p| p.health_of(target)) else {
+            return Vec::new();
+        };
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&CombatQueryHealthResponse {
+            object_id: ObjectId(target),
+            health,
+        });
+        self.build_ordered_game_event(id, GameEvent::CombatQueryHealthResponse as u32, &payload)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_have_the_numbers_of_retail_captures() {
+        assert_eq!(protocol::GAME_ACTION_QUERY_HEALTH, 0x1BF);
+        assert_eq!(GameEvent::CombatQueryHealthResponse as u32, 0x1C0);
+        assert_eq!(RadarBehavior::ShowMovement as u8, 2);
+        assert_eq!(Usable::SOURCE_UNUSABLE.bits(), 1);
+    }
+}

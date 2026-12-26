@@ -112,6 +112,10 @@ a vendor can't have any: the client never offers them anything. Give a new quest
 `id` that none had before, as `character_quests` in the shard database has what
 characters did by that number.
 
+Monsters work the same way, with `monster_definitions` and `monster_placements`:
+see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
+NPC.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this
