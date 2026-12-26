@@ -151,6 +151,14 @@ impl Connection {
             News::Allegiance(event) => self.build_allegiance_event(event),
             News::Heard(speech) => self.build_heard(&speech),
             News::Told(tell) => self.build_told(&tell),
+            News::Fireworks(id) => {
+                let sees = self.presence.as_ref().is_some_and(|p| p.sees(id));
+                if sees {
+                    self.build_fireworks(id)
+                } else {
+                    Vec::new()
+                }
+            }
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
@@ -159,15 +167,21 @@ impl Connection {
 
     /// Show the client who came and who moved, and remove who left.
     pub(super) fn build_sightings(&mut self) -> Vec<Vec<u8>> {
-        let sightings = self.presence.as_mut().map(Presence::look);
+        let now = (self.now_fn)();
+        let sightings = self.presence.as_mut().map(|presence| presence.look(now));
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
+                Sighting::Shown(shown) => {
+                    let (id, _) = self.actor_identity();
+                    self.build_visibility(id, shown)
+                }
                 Sighting::Appeared(Avatar { id, name, setup }, state) => {
                     self.build_appearance(id, &name, setup, state)
                 }
                 Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
+                Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),
                 Sighting::Left(id) => self.build_player_delete_object(id),
             });
         }

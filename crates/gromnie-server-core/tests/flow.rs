@@ -486,10 +486,12 @@ async fn teleport_ack() {
             &ordered_game_action_payload(0x27, vec![]),
         ))
         .await;
-    assert_eq!(t.codes(&replies), vec![0xF751, 0xF748]);
+    assert_eq!(t.codes(&replies), vec![0xF751, 0xF74B, 0xF748]);
     let teleport = t.payload_of(&replies[0]);
     assert_eq!(teleport, [1, 0, 0, 0], "teleport sequence");
-    let position = t.payload_of(&replies[1]);
+    let state = t.payload_of(&replies[1]);
+    assert_eq!(state[4..], [0x10, 0x44, 0x40, 0, 1, 0, 1, 0], "hidden");
+    let position = t.payload_of(&replies[2]);
     let sequences: Vec<u16> = position[40..]
         .chunks(2)
         .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
@@ -796,6 +798,12 @@ fn raised(opcode: u32, sequence: u8, values: &[u32]) -> (u32, Vec<u8>) {
     (opcode, [sequence].into_iter().chain(values).collect())
 }
 
+/// The sound of an advancement, by the player's character.
+fn raise_sound() -> (u32, Vec<u8>) {
+    let values = [FIRST_ID, 0x8B, 1f32.to_bits()];
+    (0xF750, values.map(u32::to_le_bytes).concat())
+}
+
 /// The text of a line in the chat window about an advancement.
 fn advancement((opcode, payload): &(u32, Vec<u8>)) -> &str {
     assert_eq!(*opcode, 0xF7E0);
@@ -812,8 +820,9 @@ async fn raising_an_attribute_costs_what_the_client_shows() {
     let seen = raise(&mut t, 0x45, 1, 110).await;
     assert_eq!(seen[0], experience_left(2, 890));
     assert_eq!(seen[1], raised(0x2E3, 1, &[1, 1, 10, 110]));
-    assert_eq!(advancement(&seen[2]), "Your base Strength is now 11!");
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[2], raise_sound());
+    assert_eq!(advancement(&seen[3]), "Your base Strength is now 11!");
+    assert_eq!(seen.len(), 4);
 
     let seen = raise(&mut t, 0x45, 1, 167).await;
     assert_eq!(seen[0], experience_left(3, 723));
@@ -828,9 +837,10 @@ async fn raising_a_vital_costs_what_the_client_shows() {
     assert_eq!(seen[0], experience_left(2, 927));
     // Only the maximum is higher.
     assert_eq!(seen[1], raised(0x2E7, 1, &[1, 1, 50, 73, 50]));
+    assert_eq!(seen[2], raise_sound());
     // Endurance adds 5.
-    assert_eq!(advancement(&seen[2]), "Your base Maximum Health is now 56!");
-    assert_eq!(seen.len(), 3);
+    assert_eq!(advancement(&seen[3]), "Your base Maximum Health is now 56!");
+    assert_eq!(seen.len(), 4);
 }
 
 /// The retail client asks for 10 ranks even if there's only enough for one.

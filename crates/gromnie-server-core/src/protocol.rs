@@ -68,6 +68,9 @@ pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = message_opcode!(Communicat
 pub const OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT: u32 = message_opcode!(MovementSetObjectMovement);
 pub const OPCODE_MOVEMENT_VECTOR_UPDATE: u32 = message_opcode!(MovementVectorUpdate);
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
+pub const OPCODE_EFFECTS_SOUND_EVENT: u32 = message_opcode!(EffectsSoundEvent);
+pub const OPCODE_EFFECTS_PLAY_SCRIPT_TYPE: u32 = message_opcode!(EffectsPlayScriptType);
+pub const OPCODE_ITEM_SET_STATE: u32 = message_opcode!(ItemSetState);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
