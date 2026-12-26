@@ -70,6 +70,9 @@ struct HalfOpen {
     password: Option<String>,
 }
 
+/// The oldest one makes room, so only that many later logins can push a player's
+/// out. Those with a wrong password count too, as made-up accounts would do the
+/// same.
 fn add_half_open(half_open: &mut VecDeque<HalfOpen>, login: HalfOpen) {
     let ip = login.handle.peer.ip();
     let mut same_ip = (0..half_open.len()).filter(|&i| half_open[i].handle.peer.ip() == ip);

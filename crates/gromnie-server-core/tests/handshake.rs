@@ -133,6 +133,28 @@ async fn a_player_who_was_booted_while_waiting_is_told() {
 }
 
 #[tokio::test]
+async fn a_login_that_was_booted_takes_no_room() {
+    let store = Arc::new(MemoryStore::new());
+    let server = Arc::new(Server::with_store(store.clone()));
+    server.add("player", "Ari").await;
+    let mo = server.add("staff", "Mo").await;
+    assert!(store.set_role("staff", Role::Moderator).unwrap());
+    let mut moderator = server.enter("staff", mo).await;
+    let mut handshake = handshake(&server);
+    let oldest = handshake.handle_datagram(&login("oldest")).await;
+    for i in 2..MAX_LOGINS {
+        handshake.handle_datagram(&login(&format!("{i}"))).await;
+    }
+    handshake.handle_datagram(&login("player")).await;
+
+    moderator.send(talk("@boot Ari")).await;
+    let booted = handshake.handle_datagram(&login("player")).await;
+    let again = handshake.handle_datagram(&login("player")).await;
+    assert_ne!(again, booted);
+    assert_eq!(handshake.handle_datagram(&login("oldest")).await, oldest);
+}
+
+#[tokio::test]
 async fn garbage_and_wrong_passwords_take_no_room() {
     let server = Arc::new(Server::new());
     server.add("player", "Ari").await;

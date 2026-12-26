@@ -33,8 +33,9 @@ impl Handshake {
     /// `take_connection` afterwards.
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         if let Some(login) = parse_login_request(datagram) {
+            self.logins.retain(|connection| !connection.is_over());
             for connection in &mut self.logins {
-                if connection.is_logged_in_as(&login) && !connection.is_over() {
+                if connection.is_logged_in_as(&login) {
                     return connection.handle_datagram(datagram).await;
                 }
             }
