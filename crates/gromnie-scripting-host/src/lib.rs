@@ -268,12 +268,12 @@ impl EventFilter {
                 )
             }
             EventFilter::SystemReloadScripts => {
-                // ReloadScripts is only in the event bus SystemEvent, not ClientSystemEvent
+                // ReloadScripts is only in SystemEvent, not ClientSystemEvent
                 // Scripts won't receive this as it's handled at the runner level
                 false
             }
             EventFilter::SystemShutdown => {
-                // Shutdown is only in the event bus SystemEvent, not ClientSystemEvent
+                // Shutdown is only in SystemEvent, not ClientSystemEvent
                 // Scripts won't receive this as it's handled at the runner level
                 false
             }

@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
-    GameMessageGroup, PacketHeaderFlags, S2CMessage,
+    GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::gameactions::{CommunicationChannelBroadcast, CommunicationTalkDirect};
 use asheron_rs::network::crypto::checksum;
@@ -673,7 +673,8 @@ pub struct ParsedLoginRequest {
     pub login_type: u32,
     pub timestamp: i32,
     pub account: String,
-    pub password: String,
+    /// `None` for the types of login that don't use one.
+    pub password: Option<String>,
 }
 
 impl ParsedLoginRequest {
@@ -683,56 +684,19 @@ impl ParsedLoginRequest {
     ///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
     ///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
     ///   AccountToLoginAs (string) | Password (string32l, WString)
+    ///
+    /// asheron-rs can only read the types that end with a password or a
+    /// ticket, so this doesn't use its `LoginRequestHeader`.
     pub fn parse(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-        safe_parse(|| Self::from_packet(datagram))
+        safe_parse(|| Self::from_datagram(datagram))
     }
 
-    fn from_packet(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-        let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+    fn from_datagram(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+        let mut cursor = Cursor::new(datagram);
+        let header = PacketHeader::read(&mut cursor).ok()?;
         if !header.flags.contains(PacketHeaderFlags::LOGIN_REQUEST) {
             return None;
         }
-        // asheron-rs models AccountPassword and GLS tickets, but older ACE clients
-        // sent the account-only auth variant (type 1) that the generated enum
-        // rejects. Preserve that established server behavior with the smallest
-        // possible local fallback for this otherwise covered packet envelope.
-        let packet = match C2SPacket::read(&mut Cursor::new(datagram)) {
-            Ok(packet) => packet,
-            Err(_) => return Self::from_legacy(datagram),
-        };
-        let login = packet.login_request?;
-        let (client_version, length, login_type, timestamp, account, password) = match login {
-            asheron_rs::types::LoginRequestHeader::Type2(login) => (
-                login.client_version,
-                login.length,
-                asheron_rs::enums::NetAuthType::AccountPassword as u32,
-                login.sequence as i32,
-                login.account,
-                login.password.0,
-            ),
-            asheron_rs::types::LoginRequestHeader::Type40000002(login) => (
-                login.client_version,
-                login.length,
-                asheron_rs::enums::NetAuthType::GlsTicket as u32,
-                login.sequence as i32,
-                login.account,
-                login.gls_ticket,
-            ),
-        };
-
-        Some(ParsedLoginRequest {
-            client_version,
-            length,
-            login_type,
-            timestamp,
-            account,
-            password,
-        })
-    }
-
-    fn from_legacy(datagram: &[u8]) -> Option<ParsedLoginRequest> {
-        let payload = datagram.get(PacketHeader::BASE_SIZE..)?;
-        let mut cursor = Cursor::new(payload);
         let client_version = read_string(&mut cursor).ok()?;
         let length = read_u32(&mut cursor).ok()?;
         let login_type = read_u32(&mut cursor).ok()?;
@@ -740,7 +704,11 @@ impl ParsedLoginRequest {
         let timestamp = read_i32(&mut cursor).ok()?;
         let account = read_string(&mut cursor).ok()?;
         let _account_to_login_as = read_string(&mut cursor).ok()?;
-        let password = read_string32l(&mut cursor, false).ok()?;
+        let password = if login_type == NetAuthType::AccountPassword as u32 {
+            Some(read_string32l(&mut cursor, false).ok()?)
+        } else {
+            None
+        };
         Some(ParsedLoginRequest {
             client_version,
             length,

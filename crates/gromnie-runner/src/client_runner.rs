@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{RwLock, broadcast, mpsc, watch};
+use tokio::sync::{RwLock, mpsc, watch};
 use tracing::{error, info};
 
-use crate::event_bus::{EventBus, EventEnvelope};
 use crate::event_consumer::EventConsumer;
-use crate::event_wrapper::EventWrapper;
-use gromnie_client::client::Client;
+use crate::event_reader::read_events;
+use gromnie_client::client::{Client, EventReceiver, EventSender, event_queue};
 use gromnie_client::transport::ClientTransport;
+use gromnie_events::SystemEvent;
 
 // Re-export ClientConfig from gromnie-client
 pub use gromnie_client::config::ClientConfig;
@@ -17,7 +17,7 @@ pub type TransportFactory = Arc<dyn Fn(&ClientConfig) -> Box<dyn ClientTransport
 
 pub(crate) async fn create_client_from_config(
     config: &ClientConfig,
-    raw_event_tx: mpsc::Sender<gromnie_events::ClientEvent>,
+    event_tx: EventSender,
     transport_factory: Option<&TransportFactory>,
 ) -> (
     Client,
@@ -30,7 +30,7 @@ pub(crate) async fn create_client_from_config(
             config.account_name.clone(),
             config.password.clone(),
             config.character_name.clone(),
-            raw_event_tx,
+            event_tx,
             config.reconnect,
             factory(config),
         )
@@ -42,7 +42,7 @@ pub(crate) async fn create_client_from_config(
             config.account_name.clone(),
             config.password.clone(),
             config.character_name.clone(),
-            raw_event_tx,
+            event_tx,
             config.reconnect,
         )
         .await
@@ -65,8 +65,6 @@ pub enum RunConfig {
         num_clients: u32,
         /// Delay between spawning each client (milliseconds)
         spawn_interval_ms: u64,
-        /// If true, all clients share a single event bus
-        shared_event_bus: bool,
     },
 }
 
@@ -77,17 +75,11 @@ impl RunConfig {
     }
 
     /// Create a multi-client run config
-    pub fn multi(
-        server_address: String,
-        num_clients: u32,
-        spawn_interval_ms: u64,
-        shared_event_bus: bool,
-    ) -> Self {
+    pub fn multi(server_address: String, num_clients: u32, spawn_interval_ms: u64) -> Self {
         Self::Multi {
             server_address,
             num_clients,
             spawn_interval_ms,
-            shared_event_bus,
         }
     }
 
@@ -97,7 +89,6 @@ impl RunConfig {
             server_address,
             num_clients,
             spawn_interval_ms: 1000,
-            shared_event_bus: false,
         }
     }
 }
@@ -113,10 +104,6 @@ pub struct MultiClientConfig {
 
     /// Delay between spawning each client (milliseconds)
     pub spawn_interval_ms: u64,
-
-    /// If true, all clients share a single event bus
-    /// If false, each client gets its own event bus
-    pub shared_event_bus: bool,
 }
 
 impl MultiClientConfig {
@@ -126,19 +113,12 @@ impl MultiClientConfig {
             server_address,
             num_clients,
             spawn_interval_ms: 1000,
-            shared_event_bus: false,
         }
     }
 
     /// Set the spawn interval
     pub fn with_spawn_interval(mut self, interval_ms: u64) -> Self {
         self.spawn_interval_ms = interval_ms;
-        self
-    }
-
-    /// Set whether to use a shared event bus
-    pub fn with_shared_event_bus(mut self, shared: bool) -> Self {
-        self.shared_event_bus = shared;
         self
     }
 }
@@ -281,37 +261,6 @@ where
     }
 }
 
-/// Shared event bus manager that owns the central event bus
-#[derive(Clone)]
-pub struct EventBusManager {
-    pub(crate) event_bus: Arc<EventBus>,
-}
-
-impl EventBusManager {
-    /// Create a new event bus manager
-    pub fn new(capacity: usize) -> Self {
-        let (event_bus, _) = EventBus::new(capacity);
-        Self {
-            event_bus: Arc::new(event_bus),
-        }
-    }
-
-    /// Create an event sender for a specific client
-    pub fn create_sender(&self, client_id: u32) -> crate::event_bus::EventSender {
-        self.event_bus.create_sender(client_id)
-    }
-
-    /// Create a new event subscriber
-    pub fn subscribe(&self) -> broadcast::Receiver<EventEnvelope> {
-        self.event_bus.subscribe()
-    }
-
-    /// Get the number of subscribers
-    pub fn subscriber_count(&self) -> usize {
-        self.event_bus.subscriber_count()
-    }
-}
-
 /// Run the client with the provided configuration and event consumer factory
 ///
 /// This encapsulates the common client loop logic:
@@ -323,26 +272,15 @@ impl EventBusManager {
 /// The event_consumer_factory is called with the action_tx channel after the client is created.
 pub async fn run_client<C, F>(
     config: ClientConfig,
-    event_bus_manager: Arc<EventBusManager>,
     event_consumer_factory: F,
     shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) where
     C: EventConsumer,
     F: FnOnce(mpsc::UnboundedSender<gromnie_events::SimpleClientAction>) -> C,
 {
-    // Create a channel for raw events from client to EventWrapper
-    let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+    let (event_tx, events) = event_queue();
 
-    // Spawn EventWrapper to bridge client events to event bus
-    let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
-    tokio::spawn(async move {
-        event_wrapper.run(raw_event_rx).await;
-    });
-
-    // Subscribe to the event bus for the consumer
-    let event_rx = event_bus_manager.subscribe();
-
-    let (client, action_tx) = create_client_from_config(&config, raw_event_tx, None).await;
+    let (client, action_tx) = create_client_from_config(&config, event_tx, None).await;
 
     // Wrap client in Arc<RwLock<>> for shared access
     let client = Arc::new(RwLock::new(client));
@@ -351,94 +289,15 @@ pub async fn run_client<C, F>(
     let event_consumer = event_consumer_factory(action_tx);
 
     // Run the client with the event consumer
-    run_client_internal(client, event_rx, Box::new(event_consumer), shutdown_rx).await;
-}
-
-/// Run the client with multiple event consumers (event bus pattern)
-///
-/// This allows registering multiple independent event consumers that each receive
-/// all events from the client's event broadcast channel.
-pub async fn run_client_with_consumers<F>(
-    config: ClientConfig,
-    event_bus_manager: Arc<EventBusManager>,
-    consumers_factory: F,
-    shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
-) where
-    F: FnOnce(
-        mpsc::UnboundedSender<gromnie_events::SimpleClientAction>,
-    ) -> Vec<Box<dyn EventConsumer>>,
-{
-    use crate::event_bus::{EventEnvelope, EventSource, EventType, SystemEvent};
-
-    // Create a channel for raw events from client to EventWrapper
-    let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
-
-    // Spawn EventWrapper to bridge client events to event bus
-    let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
-    tokio::spawn(async move {
-        event_wrapper.run(raw_event_rx).await;
-    });
-
-    let (client, action_tx) = create_client_from_config(&config, raw_event_tx, None).await;
-
-    // Wrap client in Arc<RwLock<>> for shared access
-    let client = Arc::new(RwLock::new(client));
-
-    // Create all event consumers
-    let mut consumers = consumers_factory(action_tx);
-
-    // Create a shutdown sender that will be used to signal consumers to stop
-    let shutdown_sender = event_bus_manager.create_sender(config.id);
-
-    // Spawn a task for each consumer with its own event receiver
-    let mut consumer_tasks = Vec::new();
-    for (idx, mut consumer) in consumers.drain(..).enumerate() {
-        let mut consumer_rx = event_bus_manager.subscribe();
-        let handle = tokio::spawn(async move {
-            info!(target: "events", "Event consumer {} started", idx);
-
-            loop {
-                match consumer_rx.recv().await {
-                    Ok(envelope) => {
-                        // Check if this is a shutdown event
-                        if matches!(&envelope.event, EventType::System(SystemEvent::Shutdown)) {
-                            info!(target: "events", "Event consumer {} received shutdown signal", idx);
-                            break;
-                        }
-                        consumer.handle_event(envelope);
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        error!(target: "events", "Consumer {} lagged, {} messages were skipped", idx, skipped);
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        info!(target: "events", "Event channel closed for consumer {}", idx);
-                        break;
-                    }
-                }
-            }
-
-            info!(target: "events", "Event consumer {} stopped", idx);
-        });
-        consumer_tasks.push(handle);
-    }
-
-    // Run the main client loop without event handling (consumers handle events)
-    run_client_loop(client, shutdown_rx).await;
-
-    // Send shutdown event to all consumers
-    info!(target: "events", "Sending shutdown signal to consumers");
-    let shutdown_event =
-        EventEnvelope::system_event(SystemEvent::Shutdown, config.id, 0, EventSource::System);
-    shutdown_sender.publish(shutdown_event);
-
-    // Give consumers a moment to receive and process the shutdown event
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-    // Wait for consumer tasks to finish
-    info!(target: "events", "Waiting for {} consumer tasks to finish", consumer_tasks.len());
-    for task in consumer_tasks {
-        let _ = task.await;
-    }
+    run_client_internal(
+        config.id,
+        client,
+        events,
+        mpsc::unbounded_channel().1,
+        Box::new(event_consumer),
+        shutdown_rx,
+    )
+    .await;
 }
 
 /// Run the client and also send the action_tx channel back to the caller
@@ -447,7 +306,6 @@ pub async fn run_client_with_consumers<F>(
 /// to send commands to the client.
 pub async fn run_client_with_action_channel<C, F>(
     config: ClientConfig,
-    event_bus_manager: Arc<EventBusManager>,
     event_consumer_factory: F,
     action_tx_sender: mpsc::UnboundedSender<
         mpsc::UnboundedSender<gromnie_events::SimpleClientAction>,
@@ -457,19 +315,9 @@ pub async fn run_client_with_action_channel<C, F>(
     C: EventConsumer,
     F: FnOnce(mpsc::UnboundedSender<gromnie_events::SimpleClientAction>) -> C,
 {
-    // Create a channel for raw events from client to EventWrapper
-    let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
+    let (event_tx, events) = event_queue();
 
-    // Spawn EventWrapper to bridge client events to event bus
-    let event_wrapper = EventWrapper::new(config.id, event_bus_manager.event_bus.clone());
-    tokio::spawn(async move {
-        event_wrapper.run(raw_event_rx).await;
-    });
-
-    // Subscribe to the event bus for the consumer
-    let event_rx = event_bus_manager.subscribe();
-
-    let (client, action_tx) = create_client_from_config(&config, raw_event_tx, None).await;
+    let (client, action_tx) = create_client_from_config(&config, event_tx, None).await;
 
     // Wrap client in Arc<RwLock<>> for shared access
     let client = Arc::new(RwLock::new(client));
@@ -482,8 +330,10 @@ pub async fn run_client_with_action_channel<C, F>(
 
     // Run the client with the event consumer
     run_client_internal(
+        config.id,
         client,
-        event_rx,
+        events,
+        mpsc::unbounded_channel().1,
         Box::new(event_consumer),
         Some(shutdown_rx),
     )
@@ -492,32 +342,14 @@ pub async fn run_client_with_action_channel<C, F>(
 
 /// Internal client runner implementation
 pub(crate) async fn run_client_internal(
+    client_id: u32,
     client: Arc<RwLock<Client>>,
-    mut event_rx: broadcast::Receiver<EventEnvelope>,
-    mut event_consumer: Box<dyn EventConsumer>,
+    events: EventReceiver,
+    requests: mpsc::UnboundedReceiver<SystemEvent>,
+    event_consumer: Box<dyn EventConsumer>,
     shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) {
-    // Spawn event handler task
-    let event_task = tokio::spawn(async move {
-        info!(target: "events", "Event handler task started");
-
-        loop {
-            match event_rx.recv().await {
-                Ok(envelope) => {
-                    event_consumer.handle_event(envelope);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    error!(target: "events", "Event receiver lagged, {} messages were skipped", skipped);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    info!(target: "events", "Event channel closed");
-                    break;
-                }
-            }
-        }
-
-        info!(target: "events", "Event handler task stopped");
-    });
+    let event_task = tokio::spawn(read_events(client_id, events, requests, event_consumer));
 
     // Run the main client loop
     run_client_loop(client, shutdown_rx).await;
@@ -592,16 +424,10 @@ async fn run_client_loop(
     }
 }
 
-/// Create a new EventBusManager for managing a shared event bus
-pub fn create_event_bus_manager() -> EventBusManager {
-    EventBusManager::new(100)
-}
-
 /// Run multiple clients with coordinated lifecycle
 ///
 /// This function:
 /// - Spawns the specified number of clients with rate limiting
-/// - Optionally shares a single event bus across all clients
 /// - Collects statistics across all clients
 /// - Handles graceful shutdown for all clients
 ///
@@ -629,13 +455,6 @@ where
     // Use provided shutdown channel or create our own
     let shutdown_rx = shutdown_rx.unwrap_or(local_shutdown_rx);
 
-    // Create shared event bus if configured
-    let shared_event_bus = if config.shared_event_bus {
-        Some(Arc::new(EventBusManager::new(100)))
-    } else {
-        None
-    };
-
     let mut join_handles = vec![];
     let _start_time = Instant::now();
 
@@ -653,9 +472,6 @@ where
         stats.attempted.fetch_add(1, Ordering::SeqCst);
 
         let client_config = client_config_generator(client_id);
-        let event_bus_manager = shared_event_bus
-            .clone()
-            .unwrap_or_else(|| Arc::new(EventBusManager::new(100)));
 
         let consumer_factory = consumer_factory.clone();
         let stats = stats.clone();
@@ -677,21 +493,11 @@ where
             }
 
             // Create the consumer for this client
-            let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
-
-            // Spawn EventWrapper to bridge client events to event bus
-            let event_wrapper =
-                EventWrapper::new(client_config.id, event_bus_manager.event_bus.clone());
-            tokio::spawn(async move {
-                event_wrapper.run(raw_event_rx).await;
-            });
-
-            // Subscribe to the event bus for the consumer
-            let event_rx = event_bus_manager.subscribe();
+            let (event_tx, events) = event_queue();
 
             // Create the client
             let (client, action_tx) =
-                create_client_from_config(&client_config, raw_event_tx, transport_factory.as_ref())
+                create_client_from_config(&client_config, event_tx, transport_factory.as_ref())
                     .await;
 
             // Wrap client in Arc<RwLock<>> for shared access
@@ -705,7 +511,15 @@ where
                 consumer_factory.create_consumer(client_config.id, &client_config, action_tx);
 
             // Run the client
-            run_client_internal(client, event_rx, event_consumer, Some(shutdown_rx)).await;
+            run_client_internal(
+                client_config.id,
+                client,
+                events,
+                mpsc::unbounded_channel().1,
+                event_consumer,
+                Some(shutdown_rx),
+            )
+            .await;
         });
 
         join_handles.push(handle);
@@ -848,26 +662,24 @@ where
 {
     match config {
         RunConfig::Single { client } => {
-            let event_bus_manager = Arc::new(EventBusManager::new(100));
+            let (event_tx, events) = event_queue();
 
-            let (raw_event_tx, raw_event_rx) = mpsc::channel::<gromnie_events::ClientEvent>(256);
-
-            let event_wrapper = EventWrapper::new(client.id, event_bus_manager.event_bus.clone());
-            tokio::spawn(async move {
-                event_wrapper.run(raw_event_rx).await;
-            });
-
-            let event_rx = event_bus_manager.subscribe();
-
-            let (client_obj, action_tx) =
-                create_client_from_config(&client, raw_event_tx, None).await;
+            let (client_obj, action_tx) = create_client_from_config(&client, event_tx, None).await;
 
             // Wrap client in Arc<RwLock<>> for shared access
             let client_obj = Arc::new(RwLock::new(client_obj));
 
             let event_consumer = consumer_builder.build(client.id, &client, action_tx);
 
-            run_client_internal(client_obj, event_rx, event_consumer, shutdown_rx).await;
+            run_client_internal(
+                client.id,
+                client_obj,
+                events,
+                mpsc::unbounded_channel().1,
+                event_consumer,
+                shutdown_rx,
+            )
+            .await;
 
             RunResult::Single
         }
@@ -875,13 +687,11 @@ where
             server_address,
             num_clients,
             spawn_interval_ms,
-            shared_event_bus,
         } => {
             let multi_config = MultiClientConfig {
                 server_address,
                 num_clients,
                 spawn_interval_ms,
-                shared_event_bus,
             };
 
             // Create an adapter from ConsumerBuilder to MultiClientConsumerFactory
@@ -970,14 +780,14 @@ mod tests {
 
     #[tokio::test]
     async fn runner_does_not_stop_the_client_immediately() {
-        let (raw_event_tx, _raw_event_rx) = mpsc::channel(8);
+        let (event_tx, _events) = event_queue();
         let (client, _action_tx) = Client::new_with_transport(
             0,
             "127.0.0.1:9000".to_string(),
             "account".to_string(),
             "password".to_string(),
             None,
-            raw_event_tx,
+            event_tx,
             false,
             Box::new(PendingTransport),
         )
@@ -1004,5 +814,130 @@ mod tests {
             .await
             .expect("runner did not stop after the shutdown signal")
             .expect("runner task panicked");
+    }
+
+    /// Delivers its packets as fast as the client reads them, then goes quiet.
+    struct BurstTransport(std::collections::VecDeque<Vec<u8>>);
+
+    impl ClientTransport for BurstTransport {
+        fn send<'a>(
+            &'a mut self,
+            _server: &'a gromnie_client::client::ServerInfo,
+            _channel: TransportChannel,
+            _bytes: Vec<u8>,
+        ) -> TransportFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(&'a mut self, buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+            Box::pin(async move {
+                let Some(packet) = self.0.pop_front() else {
+                    return std::future::pending().await;
+                };
+                buf[..packet.len()].copy_from_slice(&packet);
+                Ok((packet.len(), "127.0.0.1:9000".parse().unwrap()))
+            })
+        }
+    }
+
+    /// A packet of system messages that each say their number.
+    fn numbered_messages(numbers: std::ops::Range<u32>) -> Vec<u8> {
+        use asheron_rs::enums::{ChatFragmentType, GameMessageGroup, PacketHeaderFlags};
+        use asheron_rs::message::S2CMessage;
+        use asheron_rs::messages::s2c::CommunicationTextboxString;
+        use asheron_rs::network::packet::PacketHeader;
+        use asheron_rs::types::BlobFragments;
+        use asheron_rs::writers::ACWritable;
+        use std::io::Cursor;
+
+        let mut body = Cursor::new(Vec::new());
+        for number in numbers {
+            let mut data = Vec::new();
+            S2CMessage::CommunicationTextboxString(CommunicationTextboxString {
+                text: number.to_string(),
+                type_: ChatFragmentType::System,
+            })
+            .write(&mut Cursor::new(&mut data))
+            .unwrap();
+            BlobFragments {
+                sequence: number + 1,
+                id: 0x8000_0000,
+                count: 1,
+                size: 16 + data.len() as u16,
+                index: 0,
+                group: GameMessageGroup::UIQueue,
+                data,
+            }
+            .write(&mut body)
+            .unwrap();
+        }
+        let body = body.into_inner();
+        let mut header = PacketHeader::with_flags(PacketHeaderFlags::BLOB_FRAGMENTS);
+        header.size = body.len() as u16;
+        let mut packet = Cursor::new(Vec::new());
+        header.write(&mut packet).unwrap();
+        let mut packet = packet.into_inner();
+        packet.extend(body);
+        packet
+    }
+
+    struct Collect(mpsc::UnboundedSender<gromnie_events::ProtocolEvent>);
+
+    impl EventConsumer for Collect {
+        fn handle_event(&mut self, envelope: gromnie_events::EventEnvelope) {
+            if let gromnie_events::EventType::Protocol(event) = envelope.event {
+                let _ = self.0.send(event);
+            }
+        }
+    }
+
+    async fn burst_reaches_the_consumer() {
+        const MESSAGES: u32 = 2_500;
+        let packets = (0..MESSAGES)
+            .step_by(10)
+            .map(|first| numbered_messages(first..first + 10))
+            .collect();
+
+        let (event_tx, events) = event_queue();
+        let (client, _action_tx) = Client::new_with_transport(
+            0,
+            "127.0.0.1:9000".to_string(),
+            "account".to_string(),
+            "password".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(BurstTransport(packets)),
+        )
+        .await;
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let runner = tokio::spawn(run_client_internal(
+            0,
+            Arc::new(RwLock::new(client)),
+            events,
+            mpsc::unbounded_channel().1,
+            Box::new(Collect(seen_tx)),
+            Some(shutdown_rx),
+        ));
+
+        let mut seen = Vec::new();
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_secs(3), seen_rx.recv()).await
+        {
+            seen.push(event);
+        }
+        runner.abort();
+        assert_eq!(seen.len() as u32, MESSAGES, "events that arrived");
+    }
+
+    #[tokio::test]
+    async fn no_event_is_lost_in_a_burst_on_one_thread() {
+        burst_reaches_the_consumer().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_event_is_lost_in_a_burst_on_many_threads() {
+        burst_reaches_the_consumer().await;
     }
 }
