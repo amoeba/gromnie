@@ -390,6 +390,64 @@ async fn both_see_what_is_offered() {
     assert_eq!(test.has().await, [(apples, 5, 0)]);
 }
 
+/// Bo sees apples on the ground, and is offered them before the server told them
+/// that Ari took those.
+async fn taken_and_offered() -> (Test, Player, Player, u32) {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    start(&mut alice, &mut bob, bo).await;
+    tell(&mut alice, drop_item(apples)).await;
+    assert_eq!(hears(&mut bob), [Told::Appears(apples, 5, SPAWN)]);
+    tell(&mut alice, put(apples, test.ari, 0)).await;
+    let offered = [Told::Offers(apples)];
+    assert_eq!(tell(&mut alice, offer(apples)).await, offered);
+    (test, alice, bob, apples)
+}
+
+/// Otherwise the client would delete what Ari offers.
+#[tokio::test]
+async fn an_item_leaves_the_ground_before_it_is_offered() {
+    let (test, _alice, mut bob, apples) = taken_and_offered().await;
+    let shown = [
+        Told::Vanishes(apples),
+        Told::New(apples, test.ari, 5),
+        Told::Shows(apples),
+    ];
+    assert_eq!(hears(&mut bob), shown);
+    assert_eq!(hears(&mut bob), []);
+}
+
+#[tokio::test]
+async fn an_item_leaves_the_ground_before_it_is_offered_during_a_move() {
+    let (test, _alice, mut bob, apples) = taken_and_offered().await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let told = tell(&mut bob, drop_item(bread)).await;
+    let shown = [
+        Told::Vanishes(apples),
+        Told::New(apples, test.ari, 5),
+        Told::Shows(apples),
+    ];
+    assert_eq!(told[..3], shown);
+    assert_eq!(hears(&mut bob), []);
+}
+
+/// Otherwise the client would think that Ari still has it.
+#[tokio::test]
+async fn an_item_is_on_the_ground_after_it_was_offered() {
+    let (test, mut alice, mut bob, apples) = taken_and_offered().await;
+    tell(&mut alice, reset()).await;
+    tell(&mut alice, drop_item(apples)).await;
+    let told = [
+        Told::Vanishes(apples),
+        Told::New(apples, test.ari, 5),
+        Told::Shows(apples),
+        Told::Resets(test.ari),
+        Told::Appears(apples, 5, SPAWN),
+    ];
+    assert_eq!(hears(&mut bob), told);
+    assert_eq!(hears(&mut bob), []);
+}
+
 #[tokio::test]
 async fn only_own_items_can_be_offered() {
     let (test, mut alice, bo, mut bob) = two().await;

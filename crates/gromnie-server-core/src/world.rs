@@ -227,6 +227,17 @@ pub(crate) enum Delivery {
     Trade(trades::Event),
 }
 
+impl Delivery {
+    /// The item that the client gets to know with this.
+    fn new_item(&self) -> Option<u32> {
+        match self {
+            Self::Gift(gift) => Some(gift.item.id),
+            Self::Trade(trades::Event::Shown(_, item)) => Some(item.id),
+            Self::Trade(_) => None,
+        }
+    }
+}
+
 struct State {
     ground: ground::Ground,
     trades: trades::Trades,
@@ -971,7 +982,6 @@ impl Presence {
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         let deliveries = std::mem::take(&mut session.deliveries);
-        sightings.extend(deliveries.into_iter().map(Sighting::Received));
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -1042,6 +1052,9 @@ impl Presence {
         }
         let items = state.ground.look(&here, &mut self.seen_items);
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
+        // What others gave or offered may have been on the ground, and has to leave
+        // that first. It may also be there again since.
+        sightings.extend(deliveries.into_iter().map(Sighting::Received));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));

@@ -39,6 +39,15 @@ pub(crate) struct Gift {
     pub(crate) coins: Option<i32>,
 }
 
+/// What a client has to be told about what others did.
+#[derive(Debug, Default)]
+pub(crate) struct Deliveries {
+    /// Those that the client still shows on the ground. They have to leave that
+    /// first, or the client would lose them later.
+    pub(crate) left_ground: Vec<u32>,
+    pub(crate) deliveries: Vec<Delivery>,
+}
+
 impl Presence {
     /// The player whom this one could give something now.
     pub(crate) fn recipient(&self, id: u32) -> Result<Recipient, NoRecipient> {
@@ -91,13 +100,22 @@ impl Presence {
 
     /// What others did for this player and the client doesn't know yet. `look`
     /// also has that.
-    pub(crate) fn take_deliveries(&self) -> Vec<Delivery> {
+    pub(crate) fn take_deliveries(&mut self) -> Deliveries {
         let mut state = self.world();
         let sessions = state.as_mut().map(|state| &mut state.sessions);
         let session = sessions.and_then(|sessions| sessions.get_mut(&self.character));
-        session
+        let deliveries = session
             .map(|session| std::mem::take(&mut session.deliveries))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        drop(state);
+        let ids = deliveries.iter().filter_map(Delivery::new_item);
+        let left_ground = ids
+            .filter(|id| self.seen_items.remove(id).is_some())
+            .collect();
+        Deliveries {
+            left_ground,
+            deliveries,
+        }
     }
 
     /// Tell someone who doesn't want gifts that this player had one, unless they
