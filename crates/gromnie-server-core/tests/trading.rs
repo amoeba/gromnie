@@ -1176,6 +1176,18 @@ async fn refusals_come_after_what_happened_before() {
     assert_eq!(told, [Told::Resets(bo), Told::Accepts(0), failed]);
 }
 
+/// The same, if the other one does it while the server looks for the item.
+#[tokio::test]
+async fn a_refused_offer_comes_after_the_end_of_the_trade() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    start(&mut alice, &mut bob, bo).await;
+    let offering = test.store.start_after(1, alice.send(offer(apples)));
+    bob.send(close()).await;
+    let expected = [&ENDS[..], &cannot_offer(apples)].concat();
+    assert_eq!(told(&offering.await), expected);
+}
+
 /// Otherwise, anyone could spoil the trade.
 #[tokio::test]
 async fn gifts_do_not_go_into_an_offered_pack() {

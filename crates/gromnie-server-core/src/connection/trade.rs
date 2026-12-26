@@ -124,7 +124,9 @@ impl Connection {
             ),
             _ => ("You cannot trade that!".into(), WeenieError::AttunedItem),
         };
-        let mut outputs = self.build_status(&text);
+        // The other player can have ended the trade in the meantime.
+        let mut outputs = self.drain_mailbox();
+        outputs.extend(self.build_status(&text));
         let failure = TradeTradeFailure {
             object_id: ObjectId(id),
             reason: reason as u32,
