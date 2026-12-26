@@ -21,6 +21,7 @@ mod examine;
 mod fellowship;
 mod friends;
 mod game_actions;
+mod gifts;
 mod items;
 mod log_off;
 mod looks;

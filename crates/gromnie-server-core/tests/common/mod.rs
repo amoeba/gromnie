@@ -135,8 +135,8 @@ pub struct FlakyStore {
     pub failing_moves: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
-    /// What another connection does right before the next move.
-    pub earlier_move: Mutex<Option<Move>>,
+    /// What a character does right before the next move.
+    pub earlier_move: Mutex<Option<(u32, Move)>>,
     /// What everyone has besides their own items.
     pub stray_items: Mutex<Vec<ItemRecord>>,
     /// Classes without a definition.
@@ -375,8 +375,8 @@ impl Store for FlakyStore {
         }
         let earlier = self.earlier_move.lock().unwrap().take();
         Box::pin(async move {
-            if let Some(earlier) = earlier {
-                assert!(self.inner.move_items(id, &earlier).await?.is_some());
+            if let Some((owner, earlier)) = earlier {
+                assert!(self.inner.move_items(owner, &earlier).await?.is_some());
             }
             let moved = self.unless_failing(self.inner.move_items(id, planned));
             let moved = moved.await?;

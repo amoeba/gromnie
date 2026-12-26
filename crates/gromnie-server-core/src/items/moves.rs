@@ -30,6 +30,8 @@ pub enum Refusal {
     DifferentStacks,
     /// There's something in that pack.
     NotEmpty,
+    /// Whoever should get it has no room.
+    TheirsFull,
 }
 
 /// How one item changes. Where it's new, it has no ID yet.
@@ -41,6 +43,16 @@ pub struct ChangedItem {
     pub(crate) amount: u32,
     pub(crate) container: u32,
     pub(crate) place: u32,
+    /// It belongs to `Move::to` then.
+    pub(crate) theirs: bool,
+}
+
+/// Another character who takes part in a move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recipient {
+    pub(crate) id: u32,
+    /// Everything that they have before the move.
+    pub(crate) before: Vec<ItemRecord>,
 }
 
 /// A planned move. Only `Inventory` makes these, and they never change how many
@@ -52,7 +64,19 @@ pub struct Move {
     pub(crate) before: Vec<ItemRecord>,
     /// Where on the ground everything is that's `ON_GROUND`, now or then.
     pub(crate) spot: Option<movement::Position>,
+    pub(crate) to: Option<Recipient>,
     pub(crate) changed: Vec<ChangedItem>,
+}
+
+impl Move {
+    /// Who has a changed item then, unless it's on the ground, if `character`
+    /// makes the move.
+    pub(crate) fn owner(&self, character: u32, item: &ChangedItem) -> u32 {
+        match &self.to {
+            Some(to) if item.theirs => to.id,
+            _ => character,
+        }
+    }
 }
 
 /// Where the client has to show an item that was put somewhere: how many others
@@ -131,7 +155,8 @@ impl Inventory {
     pub(crate) fn after(&self, planned: &Move, new_id: Option<u32>) -> Vec<Item> {
         let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
         let mut items: Vec<Item> = self.items.iter().filter(is_same).cloned().collect();
-        let changed = planned.changed.iter().filter(|new| new.amount > 0);
+        let changed = planned.changed.iter();
+        let changed = changed.filter(|new| new.amount > 0 && !new.theirs);
         items.extend(changed.filter_map(|new| {
             let mut same_class = self.items.iter();
             let same_class = same_class.find(|item| item.stack.class() == new.class)?;
@@ -175,6 +200,7 @@ impl Inventory {
         Move {
             before: self.records.clone(),
             spot: self.spot,
+            to: None,
             changed,
         }
     }
@@ -312,6 +338,62 @@ impl Inventory {
         Ok((self.plan(changed), item, new))
     }
 
+    /// All or some of a stack, and what's left of it then.
+    pub(crate) fn part(&self, id: u32, amount: u32) -> Result<(Stack, Option<Item>), Refusal> {
+        let item = self.carried(id)?;
+        if amount == u32::from(item.stack.amount) {
+            return Ok((item.stack.clone(), None));
+        }
+        let (left, stack) = self.take(id, amount)?;
+        Ok((stack, Some(left)))
+    }
+
+    /// Give all or some of a stack to the character `to`, who has `theirs`. It goes
+    /// to the end of the first pack with room. Returns what's left, and what they
+    /// get. That has no ID if it's new.
+    ///
+    /// TODO: undecided: a pack has to be empty, as in `drop`.
+    pub fn give(
+        &self,
+        id: u32,
+        amount: u32,
+        to: u32,
+        theirs: &Self,
+    ) -> Result<(Move, Option<Item>, Item), Refusal> {
+        let (stack, left) = self.part(id, amount)?;
+        if self.records.iter().any(|record| record.container == id) {
+            return Err(Refusal::NotEmpty);
+        }
+        let packs = theirs.contents(0);
+        let packs = packs.filter(|item| item.stack.capacity().is_some());
+        let mut containers = std::iter::once(0).chain(packs.map(|pack| pack.id));
+        let room = containers.find_map(|container| {
+            let room = theirs.make_room(None, &stack, container, u32::MAX);
+            room.ok().map(|(place, _, moved)| (container, place, moved))
+        });
+        let (container, place, mut changed) = room.ok_or(Refusal::TheirsFull)?;
+        let new = Item {
+            id: if left.is_some() { 0 } else { id },
+            stack,
+            container,
+            place,
+        };
+        changed.push(ChangedItem {
+            id: left.is_none().then_some(id),
+            ..(&new).into()
+        });
+        for item in &mut changed {
+            item.theirs = true;
+        }
+        changed.extend(left.as_ref().map(ChangedItem::from));
+        let mut planned = self.plan(changed);
+        planned.to = Some(Recipient {
+            id: to,
+            before: theirs.records.clone(),
+        });
+        Ok((planned, left, new))
+    }
+
     /// Find a place for `stack` in a pack, in front of what's at `position`.
     /// `moving` is the item that goes there, if it isn't new. Returns the place,
     /// the position that it has then, and how others move to make room.
@@ -387,6 +469,7 @@ impl From<&Item> for ChangedItem {
             amount: item.stack.amount.into(),
             container: item.container,
             place: item.place,
+            theirs: false,
         }
     }
 }

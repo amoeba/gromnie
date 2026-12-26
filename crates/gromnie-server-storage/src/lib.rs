@@ -678,13 +678,12 @@ impl Store for SqliteStore {
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let [before, changed] = item_store::move_parameters(planned);
+            let params = item_store::move_parameters(character_id, planned);
             let mut conn = self.lock()?;
             let transaction = conn.transaction().map_err(err)?;
             let [change, clean_up] = item_store::move_items(SHARD);
             let ids: Vec<u32> = {
                 let mut stmt = transaction.prepare(&change).map_err(err)?;
-                let params = (character_id, before, changed);
                 let ids = stmt.query_map(params, |row| row.get(0)).map_err(err)?;
                 ids.collect::<Result<_, _>>().map_err(err)?
             };

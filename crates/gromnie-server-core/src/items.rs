@@ -90,6 +90,21 @@ impl Stack {
         self.amount
     }
 
+    /// As in "You give Bo 1,500 Pyreals."
+    pub(crate) fn label(&self) -> String {
+        let name = &self.definition.name;
+        if self.amount == 1 {
+            return name.clone();
+        }
+        let plural = self.definition.plural.clone();
+        let plural = plural.unwrap_or_else(|| format!("{name}s"));
+        let amount = match (self.amount / 1000, self.amount % 1000) {
+            (0, rest) => rest.to_string(),
+            (thousands, rest) => format!("{thousands},{rest:03}"),
+        };
+        format!("{amount} {plural}")
+    }
+
     pub(crate) fn value(&self) -> u32 {
         self.definition.value.saturating_mul(self.amount.into())
     }
