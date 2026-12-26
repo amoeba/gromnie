@@ -1394,9 +1394,9 @@ async fn worker_d1_shows_the_npcs() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// A purchase changes and adds several items in one transaction.
+/// A deal changes and adds several items in one transaction.
 #[tokio::test]
-async fn worker_d1_sells_what_vendors_have() {
+async fn worker_d1_makes_deals_with_vendors() {
     if !gate() {
         return;
     }
@@ -1431,15 +1431,25 @@ async fn worker_d1_sells_what_vendors_have() {
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
         rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
     };
+    let become_classes = async |expected: &[(u32, u32)]| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while classes().as_deref() != Some(expected) {
+            assert!(Instant::now() < deadline, "{:?}", classes());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
     let expected = [(258, 5), (259, 5), (258, 5), (166, 1)];
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while classes().as_deref() != Some(&expected) {
-        assert!(Instant::now() < deadline, "{:?}", classes());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    become_classes(&expected).await;
     // There was no money left for the second time.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(classes().as_deref(), Some(&expected[..]));
+
+    // The vendor pays 0.9 times the value, rounded down: 58 and 12.
+    let sell = GameAction::VendorSell as u32;
+    let [sack, apples] = [0x8000_0004, 0x8000_0000];
+    let request = [0, sell, vendor.id, 2, 1, sack, 2, apples];
+    client.send(0xF7B1, &words(&request));
+    become_classes(&[(258, 3), (259, 5), (258, 5), (273, 70)]).await;
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

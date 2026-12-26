@@ -4,9 +4,7 @@
 //! has what it sells. Both are in the world database, and the server reads them
 //! with the NPCs, once. Vendors never run out of anything.
 //!
-//! What players pay is in `items::deals`.
-//!
-//! TODO: Players can only buy so far. Selling comes next.
+//! What players pay and get is in `items::deals`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,6 +13,7 @@ use asheron_rs::enums::ItemType;
 use serde::Deserialize;
 
 use crate::items::Definition;
+use crate::items::deals::Terms;
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
 
 /// The IDs of what vendors sell. Items that someone has are never in this range,
@@ -53,6 +52,17 @@ pub(crate) struct Shop {
     pub(crate) buy_rate: f32,
     pub(crate) sell_rate: f32,
     pub(crate) goods: Vec<Good>,
+}
+
+impl Shop {
+    pub(crate) fn terms(&self) -> Terms {
+        Terms {
+            rate: self.buy_rate,
+            kinds: self.kinds.bits(),
+            min_value: self.min_value,
+            max_value: self.max_value,
+        }
+    }
 }
 
 /// Something that a vendor sells.

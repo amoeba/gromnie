@@ -82,7 +82,7 @@ Carrying items and Examining players.
 | Examining players | Event | `ItemSetAppraiseInfo` |
 | NPCs that stand still and speak | Action | `InventoryUseEvent` |
 | NPCs that stand still and speak | Event | `ItemUseDone` |
-| Vendors | Action | `VendorBuy`, and `VendorSell`, which is only refused so far |
+| Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |

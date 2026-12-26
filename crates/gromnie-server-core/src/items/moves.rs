@@ -201,7 +201,7 @@ impl Inventory {
     }
 
     /// The same, but not if it's on the ground.
-    fn carried(&self, id: u32) -> Result<&Item, Refusal> {
+    pub(super) fn carried(&self, id: u32) -> Result<&Item, Refusal> {
         let item = self.get(id)?;
         let is_carried = item.container != ON_GROUND;
         is_carried.then_some(item).ok_or(Refusal::NotCarried)

@@ -10,13 +10,9 @@ use asheron_rs::gameevents::ItemUseDone;
 use asheron_rs::messages::s2c::EffectsSoundEvent;
 use common::allegiance::words;
 use common::items::*;
+use common::vendors::*;
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
-
-const USED: u32 = GameEvent::ItemUseDone as u32;
-const SHOP: u32 = GameEvent::VendorVendorInfo as u32;
-const REASON: u32 = GameEvent::CommunicationTransientString as u32;
-const SOUND: u32 = S2CMessage::EffectsSoundEvent as u32;
 
 // What the temporary vendor sells, for 7, 5 and 65 pyreals.
 const APPLES: u32 = 0x7F00_0000;
@@ -26,13 +22,7 @@ const SACKS: u32 = 0x7F00_0002;
 const EXPENSIVE: &str = "You don't have enough pyreals.";
 const NO_ROOM: &str = "You don't have enough room in your main pack to buy that.";
 const HEAVY: &str = "You are too encumbered to buy that!";
-const FAR: &str = "You're too far away.";
 const FAILED: &str = "You can't buy that.";
-
-fn vendor() -> NpcRecord {
-    let [orla, _] = temporary();
-    orla
-}
 
 fn buy_from(vendor: u32, wanted: &[(u32, u32)]) -> Vec<u8> {
     let mut data = vec![vendor, wanted.len() as u32];
@@ -43,51 +33,6 @@ fn buy_from(vendor: u32, wanted: &[(u32, u32)]) -> Vec<u8> {
 
 fn buy(wanted: &[(u32, u32)]) -> Vec<u8> {
     buy_from(vendor().id, wanted)
-}
-
-fn event(received: &Received) -> u32 {
-    match received {
-        (GAME_EVENT, payload) => u32::from_le_bytes(payload[8..12].try_into().unwrap()),
-        (opcode, _) => *opcode,
-    }
-}
-
-/// Ari, with 5 apples, 5 loaves of bread and 100 pyreals as everyone has first,
-/// who has used the vendor.
-async fn shopping(npcs: Vec<NpcRecord>) -> (Test, Player) {
-    let test = Test::with_npcs(npcs).await;
-    test.give(APPLE, 5).await;
-    test.give(PYREAL, 100).await;
-    let player = test.play().await;
-    (test, player)
-}
-
-/// Buy, and return what the client was told about the items.
-async fn bought(player: &mut Player, message: Vec<u8>) -> Vec<Told> {
-    let received = player.send(message).await;
-    let (about_items, rest): (Vec<_>, Vec<_>) = received
-        .into_iter()
-        .partition(|message| ![USED, SHOP, REASON, SOUND].contains(&event(message)));
-    let rest: Vec<u32> = rest.iter().map(event).collect();
-    assert_eq!(rest, [SOUND, SHOP, USED]);
-    told(&about_items)
-}
-
-/// Try to buy, and return the reason why not.
-async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> String {
-    let before = test.has().await;
-    let received = player.send(message).await;
-    let kinds: Vec<u32> = received.iter().map(event).collect();
-    let failed = S2CMessage::CharacterServerSaysAttemptFailed as u32;
-    assert_eq!(kinds, [REASON, failed, USED]);
-    assert_eq!(
-        told(&received[1..2]),
-        [Told::Refused(test.ari, WeenieError::None)]
-    );
-    assert_eq!(test.has().await, before);
-    let reason = &received[0].1[12..];
-    let length = usize::from(u16::from_le_bytes([reason[0], reason[1]]));
-    String::from_utf8(reason[2..2 + length].to_vec()).unwrap()
 }
 
 /// The order is that of retail captures.
@@ -146,7 +91,7 @@ async fn several_things_can_be_bought_at_once() {
     let (test, mut ari) = shopping(vec![vendor()]).await;
     let me = test.ari;
     let coins = test.has().await[1].0;
-    let told = bought(&mut ari, buy(&[(APPLES, 5), (SACKS, 1)])).await;
+    let told = traded(&mut ari, buy(&[(APPLES, 5), (SACKS, 1)])).await;
     let [apples, sack] = [coins + 1, coins + 2];
     // That was all of the money.
     assert_eq!(
@@ -194,7 +139,7 @@ async fn each_reason_not_to_sell_is_told() {
         refused(&test, &mut ari, buy(&[(LOAVES, 4_999)])).await,
         HEAVY
     );
-    bought(&mut ari, buy(&[(APPLES, 85)])).await;
+    traded(&mut ari, buy(&[(APPLES, 85)])).await;
 }
 
 #[tokio::test]
@@ -211,7 +156,7 @@ async fn only_vendors_nearby_sell_and_only_their_own_goods() {
         assert_eq!(refused(&test, &mut ari, buy_from(id, &one)).await, FAILED);
     }
     // The IDs of the second vendor's goods come after those of the first.
-    bought(&mut ari, buy_from(second.id, &[(SACKS + 1, 1)])).await;
+    traded(&mut ari, buy_from(second.id, &[(SACKS + 1, 1)])).await;
 
     ari.send(stand_at(1, [orla.x, orla.y - 6.0, orla.z])).await;
     assert_eq!(refused(&test, &mut ari, buy(&one)).await, FAR);
@@ -228,7 +173,7 @@ async fn nothing_is_bought_if_it_cant_be_stored() {
     let received = ari.send(wanted.clone()).await;
     assert_eq!(event(&received[0]), REASON);
     test.store.failing_items.store(false, Ordering::Relaxed);
-    assert_eq!(bought(&mut ari, wanted).await[0], Told::Coins(79));
+    assert_eq!(traded(&mut ari, wanted).await[0], Told::Coins(79));
 }
 
 /// The client waits for an answer, however often it asks.

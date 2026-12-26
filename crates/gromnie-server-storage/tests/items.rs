@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::Page;
+use gromnie_server_core::items::deals::Terms;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{
@@ -474,10 +475,10 @@ async fn a_pack_and_something_else_can_cost_all_that_there_is() {
     }
 }
 
-/// Whatever someone buys and moves in between, the stores agree, and nobody ever
-/// has more value than before.
+/// Whatever someone buys, sells and moves in between, the stores agree, and nobody
+/// ever has more value than before. That's also so if they sell single items.
 #[tokio::test]
-async fn purchases_never_create_value() {
+async fn deals_never_create_value() {
     let stores = stores();
     let definitions = by_class(MemoryStore::new().item_definitions(&ALL).await.unwrap());
     let mut owner = 0;
@@ -500,32 +501,48 @@ async fn purchases_never_create_value() {
     };
     let [memory, sqlite] = &stores;
     let mut before = worth(&memory.list_items(owner).await.unwrap());
-    let [mut bought, mut refused] = [0; 2];
-    for _ in 0..1_500 {
+    let [mut bought, mut sold, mut refused] = [0; 3];
+    for _ in 0..3_000 {
         let has = inventory(&**memory, owner).await;
         let ids: Vec<u32> = has.items().iter().map(|item| item.id).collect();
         let [id, other] = [ids[below(ids.len())], ids[below(ids.len())]];
         let amount = below(150) as u32;
-        let is_purchase = below(3) == 0;
-        let moved = if is_purchase {
-            let rate = [1.0, 1.1, 1.55][below(3)];
-            let wanted = (0..below(4)).map(|_| {
-                let class = ALL[below(ALL.len())];
-                (definitions[&class].clone(), below(150) as u32)
-            });
-            let Ok(purchase) = has.buy(rate, &wanted.collect::<Vec<_>>()) else {
+        let kind = below(3);
+        let moved = if kind < 2 {
+            let planned = if kind == 0 {
+                let rate = [1.0, 1.1, 1.55][below(3)];
+                let wanted = (0..below(4)).map(|_| {
+                    let class = ALL[below(ALL.len())];
+                    (definitions[&class].clone(), below(150) as u32)
+                });
+                has.buy(rate, &wanted.collect::<Vec<_>>())
+            } else {
+                let terms = Terms {
+                    rate: [1.0, 0.95, 0.5, 0.01][below(4)],
+                    kinds: u32::MAX,
+                    min_value: 0,
+                    max_value: u32::MAX,
+                };
+                let wanted = (0..below(3)).map(|_| {
+                    let item = &has.items()[below(ids.len())];
+                    let amount = [1, item.stack.amount().into()][below(2)];
+                    (item.id, amount)
+                });
+                has.sell(&terms, &wanted.collect::<Vec<_>>(), &definitions[&PYREAL])
+            };
+            let Ok(planned) = planned else {
                 refused += 1;
                 continue;
             };
-            bought += 1;
-            let deal = &purchase.deal;
+            *[&mut bought, &mut sold][kind] += 1;
+            let deal = &planned.deal;
             let moved = memory.make_deal(owner, deal).await.unwrap();
             assert_eq!(sqlite.make_deal(owner, deal).await.unwrap(), moved);
             // Not a second time
             assert_eq!(memory.make_deal(owner, deal).await.unwrap(), None);
             assert_eq!(sqlite.make_deal(owner, deal).await.unwrap(), None);
             let new_ids = &moved.as_ref().unwrap().new_ids;
-            assert_eq!(new_ids.len(), purchase.bought.len());
+            assert_eq!(new_ids.len(), planned.given.len());
             moved
         } else {
             let container = [0, other][below(2)];
@@ -546,10 +563,11 @@ async fn purchases_never_create_value() {
         let records = memory.list_items(owner).await.unwrap();
         assert_eq!(sqlite.list_items(owner).await.unwrap(), records);
         let now = worth(&records);
-        assert!(now <= before && (is_purchase || now == before));
+        assert!(now <= before && (kind < 2 || now == before));
         before = now;
     }
-    assert!(bought > 50 && refused > 50, "{bought} {refused}");
+    let done = [bought, sold, refused];
+    assert!(done.iter().all(|done| *done > 50), "{done:?}");
 }
 
 /// Two connections could plan a move at the same time, or one could repeat it.

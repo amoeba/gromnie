@@ -5,6 +5,7 @@ pub mod allegiance;
 pub mod items;
 pub mod looks;
 mod messages;
+pub mod vendors;
 
 use std::collections::HashMap;
 use std::future::Future;
