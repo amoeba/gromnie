@@ -228,6 +228,17 @@ impl State {
         }
     }
 
+    /// Take back what both offer, as something that the player offers has changed.
+    /// A swap finds that out by itself.
+    pub(super) fn spoil_trade(&mut self, now: f64, player: u32) {
+        if let Some(trade) = self.trades.get(player) {
+            trade.clear(now);
+            for player in trade.players() {
+                self.tell_trader(player, Event::Reset(0));
+            }
+        }
+    }
+
     /// End the trade that a player has, if there is one.
     pub(super) fn end_trade(&mut self, player: u32) {
         self.end_trades(|_, trade| trade.has(player));

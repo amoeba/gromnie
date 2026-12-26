@@ -75,10 +75,17 @@ impl Presence {
 
     /// Tell someone what this player gave them. They may have left since, and see
     /// it when they come back.
-    pub(crate) fn hand_over(&self, to: u32, gift: Gift) {
+    ///
+    /// If they offered the pack that it went into while it was being stored, they
+    /// can't trade that anymore.
+    pub(crate) fn hand_over(&self, now: f64, to: u32, gift: Gift) {
         let mut state = self.world.lock();
+        let pack = gift.item.container;
         if let Some(session) = state.sessions.get_mut(&to) {
             session.deliver(Delivery::Gift(gift));
+        }
+        if state.trades.offers_of(to).contains(&pack) {
+            state.spoil_trade(now, to);
         }
     }
 

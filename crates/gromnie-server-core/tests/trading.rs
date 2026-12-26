@@ -8,7 +8,8 @@ use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ContainerProperties, EndTradeReason, GameAction, WeenieError, WeenieErrorWithString,
+    CharacterOptions1, ContainerProperties, EndTradeReason, GameAction, GameEvent, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::types::{ContentProfile, ObjectId, PackableList, Trade};
 use asheron_rs::writers::ACWritable;
@@ -933,4 +934,76 @@ async fn gifts_do_not_go_into_an_offered_pack() {
     let told = tell(&mut cat, give(test.ari, apples, 1)).await;
     assert_eq!(told.last(), Some(&Told::Text("You give Ari Apple.".into())));
     assert_eq!(test.has().await.last().unwrap().2, sack);
+}
+
+/// The gift can be on its way already when the pack is offered.
+#[tokio::test]
+async fn a_gift_that_was_first_takes_back_the_pack() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let cy = test.server.add("cat", "Cy").await;
+    let apples = test.give_to("Cy", APPLE, 9).await;
+    let mut cat = test.server.enter("cat", cy).await;
+    for player in [&mut cat, &mut alice, &mut bob] {
+        player.pushed();
+    }
+    let sack = test.give(SACK, 1).await;
+    for _ in 0..102 {
+        test.give(PYREAL, 1).await;
+    }
+    let stamp = start(&mut alice, &mut bob, bo).await;
+    let giving = tell(&mut cat, give(test.ari, apples, 1));
+    // The next use stores it.
+    let giving = test.store.start_after(5, giving);
+    alice.send(offer(sack)).await;
+    bob.pushed();
+    let told = giving.await;
+    assert_eq!(told.last(), Some(&Told::Text("You give Ari Apple.".into())));
+    assert_eq!(hears(&mut bob), [Told::Resets(0)]);
+    assert_eq!(hears(&mut alice).last(), Some(&Told::Resets(0)));
+    // The trade goes on without it, and other gifts don't change it.
+    let coin = test.has().await[1].0;
+    assert_eq!(tell(&mut alice, offer(coin)).await, [Told::Offers(coin)]);
+    bob.pushed();
+    test.server.wait(2);
+    cat.send(give(test.ari, apples, 1)).await;
+    assert_eq!(hears(&mut bob), []);
+    let told = tell(&mut bob, accept(stamp, &[], &[coin])).await;
+    assert_eq!(told, accepted(bo, "Bo")[0]);
+}
+
+/// The client shows the option as it was, and sends all of them at once when it
+/// quits.
+#[tokio::test]
+async fn ignoring_trades_is_one_of_all_options() {
+    let ignores = CharacterOptions1::IGNORE_TRADE_REQUESTS;
+    for first in [ignores, CharacterOptions1::empty()] {
+        let (test, mut alice, bo, mut bob) = two().await;
+        bob.send(ignore(u32::from(first.is_empty()))).await;
+        bob.send(action(GameAction::CharacterLoginCompleteNotification, &[]))
+            .await;
+        // Flags for the second set of options, the first set, no shortcuts or
+        // spells, filters and the second set
+        let mut all = vec![0x40 | 0x20 | 0x400, first.bits()];
+        all.extend([0; 10]);
+        bob.send(action(GameAction::CharacterCharacterOptionsEvent, &all))
+            .await;
+        alice.pushed();
+        let told = tell(&mut alice, open(bo)).await;
+        let refused = [status("Bo is not accepting trade requests")];
+        assert_eq!(told == refused, !first.is_empty(), "{told:?}");
+
+        drop(bob);
+        test.server.wait(60);
+        let mut bob = test.server.log_in("bob").await;
+        let entered = bob.enter(bo).await;
+        let kind = GameEvent::LoginPlayerDescription as u32;
+        let is_description = |(opcode, payload): &&Received| {
+            *opcode == GAME_EVENT && payload[8..12] == kind.to_le_bytes()
+        };
+        let (_, description) = entered.iter().find(is_description).unwrap();
+        // The other options, empty lists and filters come after it.
+        let start = description.len() - 12 - 4 - 9 * 4;
+        let shown = u32::from_le_bytes(description[start..start + 4].try_into().unwrap());
+        assert_eq!(shown & ignores.bits(), first.bits());
+    }
 }

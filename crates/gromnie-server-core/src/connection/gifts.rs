@@ -154,7 +154,7 @@ impl Connection {
                 burden: changed(burdens),
                 coins: changed(coins),
             };
-            presence.hand_over(to.id, gift);
+            presence.hand_over((self.now_fn)(), to.id, gift);
         }
         Ok(outputs)
     }
