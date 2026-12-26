@@ -62,6 +62,12 @@ impl EventReceiver {
         Some(event)
     }
 
+    /// Tells how many events are waiting, even after the receiver has moved elsewhere.
+    pub(crate) fn waiting(&self) -> impl Fn() -> usize + Send + use<> {
+        let length = Arc::clone(&self.length);
+        move || length.events.load(Ordering::Relaxed)
+    }
+
     /// The next event if there's one waiting.
     pub fn try_recv(&mut self) -> Result<ClientEvent, mpsc::error::TryRecvError> {
         let event = self.rx.try_recv()?;

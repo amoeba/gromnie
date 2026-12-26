@@ -56,6 +56,7 @@ use tokio::sync::{RwLock, broadcast, watch};
 use tokio::task::JoinHandle;
 
 use gromnie_events::{ProtocolEvent, S2CEvent};
+use tracing::warn;
 
 use crate::client::ace_protocol::{AceCharGenConfig, AceCharGenResult};
 use crate::client::{
@@ -73,6 +74,10 @@ const NAME_BANNED: u32 = CharGenResponseType::NameBanned as u32;
 
 /// Capacity of the broadcast handed to [`GromnieClient::subscribe`] callers.
 const BROADCAST_CAPACITY: usize = 1024;
+
+/// How long [`GromnieClient::run`] waits at the end for handlers to finish the
+/// events that are waiting for them.
+const HANDLER_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default ceiling on how long `connect()` waits for character select.
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -501,12 +506,16 @@ impl GromnieClient {
     /// a shutdown from [`ClientControls::shutdown`], or an unrecoverable
     /// error).
     ///
+    /// Handlers then get a few seconds to finish the events that are waiting for
+    /// them. After that, the rest are dropped, with a warning in the log.
+    ///
     /// Returns the loop's exit reason.
     pub async fn run(mut self) -> Result<LoopExit, ApiError> {
         let handlers = std::mem::take(&mut self.handlers);
         let (event_tx, rx) = event_queue();
         *self.handler_events.lock().expect("handler events mutex") = Some(event_tx);
-        let dispatch = tokio::spawn(dispatch_loop(
+        let waiting = rx.waiting();
+        let mut dispatch = tokio::spawn(dispatch_loop(
             handlers,
             rx,
             self.handle.game_action_tx(),
@@ -514,8 +523,27 @@ impl GromnieClient {
         ));
 
         let exit = self.handle.wait_for_exit().await;
-        dispatch.abort();
-        drop(self);
+
+        let finish = async {
+            // The pump stops once it has passed on the last event
+            if let Some(pump) = &mut self.pump {
+                let _ = pump.await;
+            }
+            self.pump = None;
+            // Closing the queue stops the dispatch task once it's empty
+            *self.handler_events.lock().expect("handler events mutex") = None;
+            let _ = (&mut dispatch).await;
+        };
+        if tokio::time::timeout(HANDLER_EXIT_TIMEOUT, finish)
+            .await
+            .is_err()
+        {
+            warn!(
+                "stopping an event handler that's still busy, with {} more events waiting",
+                waiting()
+            );
+            dispatch.abort();
+        }
         Ok(exit.unwrap_or(LoopExit::Shutdown))
     }
 
@@ -1184,6 +1212,52 @@ mod tests {
             assert_eq!(attempt, Some(expected));
         }
         run.abort();
+    }
+
+    /// Sends five events to a handler that takes `delay` for each, shuts the client
+    /// down, and returns how many events the handler finished before `run` returned.
+    async fn events_handled_at_shutdown(delay: Duration) -> usize {
+        let (mut client, event_tx, _sent) = detached_client();
+        let handled = Arc::new(Mutex::new(0));
+        client.on_event({
+            let handled = Arc::clone(&handled);
+            move |_event, _ctx| {
+                let handled = Arc::clone(&handled);
+                async move {
+                    tokio::time::sleep(delay).await;
+                    *handled.lock().unwrap() += 1;
+                    Ok(())
+                }
+            }
+        });
+        let controls = client.handle();
+        let run = tokio::spawn(client.run());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        for _ in 0..5 {
+            event_tx.send(ClientEvent::State(ClientStateEvent::InWorld));
+        }
+        // The client goes away once its loop has stopped
+        drop(event_tx);
+        controls.shutdown();
+
+        let exit = tokio::time::timeout(HANDLER_EXIT_TIMEOUT * 2, run).await;
+        assert_eq!(
+            exit.expect("run didn't return").unwrap().unwrap(),
+            LoopExit::Shutdown
+        );
+        *handled.lock().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn handlers_finish_waiting_events_at_shutdown() {
+        let delay = HANDLER_EXIT_TIMEOUT / 10;
+        assert_eq!(events_handled_at_shutdown(delay).await, 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_handler_doesnt_stop_shutdown() {
+        let delay = HANDLER_EXIT_TIMEOUT * 100;
+        assert_eq!(events_handled_at_shutdown(delay).await, 0);
     }
 
     #[tokio::test]

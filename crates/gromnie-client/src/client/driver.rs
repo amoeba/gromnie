@@ -105,19 +105,23 @@ pub struct ClientHandle {
 }
 
 impl ClientHandle {
-    /// A handle without a loop, and the game actions sent through it.
+    /// A handle with a loop that only waits to shut down, and the game actions
+    /// sent through it.
     #[cfg(test)]
     pub(crate) fn detached() -> (Self, mpsc::UnboundedReceiver<GameActionMessage>) {
         let (game_actions, sent) = mpsc::unbounded_channel();
         let (exit_tx, exit) = watch::channel(None);
+        let (shutdown, mut shutdown_rx) = watch::channel(false);
         let handle = Self {
             commands: mpsc::unbounded_channel().0,
             game_actions,
             scene: watch::channel(Scene::Connecting(crate::client::ConnectingScene::new())).1,
             exit,
-            shutdown: watch::channel(false).0,
-            // Holds the sender, as a loop that never exits would
-            join: tokio::spawn(async move { exit_tx.closed().await }),
+            shutdown,
+            join: tokio::spawn(async move {
+                let _ = shutdown_rx.changed().await;
+                exit_tx.send_replace(Some(LoopExit::Shutdown));
+            }),
         };
         (handle, sent)
     }
