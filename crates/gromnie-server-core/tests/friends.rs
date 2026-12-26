@@ -18,6 +18,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
@@ -283,6 +284,10 @@ impl Store for TestStore {
 
     fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
         self.inner.add_time_played(id, seconds)
+    }
+
+    fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
+        self.inner.look_table(heritage, gender)
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

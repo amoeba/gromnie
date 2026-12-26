@@ -19,6 +19,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -31,6 +32,8 @@ use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
+use gromnie_server_core::looks::store as look_store;
+use gromnie_server_core::looks::tables::{LookTable, LookTables};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
@@ -43,7 +46,6 @@ use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_i
 
 /// The alias of the shard database.
 const SHARD: Option<&str> = Some("shard");
-
 /// The alias of the world database.
 const WORLD: Option<&str> = Some("world");
 
@@ -63,6 +65,20 @@ fn err<E: std::fmt::Display>(e: E) -> StoreError {
 /// Escape a string for safe interpolation into an SQL literal.
 fn sql_literal(value: &str) -> String {
     value.replace('\'', "''")
+}
+
+fn look_tables_as_json(tables: &LookTables) -> Result<BTreeMap<(u32, u32), String>, StoreError> {
+    let tables = tables.iter();
+    tables
+        .map(|(key, table)| Ok((*key, serde_json::to_string(table).map_err(err)?)))
+        .collect()
+}
+
+/// SQL that replaces what characters can look like, for a D1 database. SQLite
+/// databases have `SqliteStore::set_look_tables`.
+pub fn look_tables_as_sql(tables: &LookTables) -> Result<String, StoreError> {
+    let statements = look_store::replace(None, &look_tables_as_json(tables)?)?;
+    Ok(statements.join("\n") + "\n")
 }
 
 /// Attach the database at `path`, and check that it can be written: SQLite
@@ -201,6 +217,19 @@ impl SqliteStore {
             .map_err(err)?;
         transaction.commit().map_err(err)?;
         Ok(exists)
+    }
+
+    /// Replace what characters can look like, for the operator. Those who are in
+    /// the world keep their look until they enter it again.
+    pub fn set_look_tables(&self, tables: &LookTables) -> Result<(), StoreError> {
+        let tables = look_tables_as_json(tables)?;
+        let statements = look_store::replace(WORLD, &tables)?;
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for statement in statements {
+            transaction.execute_batch(&statement).map_err(err)?;
+        }
+        transaction.commit().map_err(err)
     }
 
     /// Give the character called `name`, in any case, a new item, for the
@@ -906,6 +935,24 @@ impl Store for SqliteStore {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let looks: Option<String> = self
+                .lock()?
+                .query_row(&look_store::get(WORLD), [heritage, gender], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(err)?;
+            let table = looks.map(|looks| serde_json::from_str(&looks));
+            table.transpose().map_err(look_store::unreadable)
         })
     }
 

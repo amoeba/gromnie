@@ -22,6 +22,15 @@ cargo xtask client stop
 Without `--fresh`, `start` keeps earlier characters. Use `enter-world` to play
 the selected one. `cargo xtask client --help` lists every command.
 
+Characters have plain faces and no hair until you import what players can look
+like. `--fresh` deletes that, so do it after `start` and before entering the
+world:
+
+```bash
+DATA_DIR=target/client-harness/data cargo run -p gromnie-server -- \
+  import-looks "$HOME/.local/share/wineprefixes/asherons-call/drive_c/Turbine/Asheron's Call/client_portal.dat"
+```
+
 ## More than one player
 
 Each player has a name, which is also their account. Choose one with `--as`:

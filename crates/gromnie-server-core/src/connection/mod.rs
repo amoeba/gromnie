@@ -23,6 +23,7 @@ mod friends;
 mod game_actions;
 mod items;
 mod log_off;
+mod looks;
 mod moderation;
 mod movement;
 mod skills;
@@ -46,6 +47,7 @@ use asheron_rs::enums::PropertyInt64;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::readers::ACDataType;
 
+use crate::appearance::Appearance;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::{Login, is_break};
@@ -61,7 +63,7 @@ use crate::protocol::{
     OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview, name_of_c2s_opcode,
 };
 use crate::store::{CharacterRecord, Store, StoreError};
-use crate::world::{Presence, World};
+use crate::world::{Avatar, Presence, World};
 
 /// The account that launchers and server lists log in as, without a password,
 /// to see if a server is up. Any reply will do, but ACE has its own for this.
@@ -629,6 +631,7 @@ impl Connection {
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
+                        let look = self.load_look(setup, stats.looks.as_ref()).await;
                         // If this changes before the player is in the world,
                         // the first standing says so.
                         let knows_oaths = self.load_oaths().await;
@@ -651,8 +654,15 @@ impl Connection {
                         // its friends from when this list was made.
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
                         let account = self.flow.account.clone().unwrap_or_default();
+                        let avatar = Avatar {
+                            id: parsed_enter.character_id,
+                            name: name.clone(),
+                            appearance: Appearance { setup, look },
+                        };
+                        let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();
-                        let presence = self.world.enter(now, fellow, setup, account, stats.clone());
+                        let world = &self.world;
+                        let presence = world.enter(now, fellow, appearance, account, stats.clone());
                         let friends = presence.meet_friends(now, friends);
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
@@ -681,15 +691,11 @@ impl Connection {
                             outputs.extend(self.build_age_update(age));
                         }
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
-                        outputs.extend(self.build_player_create_object(
-                            parsed_enter.character_id,
-                            &name,
-                            setup,
-                            &Snapshot {
-                                hidden: true,
-                                ..Snapshot::default()
-                            },
-                        ));
+                        let hidden = Snapshot {
+                            hidden: true,
+                            ..Snapshot::default()
+                        };
+                        outputs.extend(self.build_player_create_object(&avatar, &hidden));
                         outputs.extend(
                             self.build_position(parsed_enter.character_id, &Snapshot::default()),
                         );

@@ -93,7 +93,10 @@ fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
 fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
     // ACE-format fallback (standard parse fails first, ACE fallback reads the name).
     let mut payload = string_bytes(account);
-    for _ in 0..17 {
+    for value in [1u32, 1, 1] {
+        payload.extend_from_slice(&value.to_le_bytes()); // An Aluvian man
+    }
+    for _ in 0..14 {
         payload.extend_from_slice(&0u32.to_le_bytes());
     }
     for _ in 0..6 {
@@ -514,8 +517,19 @@ async fn hostile_looks_leave_the_character_and_account_usable() {
         ("no-gender", [1, 0]),
         ("bad-gender", [u32::MAX, u32::MAX]),
     ] {
-        let stored = looks_after_creation(account, who, STYLES, [0.5; 6]).await;
-        assert_eq!(stored, [(); 2].map(|()| serde_json::Value::Null), "{who:?}");
+        let (store, dir) = make_store(account, true);
+        let mut t = TestConn::new(store.clone());
+        t.handle(&login_request_datagram(account, "pw")).await;
+        t.handle(&connect_response_datagram(1)).await;
+        let create = creation(account, who, STYLES, [0.5; 6]);
+        let replies = t.handle(&c2s_fragment(0xF656, &create)).await;
+        assert_eq!(t.codes(&replies), [0xF643], "{who:?} is refused");
+        // The name and the account can still be used.
+        let create = creation(account, [1, 1], STYLES, [0.5; 6]);
+        let replies = t.handle(&c2s_fragment(0xF656, &create)).await;
+        assert_eq!(t.codes(&replies), [0xF643, 0xF658], "{who:?}");
+        drop((t, store));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
