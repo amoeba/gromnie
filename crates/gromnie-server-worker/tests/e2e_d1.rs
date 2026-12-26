@@ -1270,19 +1270,24 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
 
         // Someone gets all of it, and gives it back.
         let friend = owner + 1;
+        let has_new = async |owner| {
+            let has = inventory(&file, owner).await;
+            has.items().iter().any(|item| item.id == new)
+        };
         let to_friend = inventory(&file, owner).await;
         let to_friend = to_friend.give(new, 5, friend, &Inventory::default());
         let to_friend = statements(owner, &to_friend.unwrap().0);
         assert_eq!(run_on_d1(&persist, &to_friend).len(), 1);
-        become_stacks(&[]).await;
         assert!(run_on_d1(&persist, &to_friend).is_empty(), "only once");
+        become_stacks(&[(new, 5)]).await;
+        assert!(!has_new(owner).await && has_new(friend).await);
         let back = inventory(&file, friend).await;
         let back = back.give(new, 5, owner, &inventory(&file, owner).await);
         let back = statements(friend, &back.unwrap().0);
         assert_eq!(run_on_d1(&persist, &back).len(), 1);
-        become_stacks(&[(new, 5)]).await;
         assert!(run_on_d1(&persist, &back).is_empty(), "only once");
         become_stacks(&[(new, 5)]).await;
+        assert!(has_new(owner).await && !has_new(friend).await);
 
         // Items that are too old disappear, but not if someone has them again.
         let old = format!("'[{new}]'");

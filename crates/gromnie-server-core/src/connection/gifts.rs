@@ -82,6 +82,18 @@ impl Connection {
         presence.recipient(id)
     }
 
+    /// If someone doesn't want gifts, they're told what it would have been.
+    fn check_acceptance(&self, to: &Recipient, gift: &str) -> Result<(), NoGift> {
+        if to.accepts {
+            return Ok(());
+        }
+        if let Some(presence) = &self.presence {
+            presence.offer_in_vain(to.id, gift.into());
+        }
+        let error = WeenieErrorWithString::IsNotAcceptingGiftsRightNow;
+        Err(NoGift::About(error, to.name.clone()))
+    }
+
     /// Returns what the client is told, which is what retail servers sent.
     async fn give(
         &mut self,
@@ -95,13 +107,7 @@ impl Connection {
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
         let (stack, _) = inventory.part(id, amount).map_err(reason)?;
         let label = stack.label();
-        if !to.accepts {
-            if let Some(presence) = &self.presence {
-                presence.offer_in_vain(to.id, label);
-            }
-            let error = WeenieErrorWithString::IsNotAcceptingGiftsRightNow;
-            return Err(NoGift::About(error, to.name));
-        }
+        self.check_acceptance(&to, &label)?;
         let theirs = self.load_items(to.id).await;
         let theirs = theirs.ok_or(WeenieError::ActionCancelled)?;
         let too_much = || NoGift::About(WeenieErrorWithString::CannotCarryAnymore, to.name.clone());
@@ -118,7 +124,7 @@ impl Connection {
             return Err(too_much());
         }
         // A lot can happen while the store is busy.
-        self.recipient(to.id)?;
+        self.check_acceptance(&self.recipient(to.id)?, &label)?;
         let changed = self.change_items(None, None, &inventory, &planned);
         let (mut outputs, moved) = changed.await?;
         if let Some(id) = moved.new_id {

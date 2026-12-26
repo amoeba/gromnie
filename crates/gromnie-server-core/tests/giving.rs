@@ -52,6 +52,21 @@ async fn inventory(test: &Test, id: u32) -> Inventory {
     Inventory::new(records, &by_class(found)).0
 }
 
+/// Turn gifts on or off.
+fn accept(on: u32) -> Vec<u8> {
+    let change = GameAction::CharacterPlayerOptionChangedEvent;
+    action(change, &[ACCEPT_GIFTS, on])
+}
+
+/// What the giver is told if Bo turned gifts off.
+fn not_accepted(item: u32) -> [Told; 2] {
+    let error = WeenieErrorWithString::IsNotAcceptingGiftsRightNow;
+    [
+        Told::Error(error, "Bo".into()),
+        Told::Refused(item, WeenieError::None),
+    ]
+}
+
 fn text(text: &str) -> Told {
     Told::Text(text.into())
 }
@@ -233,19 +248,7 @@ async fn both_have_to_be_near() {
 async fn nobody_gets_what_they_do_not_want() {
     let (test, mut alice, bo, mut bob) = two().await;
     let apples = test.give(APPLE, 5).await;
-    let refused = [
-        Told::Error(
-            WeenieErrorWithString::IsNotAcceptingGiftsRightNow,
-            "Bo".into(),
-        ),
-        Told::Refused(apples, WeenieError::None),
-    ];
-    let accept = |on: u32| {
-        action(
-            GameAction::CharacterPlayerOptionChangedEvent,
-            &[ACCEPT_GIFTS, on],
-        )
-    };
+    let refused = not_accepted(apples);
     bob.send(accept(0)).await;
     assert_eq!(tell(&mut alice, give(bo, apples, 5)).await, refused);
     assert_eq!(hears(&mut bob), [text("Ari tries to give you 5 Apples.")]);
@@ -395,6 +398,18 @@ async fn nobody_gets_anything_who_left_while_the_store_was_busy() {
     bob.start_log_off().await;
     let gone = [Told::Refused(apples, WeenieError::NoObject)];
     assert_eq!(giving.await, gone);
+    assert_eq!(test.has().await, [(apples, 5, 0)]);
+}
+
+#[tokio::test]
+async fn nobody_gets_anything_who_turned_gifts_off_while_the_store_was_busy() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    let giving = tell(&mut alice, give(bo, apples, 5));
+    let giving = test.store.start_after(4, giving);
+    bob.send(accept(0)).await;
+    assert_eq!(giving.await, not_accepted(apples));
+    assert_eq!(hears(&mut bob), [text("Ari tries to give you 5 Apples.")]);
     assert_eq!(test.has().await, [(apples, 5, 0)]);
 }
 
