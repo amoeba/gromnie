@@ -114,6 +114,7 @@ pub fn eyes(new: u32, new_if_bald: u32) -> Eyes {
 pub fn table() -> LookTable {
     LookTable {
         base_palette: 0x0400_007E,
+        body: Changes::default(),
         skins: vec![0x0400_0100, 0x0400_0101, 0x0400_0102],
         hair_colors: vec![vec![0x0400_0200], vec![0x0400_0210, 0x0400_0211]],
         eye_colors: vec![0x0400_0300, 0x0400_0301],

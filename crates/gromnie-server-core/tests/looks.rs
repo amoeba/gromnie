@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use common::looks::*;
 use common::*;
-use gromnie_server_core::looks::tables::Tables;
+use gromnie_server_core::looks::tables::{Changes, LookTable, Tables};
 
 #[tokio::test]
 async fn players_look_the_way_they_chose_to_themselves_and_others() {
@@ -128,6 +128,26 @@ async fn characters_enter_without_clothes_that_cant_be_loaded() {
     let (look, _) = look(&player.enter(id).await, id);
     assert_eq!(shown(&look).0, [(HEAD, 0x401)]);
     assert!(player.log().contains("STORE_ERROR clothing"));
+}
+
+#[tokio::test]
+async fn a_body_can_have_other_parts_than_its_setup() {
+    let (server, store) = server();
+    let body = Changes {
+        textures: vec![(9, 0x0500_0050, 0x0500_0051)],
+        parts: vec![(HEAD, 0x0100_0900), (9, 0x0100_0901)],
+    };
+    let table = LookTable { body, ..table() };
+    let looks = [((UNDEAD, MALE), table)].into();
+    let clothing = Default::default();
+    let tables = Tables { looks, clothing };
+    store.inner.set_look_tables(tables).unwrap();
+    let (look, _) = own_look(&server, "Bones", CHOICE).await;
+    // The hair comes with another head.
+    let parts = look.ap_changes.iter();
+    let parts: Vec<_> = parts.map(|p| (p.part_index, p.part_id.0)).collect();
+    assert_eq!(parts, [(9, 0x901), (HEAD, 0x401)]);
+    assert_eq!(look.tm_changes[0].new_tex_id, DataId(0x51));
 }
 
 #[tokio::test]
