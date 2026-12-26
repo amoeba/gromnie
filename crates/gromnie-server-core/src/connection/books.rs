@@ -324,7 +324,11 @@ impl Connection {
                 is_writable: false,
             }));
         }
-        let pages = self.store.item_pages(id).await;
+        // What vendors sell isn't an item yet, so nobody wrote in it.
+        let pages = match is_item_id(id) {
+            true => self.store.item_pages(id).await,
+            false => Ok(Vec::new()),
+        };
         Ok(Some(Book {
             max_pages: max_pages.into(),
             pages: pages.map_err(|err| failed(format!("item_pages({id})"), err))?,

@@ -297,8 +297,7 @@ fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
 }
 
 impl Connection {
-    /// Examine a player, an NPC, or an item that the player carries. Returns
-    /// what the client is told.
+    /// Examine a player, an NPC or an item. Returns what the client is told.
     pub(super) async fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
             self.log(&format!("UNPARSEABLE_APPRAISE size={}", action_data.len()));

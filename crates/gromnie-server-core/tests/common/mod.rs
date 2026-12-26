@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+pub mod examining;
 pub mod items;
 pub mod looks;
 mod messages;
@@ -153,6 +154,8 @@ pub struct FlakyStore {
     /// Only for inscriptions.
     pub failing_inscriptions: AtomicBool,
     pub failing_page_changes: AtomicBool,
+    /// Only for reading what players wrote in them.
+    pub failing_item_pages: AtomicBool,
     /// What a character does right before the next move.
     pub earlier_move: Mutex<Option<(u32, Move)>>,
     /// What everyone has besides their own items.
@@ -419,6 +422,9 @@ impl Store for FlakyStore {
     }
 
     fn item_pages(&self, item: u32) -> StoreFuture<'_, Vec<Page>> {
+        if self.failing_item_pages.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
         self.unless_failing(self.inner.item_pages(item))
     }
 
