@@ -12,8 +12,9 @@ pub(crate) struct Changes {
     pub(crate) position: bool,
     pub(crate) jump: bool,
     pub(crate) motion: bool,
-    /// Told along with the motion.
-    pub(crate) gestures: Vec<PackedMotionCommand>,
+    /// Those before the jump, and those after it. Without a jump, all of them
+    /// are in the second list.
+    pub(crate) gestures: [Vec<PackedMotionCommand>; 2],
 }
 
 impl Changes {
@@ -31,7 +32,10 @@ impl Changes {
             position: new.position != told.position,
             jump: jump.is_some(),
             motion,
-            gestures: state.gestures.since(told.gestures),
+            gestures: state.gestures.since_split_at(
+                told.gestures,
+                jump.map_or(told.gestures, |jump| jump.gestures),
+            ),
         };
         (changes.position || changes.jump || changes.motion).then_some(changes)
     }

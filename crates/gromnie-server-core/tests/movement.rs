@@ -1440,6 +1440,15 @@ async fn a_jump_does_not_hide_the_gesture_before_it() {
     player.gesture_at(1.0, 0, &[(CHEER, 2)]).await;
     let cheers = gestures(&[(Command::Cheer, 2)]);
     assert_eq!(watcher.sees_moves(), [Moves::default(), cheers]);
+
+    // On both sides of a jump
+    server.wait(10.0);
+    player.gesture(&[(WAVE, 3)]).await;
+    player.jump(1.0, [0.0, 0.0, 5.0]).await;
+    player.gesture_at(1.0, 0, &[(CHEER, 4)]).await;
+    let waves = gestures(&[(Command::Wave, 3)]);
+    let cheers = gestures(&[(Command::Cheer, 4)]);
+    assert_eq!(watcher.sees_moves(), [waves, cheers]);
 }
 
 #[tokio::test]

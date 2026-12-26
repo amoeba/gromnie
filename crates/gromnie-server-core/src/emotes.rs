@@ -175,6 +175,15 @@ impl Gestures {
         self.count = self.count.wrapping_add(1);
     }
 
+    /// The same as `since`, but those up to the number `split` are apart from
+    /// those after it.
+    pub(crate) fn since_split_at(&self, told: u16, split: u16) -> [Vec<PackedMotionCommand>; 2] {
+        let mut before = self.since(told);
+        let later = usize::from(self.count.wrapping_sub(split));
+        let after = before.split_off(before.len().saturating_sub(later));
+        [before, after]
+    }
+
     /// The gestures since there were `told`, oldest first. If there were too
     /// many, the oldest are missing.
     pub(crate) fn since(&self, told: u16) -> Vec<PackedMotionCommand> {

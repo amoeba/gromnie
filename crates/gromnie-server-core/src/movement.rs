@@ -294,6 +294,8 @@ pub(crate) struct Jump {
     pub(crate) velocity: [f32; 3],
     /// The number of the message that stops the character first.
     pub(crate) movement_sequence: u16,
+    /// How many gestures there were before it.
+    pub(crate) gestures: u16,
 }
 
 /// What can be told about a character.
@@ -728,6 +730,7 @@ impl Body {
             takeoff: self.state.position,
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
+            gestures: self.state.sequences.gestures,
         });
         self.jumped_at = now;
         self.has_news = true;

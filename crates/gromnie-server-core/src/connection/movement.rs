@@ -238,7 +238,7 @@ impl Connection {
             position: false,
             jump: jump.is_some(),
             motion: state.motion != Motion::default() && (jump.is_none() || first != movement),
-            gestures: Vec::new(),
+            gestures: Default::default(),
         };
         // The client only accepts these if they're newer than the character.
         if changes.jump {
@@ -259,7 +259,7 @@ impl Connection {
             position,
             jump,
             motion,
-            mut gestures,
+            gestures: [before, gestures],
         } = changes;
         let mut outputs = Vec::new();
         let jump = state.jump.filter(|_| jump);
@@ -277,11 +277,6 @@ impl Connection {
             // character stops first.
             let still = Motion::default();
             let movement = jump.movement_sequence;
-            // Without a motion after the jump, any gestures came before it.
-            let before = match motion {
-                true => Vec::new(),
-                false => std::mem::take(&mut gestures),
-            };
             outputs.extend(self.build_motion(id, &still, before, movement, &state));
             let payload = encode_jump(id, &jump, &state.sequences);
             outputs.extend(self.build_object_message(OPCODE_MOVEMENT_VECTOR_UPDATE, &payload));
