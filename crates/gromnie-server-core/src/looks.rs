@@ -1,10 +1,15 @@
-//! The looks that a player chose when they created their character.
+//! The looks that a player chose when they created their character, or at the
+//! barber since then.
 //!
-//! `tables` says what they look like, if the operator imported that.
+//! `tables` and `clothing` say what they look like, if the operator imported
+//! that.
 
+pub(crate) mod barber;
+pub mod clothing;
 pub mod store;
 pub mod tables;
 
+use asheron_rs::dat::PaletteSet;
 use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
@@ -29,6 +34,11 @@ pub struct Looks {
     pub shirt: Garment,
     pub trousers: Garment,
     pub shoes: Garment,
+    /// Whether the player turned off what's special about the heritage, which only
+    /// the barber can do: the crown of an Umbraen or Penumbraen, the flames of an
+    /// Undead, or that an Empyrean floats. It does nothing for others.
+    #[serde(default)]
+    pub without_effect: bool,
 }
 
 /// Something to wear. Like the rest, its numbers can be anything.
@@ -53,8 +63,20 @@ impl Hue {
         valid.then_some(Self(bits))
     }
 
+    /// The one in the middle of those that pick what's at `place` of `count`.
+    fn of_place(place: usize, count: usize) -> Self {
+        let hue = (place as f64 + 0.5) / count.max(1) as f64;
+        Self(hue.clamp(0.0, 1.0).to_bits())
+    }
+
     pub fn get(self) -> f64 {
         f64::from_bits(self.0)
+    }
+
+    /// The one that it picks from the `palettes` of a set.
+    fn palette(self, palettes: &[u32]) -> Option<u32> {
+        let palettes = palettes.to_vec();
+        PaletteSet { palettes }.palette_for_hue(self.get())
     }
 }
 
@@ -103,6 +125,7 @@ impl Looks {
             shirt: garment(shirt, shirt_color, shirt_hue),
             trousers: garment(trousers, trousers_color, trousers_hue),
             shoes: garment(shoes, shoes_color, shoes_hue),
+            without_effect: false,
         })
     }
 }

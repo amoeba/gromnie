@@ -16,6 +16,7 @@ use crate::items::STARTING_ITEMS;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
+use crate::protocol::GAME_ACTION_USE;
 use crate::protocol::{
     GAME_ACTION_ADD_FRIEND, GAME_ACTION_APPRAISE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
@@ -27,8 +28,9 @@ use crate::protocol::{
     GAME_ACTION_CONFIRMATION_RESPONSE, GAME_ACTION_DROP_ITEM,
     GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
     GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
-    GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST, GAME_ACTION_GIVE,
-    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MERGE_STACKS,
+    GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
+    GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
+    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MERGE_STACKS,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
     GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
     GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE,
@@ -732,6 +734,9 @@ impl Connection {
                 GAME_ACTION_SET_DISPLAY_TITLE => {
                     outputs.extend(self.handle_set_title(&action.action_data).await);
                 }
+                GAME_ACTION_FINISH_BARBER => {
+                    outputs.extend(self.handle_finish_barber(&action.action_data).await);
+                }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));
                 }
@@ -743,6 +748,7 @@ impl Connection {
                     outputs.extend(answer.await);
                 }
                 GAME_ACTION_APPRAISE => outputs.extend(self.handle_examine(&action.action_data)),
+                GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data)),
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }

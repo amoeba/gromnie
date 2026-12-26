@@ -14,10 +14,12 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
+use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -68,6 +70,12 @@ impl From<CharacterRow> for CharacterRecord {
             delete_at: row.delete_at,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ClothingRow {
+    id: u32,
+    clothing: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -146,6 +154,11 @@ impl From<ItemRow> for ItemRecord {
             place: row.place,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct NpcRow {
+    npc: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -889,6 +902,21 @@ impl Store for D1Store {
         }))
     }
 
+    fn npcs(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(npcs::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<NpcRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let npcs = rows.iter();
+            Ok(npcs
+                .filter_map(|row| serde_json::from_str(&row.npc).ok())
+                .collect())
+        })
+    }
+
     fn world_info(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
@@ -932,6 +960,28 @@ impl Store for D1Store {
                 .map_err(err)?;
             let table = looks.map(|looks| serde_json::from_str(&looks));
             table.transpose().map_err(look_store::unreadable)
+        })
+    }
+
+    fn clothing(
+        &self,
+        ids: Vec<u32>,
+    ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let ids = serde_json::to_string(&ids).map_err(err)?;
+            let stmt = self
+                .world
+                .prepare(look_store::get_clothing(None))
+                .bind(&[ids.into()])
+                .map_err(err)?;
+            let rows = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<ClothingRow> = rows.results().map_err(err)?;
+            rows.into_iter()
+                .map(|row| {
+                    let clothing = serde_json::from_str(&row.clothing);
+                    Ok((row.id, clothing.map_err(look_store::unreadable)?))
+                })
+                .collect()
         })
     }
 

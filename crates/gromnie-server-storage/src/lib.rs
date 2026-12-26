@@ -5,7 +5,7 @@
 //!
 //!   - **auth**  — `auth.db` (or in-memory): accounts
 //!   - **shard** — `shard.db` (or in-memory): characters
-//!   - **world** — `world.db` (or in-memory): world info, kinds of items
+//!   - **world** — `world.db` (or in-memory): world info, kinds of items, NPCs
 //!
 //! `open_file(dir)` attaches three files under `dir` and creates them
 //! (recursively creating the directory). `in_memory()` attaches three
@@ -19,7 +19,6 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -32,10 +31,12 @@ use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
+use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
-use gromnie_server_core::looks::tables::{LookTable, LookTables};
+use gromnie_server_core::looks::tables::{LookTable, Tables as ImportedLooks};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -67,16 +68,22 @@ fn sql_literal(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-fn look_tables_as_json(tables: &LookTables) -> Result<BTreeMap<(u32, u32), String>, StoreError> {
-    let tables = tables.iter();
-    tables
-        .map(|(key, table)| Ok((*key, serde_json::to_string(table).map_err(err)?)))
-        .collect()
+fn look_tables_as_json(tables: &ImportedLooks) -> Result<look_store::Rows, StoreError> {
+    let mut rows = look_store::Rows::default();
+    for (key, table) in &tables.looks {
+        let json = serde_json::to_string(table).map_err(err)?;
+        rows.looks.insert(*key, json);
+    }
+    for (id, clothing) in &tables.clothing {
+        let json = serde_json::to_string(clothing).map_err(err)?;
+        rows.clothing.insert(*id, json);
+    }
+    Ok(rows)
 }
 
 /// SQL that replaces what characters can look like, for a D1 database. SQLite
 /// databases have `SqliteStore::set_look_tables`.
-pub fn look_tables_as_sql(tables: &LookTables) -> Result<String, StoreError> {
+pub fn look_tables_as_sql(tables: &ImportedLooks) -> Result<String, StoreError> {
     let statements = look_store::replace(None, &look_tables_as_json(tables)?)?;
     Ok(statements.join("\n") + "\n")
 }
@@ -221,7 +228,7 @@ impl SqliteStore {
 
     /// Replace what characters can look like, for the operator. Those who are in
     /// the world keep their look until they enter it again.
-    pub fn set_look_tables(&self, tables: &LookTables) -> Result<(), StoreError> {
+    pub fn set_look_tables(&self, tables: &ImportedLooks) -> Result<(), StoreError> {
         let tables = look_tables_as_json(tables)?;
         let statements = look_store::replace(WORLD, &tables)?;
         let mut conn = self.lock()?;
@@ -654,6 +661,7 @@ impl Store for SqliteStore {
                     class: row.get(1)?,
                     amount: row.get(2)?,
                     location: row.get(3)?,
+                    dropped_at: row.get(4)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -904,6 +912,20 @@ impl Store for SqliteStore {
         )
     }
 
+    fn npcs(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&npcs::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let npcs = rows.iter().filter_map(|npc| serde_json::from_str(npc).ok());
+            Ok(npcs.collect())
+        })
+    }
+
     fn world_info(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>> {
@@ -952,6 +974,28 @@ impl Store for SqliteStore {
                 .map_err(err)?;
             let table = looks.map(|looks| serde_json::from_str(&looks));
             table.transpose().map_err(look_store::unreadable)
+        })
+    }
+
+    fn clothing(
+        &self,
+        ids: Vec<u32>,
+    ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let ids = serde_json::to_string(&ids).map_err(err)?;
+            let conn = self.lock()?;
+            let mut query = conn
+                .prepare(&look_store::get_clothing(WORLD))
+                .map_err(err)?;
+            let rows = query
+                .query_map([ids], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(err)?;
+            rows.map(|row| {
+                let (id, clothing): (u32, String) = row.map_err(err)?;
+                let clothing = serde_json::from_str(&clothing);
+                Ok((id, clothing.map_err(look_store::unreadable)?))
+            })
+            .collect()
         })
     }
 

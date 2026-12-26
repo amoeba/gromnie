@@ -167,11 +167,22 @@ pub struct GroundRow {
     pub amount: u32,
     /// From `Position::to_text`.
     pub location: String,
+    /// `Spot::since`
+    pub dropped_at: f64,
+}
+
+/// Where an item lies on the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub position: Position,
+    /// When it was dropped, in seconds since 1970. This stays the same if someone
+    /// takes a part of it.
+    pub since: f64,
 }
 
 impl GroundRow {
     /// `None` if it makes no sense, as with `ItemRecord::item`.
-    pub fn item(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<(Item, Position)> {
+    pub fn item(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<(Item, Spot)> {
         let record = ItemRecord {
             id: self.id,
             class: self.class,
@@ -180,7 +191,11 @@ impl GroundRow {
             place: 0,
         };
         let position = Position::from_text(&self.location)?;
-        Some((record.item(definitions)?, position))
+        let spot = Spot {
+            position,
+            since: self.dropped_at,
+        };
+        Some((record.item(definitions)?, spot))
     }
 }
 
