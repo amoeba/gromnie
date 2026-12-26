@@ -19,7 +19,9 @@ asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
 
 The server handles or sends these today, as far as the mechanic needs them.
 Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
-`ItemCreateObject`, which are listed under World entry and Seeing players.
+`ItemCreateObject`, which are listed under World entry and Seeing players. NPCs
+also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
+from Tells, and the messages of Examining players.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -64,6 +66,8 @@ Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
 | Examining players | Action | `ItemAppraise` |
 | Examining players | S2C | `CommunicationTextboxString` |
 | Examining players | Event | `ItemSetAppraiseInfo` |
+| NPCs that stand still and speak | Action | `InventoryUseEvent` |
+| NPCs that stand still and speak | Event | `ItemUseDone` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
@@ -118,9 +122,9 @@ their poses and gestures are part of `MovementMoveToState` and
 | Books and inscriptions | Event | `WritingBookOpen`, `WritingBookAddPageResponse`, `WritingBookDeletePageResponse`, `WritingBookPageDataResponse`, `ItemGetInscriptionResponse` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryPutItemInContainer`, `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryUseEvent`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
+| Items and inventory | Action | `InventoryPutItemInContainer`, `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
 | Items and inventory | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed`, `ItemUpdateStackSize`, `ItemParentEvent`, `InventoryPickupEvent` |
-| Items and inventory | Event | `ItemServerSaysContainId`, `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `ItemUseDone`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Event | `ItemServerSaysContainId`, `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |

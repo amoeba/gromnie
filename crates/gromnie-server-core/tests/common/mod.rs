@@ -19,6 +19,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -123,6 +124,8 @@ pub struct FlakyStore {
     pub failing_oaths: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
+    /// Only for reading the NPCs.
+    pub failing_npcs: AtomicBool,
     /// What everyone has besides their own items.
     pub stray_items: Mutex<Vec<ItemRecord>>,
     stuck: AtomicBool,
@@ -353,6 +356,13 @@ impl Store for FlakyStore {
 
     fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
         self.unless_failing(self.inner.clear_friends(id))
+    }
+
+    fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
+        if self.failing_npcs.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.npcs())
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

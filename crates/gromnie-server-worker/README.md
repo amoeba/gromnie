@@ -52,6 +52,14 @@ This command doesn't check any of that, and players don't see stacks that are
 too large. For the native server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
 
+## NPCs
+
+They're in the world database: `npc_definitions` has what they're like and say,
+and `npc_placements` where they stand. The server reads both once, when the first
+player enters, so changes need a restart. The two that are there are temporary: a
+restart puts them back, unless you set `temporary` to 0 on the rows you change.
+`crates/gromnie-server-core/src/npcs.rs` says what the columns mean.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this

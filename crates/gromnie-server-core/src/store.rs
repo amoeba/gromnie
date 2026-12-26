@@ -45,6 +45,7 @@ use crate::items::store::Items;
 use crate::items::{GiveItem, ItemRecord, Stack};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
+use crate::npcs::{self, NpcRecord};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -388,6 +389,10 @@ pub trait Store: Send + Sync + 'static {
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
     /// an error.
+    /// All NPCs, in the order of their IDs.
+    fn npcs(&self)
+    -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
+
     fn get_role<'a>(
         &'a self,
         account: &'a str,
@@ -470,15 +475,16 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the world database (world info). The default rows are
+/// Canonical schema for the world database (world info, and NPCs: see `npcs`). The default rows are
 /// inserted by the schema migration; customize by updating them afterwards.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
         None => "world_info".to_string(),
     };
+    let npcs = npcs::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1');"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {npcs}"
     )
 }
 
@@ -500,6 +506,7 @@ pub struct MemoryStore {
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
+    npcs: Arc<Vec<NpcRecord>>,
 }
 
 #[derive(Clone, Debug)]
@@ -511,6 +518,12 @@ struct StoredAccount {
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Have these NPCs. Without this, there are none.
+    pub fn with_npcs(mut self, npcs: Vec<NpcRecord>) -> Self {
+        self.npcs = Arc::new(npcs);
+        self
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an
@@ -995,6 +1008,12 @@ impl Store for MemoryStore {
                 max_connections: 1,
             })
         })
+    }
+
+    fn npcs(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(self.npcs.to_vec()) })
     }
 
     fn get_role<'a>(

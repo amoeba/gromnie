@@ -11,6 +11,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -226,6 +227,10 @@ impl Store for TestStore {
         key: CharacterKey<'a>,
     ) -> StoreFuture<'a, Option<CharacterRecord>> {
         self.inner.find_character(key)
+    }
+
+    fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
+        self.inner.npcs()
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

@@ -166,6 +166,7 @@ impl Connection {
                 Sighting::Appeared(Avatar { id, name, setup }, state) => {
                     self.build_appearance(id, &name, setup, state)
                 }
+                Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Left(id) => self.build_player_delete_object(id),
             });

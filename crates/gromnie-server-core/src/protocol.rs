@@ -10,7 +10,7 @@ use asheron_rs::enums::{
     GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::gameactions::{
-    CommunicationChannelBroadcast, CommunicationTalkDirect, ItemAppraise,
+    CommunicationChannelBroadcast, CommunicationTalkDirect, InventoryUseEvent, ItemAppraise,
 };
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
@@ -101,6 +101,7 @@ macro_rules! action_opcode {
 }
 
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
+pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
@@ -1165,6 +1166,12 @@ pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
 pub(crate) fn parse_appraise(action_data: &[u8]) -> Option<u32> {
     let appraise = ItemAppraise::read(&mut Cursor::new(action_data)).ok()?;
     Some(appraise.object_id.0)
+}
+
+/// Parse `InventoryUseEvent`: what to use.
+pub(crate) fn parse_use(action_data: &[u8]) -> Option<u32> {
+    let event = InventoryUseEvent::read(&mut Cursor::new(action_data)).ok()?;
+    Some(event.object_id.0)
 }
 
 /// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for

@@ -20,6 +20,7 @@ use gromnie_client::client::Scene;
 use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
+use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
 
 /// The ID of the first character on a new server.
@@ -954,6 +955,44 @@ async fn worker_d1_shows_items_that_the_operator_gave() {
     let item = tokio::time::timeout(Duration::from_secs(20), item).await;
     let expected = (0x8000_0000, "Apple".to_string(), Some(5));
     assert_eq!(item.expect("no item"), expected);
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// D1 has to accept the schema for NPCs, and give all of it back.
+#[tokio::test]
+async fn worker_d1_shows_the_npcs() {
+    if !gate() {
+        return;
+    }
+
+    let (udp, http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-npcs",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("npcs", udp, http, &persist, "npcs");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let (client, mut events, _) = enter(udp, "ari", "Ari").await;
+    let mut expected: Vec<(u32, String)> = temporary()
+        .into_iter()
+        .map(|npc| (npc.id, npc.name))
+        .collect();
+    let npcs = async {
+        while !expected.is_empty() {
+            let event = events.recv().await.unwrap();
+            if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                ..
+            })) = event
+            {
+                expected.retain(|npc| *npc != (object_id, name.clone()));
+            }
+        }
+    };
+    let seen = tokio::time::timeout(Duration::from_secs(20), npcs).await;
+    assert!(seen.is_ok(), "never saw {expected:?}");
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }

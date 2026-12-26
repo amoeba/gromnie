@@ -39,6 +39,7 @@ A mechanic that isn't listed is **undecided**.
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 | Carrying items | Players see the items in their main pack, and how much they weigh. Only the operator can create items, outside of the game: Apple, Bread and Pyreal so far | |
+| NPCs that stand still and speak | Characters that the server runs. Players near them see them, on the radar too, and can examine them. One that's used within 5 m says its line to that player alone. They come from the world database, which is read once: changes need a restart. The two near the spawn point are temporary | Undecided: walking players to an NPC that's too far away, NPCs that turn to the player and wave or nod, their looks and clothes, what Assess Creature shows of them, and whether players can have the name of an NPC |
 
 ## Out
 
@@ -55,7 +56,7 @@ A mechanic that isn't listed is **undecided**.
 | Crafting | Tinkering and salvage |
 | Books and inscriptions | Reading and writing books, inscribing items |
 | Death and PvP | Corpses, looting permissions, player killer status |
-| Monsters and NPCs | AI, spawns, dialogue |
+| Monsters and NPCs | AI, spawns, movement, dialogue beyond one line. NPCs that stand still and speak are in |
 | Quests and contracts | Quest progress, the contract tracker |
 | Housing | Buying, renting, guests, storage. Recalling to a house is in, as a recall command |
 | Chess | The board game |

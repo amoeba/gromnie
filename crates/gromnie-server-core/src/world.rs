@@ -24,6 +24,7 @@ use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::moderation::{Accounts, Role};
 use crate::movement::{Body, Position, Sequences, Snapshot};
+use crate::npcs::Npc;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
@@ -31,11 +32,13 @@ use crate::time_played::Clock;
 
 mod examine;
 mod friends;
+mod npcs;
 mod oaths;
 mod staff;
 
 pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
+pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
 
 /// How many events can wait for a client.
@@ -73,6 +76,7 @@ pub struct World {
     /// A panic can't leave a wrong value: it's false during changes, so the
     /// oaths would be loaded again.
     oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    npcs: npcs::Npcs,
 }
 
 /// What others see of a character.
@@ -176,6 +180,7 @@ pub(crate) enum TellError {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
     Appeared(Avatar, Snapshot),
+    NpcAppeared(Arc<Npc>),
     Moved(u32, Changes),
     Left(u32),
 }
@@ -201,6 +206,8 @@ struct State {
     orders: Throttle,
     /// By account.
     examinations: Throttle,
+    /// By account.
+    uses: Throttle,
     /// By account.
     entries: Throttle,
     /// By account.
@@ -263,6 +270,7 @@ impl Default for World {
                 lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
+                uses: Throttle::new(npcs::USES.0, npcs::USES.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
@@ -272,6 +280,7 @@ impl Default for World {
             }),
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            npcs: npcs::Npcs::default(),
         }
     }
 }
@@ -462,6 +471,7 @@ impl World {
             token,
             mailbox,
             seen: BTreeMap::new(),
+            seen_npcs: BTreeSet::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -561,6 +571,8 @@ pub(crate) struct Presence {
     /// The tokens of the characters that the client was told about, and what
     /// it was told last.
     seen: BTreeMap<u32, (u64, Sequences)>,
+    /// The IDs of the NPCs that the client was told about.
+    seen_npcs: BTreeSet<u32>,
     attempts: examine::Attempts,
 }
 
@@ -836,6 +848,7 @@ impl Presence {
             self.seen.insert(session.avatar.id, (session.token, told));
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
+        sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings
     }
 
@@ -924,6 +937,7 @@ mod tests {
     fn names(sightings: &[Sighting]) -> Vec<String> {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
+            Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Left(id) => format!("-{id}"),
         };

@@ -16,6 +16,7 @@ use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::items::store as item_store;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -140,6 +141,11 @@ impl From<ItemRow> for ItemRecord {
             amount: row.amount,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct NpcRow {
+    npc: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -785,6 +791,21 @@ impl Store for D1Store {
             self.change_character(shard_sql::break_oath(None), &params)
                 .await
         }))
+    }
+
+    fn npcs(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(npcs::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<NpcRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let npcs = rows.iter();
+            Ok(npcs
+                .filter_map(|row| serde_json::from_str(&row.npc).ok())
+                .collect())
+        })
     }
 
     fn world_info(

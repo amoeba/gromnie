@@ -15,6 +15,7 @@ use crate::experience::CharacterStats;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
+use crate::protocol::GAME_ACTION_USE;
 use crate::protocol::{
     GAME_ACTION_ADD_FRIEND, GAME_ACTION_APPRAISE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE,
@@ -711,6 +712,7 @@ impl Connection {
                     outputs.extend(answer.await);
                 }
                 GAME_ACTION_APPRAISE => outputs.extend(self.handle_examine(&action.action_data)),
+                GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data)),
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }
