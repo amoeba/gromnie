@@ -153,6 +153,26 @@ async fn a_quest_without_a_wait_works_once_per_character() {
 }
 
 #[tokio::test]
+async fn a_quest_can_give_no_experience() {
+    let npc = with(|quest| quest.experience = 0);
+    let (test, mut ari, apples) = ready(npc.clone()).await;
+    let coins = apples + 1;
+    assert_eq!(
+        tell(&mut ari, give(npc.id, apples, 5)).await[4..],
+        [
+            Told::Says(npc.id, npc.quests[0].thanks.clone()),
+            Told::Coins(25),
+            text("Tomas Reed gives you 25 Pyreals."),
+            Told::New(coins, test.ari, 25),
+            Told::Size(apples, 4, 28),
+        ]
+    );
+    assert_eq!(test.has().await, [(apples, 4, 0), (coins, 25, 0)]);
+    assert_eq!(test.experience().await, 1000);
+    assert_eq!(test.progress().await.unwrap().times, 1);
+}
+
+#[tokio::test]
 async fn a_quest_can_have_no_reward_but_a_level() {
     let npc = with(|quest| (quest.amount, quest.experience) = (0, 1777));
     let (test, mut ari, apples) = ready(npc.clone()).await;

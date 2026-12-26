@@ -146,6 +146,22 @@ async fn stores_agree_about_completing_quests() {
 }
 
 #[tokio::test]
+async fn a_quest_without_experience_leaves_the_stats_alone() {
+    for store in stores() {
+        let store = store.as_ref();
+        let ari = add(store, "Ari", 2).await;
+        let mut completion = plan(store, ari, NOON).await;
+        completion.stats = completion.old_stats.clone();
+        let moved = store.complete_quest(ari, &completion).await.unwrap();
+        assert_eq!(moved.unwrap().new_ids.len(), 1);
+        let once = (vec![(APPLE, 1), (PYREAL, 25)], 0, progress(1, NOON));
+        assert_eq!(state(store, ari).await, once);
+        assert_eq!(store.complete_quest(ari, &completion).await.unwrap(), None);
+        assert_eq!(state(store, ari).await, once);
+    }
+}
+
+#[tokio::test]
 async fn an_outdated_completion_changes_nothing() {
     for store in stores() {
         let store = store.as_ref();
