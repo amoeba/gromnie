@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::appearance::CharacterSetup;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
+use crate::protocol;
 
 /// The IDs that NPCs can have: ACE's range for what's part of the world
 /// (`ObjectGuid.cs`, `StaticObjectMin` and `StaticObjectMax`). Players and items
@@ -76,11 +77,16 @@ impl NpcRecord {
     pub(crate) fn npc(self) -> Option<Npc> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
+        let is_readable =
+            |text: &String| protocol::is_encodable(text) && !text.contains(char::is_control);
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
             && self.class <= MAX_CLASS
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
             && self.template.len() <= MAX_NAME_LENGTH
-            && self.greeting.chars().count() <= MAX_MESSAGE_LENGTH;
+            && self.greeting.chars().count() <= MAX_MESSAGE_LENGTH
+            && [&self.name, &self.template, &self.greeting]
+                .into_iter()
+                .all(is_readable);
         fits.then(|| Npc {
             id: self.id,
             class: self.class,
@@ -289,7 +295,7 @@ mod tests {
     fn clients_are_not_told_about_npcs_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().npc().is_some());
-        let changes: [fn(&mut NpcRecord); 9] = [
+        let changes: [fn(&mut NpcRecord); 12] = [
             |npc| npc.id = 0x5000_0001, // A player's
             |npc| npc.id = 0x8000_0000, // An item's
             |npc| npc.class = MAX_CLASS + 1,
@@ -297,6 +303,9 @@ mod tests {
             |npc| npc.name = "a".repeat(MAX_NAME_LENGTH + 1),
             |npc| npc.template = "a".repeat(MAX_NAME_LENGTH + 1),
             |npc| npc.greeting = "a".repeat(MAX_MESSAGE_LENGTH + 1),
+            |npc| npc.name = "日本".into(), // Clients can't show it
+            |npc| npc.template = "Tail\nor".into(),
+            |npc| npc.greeting = "日本".into(),
             |npc| npc.x = 193.0, // Outside of the landblock
             |npc| npc.qw = f32::NAN,
         ];
