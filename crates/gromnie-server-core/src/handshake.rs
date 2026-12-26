@@ -40,8 +40,16 @@ impl Handshake {
                 }
             }
             let mut connection = (self.connect)();
-            let answer = connection.handle_datagram(datagram).await;
+            let mut answer = connection.handle_datagram(datagram).await;
             if connection.is_logged_in_as(&login) {
+                if self.logins.len() == MAX_LOGINS {
+                    // Those that a moderator ended make room first. Tell them
+                    // now, as they won't be there to answer later.
+                    for ended in &mut self.logins {
+                        answer.extend(ended.follow_order());
+                    }
+                    self.logins.retain(|connection| !connection.is_over());
+                }
                 if self.logins.len() == MAX_LOGINS {
                     self.logins.pop_front();
                 }
