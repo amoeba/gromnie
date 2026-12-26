@@ -180,6 +180,31 @@ async fn wrong_passwords_do_not_push_a_player_out() {
     assert!(handshake.take_connection().is_some());
 }
 
+/// They're told when their slot is needed, instead of a waiting player losing
+/// theirs.
+#[tokio::test]
+async fn a_booted_login_makes_room_before_the_others() {
+    let store = Arc::new(MemoryStore::new());
+    let server = Arc::new(Server::with_store(store.clone()));
+    server.add("player", "Ari").await;
+    let mo = server.add("staff", "Mo").await;
+    assert!(store.set_role("staff", Role::Moderator).unwrap());
+    let mut moderator = server.enter("staff", mo).await;
+    let mut handshake = handshake(&server);
+    let oldest = handshake.handle_datagram(&login("oldest")).await;
+    for i in 2..MAX_LOGINS {
+        handshake.handle_datagram(&login(&format!("{i}"))).await;
+    }
+    handshake.handle_datagram(&login("player")).await;
+
+    moderator.send(talk("@boot Ari")).await;
+    let answers = handshake.handle_datagram(&login("newest")).await;
+    let messages = answers.iter().filter_map(|d| parse_fragment(d));
+    let booted = messages.filter(|m| m.1 == OPCODE_LOGIN_ACCOUNT_BOOTED);
+    assert_eq!(booted.count(), 1);
+    assert_eq!(handshake.handle_datagram(&login("oldest")).await, oldest);
+}
+
 #[tokio::test]
 async fn garbage_and_repeated_wrong_passwords_take_no_room() {
     let server = Arc::new(Server::new());
