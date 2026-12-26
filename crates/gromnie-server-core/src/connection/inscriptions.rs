@@ -169,7 +169,7 @@ mod tests {
         let all = temporary().into_iter();
         let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
-        assert_eq!(names, ["Sack", "Book", "Parchment"]);
+        assert_eq!(names, ["Sack", "Book", "Parchment", "Baking Pan"]);
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));
     }

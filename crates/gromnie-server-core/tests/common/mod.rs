@@ -35,6 +35,7 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -150,6 +151,8 @@ pub struct FlakyStore {
     pub failing_npcs: AtomicBool,
     /// Only for reading the monsters.
     pub failing_monsters: AtomicBool,
+    /// Only for reading the recipes.
+    pub failing_recipes: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
@@ -527,6 +530,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.clear_friends(id))
     }
 
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        if self.failing_recipes.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.recipes())
+    }
+
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         if self.failing_npcs.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -718,6 +728,17 @@ impl Player {
         self.send(message(ENTER_WORLD_REQUEST, &[])).await;
         let data = [&id.to_le_bytes()[..], &string_bytes(&self.account)].concat();
         self.send(message(ENTER_WORLD, &data)).await
+    }
+
+    /// What the server sends once it's time for what this character does, which a
+    /// host waits for. That's now if nothing takes any time.
+    pub async fn wake(&mut self) -> Vec<Received> {
+        if let Some(time) = self.conn.wakes_in() {
+            let seconds = time.as_secs_f64().ceil() as u64;
+            self.now.fetch_add(seconds, Ordering::Relaxed);
+        }
+        let pushes = self.conn.wake().await;
+        self.read(pushes)
     }
 
     /// Ask to log off, and wait until that's done.

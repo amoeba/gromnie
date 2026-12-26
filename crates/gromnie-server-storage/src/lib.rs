@@ -42,6 +42,7 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::quests::{self, Completion, Progress};
+use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -1121,6 +1122,20 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let npcs = rows.iter().filter_map(|npc| serde_json::from_str(npc).ok());
             Ok(npcs.collect())
+        })
+    }
+
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&recipes::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let recipes = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(recipes.collect())
         })
     }
 

@@ -71,10 +71,11 @@ wrangler d1 execute gromnie-shard --remote --command \
   "INSERT INTO items (class, amount, owner) SELECT 258, 5, id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1"
 ```
 
-The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), and three
+The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
+(4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), and three
 books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
-can write in. A stack has at most 100 apples or loaves, or
-25,000 pyreals; sacks and books don't stack. The main pack has room for 7 packs
+can write in. A stack has at most 25,000 pyreals, or 100 of any food or
+ingredient; sacks, books and baking pans don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
@@ -115,6 +116,16 @@ characters did by that number.
 Monsters work the same way, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
 NPC.
+
+## Recipes
+
+`recipes` in the world database says what players can make: using the item `source`
+on the item `target` makes `amount` of the item `result`, and tells the player
+`text`. All three are classes of items. `source_used` and `target_used` are how many
+of each that uses up, or 0 to keep them. It doesn't work the other way around,
+unless there's a recipe for that too. The server reads them once, when someone first
+crafts, so changes need a restart. The three that are there are temporary, like the
+NPCs. `crates/gromnie-server-core/src/recipes.rs` says where they come from.
 
 ## Moderators
 

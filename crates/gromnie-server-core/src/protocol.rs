@@ -125,6 +125,7 @@ pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber)
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);
 pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
+pub const GAME_ACTION_USE_ON: u32 = action_opcode!(InventoryUseWithTargetEvent);
 pub const GAME_ACTION_BUY: u32 = action_opcode!(VendorBuy);
 pub const GAME_ACTION_SELL: u32 = action_opcode!(VendorSell);
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);

@@ -32,7 +32,9 @@ Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests have no messages of their own: they use
 those of Carrying items, `CommunicationHearDirectSpeech` from Tells, and
-`QualitiesPrivateUpdateInt64` from Attribute training. Items also use `ItemAppraise`
+`QualitiesPrivateUpdateInt64` from Attribute training. Basic crafting also uses
+`ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
+`CommunicationWeenieError`, and the messages of Carrying items. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players.
 
 | Mechanic | Kind | Messages |
@@ -93,6 +95,7 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Monsters that stand still | Event | `CombatQueryHealthResponse` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
+| Basic crafting | Action | `InventoryUseWithTargetEvent` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
@@ -151,7 +154,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Crafting | Event | `InventorySalvageOperationsResultData` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest` (to anyone but players and NPCs), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
+| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryGiveObjectRequest` (to anyone but players and NPCs), `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
 | Items and inventory | S2C | `ItemParentEvent` |
 | Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Contracts | Action | `SocialAbandonContract` |

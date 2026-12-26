@@ -65,7 +65,7 @@
 //! allegiances, `squelch` whom players don't want to hear, `titles` what
 //! characters can call themselves, `examine` what they see of each other,
 //! `time_played` how long they have been
-//! played, `world` what connections share, `throttle` how often things may
+//! played, `world` what connections share, `recipes` what they can make out of items, `throttle` how often things may
 //! happen, `passwords` how those are stored, and `store` the persistence
 //! contract.
 
@@ -93,6 +93,7 @@ mod packet_keys;
 pub mod passwords;
 pub mod protocol;
 pub mod quests;
+pub mod recipes;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;

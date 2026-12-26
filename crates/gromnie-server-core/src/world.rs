@@ -40,6 +40,7 @@ pub(crate) mod ground;
 mod monsters;
 mod npcs;
 mod oaths;
+mod recipes;
 mod staff;
 pub(crate) mod trades;
 
@@ -98,6 +99,7 @@ pub struct World {
     npcs: npcs::Npcs,
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    recipes: recipes::Cookbook,
 }
 
 /// What others see of a character.
@@ -374,6 +376,7 @@ impl Default for World {
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            recipes: recipes::Cookbook::default(),
         }
     }
 }

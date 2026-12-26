@@ -35,6 +35,11 @@ pub const SACK: u32 = 166;
 pub const APPLE: u32 = 258;
 pub const BREAD: u32 = 259;
 pub const PYREAL: u32 = 273;
+pub const APPLE_PIE: u32 = 4709;
+pub const WATER: u32 = 4746;
+pub const BAKING_PAN: u32 = 4754;
+pub const DOUGH: u32 = 4760;
+pub const FLOUR: u32 = 4761;
 
 pub struct Test {
     pub server: Server,
@@ -48,8 +53,12 @@ impl Test {
     }
 
     pub async fn with_npcs(npcs: Vec<NpcRecord>) -> Self {
+        Self::with_store(MemoryStore::new().with_npcs(npcs)).await
+    }
+
+    pub async fn with_store(inner: MemoryStore) -> Self {
         let store = Arc::new(FlakyStore {
-            inner: MemoryStore::new().with_npcs(npcs),
+            inner,
             ..Default::default()
         });
         let server = Server::with_store(store.clone());

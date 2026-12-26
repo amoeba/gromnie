@@ -116,19 +116,24 @@ impl ShopRecord {
     }
 }
 
-/// TODO: This is temporary, like the NPC that has it. Retail vendors had these
-/// rates too.
+/// TODO: This is temporary, like the NPC that has it. The rates are those of
+/// Shopkeeper Renald the Elder (0x7A9B4021, class 718), who also sold apples, flour,
+/// water and baking pans, in the retail captures from January 2017, such as
+/// Thistledown's from the 15th. ACE-World has the same rates for that vendor.
 pub(crate) fn temporary() -> ShopRecord {
     ShopRecord {
         kinds: (ItemType::FOOD | ItemType::CONTAINER).bits(),
         min_value: 0,
         max_value: 100_000,
         buy_rate: 0.9,
-        sell_rate: 1.0,
+        sell_rate: 1.35,
         goods: vec![
-            258, // Apple
-            259, // Bread
-            166, // Sack
+            258,  // Apple
+            259,  // Bread
+            166,  // Sack
+            4761, // Flour
+            4746, // Water
+            4754, // Baking Pan
         ],
     }
 }

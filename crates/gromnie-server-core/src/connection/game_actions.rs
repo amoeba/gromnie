@@ -41,10 +41,11 @@ use crate::protocol::{
     GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_SPLIT_TO_GROUND,
     GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
-    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, GAME_ACTION_WHOLE_BOOK,
-    GAME_ACTION_WRITE_PAGE, OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
-    OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
-    OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
+    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, GAME_ACTION_USE_ON,
+    GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE, OPCODE_COMMUNICATION_HEAR_EMOTE,
+    OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE, OPCODE_COMMUNICATION_HEAR_SPEECH,
+    OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview,
+    name_of_game_action_opcode,
 };
 use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_SELL};
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
@@ -749,6 +750,9 @@ impl Connection {
                     self.handle_remove_shortcut(&action.action_data).await;
                 }
                 GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),
+                GAME_ACTION_USE_ON => {
+                    outputs.extend(self.handle_use_on(&action.action_data).await);
+                }
                 GAME_ACTION_BOOK_PAGE => {
                     outputs.extend(self.handle_page_request(&action.action_data).await);
                 }

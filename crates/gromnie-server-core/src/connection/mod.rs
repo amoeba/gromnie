@@ -18,6 +18,7 @@ mod builders;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod crafting;
 mod effects;
 mod examine;
 mod fellowship;
@@ -94,6 +95,8 @@ pub struct Connection {
     presence: Option<Presence>,
     /// While the character logs off.
     logging_off: Option<log_off::LoggingOff>,
+    /// While the character claps.
+    crafting: Option<crafting::Crafting>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -119,6 +122,7 @@ impl Connection {
             passwords: Arc::new(Passwords::inline()),
             presence: None,
             logging_off: None,
+            crafting: None,
             login: None,
             trusts_sender: false,
         }
