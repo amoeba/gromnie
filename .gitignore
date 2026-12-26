@@ -7,6 +7,7 @@ crates/gromnie-web/pkg
 
 # gromnie-server runtime data + worker build artifacts
 gromnie-data/
+looks.sql
 crates/gromnie-server-worker/build/
 crates/gromnie-server-worker/.wrangler/
 

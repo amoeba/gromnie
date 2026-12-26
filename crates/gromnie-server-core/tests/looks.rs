@@ -1,0 +1,336 @@
+//! Integration tests for what characters look like.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use asheron_rs::messages::s2c::ItemCreateObject;
+use asheron_rs::readers::ACDataType;
+use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
+use common::*;
+use gromnie_server_core::looks::tables::{Changes, Eyes, HairStyle, LookTable};
+use gromnie_server_core::npcs::{NpcRecord, temporary};
+use gromnie_server_core::store::MemoryStore;
+
+const CHAR_GEN: u32 = 0xF656;
+const CHAR_GEN_RESPONSE: u32 = 0xF643;
+/// What the client is told about a character that the server can't add.
+const CORRUPT: u32 = 5;
+
+const HEAD: u8 = 16;
+const UNDEAD: u32 = 11;
+const MALE: u32 = 1;
+const UNDEAD_SETUP: u32 = 0x0200_1A0E;
+const SKELETON_SETUP: u32 = 0x0200_1A9C;
+
+/// What a new character looks like, in the order of the client's message.
+#[derive(Clone, Copy)]
+struct Choice {
+    heritage: u32,
+    gender: u32,
+    eyes: u32,
+    nose: u32,
+    mouth: u32,
+    hair_color: u32,
+    eye_color: u32,
+    hair_style: u32,
+    skin_hue: f64,
+    hair_hue: f64,
+}
+
+const CHOICE: Choice = Choice {
+    heritage: UNDEAD,
+    gender: MALE,
+    eyes: 1,
+    nose: 0,
+    mouth: 1,
+    hair_color: 1,
+    eye_color: 1,
+    hair_style: 1,
+    skin_hue: 0.5,
+    hair_hue: 1.0,
+};
+
+impl Choice {
+    fn message(self, account: &str, name: &str) -> Vec<u8> {
+        let mut data = string_bytes(account);
+        let mut add = |values: &[u32]| data.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        add(&[1, self.heritage, self.gender]);
+        add(&[self.eyes, self.nose, self.mouth]);
+        add(&[self.hair_color, self.eye_color, self.hair_style]);
+        add(&[u32::MAX, 0, 0, 0, 0, 0, 0, 0]); // Clothes, without a hat
+        for hue in [self.skin_hue, self.hair_hue, 0.0, 0.0, 0.0, 0.0] {
+            data.extend(hue.to_le_bytes());
+        }
+        data.extend([0; 9 * 4]); // Template, attributes and so on
+        data.extend(55u32.to_le_bytes());
+        data.extend([0; 55 * 4]); // Skills
+        data.extend(string_bytes(name));
+        data.extend([0; 4 * 4]);
+        message(CHAR_GEN, &data)
+    }
+}
+
+fn texture(old: u32, new: u32) -> Changes {
+    Changes {
+        textures: vec![(HEAD, old, new)],
+        parts: Vec::new(),
+    }
+}
+
+fn hair(bald: bool, setup_id: Option<u32>, head: u32) -> HairStyle {
+    HairStyle {
+        bald,
+        setup_id,
+        changes: Changes {
+            textures: vec![(HEAD, 0x0500_0010, head + 0x0400_0000)],
+            parts: vec![(HEAD, head)],
+        },
+    }
+}
+
+fn eyes(new: u32, new_if_bald: u32) -> Eyes {
+    Eyes {
+        changes: texture(0x0500_0020, new),
+        changes_if_bald: texture(0x0500_0020, new_if_bald),
+    }
+}
+
+fn table() -> LookTable {
+    LookTable {
+        base_palette: 0x0400_007E,
+        body: Changes::default(),
+        skins: vec![0x0400_0100, 0x0400_0101, 0x0400_0102],
+        hair_colors: vec![vec![0x0400_0200], vec![0x0400_0210, 0x0400_0211]],
+        eye_colors: vec![0x0400_0300, 0x0400_0301],
+        hair_styles: vec![
+            hair(true, None, 0x0100_0400),
+            hair(false, Some(SKELETON_SETUP), 0x0100_0401),
+        ],
+        eyes: vec![
+            eyes(0x0500_0500, 0x0500_0510),
+            eyes(0x0500_0501, 0x0500_0511),
+        ],
+        noses: vec![texture(0x0500_0030, 0x0500_0600)],
+        mouths: vec![
+            texture(0x0500_0040, 0x0500_0700),
+            texture(0x0500_0040, 0x0500_0701),
+        ],
+    }
+}
+
+/// A server that has the table for one heritage and gender.
+fn server() -> (Server, Arc<FlakyStore>) {
+    let store = Arc::new(FlakyStore::default());
+    let tables = [((UNDEAD, MALE), table())].into();
+    store.inner.set_look_tables(tables).unwrap();
+    (Server::with_store(store.clone()), store)
+}
+
+/// Create a character, whose account has the same name. Returns its ID.
+async fn create(server: &Server, name: &str, choice: Choice) -> u32 {
+    let mut player = server.log_in(name).await;
+    let received = player.send(choice.message(name, name)).await;
+    let list = roster(&received);
+    list.characters.list[0].character_id.0
+}
+
+/// The character with this ID, if the client was told about it.
+fn object(received: &[Received], id: u32) -> Option<ItemCreateObject> {
+    let objects = received
+        .iter()
+        .filter(|(opcode, _)| *opcode == CREATE_OBJECT);
+    let mut objects = objects.map(|(_, payload)| {
+        let mut reader = Cursor::new(&payload[..]);
+        let object = ItemCreateObject::read(&mut reader).unwrap();
+        assert_eq!(reader.position(), payload.len() as u64);
+        object
+    });
+    objects.find(|object| object.object_id.0 == id)
+}
+
+/// Its look and setup.
+fn look(received: &[Received], id: u32) -> (ObjDesc, u32) {
+    let object = object(received, id).expect("no such character");
+    let setup = object.physics_description.setup_id.unwrap();
+    (object.object_description, setup.0)
+}
+
+/// What a character looks like to itself when it enters.
+async fn own_look(server: &Server, name: &str, choice: Choice) -> (ObjDesc, u32) {
+    let id = create(server, name, choice).await;
+    let received = server.log_in(name).await.enter(id).await;
+    look(&received, id)
+}
+
+fn is_plain((look, setup): &(ObjDesc, u32)) -> bool {
+    let changes = look.palette_count + look.texture_count + look.model_count;
+    changes == 0 && look.palette.is_none() && *setup == UNDEAD_SETUP
+}
+
+#[tokio::test]
+async fn players_look_the_way_they_chose_to_themselves_and_others() {
+    let (server, _) = server();
+    let watcher_id = server.add("watcher", "Watcher").await;
+    let mut watcher = server.enter("watcher", watcher_id).await;
+
+    let id = create(&server, "Bones", CHOICE).await;
+    let mut player = server.log_in("Bones").await;
+    let received = player.enter(id).await;
+
+    // The same as on the creation screen: hair, eyes, nose and mouth, with the
+    // skin, hair and eye colors. The client adds the types to the IDs.
+    let palette = |palette, offset, num_colors| Subpalette {
+        palette: DataId(palette),
+        offset,
+        num_colors,
+    };
+    let texture = |old, new| TextureMapChange {
+        part_index: HEAD,
+        old_tex_id: DataId(old),
+        new_tex_id: DataId(new),
+    };
+    let expected = ObjDesc {
+        version: 0x11,
+        palette_count: 3,
+        texture_count: 4,
+        model_count: 1,
+        palette: Some(DataId(0x7E)),
+        subpalettes: vec![
+            palette(0x101, 0, 24),
+            palette(0x211, 24, 8),
+            palette(0x301, 32, 8),
+        ],
+        tm_changes: vec![
+            texture(0x10, 0x401),
+            texture(0x20, 0x501),
+            texture(0x30, 0x600),
+            texture(0x40, 0x701),
+        ],
+        ap_changes: vec![AnimPartChange {
+            part_index: HEAD,
+            part_id: DataId(0x401),
+        }],
+    };
+    assert_eq!(look(&received, id), (expected.clone(), SKELETON_SETUP));
+    assert_eq!(look(&watcher.pushed(), id), (expected, SKELETON_SETUP));
+}
+
+/// NPCs have no looks of their own yet, so the tables mustn't change them.
+#[tokio::test]
+async fn npcs_look_the_same_with_and_without_a_table() {
+    let [npc, _] = temporary();
+    let npc = NpcRecord {
+        heritage: UNDEAD,
+        gender: MALE,
+        ..npc
+    };
+    let mut seen = Vec::new();
+    for tables in [[].into(), [((UNDEAD, MALE), table())].into()] {
+        let store = MemoryStore::new().with_npcs(vec![npc.clone()]);
+        store.set_look_tables(tables).unwrap();
+        let server = Server::with_store(Arc::new(store));
+        let id = create(&server, "ari", CHOICE).await;
+        let received = server.log_in("ari").await.enter(id).await;
+        assert!(is_plain(&look(&received, npc.id)));
+        seen.push((
+            is_plain(&look(&received, id)),
+            object(&received, npc.id).map(|npc| format!("{npc:?}")),
+        ));
+    }
+    assert!(seen[0].0 && !seen[1].0, "only the player has a look");
+    assert_eq!(seen[0].1, seen[1].1);
+}
+
+#[tokio::test]
+async fn a_body_can_have_other_parts_than_its_setup() {
+    let (server, store) = server();
+    let body = Changes {
+        textures: vec![(9, 0x0500_0050, 0x0500_0051)],
+        parts: vec![(HEAD, 0x0100_0900), (9, 0x0100_0901)],
+    };
+    let table = LookTable { body, ..table() };
+    let tables = [((UNDEAD, MALE), table)].into();
+    store.inner.set_look_tables(tables).unwrap();
+    let (look, _) = own_look(&server, "Bones", CHOICE).await;
+    // The hair comes with another head.
+    let parts = look.ap_changes.iter();
+    let parts: Vec<_> = parts.map(|p| (p.part_index, p.part_id.0)).collect();
+    assert_eq!(parts, [(9, 0x901), (HEAD, 0x401)]);
+    assert_eq!(look.tm_changes[0].new_tex_id, DataId(0x51));
+}
+
+#[tokio::test]
+async fn a_bald_head_has_its_own_eyes() {
+    let (server, _) = server();
+    let bald = Choice {
+        hair_style: 0,
+        ..CHOICE
+    };
+    let (look, setup) = own_look(&server, "Bald", bald).await;
+    assert_eq!(look.tm_changes[1].new_tex_id, DataId(0x511));
+    assert_eq!(setup, UNDEAD_SETUP, "it has no other body");
+}
+
+#[tokio::test]
+async fn a_look_that_nobody_can_choose_isnt_shown() {
+    let (server, _) = server();
+    #[rustfmt::skip]
+    let wrong = [
+        Choice { eyes: 2, ..CHOICE },
+        Choice { nose: 1, ..CHOICE },
+        Choice { mouth: 2, ..CHOICE },
+        Choice { hair_color: 2, ..CHOICE },
+        Choice { eye_color: 2, ..CHOICE },
+        Choice { hair_style: u32::MAX, ..CHOICE },
+        Choice { skin_hue: f64::NAN, ..CHOICE },
+        Choice { hair_hue: 1.5, ..CHOICE },
+    ];
+    for (index, choice) in wrong.into_iter().enumerate() {
+        let name = format!("Wrong{}", char::from(b'a' + index as u8));
+        let look = own_look(&server, &name, choice).await;
+        assert!(is_plain(&look), "{index}: {look:?}");
+    }
+}
+
+#[tokio::test]
+async fn characters_without_looks_or_a_table_enter_as_before() {
+    let (server, store) = server();
+    let old = server.add("old", "Old").await;
+    let received = server.log_in("old").await.enter(old).await;
+    assert_eq!(look(&received, old).0.version, 0x11);
+    assert_eq!(look(&received, old).0.model_count, 0);
+
+    let id = create(&server, "Bones", CHOICE).await;
+    store.failing_looks.store(true, Ordering::Relaxed);
+    let mut player = server.log_in("Bones").await;
+    assert!(is_plain(&look(&player.enter(id).await, id)));
+    assert!(player.log().contains("STORE_ERROR look_table"));
+
+    store.failing_looks.store(false, Ordering::Relaxed);
+    store.inner.set_look_tables([].into()).unwrap();
+    let received = server.log_in("Bones").await.enter(id).await;
+    assert!(is_plain(&look(&received, id)));
+}
+
+#[tokio::test]
+async fn nobody_can_have_an_unknown_heritage_or_gender() {
+    let (server, _) = server();
+    for (heritage, gender) in [(0, 1), (14, 1), (1, 0), (1, 3), (u32::MAX, 1)] {
+        let choice = Choice {
+            heritage,
+            gender,
+            ..CHOICE
+        };
+        let mut player = server.log_in("odd").await;
+        let received = player.send(choice.message("odd", "Odd")).await;
+        assert_eq!(opcodes(&received), [CHAR_GEN_RESPONSE]);
+        let response = only(&received, CHAR_GEN_RESPONSE);
+        assert_eq!(response, CORRUPT.to_le_bytes(), "{heritage} {gender}");
+    }
+    let characters = server.store.list_characters("odd").await.unwrap();
+    assert_eq!(characters, []);
+}

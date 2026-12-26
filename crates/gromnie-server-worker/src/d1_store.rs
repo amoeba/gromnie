@@ -14,6 +14,8 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem, definitions};
+use gromnie_server_core::looks::store as look_store;
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::npcs::{self, NpcRecord};
@@ -914,6 +916,26 @@ impl Store for D1Store {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let params = [heritage, gender].map(|number| JsValue::from_f64(number.into()));
+            let stmt = self
+                .world
+                .prepare(look_store::get(None))
+                .bind(&params)
+                .map_err(err)?;
+            let looks: Option<String> = SendFuture::new(stmt.first(Some("looks")))
+                .await
+                .map_err(err)?;
+            let table = looks.map(|looks| serde_json::from_str(&looks));
+            table.transpose().map_err(look_store::unreadable)
         })
     }
 

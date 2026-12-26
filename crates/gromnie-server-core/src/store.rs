@@ -43,6 +43,7 @@ pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
 use crate::items::store::{Items, Moved};
 use crate::items::{Definition, GiveItem, ItemRecord, Move, NewItem, Stack, definitions};
+use crate::looks::tables::{LookTable, LookTables};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::npcs::{self, NpcRecord};
@@ -420,6 +421,14 @@ pub trait Store: Send + Sync + 'static {
     fn npcs(&self)
     -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
 
+    /// What characters of a heritage and gender can look like. `None` if the
+    /// operator didn't import that, which only they can.
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>>;
+
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
     /// an error.
@@ -515,18 +524,19 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the world database (world info, what kinds of items there
-/// are, and NPCs). The default rows are inserted by the schema migration; customize
-/// by updating them afterwards. See `items::definitions` and `npcs`.
+/// Canonical schema for the world database (world info, looks, what kinds of items
+/// there are, and NPCs). The default rows are inserted by the schema migration;
+/// customize by updating them afterwards. See `items::definitions` and `npcs`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
         None => "world_info".to_string(),
     };
     let items = definitions::schema(prefix);
+    let looks = crate::looks::store::schema(prefix);
     let npcs = npcs::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {npcs}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {looks} {npcs}"
     )
 }
 
@@ -546,6 +556,7 @@ pub struct MemoryStore {
     oaths: Arc<Mutex<HashMap<u32, Oath>>>,
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
+    looks: Arc<Mutex<LookTables>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
     npcs: Arc<Vec<NpcRecord>>,
@@ -577,6 +588,12 @@ impl MemoryStore {
         }
         lock(&self.moderation)?.roles.insert(account.into(), role);
         Ok(true)
+    }
+
+    /// Replace what characters can look like, for the operator.
+    pub fn set_look_tables(&self, tables: LookTables) -> Result<(), StoreError> {
+        *lock(&self.looks)? = tables;
+        Ok(())
     }
 
     /// Give the character called `name`, in any case, a new item, for the
@@ -1076,6 +1093,14 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.npcs.to_vec()) })
+    }
+
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.looks)?.get(&(heritage, gender)).cloned()) })
     }
 
     fn get_role<'a>(

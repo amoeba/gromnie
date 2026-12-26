@@ -4,12 +4,16 @@
 //! carried in its `PhysicsDesc` (`Item_CreateObject`). Character creation
 //! selects the body setup through the character's heritage and gender; the
 //! remaining CharGen fields only customize palettes/textures/models on top of
-//! that setup. Heritage and gender also select how the body moves, how it
+//! that setup (see `looks`). Heritage and gender also select how the body moves, how it
 //! sounds, its effects, and its size. This module maps them to the retail values
 //! (extracted from `client_portal.dat`'s CharacterGenerator table) and keeps
 //! the mapping in one place for storage and world entry.
 
+use std::sync::Arc;
+
 use asheron_rs::enums::{Gender, HeritageGroup};
+
+use crate::looks::tables::Look;
 
 /// Default character setup: human (Aluvian/Gharu'ndim/Sho/Viamontian) male.
 pub const DEFAULT_SETUP_ID: u32 = 0x0200_0001;
@@ -50,6 +54,20 @@ impl CharacterSetup {
             heritage_group,
             gender,
         }
+    }
+}
+
+/// All that clients are told about how a character looks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Appearance {
+    pub(crate) setup: CharacterSetup,
+    /// `None` if it's only the setup.
+    pub(crate) look: Option<Arc<Look>>,
+}
+
+impl From<CharacterSetup> for Appearance {
+    fn from(setup: CharacterSetup) -> Self {
+        Self { setup, look: None }
     }
 }
 

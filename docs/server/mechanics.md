@@ -16,9 +16,9 @@ A mechanic that isn't listed is **undecided**.
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
-| Character select | List, create and enter with characters; logging off to character select. The looks chosen at creation are stored, but nobody sees them yet | |
+| Character select | List, create and enter with characters; logging off to character select. The clothes chosen at creation are stored, but nobody sees them yet | |
 | World entry | Everyone enters at one fixed spawn point | |
-| Seeing players | Players appear and disappear for others who are near | Appearance changes |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes and skin that they chose, if the operator [imported those](#looks) | Clothes, appearance changes |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -42,6 +42,21 @@ A mechanic that isn't listed is **undecided**.
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 | Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart from that, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal and Sack so far | Data for more kinds of items, as those are temporary; the starting items that retail gave each profession; how fast players may move items (undecided: 30 at once, then 1 a second) |
 | NPCs that stand still and speak | Characters that the server runs. Players near them see them, on the radar too, and can examine them. One that's used within 5 m says its line to that player alone. They come from the world database, which is read once: changes need a restart. The two near the spawn point are temporary | Undecided: walking players to an NPC that's too far away, NPCs that turn to the player and wave or nod, their looks and clothes, what Assess Creature shows of them, and whether players can have the name of an NPC |
+
+### Looks
+
+What players can look like is in the game's files, which gromnie-server doesn't
+come with. Import it from your own client:
+
+```bash
+gromnie-server import-looks "path/to/client_portal.dat"
+```
+
+The server can be running: players look the way they chose the next time they
+enter the world. Until then, and for characters whose choices don't exist,
+everyone has the plain body of their heritage and gender. For a server on
+Cloudflare, see
+[its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 
 ## Out
 

@@ -53,8 +53,8 @@ const UNKNOWN_CAPACITY: u8 = 0xFF;
 const BEHAVIOR: ObjectDescriptionFlag =
     ObjectDescriptionFlag::STUCK.union(ObjectDescriptionFlag::VENDOR);
 
-/// TODO: They're all bare, as players are, until the server knows looks and
-/// clothes.
+/// TODO: They're all bare, because their definitions don't say anything about
+/// looks and clothes yet.
 fn describe(npc: &Npc) -> ItemCreateObject {
     let body = body_for(npc.setup.heritage_group, npc.setup.gender);
     let scale = body.scale();

@@ -13,6 +13,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
@@ -179,22 +180,9 @@ fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
     v
 }
 
+/// An Aluvian man.
 fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
-    // ACE-format fallback (standard parse fails first, ACE fallback reads the name).
-    let mut payload = string_bytes(account);
-    for _ in 0..17 {
-        payload.extend_from_slice(&0u32.to_le_bytes());
-    }
-    for _ in 0..6 {
-        payload.extend_from_slice(&0u64.to_le_bytes());
-    }
-    for _ in 0..9 {
-        payload.extend_from_slice(&0u32.to_le_bytes());
-    }
-    payload.extend_from_slice(&55u32.to_le_bytes());
-    payload.extend_from_slice(&[0; 55 * 4]); // No skills
-    payload.extend_from_slice(&string_bytes(name));
-    payload
+    chargen_payload_with_setup(account, name, 1, 1)
 }
 
 // ---------- test harness ----------
@@ -1436,6 +1424,14 @@ impl Store for FlakyStore {
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         self.inner.npcs()
+    }
+
+    fn look_table(
+        &self,
+        heritage: u32,
+        gender: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<LookTable>, StoreError>> + Send + '_>> {
+        self.inner.look_table(heritage, gender)
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

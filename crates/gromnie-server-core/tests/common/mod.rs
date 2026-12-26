@@ -20,6 +20,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
@@ -126,6 +127,8 @@ pub struct FlakyStore {
     pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
     pub failing_oaths: AtomicBool,
+    /// Only for reading what characters can look like.
+    pub failing_looks: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
     /// Only for reading the NPCs.
@@ -398,6 +401,13 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.npcs())
+    }
+
+    fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
+        if self.failing_looks.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.look_table(heritage, gender))
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

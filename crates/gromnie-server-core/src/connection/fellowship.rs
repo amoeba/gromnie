@@ -13,7 +13,7 @@ use super::world_entry::{
 };
 use crate::fellowship::{Action, Error, Event, Fellow, Snapshot};
 use crate::protocol::{CONFIRMATION_TYPE_FELLOWSHIP, encode_message};
-use crate::world::{Avatar, News, Presence, Sighting};
+use crate::world::{News, Presence, Sighting};
 
 const EVENT_FELLOWSHIP_QUIT: u32 = 0x00A3;
 const EVENT_FELLOWSHIP_DISMISS: u32 = 0x00A4;
@@ -183,9 +183,7 @@ impl Connection {
                     let (id, _) = self.actor_identity();
                     self.build_visibility(id, shown)
                 }
-                Sighting::Appeared(Avatar { id, name, setup }, state) => {
-                    self.build_appearance(id, &name, setup, state)
-                }
+                Sighting::Appeared(avatar, state) => self.build_appearance(&avatar, state),
                 Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),
