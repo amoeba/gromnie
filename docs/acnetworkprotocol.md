@@ -334,9 +334,9 @@ Character creation establishes the player's appearance setup:
   `Item_CreateObject`'s `PhysicsDesc.SetupId`; `Login_PlayerDescription`
   also carries `HeritageGroup` and `Gender` int properties.
 - The same `Item_CreateObject` has an `ObjDesc` with the palettes, textures and
-  models of the chosen face, hair, eyes and skin, if the operator imported what
-  players can choose from (`looks/tables.rs`). Without that, it's empty and the
-  client shows the basic body model. The clothes aren't sent yet.
+  models of the chosen face, hair, eyes, skin and clothes, if the operator
+  imported what players can choose from (`looks/tables.rs`). Without that, it's
+  empty and the client shows the basic body model.
 
-Nobody can wear anything yet, and there are no objects in the world other than
-players.
+The clothes are only part of the look. Nobody can wear items yet, and there are
+no objects in the world other than players.

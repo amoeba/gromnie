@@ -36,7 +36,7 @@ from Tells, and the messages of Examining players.
 | World entry | Action | `CharacterLoginCompleteNotification` |
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
 | World entry | Event | `LoginPlayerDescription` |
-| Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject` |
+| Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject`, `ItemObjDescEvent` |
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents` |
@@ -78,6 +78,9 @@ from Tells, and the messages of Examining players.
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
 | Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
+| Barber | Action | `CharacterFinishBarber` |
+| Barber | Event | `CharacterStartBarber` |
+| Barber | S2C | `QualitiesPrivateUpdateDataId` |
 | System messages | S2C | `CommunicationTextboxString` |
 | System messages | Event | `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` |
 | Admin and moderation | Action | `CharacterAbuseLogRequest`, `CommunicationAddToChannel`, `CommunicationRemoveFromChannel`, `CommunicationChannelList`, `CommunicationChannelIndex` |
@@ -96,7 +99,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
-| Seeing players | S2C | `ItemObjDescEvent`, `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
+| Seeing players | S2C | `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
 | System messages | Event | `CommunicationPopUpString`, `CommunicationTransientString` |
@@ -141,8 +144,6 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateRestrictions`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
 | Chess | Action | `GameJoin`, `GameQuit`, `GameMove`, `GameMovePass`, `GameStalemate` |
 | Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
-| Barber | Action | `CharacterFinishBarber` |
-| Barber | Event | `CharacterStartBarber` |
 | Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsPlayScriptId` |
 | Sounds and visual effects | Event | `MiscPortalStormBrewing`, `MiscPortalStormImminent`, `MiscPortalStorm`, `MiscPortalStormSubsided` |
 
@@ -153,7 +154,7 @@ a mechanic that's in scope needs it, and move it to that mechanic's row above.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesPrivateUpdateDataId`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
 
 ## Packet flags
 

@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+pub mod looks;
 mod messages;
 
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
@@ -123,12 +125,16 @@ pub struct FlakyStore {
     pub failing: AtomicBool,
     /// Whether to wait before replacing stats.
     pub hanging_stats: AtomicBool,
+    /// Only for replacing stats.
+    pub failing_saves: AtomicBool,
     /// Whether to wait before storing time played.
     pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
     pub failing_oaths: AtomicBool,
     /// Only for reading what characters can look like.
     pub failing_looks: AtomicBool,
+    /// Only for reading what clothes look like.
+    pub failing_clothing: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
     /// Only for reading the NPCs.
@@ -217,6 +223,9 @@ impl Store for FlakyStore {
                 false => Poll::Ready(()),
             })
             .await;
+            if self.failing_saves.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
             result.await
         })
     }
@@ -401,6 +410,13 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.npcs())
+    }
+
+    fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {
+        if self.failing_clothing.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.clothing(ids))
     }
 
     fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {

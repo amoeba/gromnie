@@ -13,6 +13,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
@@ -1424,6 +1425,10 @@ impl Store for FlakyStore {
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         self.inner.npcs()
+    }
+
+    fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {
+        self.inner.clothing(ids)
     }
 
     fn look_table(

@@ -12,8 +12,9 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{Gender, HeritageGroup};
+use asheron_rs::types::ObjDesc;
 
-use crate::looks::tables::Look;
+use crate::looks::tables::{Look, plain_description};
 
 /// Default character setup: human (Aluvian/Gharu'ndim/Sho/Viamontian) male.
 pub const DEFAULT_SETUP_ID: u32 = 0x0200_0001;
@@ -63,6 +64,14 @@ pub(crate) struct Appearance {
     pub(crate) setup: CharacterSetup,
     /// `None` if it's only the setup.
     pub(crate) look: Option<Arc<Look>>,
+}
+
+impl Appearance {
+    /// What's different from the setup.
+    pub(crate) fn description(&self) -> ObjDesc {
+        let look = self.look.as_ref();
+        look.map_or_else(plain_description, |look| look.description.clone())
+    }
 }
 
 impl From<CharacterSetup> for Appearance {
