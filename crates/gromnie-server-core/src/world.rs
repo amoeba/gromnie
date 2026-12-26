@@ -26,6 +26,7 @@ use crate::items::Item;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
+use crate::npcs::Npc;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
@@ -35,11 +36,13 @@ mod examine;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
+mod npcs;
 mod oaths;
 mod staff;
 
 pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
+pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
 
 /// How many events can wait for a client.
@@ -85,6 +88,7 @@ pub struct World {
     oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     /// The same for the items on the ground.
     ground_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    npcs: npcs::Npcs,
 }
 
 /// What others see of a character.
@@ -198,6 +202,7 @@ pub(crate) enum Sighting {
     /// The player's own character isn't hidden anymore.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
+    NpcAppeared(Arc<Npc>),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -232,6 +237,8 @@ struct State {
     orders: Throttle,
     /// By account.
     examinations: Throttle,
+    /// By account.
+    uses: Throttle,
     /// By account.
     haircuts: Throttle,
     /// By account.
@@ -308,6 +315,7 @@ impl Default for World {
                 lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
+                uses: Throttle::new(npcs::USES.0, npcs::USES.1),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
@@ -319,6 +327,7 @@ impl Default for World {
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            npcs: npcs::Npcs::default(),
         }
     }
 }
@@ -527,6 +536,7 @@ impl World {
             mailbox,
             seen: BTreeMap::new(),
             seen_items: BTreeMap::new(),
+            seen_npcs: BTreeSet::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -646,6 +656,8 @@ pub(crate) struct Presence {
     seen: BTreeMap<u32, Seen>,
     /// The tokens of the items on the ground that it was told about.
     seen_items: BTreeMap<u32, u64>,
+    /// The IDs of the NPCs that the client was told about.
+    seen_npcs: BTreeSet<u32>,
     attempts: examine::Attempts,
 }
 
@@ -1005,6 +1017,7 @@ impl Presence {
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
+        sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings
     }
 
@@ -1140,6 +1153,7 @@ mod tests {
     fn names(sightings: &[Sighting]) -> Vec<String> {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
+            Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),

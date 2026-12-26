@@ -4,10 +4,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    GameEvent as GameEventType, GameMessageGroup, MessageQueue, PacketHeaderFlags, S2CMessage,
+    ContainerProperties, GameEvent as GameEventType, GameMessageGroup, MessageQueue,
+    PacketHeaderFlags, S2CMessage, TradeSide,
 };
 
-use asheron_rs::gameactions::CharacterLoginCompleteNotification;
+use asheron_rs::gameactions::{
+    CharacterLoginCompleteNotification, TradeAcceptTrade as TradeAcceptTradeAction,
+};
 use asheron_rs::gameevents::{
     MagicRemoveEnchantment, MagicUpdateEnchantment, TradeAcceptTrade as TradeAcceptTradeEvent,
     TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade as TradeDeclineTradeEvent, TradeOpenTrade,
@@ -42,7 +45,9 @@ use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
+use asheron_rs::types::{
+    BlobFragments, ConnectRequestHeader, ContentProfile, ObjectId, PackableList, Trade,
+};
 use asheron_rs::writers::{ACWritable, write_string, write_u32};
 use tracing::{debug, error, info, warn};
 
@@ -125,8 +130,56 @@ pub struct Client {
 pub struct PendingTradeState {
     pub initiator_id: u32,
     pub partner_id: u32,
-    pub stamp: i64,
+    /// When it started, in seconds on the server's clock
+    pub stamp: f64,
+    /// The items that the player offers
+    pub items: Vec<u32>,
+    /// The items that the partner offers
+    pub partner_items: Vec<u32>,
 }
+
+impl PendingTradeState {
+    fn items_of(&mut self, side: &TradeSide) -> &mut Vec<u32> {
+        match side {
+            TradeSide::Self_ => &mut self.items,
+            TradeSide::Partner => &mut self.partner_items,
+        }
+    }
+
+    /// What the retail client sends to accept the trade as it is now
+    pub fn accept(&self) -> TradeAcceptTradeAction {
+        let list = |ids: &[u32]| PackableList {
+            count: ids.len() as u32,
+            list: ids
+                .iter()
+                .map(|id| ContentProfile {
+                    object_id: ObjectId(*id),
+                    container_type: ContainerProperties::None,
+                })
+                .collect(),
+        };
+        // The partner gets the initiator's ID twice. The retail client sends whether
+        // the player is the initiator, not an ID.
+        let is_initiator = self.initiator_id != self.partner_id;
+        TradeAcceptTradeAction {
+            contents: Trade {
+                partner_id: ObjectId(self.partner_id),
+                stamp: self.stamp,
+                status: OPEN_TRADE,
+                initiator_id: ObjectId(is_initiator.into()),
+                accepted: true,
+                partner_accepted: false,
+                items: list(&self.items),
+                partner_items: list(&self.partner_items),
+            },
+        }
+    }
+}
+
+/// The status of a trade that has started, from the retail client's
+/// `Trade::Register`. All accepts in retail captures have it, except for those
+/// without a trade.
+const OPEN_TRADE: u32 = 2;
 
 /// The fragment group for a message's queue in protocol.xml.
 fn group_for_queue(queue: MessageQueue) -> GameMessageGroup {
@@ -1998,6 +2051,8 @@ impl GameEventHandler<TradeRegisterTrade> for Client {
             initiator_id: event.initiator_id.0,
             partner_id: event.partner_id.0,
             stamp: event.stamp,
+            items: Vec::new(),
+            partner_items: Vec::new(),
         });
     }
 }
@@ -2018,12 +2073,23 @@ impl GameEventHandler<TradeCloseTrade> for Client {
 impl GameEventHandler<TradeAddToTrade> for Client {
     fn handle(&mut self, event: TradeAddToTrade) {
         info!(target: "net", "Item added to trade: item_id=0x{:08X}", event.object_id.0);
+        if let Some(trade) = &mut self.pending_trade {
+            let items = trade.items_of(&event.side);
+            if !items.contains(&event.object_id.0) {
+                items.push(event.object_id.0);
+            }
+        }
     }
 }
 
 impl GameEventHandler<TradeRemoveFromTrade> for Client {
     fn handle(&mut self, event: TradeRemoveFromTrade) {
         info!(target: "net", "Item removed from trade: item_id=0x{:08X}", event.object_id.0);
+        if let Some(trade) = &mut self.pending_trade {
+            trade
+                .items_of(&event.side)
+                .retain(|id| *id != event.object_id.0);
+        }
     }
 }
 
@@ -2042,12 +2108,19 @@ impl GameEventHandler<TradeDeclineTradeEvent> for Client {
 impl GameEventHandler<TradeResetTradeEvent> for Client {
     fn handle(&mut self, _event: TradeResetTradeEvent) {
         info!(target: "net", "Trade reset");
+        if let Some(trade) = &mut self.pending_trade {
+            trade.items.clear();
+            trade.partner_items.clear();
+        }
     }
 }
 
 impl GameEventHandler<TradeTradeFailure> for Client {
     fn handle(&mut self, event: TradeTradeFailure) {
         info!(target: "net", "Trade failure: {:?}", event);
+        if let Some(trade) = &mut self.pending_trade {
+            trade.items.retain(|id| *id != event.object_id.0);
+        }
     }
 }
 
@@ -2742,12 +2815,73 @@ mod tests {
             GameEventMessage::TradeRegisterTrade(TradeRegisterTrade {
                 initiator_id: ObjectId(0x5000_0001),
                 partner_id: ObjectId(0x5000_0002),
-                stamp: 42,
+                stamp: 42.5,
             }),
             GameEventType::TradeRegisterTrade,
         ));
         assert!(client.pending_trade().is_some(), "the trade is open");
         (client, event_rx)
+    }
+
+    /// The retail client does, so that a server can check that both players mean the
+    /// same items.
+    #[tokio::test]
+    async fn accepting_a_trade_lists_what_both_players_offer() {
+        let (mut client, _event_rx) = trading_client().await;
+        let mut hear = |event, event_type| {
+            client.handle_message(game_event_wire_message(event, event_type));
+            client.pending_trade().unwrap().accept().contents
+        };
+        let mut add = |id, side| {
+            let event = GameEventMessage::TradeAddToTrade(TradeAddToTrade {
+                object_id: ObjectId(id),
+                side,
+                slot: 0,
+            });
+            hear(event, GameEventType::TradeAddToTrade)
+        };
+        let ids = |list: &PackableList<ContentProfile>| -> Vec<u32> {
+            assert_eq!(list.count as usize, list.list.len());
+            list.list.iter().map(|item| item.object_id.0).collect()
+        };
+        add(0x8000_0001, TradeSide::Self_);
+        add(0x8000_0002, TradeSide::Self_);
+        add(0x8000_0002, TradeSide::Self_);
+        let trade = add(0x8000_0003, TradeSide::Partner);
+        assert_eq!(ids(&trade.items), [0x8000_0001, 0x8000_0002]);
+        assert_eq!(ids(&trade.partner_items), [0x8000_0003]);
+        assert_eq!(trade.partner_id, ObjectId(0x5000_0002));
+        assert_eq!(trade.stamp, 42.5);
+        assert_eq!(trade.status, 2);
+        assert_eq!(trade.initiator_id, ObjectId(1));
+        assert!(trade.accepted);
+
+        let failure = TradeTradeFailure {
+            object_id: ObjectId(0x8000_0001),
+            reason: 0,
+        };
+        let trade = hear(
+            GameEventMessage::TradeTradeFailure(failure),
+            GameEventType::TradeTradeFailure,
+        );
+        assert_eq!(ids(&trade.items), [0x8000_0002]);
+        let removed = TradeRemoveFromTrade {
+            object_id: ObjectId(0x8000_0003),
+            side: TradeSide::Partner,
+        };
+        let trade = hear(
+            GameEventMessage::TradeRemoveFromTrade(removed),
+            GameEventType::TradeRemoveFromTrade,
+        );
+        assert!(ids(&trade.partner_items).is_empty());
+        let reset = TradeResetTradeEvent {
+            object_id: ObjectId(0),
+        };
+        let trade = hear(
+            GameEventMessage::TradeResetTrade(reset),
+            GameEventType::TradeResetTrade,
+        );
+        assert!(ids(&trade.items).is_empty());
     }
 
     /// Retail servers and ACE keep the trade open after these, and players go on to
@@ -2777,7 +2911,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} closed the trade"));
             assert_eq!(trade.initiator_id, 0x5000_0001);
             assert_eq!(trade.partner_id, 0x5000_0002);
-            assert_eq!(trade.stamp, 42);
+            assert_eq!(trade.stamp, 42.5);
         }
 
         let (mut client, _event_rx) = trading_client().await;

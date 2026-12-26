@@ -187,6 +187,7 @@ impl Connection {
                     self.build_visibility(id, shown)
                 }
                 Sighting::Appeared(avatar, state) => self.build_appearance(&avatar, state),
+                Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
                 }

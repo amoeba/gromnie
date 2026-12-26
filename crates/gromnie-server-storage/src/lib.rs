@@ -5,7 +5,7 @@
 //!
 //!   - **auth**  — `auth.db` (or in-memory): accounts
 //!   - **shard** — `shard.db` (or in-memory): characters
-//!   - **world** — `world.db` (or in-memory): world info, kinds of items
+//!   - **world** — `world.db` (or in-memory): world info, kinds of items, NPCs
 //!
 //! `open_file(dir)` attaches three files under `dir` and creates them
 //! (recursively creating the directory). `in_memory()` attaches three
@@ -36,6 +36,7 @@ use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::{LookTable, Tables as ImportedLooks};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -908,6 +909,20 @@ impl Store for SqliteStore {
         Box::pin(
             async move { self.change_character(&shard_sql::break_oath(SHARD), (vassal, patron)) },
         )
+    }
+
+    fn npcs(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&npcs::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let npcs = rows.iter().filter_map(|npc| serde_json::from_str(npc).ok());
+            Ok(npcs.collect())
+        })
     }
 
     fn world_info(

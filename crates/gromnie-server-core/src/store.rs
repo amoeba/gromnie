@@ -49,6 +49,7 @@ use crate::looks::clothing::ClothingTables;
 use crate::looks::tables::{LookTable, Tables as ImportedLooks};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
+use crate::npcs::{self, NpcRecord};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -431,6 +432,10 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
 
+    /// All NPCs, in the order of their IDs.
+    fn npcs(&self)
+    -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
+
     /// What characters of a heritage and gender can look like. `None` if the
     /// operator didn't import that, which only they can.
     fn look_table(
@@ -540,9 +545,9 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the world database (world info, looks, and what kinds of
-/// items there are). The default rows are inserted by the schema migration; customize
-/// by updating them afterwards. For items, see `items::definitions`.
+/// Canonical schema for the world database (world info, looks, what kinds of items
+/// there are, and NPCs). The default rows are inserted by the schema migration;
+/// customize by updating them afterwards. See `items::definitions` and `npcs`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -550,8 +555,9 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     };
     let items = definitions::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
+    let npcs = npcs::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {looks}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {looks} {npcs}"
     )
 }
 
@@ -574,6 +580,7 @@ pub struct MemoryStore {
     looks: Arc<Mutex<ImportedLooks>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
+    npcs: Arc<Vec<NpcRecord>>,
 }
 
 #[derive(Clone, Debug)]
@@ -585,6 +592,13 @@ struct StoredAccount {
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Have these NPCs. Without this, there are none.
+    pub fn with_npcs(mut self, mut npcs: Vec<NpcRecord>) -> Self {
+        npcs.sort_by_key(|npc| npc.id);
+        self.npcs = Arc::new(npcs);
+        self
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an
@@ -1110,6 +1124,12 @@ impl Store for MemoryStore {
                 max_connections: 1,
             })
         })
+    }
+
+    fn npcs(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(self.npcs.to_vec()) })
     }
 
     fn look_table(

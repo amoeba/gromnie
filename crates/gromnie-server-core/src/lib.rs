@@ -43,7 +43,8 @@
 //! deleting and restoring characters, and how long a character has been played
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
-//! Characters carry the items that the operator gave them (`items`).
+//! Characters carry the items that the operator gave them (`items`). NPCs stand in
+//! the world, and say a line to players who use them (`npcs`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -84,6 +85,7 @@ pub mod looks;
 pub mod moderation;
 mod movement;
 mod name;
+pub mod npcs;
 mod packet_keys;
 pub mod passwords;
 pub mod protocol;

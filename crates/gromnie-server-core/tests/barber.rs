@@ -16,6 +16,8 @@ use common::looks::*;
 use common::*;
 use gromnie_server_core::looks::Looks;
 use gromnie_server_core::looks::tables::{LookTable, Tables};
+use gromnie_server_core::npcs::temporary;
+use gromnie_server_core::store::MemoryStore;
 
 const START_BARBER: u32 = 0x75;
 const FINISH_BARBER: u32 = 0x311;
@@ -516,4 +518,20 @@ async fn slashes_work_and_other_commands_are_as_before() {
     assert_eq!(started(&received), FORM);
     let received = shop.player.send(talk("@barbers")).await;
     assert!(text(&received).contains("command"));
+}
+
+#[tokio::test]
+async fn others_see_a_new_look_next_to_an_npc() {
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_npcs(temporary().to_vec());
+    store.inner.set_look_tables(tables()).unwrap();
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    let mut shop = Shop::on(server, store, CHOICE).await;
+    shop.open().await;
+    shop.finish(NEW_FORM).await;
+    let received = shop.watcher.pushed();
+    assert_eq!(opcodes(&received), [OBJ_DESC_EVENT], "nothing about NPCs");
+    let (id, look, _) = changed(&received);
+    assert_eq!((id, shown(&look)), (shop.id, new_look()));
 }
