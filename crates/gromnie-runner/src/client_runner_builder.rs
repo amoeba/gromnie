@@ -277,7 +277,7 @@ impl ClientRunnerBuilder {
         };
 
         // Note: Scripting consumer will be created separately after client creation
-        // because it needs Arc<RwLock<Client>> which isn't available in the factory pattern
+        // because it needs the client's ClientLink, which the factories don't get
 
         Ok(ClientRunner {
             mode,

@@ -3167,6 +3167,19 @@ mod tests {
             GameEventType::TradeCloseTrade,
         ));
         check(&client, None);
+
+        // The server can start a new session without the old one being lost first.
+        start(&mut client);
+        check(&client, Some((0, 0)));
+        let mut header = PacketHeader::with_flags(PacketHeaderFlags::CONNECT_REQUEST);
+        header.size = 32;
+        let mut packet = Vec::new();
+        header.write(&mut Cursor::new(&mut packet)).unwrap();
+        packet.extend([0; 32]);
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let server = "127.0.0.1:9000".parse().unwrap();
+        client.process_packet(&packet, packet.len(), &server).await;
+        check(&client, None);
     }
 
     /// ACE ignores what an accept lists and agrees to whatever is offered by then.

@@ -40,7 +40,10 @@ impl PendingTradeState {
                 }
             }
             ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff))
-            | ClientEvent::System(ClientSystemEvent::Disconnected { .. }) => *trade = None,
+            // A new session starts with this one.
+            | ClientEvent::System(
+                ClientSystemEvent::Disconnected { .. } | ClientSystemEvent::AuthenticationSucceeded,
+            ) => *trade = None,
             _ => {}
         }
     }
