@@ -58,6 +58,7 @@ use asheron_rs::readers::ACDataType;
 use crate::appearance::Appearance;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
+use crate::looks::clothing::worn_clothes;
 use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
@@ -630,6 +631,7 @@ impl Connection {
                             return outputs;
                         };
                         self.flow.load = Load::new(items.items());
+                        self.flow.clothes = worn_clothes(items.items());
                         // The client isn't told about the other items, but they
                         // can come back.
                         stats.shortcuts.retain(|item| item == id || items.has(item));

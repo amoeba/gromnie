@@ -1,0 +1,180 @@
+//! Integration tests for what clothes do to a character's look. What they do to
+//! the items is in `wearing.rs`.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{EquipMask, ItemType};
+use common::items::{CAP, DAGGER, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear};
+use common::looks::{
+    CAP_MODEL, CHEST, CHOICE, Choice, DRESSED, HEAD, LEG, OBJ_DESC_EVENT, SHIRT_MODEL, changed,
+    create, look, server, shown, tables,
+};
+use common::vendors::{sell, vendor};
+use common::*;
+use gromnie_server_core::store::Store;
+
+const HAIR: (u8, u32) = (HEAD, 0x401);
+
+struct Dressing {
+    server: Server,
+    store: Arc<FlakyStore>,
+    id: u32,
+    player: Player,
+    watcher: Player,
+}
+
+impl Dressing {
+    async fn new(choice: Choice) -> Self {
+        let (server, store) = server();
+        Self::with(server, store, choice).await
+    }
+
+    async fn with(server: Server, store: Arc<FlakyStore>, choice: Choice) -> Self {
+        let id = create(&server, "Bones", choice).await;
+        let watcher = server.add("watcher", "Watcher").await;
+        let mut player = server.enter("Bones", id).await;
+        let mut watcher = server.enter("watcher", watcher).await;
+        player.pushed();
+        watcher.pushed();
+        Self {
+            server,
+            store,
+            id,
+            player,
+            watcher,
+        }
+    }
+
+    async fn give(&self, class: u32) -> u32 {
+        self.store.give("Bones", class, 1).await
+    }
+
+    /// Do something that changes the look. Returns the new parts, which everyone
+    /// has to see, and the number of the change.
+    async fn change(&mut self, message: Vec<u8>) -> (Vec<(u8, u32)>, u16) {
+        let own = changed(&self.player.send(message).await);
+        assert_eq!(own.0, self.id);
+        assert_eq!(changed(&self.watcher.pushed()), own);
+        (shown(&own.1).0, own.2)
+    }
+
+    /// The same for something that doesn't.
+    async fn keep(&mut self, message: Vec<u8>) {
+        let mut received = self.player.send(message).await;
+        received.extend(self.watcher.pushed());
+        assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
+    }
+}
+
+/// What the player chose at creation comes back when they take it off.
+#[tokio::test]
+async fn everyone_sees_the_clothes_that_a_player_puts_on() {
+    let mut test = Dressing::new(DRESSED).await;
+    let me = test.id;
+    let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
+    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+
+    let (parts, first) = test.change(wear(shirt_id, shirt())).await;
+    let with_shirt = [(CHEST, SHIRT_MODEL), chosen[1], chosen[2]];
+    assert_eq!(parts, with_shirt);
+    let (parts, second) = test.change(wear(cap, EquipMask::HEAD)).await;
+    let with_both = [with_shirt[0], (HEAD, CAP_MODEL), chosen[2]];
+    assert_eq!((&parts[..], second), (&with_both[..], first + 1));
+    // The same again changes nothing.
+    test.keep(wear(cap, EquipMask::HEAD)).await;
+
+    // It's still on after coming back, for everyone.
+    test.player.log_off().await;
+    test.server.wait(60);
+    test.watcher.pushed();
+    let mut player = test.server.log_in("Bones").await;
+    let (own, _) = look(&player.enter(me).await, me);
+    assert_eq!(shown(&own).0, with_both);
+    assert_eq!(look(&test.watcher.pushed(), me).0, own);
+    // Both have the color that the item has.
+    let palettes = shown(&own).1;
+    assert!(palettes.contains(&(0x9022, 40, 24)), "{palettes:x?}");
+    assert!(palettes.contains(&(0x9014, 72, 8)), "{palettes:x?}");
+
+    player.pushed();
+    test.player = player;
+    let (parts, _) = test.change(put(shirt_id, me, 0)).await;
+    assert_eq!(parts, [chosen[0], with_both[1], chosen[2]]);
+    let (parts, _) = test.change(put(cap, me, 0)).await;
+    assert_eq!(parts, chosen);
+}
+
+/// However it leaves the player, and wherever it comes from.
+#[tokio::test]
+async fn clothes_that_are_gone_arent_shown() {
+    let mut buyer = vendor();
+    let shop = buyer.shop.as_mut().unwrap();
+    shop.kinds = ItemType::CLOTHING.bits();
+    shop.max_value = 5000;
+    let items = common::items::Test::with_npcs(vec![buyer]).await;
+    items.store.inner.set_look_tables(tables()).unwrap();
+    let common::items::Test { server, store, .. } = items;
+    let mut test = Dressing::with(server, store, CHOICE).await;
+    let watcher = test.store.find("Watcher").await;
+    let caps = [test.give(CAP).await, test.give(CAP).await];
+    let on = |cap| wear(cap, EquipMask::HEAD);
+
+    assert_eq!(test.change(on(caps[0])).await.0, [(HEAD, CAP_MODEL)]);
+    assert_eq!(test.change(drop_item(caps[0])).await.0, [HAIR]);
+    assert_eq!(test.change(on(caps[0])).await.0, [(HEAD, CAP_MODEL)]);
+    assert_eq!(test.change(give(watcher, caps[0], 1)).await.0, [HAIR]);
+    assert_eq!(test.change(on(caps[1])).await.0, [(HEAD, CAP_MODEL)]);
+    assert_eq!(test.change(sell(&[(caps[1], 1)])).await.0, [HAIR]);
+    let left = test.store.inner.list_items(test.id).await.unwrap();
+    assert!(left.iter().all(|item| !caps.contains(&item.id)));
+}
+
+#[tokio::test]
+async fn only_worn_clothes_change_a_look() {
+    let mut test = Dressing::new(CHOICE).await;
+    let me = test.id;
+    let [dagger, cap] = [test.give(DAGGER).await, test.give(CAP).await];
+    test.keep(wear(dagger, EquipMask::MELEE_WEAPON)).await;
+    test.keep(wear(cap, EquipMask::FEET)).await;
+    test.keep(put(cap, me, 0)).await;
+    test.keep(drop_item(cap)).await;
+    test.keep(put(cap, me, 0)).await;
+    // A move that isn't stored doesn't either.
+    test.store.failing_moves.store(true, Ordering::Relaxed);
+    test.keep(wear(cap, EquipMask::HEAD)).await;
+}
+
+/// Not knowing what something looks like doesn't keep anyone from wearing it.
+#[tokio::test]
+async fn clothes_can_be_worn_without_the_tables() {
+    let mut test = Dressing::new(CHOICE).await;
+    let cap = test.give(CAP).await;
+    test.store.failing_clothing.store(true, Ordering::Relaxed);
+    assert_eq!(test.change(wear(cap, EquipMask::HEAD)).await.0, [HAIR]);
+    test.store.failing_clothing.store(false, Ordering::Relaxed);
+    let me = test.id;
+    test.store.failing_looks.store(true, Ordering::Relaxed);
+    test.keep(put(cap, me, 0)).await;
+    test.store.failing_looks.store(false, Ordering::Relaxed);
+    assert_eq!(
+        test.change(wear(cap, EquipMask::HEAD)).await.0,
+        [(HEAD, CAP_MODEL)]
+    );
+}
+
+/// Those without a look wear things like everyone else.
+#[tokio::test]
+async fn characters_without_looks_wear_clothes_too() {
+    let test = common::items::Test::new().await;
+    let cap = test.give(CAP, 1).await;
+    let mut ari = test.play().await;
+    let received = ari.send(wear(cap, EquipMask::HEAD)).await;
+    assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
+    let head = EquipMask::HEAD.bits();
+    assert_eq!(told(&received)[0], Told::Wears(cap, head));
+    assert_eq!(tell(&mut ari, put(cap, test.ari, 0)).await.len(), 4);
+}

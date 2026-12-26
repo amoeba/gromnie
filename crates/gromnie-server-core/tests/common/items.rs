@@ -30,11 +30,27 @@ pub const SACK: u32 = 166;
 pub const APPLE: u32 = 258;
 pub const BREAD: u32 = 259;
 pub const PYREAL: u32 = 273;
+pub const DAGGER: u32 = 314;
+pub const BUCKLER: u32 = 44;
+pub const CAP: u32 = 118;
+pub const SHIRT: u32 = 130;
 
 pub struct Test {
     pub server: Server,
     pub store: Arc<FlakyStore>,
     pub ari: u32,
+}
+
+impl FlakyStore {
+    /// Returns the item's ID.
+    pub async fn give(&self, name: &str, class: u32, amount: u32) -> u32 {
+        let mut found = self.inner.item_definitions(&[class]).await.unwrap();
+        let item = Stack::new(found.remove(0), amount).unwrap();
+        match self.inner.give_item(name, item).unwrap() {
+            GiveItem::Given(id) => id,
+            other => panic!("couldn't give it: {other:?}"),
+        }
+    }
 }
 
 impl Test {
@@ -53,12 +69,7 @@ impl Test {
     }
 
     pub async fn give_to(&self, name: &str, class: u32, amount: u32) -> u32 {
-        let mut found = self.store.inner.item_definitions(&[class]).await.unwrap();
-        let item = Stack::new(found.remove(0), amount).unwrap();
-        match self.store.inner.give_item(name, item).unwrap() {
-            GiveItem::Given(id) => id,
-            other => panic!("couldn't give it: {other:?}"),
-        }
+        self.store.give(name, class, amount).await
     }
 
     pub async fn give(&self, class: u32, amount: u32) -> u32 {
@@ -258,6 +269,14 @@ pub fn put(item: u32, container: u32, place: u32) -> Vec<u8> {
 /// Wear or hold an item in these slots.
 pub fn wear(item: u32, slots: EquipMask) -> Vec<u8> {
     action(GameAction::InventoryGetAndWieldItem, &[item, slots.bits()])
+}
+
+/// The slots that a shirt takes.
+pub fn shirt() -> EquipMask {
+    EquipMask::CHEST_UNDERWEAR
+        | EquipMask::ABDOMEN_UNDERWEAR
+        | EquipMask::UPPER_ARMS_UNDERWEAR
+        | EquipMask::LOWER_ARMS_UNDERWEAR
 }
 
 pub fn merge(from: u32, to: u32, amount: u32) -> Vec<u8> {

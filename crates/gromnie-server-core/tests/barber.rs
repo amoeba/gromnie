@@ -7,11 +7,11 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::PropertyDataId;
+use asheron_rs::enums::{EquipMask, PropertyDataId};
 use asheron_rs::gameevents::CharacterStartBarber;
-use asheron_rs::messages::s2c::{ItemObjDescEvent, QualitiesPrivateUpdateDataId};
+use asheron_rs::messages::s2c::QualitiesPrivateUpdateDataId;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::ObjDesc;
+use common::items::{CAP, wear};
 use common::looks::*;
 use common::*;
 use gromnie_server_core::looks::Looks;
@@ -21,7 +21,6 @@ use gromnie_server_core::store::MemoryStore;
 
 const START_BARBER: u32 = 0x75;
 const FINISH_BARBER: u32 = 0x311;
-const OBJ_DESC_EVENT: u32 = 0xF625;
 const PRIVATE_UPDATE_DATA_ID: u32 = 0x2D7;
 const TEXTBOX_STRING: u32 = 0xF7E0;
 
@@ -123,17 +122,6 @@ fn started(received: &[Received]) -> Form {
         start.option1 as u32,
         start.option2 as u32,
     ]
-}
-
-/// Whose look changed and how, and the number of the change.
-fn changed(received: &[Received]) -> (u32, ObjDesc, u16) {
-    let payload = only(received, OBJ_DESC_EVENT);
-    let mut reader = Cursor::new(payload);
-    let event = ItemObjDescEvent::read(&mut reader).unwrap();
-    assert!(payload.len() as u64 - reader.position() < 4, "only padding");
-    assert_eq!(event.instance_sequence, 1, "the instance of the character");
-    let number = event.visual_desc_sequence;
-    (event.object_id.0, event.object_description, number)
 }
 
 /// The only thing that the client was told.
@@ -534,4 +522,20 @@ async fn others_see_a_new_look_next_to_an_npc() {
     assert_eq!(opcodes(&received), [OBJ_DESC_EVENT], "nothing about NPCs");
     let (id, look, _) = changed(&received);
     assert_eq!((id, shown(&look)), (shop.id, new_look()));
+}
+
+/// The barber only changes the body, not what's worn over it.
+#[tokio::test]
+async fn worn_items_stay_on_at_the_barber() {
+    let mut shop = Shop::new(CHOICE).await;
+    let cap = shop.store.give("Bones", CAP, 1).await;
+    shop.player.send(wear(cap, EquipMask::HEAD)).await;
+    shop.watcher.pushed();
+    shop.open().await;
+    let received = shop.player.send(finish(NEW_FORM)).await;
+    let (_, own, _) = changed(&received);
+    let (parts, palettes, _) = shown(&own);
+    assert_eq!(parts, [(HEAD, CAP_MODEL)]);
+    assert_eq!(palettes[1..], new_look().1, "the rest is new");
+    assert_eq!(changed(&shop.watcher.pushed()).1, own);
 }

@@ -10,21 +10,8 @@ use common::examining::*;
 use common::items::*;
 use common::*;
 
-const DAGGER: u32 = 314;
-const BUCKLER: u32 = 44;
-const CAP: u32 = 118;
-const SHIRT: u32 = 130;
-
 const HAND: EquipMask = EquipMask::MELEE_WEAPON;
 const SHIELD: EquipMask = EquipMask::SHIELD;
-
-/// Everything that a shirt covers.
-fn shirt() -> EquipMask {
-    EquipMask::CHEST_UNDERWEAR
-        | EquipMask::ABDOMEN_UNDERWEAR
-        | EquipMask::UPPER_ARMS_UNDERWEAR
-        | EquipMask::LOWER_ARMS_UNDERWEAR
-}
 
 /// What the client is told when a player puts something on that they carried.
 fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) -> Vec<Told> {

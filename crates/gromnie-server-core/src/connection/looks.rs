@@ -3,12 +3,42 @@
 use std::sync::Arc;
 
 use super::Connection;
-use crate::appearance::CharacterSetup;
+use crate::appearance::{Appearance, CharacterSetup};
+use crate::items::Item;
 use crate::looks::Looks;
-use crate::looks::clothing::{Clothing, Worn};
+use crate::looks::clothing::{self, Clothing, Worn};
 use crate::looks::tables::{Look, LookTable};
 
 impl Connection {
+    /// What the character carries and wears is different now. If that changes its
+    /// clothes, show that to everyone near. Returns what the client is told.
+    pub(super) async fn change_clothes(&mut self, items: &[Item]) -> Vec<Vec<u8>> {
+        let clothes = clothing::worn_clothes(items);
+        if clothes == self.flow.clothes {
+            return Vec::new();
+        }
+        self.flow.clothes = clothes;
+        let (id, _) = self.actor_identity();
+        let looks = match self.store.get_stats(id).await {
+            Ok(stats) => stats.and_then(|stats| stats.looks),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR get_stats({id}): {err}"));
+                None
+            }
+        };
+        let setup = self.flow.character_setup;
+        let Some(look) = self.load_look(setup, looks.as_ref()).await else {
+            return Vec::new();
+        };
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        let Some(number) = presence.and_then(|p| p.restyle(now, look.clone())) else {
+            return Vec::new();
+        };
+        let look = Some(look);
+        self.build_look(id, &Appearance { setup, look }, number)
+    }
+
     /// The look that the player chose, with the clothes. `None` if they didn't, if nobody can
     /// choose it, or if the operator didn't import what players can choose from.
     /// None of these keep anyone out of the world.
@@ -56,7 +86,7 @@ impl Connection {
     /// What the character wears, in the order that it's put on. It goes without
     /// what can't be loaded.
     async fn load_clothes(&self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
-        let worn = table.outfit(looks);
+        let worn = clothing::dress(table.outfit(looks), &self.flow.clothes);
         if worn.is_empty() {
             return Vec::new();
         }

@@ -64,10 +64,17 @@ pub struct Definition {
     pub coverage: Option<u32>,
     /// `CombatUse`
     pub combat_use: Option<u8>,
+    /// The file that says how it looks when it's worn, by body and color. Its ID
+    /// starts with 0x10.
+    pub clothing_id: Option<u32>,
+    /// Which of the colors in that file it has.
+    pub palette_template: Option<u32>,
+    /// Which shade of that color, from 0 to 1.
+    pub shade: Option<f32>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 23] = [
+const COLUMNS: [(&str, Column); 26] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -91,6 +98,9 @@ const COLUMNS: [(&str, Column); 23] = [
     ("slots", Column::OptionalNumber),
     ("coverage", Column::OptionalNumber),
     ("combat_use", Column::OptionalCapacity),
+    ("clothing_id", Column::OptionalNumber),
+    ("palette_template", Column::OptionalNumber),
+    ("shade", Column::OptionalShade),
 ];
 
 #[derive(Clone, Copy)]
@@ -101,6 +111,7 @@ enum Column {
     Number,
     OptionalNumber,
     OptionalLength,
+    OptionalShade,
     Amount,
     OptionalCapacity,
 }
@@ -110,6 +121,11 @@ impl Column {
     fn sql(self, name: &str) -> String {
         let number =
             |max: u32| format!("typeof({name}) = 'integer' AND {name} BETWEEN 0 AND {max}");
+        let real = |max: u32| {
+            format!(
+                "{name} REAL CHECK ({name} IS NULL OR typeof({name}) = 'real' AND {name} BETWEEN 0 AND {max})"
+            )
+        };
         let any = number(u32::MAX);
         let text = format!("typeof({name}) = 'text' AND {name} <> ''");
         match self {
@@ -118,9 +134,8 @@ impl Column {
             Self::OptionalText => format!("{name} TEXT CHECK ({name} IS NULL OR {text})"),
             Self::Number => format!("{name} INTEGER NOT NULL CHECK ({any})"),
             Self::OptionalNumber => format!("{name} INTEGER CHECK ({name} IS NULL OR {any})"),
-            Self::OptionalLength => format!(
-                "{name} REAL CHECK ({name} IS NULL OR typeof({name}) = 'real' AND {name} BETWEEN 0 AND 1000)"
-            ),
+            Self::OptionalLength => real(1000),
+            Self::OptionalShade => real(1),
             Self::Amount => format!(
                 "{name} INTEGER NOT NULL CHECK ({} AND {name} > 0)",
                 number(u16::MAX.into())
@@ -169,6 +184,9 @@ impl Definition {
             number(self.slots),
             number(self.coverage),
             number(self.combat_use.map(Into::into)),
+            number(self.clothing_id),
+            number(self.palette_template),
+            length(self.shade),
         ];
         values.join(", ")
     }
@@ -201,6 +219,19 @@ pub(crate) fn temporary() -> [Definition; 11] {
         slots: None,
         coverage: None,
         combat_use: None,
+        clothing_id: None,
+        palette_template: None,
+        shade: None,
+    };
+    // The file is the one that character creation has for this class, in the
+    // client's data. Retail's items had many colors and shades: each has one that
+    // goes with its icon, and that somebody's item had.
+    // TODO: an item should have its own.
+    let clothing = |clothing_id, palette_template, shade, definition| Definition {
+        clothing_id: Some(clothing_id),
+        palette_template: Some(palette_template),
+        shade: Some(shade),
+        ..definition
     };
     let wearable =
         |class, name: &str, kind: ItemType, slots: EquipMask, icon, setup_id| Definition {
@@ -294,74 +325,94 @@ pub(crate) fn temporary() -> [Definition; 11] {
                 0x0200_0162,
             )
         },
-        Definition {
-            value: 1010,
-            burden: 23,
-            coverage: Some(CoverageMask::HEAD.bits()),
-            ..wearable(
-                118,
-                "Cloth Cap",
-                ItemType::CLOTHING,
-                EquipMask::HEAD,
-                0x1357,
-                0x0200_00D3,
-            )
-        },
-        Definition {
-            value: 15,
-            burden: 75,
-            // Retail's didn't cover the abdomen, although it's worn there.
-            coverage: Some(
-                (CoverageMask::CHEST_UNDERWEAR
-                    | CoverageMask::UPPER_ARMS_UNDERWEAR
-                    | CoverageMask::LOWER_ARMS_UNDERWEAR)
-                    .bits(),
-            ),
-            ..wearable(
-                130,
-                "Shirt",
-                ItemType::CLOTHING,
-                EquipMask::CHEST_UNDERWEAR
-                    | EquipMask::ABDOMEN_UNDERWEAR
-                    | EquipMask::UPPER_ARMS_UNDERWEAR
-                    | EquipMask::LOWER_ARMS_UNDERWEAR,
-                0x0FF0,
-                0x0200_00D4,
-            )
-        },
-        Definition {
-            value: 30,
-            burden: 135,
-            coverage: Some(
-                (CoverageMask::ABDOMEN_UNDERWEAR
-                    | CoverageMask::UPPER_LEGS_UNDERWEAR
-                    | CoverageMask::LOWER_LEGS_UNDERWEAR)
-                    .bits(),
-            ),
-            ..wearable(
-                127,
-                "Pants",
-                ItemType::CLOTHING,
-                EquipMask::ABDOMEN_UNDERWEAR
-                    | EquipMask::UPPER_LEGS_UNDERWEAR
-                    | EquipMask::LOWER_LEGS_UNDERWEAR,
-                0x0FEA,
-                0x0200_00DD,
-            )
-        },
-        Definition {
-            value: 1040,
-            burden: 90,
-            coverage: Some(CoverageMask::FEET.bits()),
-            ..wearable(
-                132,
-                "Shoes",
-                ItemType::CLOTHING,
-                EquipMask::FEET,
-                0x0FBD,
-                0x0200_00DE,
-            )
-        },
+        clothing(
+            0x1000_0009,
+            18,
+            0.4,
+            Definition {
+                value: 1010,
+                burden: 23,
+                coverage: Some(CoverageMask::HEAD.bits()),
+                ..wearable(
+                    118,
+                    "Cloth Cap",
+                    ItemType::CLOTHING,
+                    EquipMask::HEAD,
+                    0x1357,
+                    0x0200_00D3,
+                )
+            },
+        ),
+        clothing(
+            0x1000_0001,
+            8,
+            0.2,
+            Definition {
+                value: 15,
+                burden: 75,
+                // Retail's didn't cover the abdomen, although it's worn there.
+                coverage: Some(
+                    (CoverageMask::CHEST_UNDERWEAR
+                        | CoverageMask::UPPER_ARMS_UNDERWEAR
+                        | CoverageMask::LOWER_ARMS_UNDERWEAR)
+                        .bits(),
+                ),
+                ..wearable(
+                    130,
+                    "Shirt",
+                    ItemType::CLOTHING,
+                    EquipMask::CHEST_UNDERWEAR
+                        | EquipMask::ABDOMEN_UNDERWEAR
+                        | EquipMask::UPPER_ARMS_UNDERWEAR
+                        | EquipMask::LOWER_ARMS_UNDERWEAR,
+                    0x0FF0,
+                    0x0200_00D4,
+                )
+            },
+        ),
+        clothing(
+            0x1000_0002,
+            11,
+            0.275,
+            Definition {
+                value: 30,
+                burden: 135,
+                coverage: Some(
+                    (CoverageMask::ABDOMEN_UNDERWEAR
+                        | CoverageMask::UPPER_LEGS_UNDERWEAR
+                        | CoverageMask::LOWER_LEGS_UNDERWEAR)
+                        .bits(),
+                ),
+                ..wearable(
+                    127,
+                    "Pants",
+                    ItemType::CLOTHING,
+                    EquipMask::ABDOMEN_UNDERWEAR
+                        | EquipMask::UPPER_LEGS_UNDERWEAR
+                        | EquipMask::LOWER_LEGS_UNDERWEAR,
+                    0x0FEA,
+                    0x0200_00DD,
+                )
+            },
+        ),
+        clothing(
+            0x1000_001F,
+            4,
+            0.6,
+            Definition {
+                value: 1040,
+                burden: 90,
+                coverage: Some(CoverageMask::FEET.bits()),
+                ..wearable(
+                    132,
+                    "Shoes",
+                    ItemType::CLOTHING,
+                    EquipMask::FEET,
+                    0x0FBD,
+                    0x0200_00DE,
+                )
+            },
+        ),
     ]
 }
 

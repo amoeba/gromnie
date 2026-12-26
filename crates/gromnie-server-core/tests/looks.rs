@@ -97,23 +97,23 @@ async fn players_wear_the_clothes_that_they_chose() {
     let (own, setup) = look(&player.enter(id).await, id);
     assert_eq!(setup, SKELETON_SETUP);
 
-    // As on the creation screen: hair, hat, trousers, shirt, shoes and face.
-    // What's put on later replaces the same part and the same texture: the hat
-    // covers the hair, and the shoes the legs.
+    // Hair, trousers, shirt, hat, shoes and face. What's put on later replaces
+    // the same part and the same texture: the hat covers the hair, and the shoes
+    // the legs.
     let expected = (
-        vec![(HEAD, 0x801), (CHEST, 0x802), (LEG, 0x804)],
+        vec![(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)],
         vec![
-            (0x8010, 72, 8),
             (0x8030, 64, 8),
             (0x8029, 40, 24),
+            (0x8010, 72, 8),
             (0x8048, 80, 12),
             (0x101, 0, 24),
             (0x211, 24, 8),
             (0x301, 32, 8),
         ],
         vec![
-            (HEAD, 0x10, 0x801),
             (CHEST, 0x10, 0x802),
+            (HEAD, 0x10, 0x801),
             (LEG, 0x10, 0x804),
             (HEAD, 0x20, 0x501),
             (HEAD, 0x30, 0x600),
@@ -173,7 +173,7 @@ async fn the_same_clothes_can_be_worn_in_two_places() {
     };
     let (look, _) = own_look(&server, "Bones", choice).await;
     let (_, palettes, _) = shown(&look);
-    assert_eq!(palettes[0], (0x8018, 72, 8), "the color of the later one");
+    assert_eq!(palettes[0], (0x8010, 72, 8), "the color of the later one");
 }
 
 #[tokio::test]

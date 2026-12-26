@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
+use crate::looks::clothing::Worn;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
 use crate::throttle::Throttle;
@@ -175,6 +176,9 @@ pub(crate) struct FlowState {
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// What the player carries, as far as the client knows.
     pub(crate) load: Load,
+    /// The clothes that the character's look has, apart from those that the
+    /// player chose at creation.
+    pub(crate) clothes: Vec<Worn>,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -229,6 +233,7 @@ impl FlowState {
             shortcut_changes: Throttle::new(SHORTCUT_CHANGES.0, SHORTCUT_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),
+            clothes: Vec::new(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }

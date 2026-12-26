@@ -774,7 +774,7 @@ impl Connection {
             let new = lying(&inventory.after(planned, &moved.new_ids));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
-        let (mut outputs, old) = self.build_received(received, &before, &after);
+        let (mut outputs, old) = self.build_received(received, &before, &after).await;
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -788,7 +788,7 @@ impl Connection {
     /// Tell the client about gifts that came before it hears about a change to what
     /// the player carries. That was `before` and is now `after`. The client's
     /// totals are in `flow.load` then. Returns those it had until the change, too.
-    pub(super) fn build_received(
+    pub(super) async fn build_received(
         &mut self,
         received: Gifts,
         before: &[Item],
@@ -819,6 +819,7 @@ impl Connection {
         if let Some(presence) = &self.presence {
             presence.hold(after);
         }
+        outputs.extend(self.change_clothes(after).await);
         (outputs, old)
     }
 
