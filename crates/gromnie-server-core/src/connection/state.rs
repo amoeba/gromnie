@@ -284,6 +284,34 @@ impl FlowState {
         self.motion_table_sequence = 0;
         self.item_sequences.clear();
         self.load = Load::default();
+        self.clothes.clear();
+        self.look_is_outdated = false;
+        self.next_look_at = 0.0;
         self.item_totals.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asheron_rs::enums::CoverageMask;
+
+    use super::*;
+    use crate::looks::Hue;
+
+    #[test]
+    fn the_next_character_does_not_wear_the_clothes_of_the_last() {
+        let mut flow = FlowState::new();
+        flow.clothes = vec![Worn {
+            coverage: CoverageMask::HEAD,
+            clothing_id: 1,
+            palette_template: 1,
+            hue: Hue::from_bits(0).unwrap(),
+        }];
+        flow.look_is_outdated = true;
+        flow.next_look_at = 10.0;
+        flow.forget_character();
+        assert!(flow.clothes.is_empty());
+        assert!(!flow.look_is_outdated);
+        assert_eq!(flow.next_look_at, 0.0);
     }
 }
