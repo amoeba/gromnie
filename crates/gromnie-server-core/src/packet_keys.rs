@@ -15,8 +15,10 @@ pub(crate) const FIRST_SEQUENCE: u32 = 2;
 
 /// How far a sequence number can be ahead of the newest one. So one packet fewer
 /// than this can get lost in a row. It limits how many keys a made-up number can
-/// make us work out, which happens once.
-const AHEAD: u32 = 2048;
+/// make us work out, which happens once. A burst that's sent newest first starts
+/// as far ahead as its last packet is late, so this has to cover the 2,886 below
+/// too.
+const AHEAD: u32 = 3072;
 
 /// How late a packet can be, in packets that were sent after it. Clients send
 /// the newest first when they have many to send. The most that one was late by
@@ -119,16 +121,25 @@ mod tests {
         assert!(window.keys.is_empty());
     }
 
+    /// The most that a packet was late by in the retail captures is 2,886.
+    #[test]
+    fn a_long_burst_can_arrive_newest_first() {
+        let mut window = PacketKeys::new(SEED);
+        for (sequence, key) in keys(2_887).rev() {
+            assert!(window.use_up(sequence, key), "{sequence}");
+        }
+    }
+
     #[test]
     fn lost_packets_do_not_lock_the_client_out() {
         let mut window = PacketKeys::new(SEED);
         let received = keys(50_000).filter(|(sequence, _)| sequence % AHEAD == 0);
         for (sequence, key) in received {
             assert!(window.use_up(sequence, key), "{sequence}");
-            assert!(window.keys.len() <= BEHIND as usize);
+            assert!(window.keys.len() <= (BEHIND + 1) as usize);
             // Nor do they or made-up packets use up a lot of memory.
             assert!(!window.use_up(sequence + AHEAD, 0xBAD));
-            assert!(window.keys.len() <= (BEHIND + AHEAD) as usize);
+            assert!(window.keys.len() <= (BEHIND + 1 + AHEAD) as usize);
         }
         let bytes = window.keys.capacity() * size_of::<Option<[u8; 4]>>();
         assert!(bytes <= 40 * 1024, "{bytes}");

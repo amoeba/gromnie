@@ -118,9 +118,9 @@ gromnie-server checks this for everything that clients send:
 - Messages, pings and everything else that a session consists of need the right
   key, and each key works once. Retail clients encrypted all of these.
 - Retail clients also sent some packets with a plain checksum: ACKs, requests to
-  send packets again, and `DISCONNECT`. The server ignores them, except that a
-  plain `DISCONNECT` ends the session if nothing encrypted follows within 30
-  seconds.
+  send packets again, `CICMDCOMMAND` and `DISCONNECT`. The server ignores them,
+  except that a plain `DISCONNECT` ends the session if nothing encrypted follows
+  within 30 seconds.
 - A repeated LoginRequest gets the same answer again. Once the client has used
   its keys, it starts a new session instead, but only with the same account and
   password, and after 5 seconds without anything encrypted.

@@ -84,7 +84,7 @@ impl Connection {
 
     /// Do what moderators decided about this account. Returns what the client
     /// is told.
-    pub(super) fn follow_order(&mut self) -> Vec<Vec<u8>> {
+    pub(crate) fn follow_order(&mut self) -> Vec<Vec<u8>> {
         match self.login.as_ref().and_then(|login| login.take_order()) {
             None => Vec::new(),
             Some(Order::End(text)) => {
