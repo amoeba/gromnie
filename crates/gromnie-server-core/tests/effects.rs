@@ -140,13 +140,13 @@ async fn go_east(
     let mut received = Vec::new();
     for distance in (from..=meters).step_by(50) {
         wait(server, 10);
-        let x = 108 + distance;
+        let x = 84 + distance;
         let (block, x) = (x / 192, x % 192);
-        let cell = (0xED + block) << 24 | 0xEE_0000 | (x / 24 * 8 + 5);
+        let cell = (0xA9 + block) << 24 | 0xB4_0000 | (x / 24 * 8 + 1);
         let mut data = [distance + 1, AUTONOMOUS_POSITION, cell]
             .map(u32::to_le_bytes)
             .concat();
-        for value in [x as f32, 108.0, 0.005, 1.0, 0.0, 0.0, 0.0] {
+        for value in [x as f32, 7.1, 94.005, 1.0, 0.0, 0.0, 0.0] {
             data.extend(value.to_le_bytes());
         }
         for value in [1, 0, teleport, 0, 1, 0] {

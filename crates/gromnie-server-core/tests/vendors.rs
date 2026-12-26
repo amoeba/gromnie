@@ -171,8 +171,8 @@ async fn a_shop_with_impossible_rates_does_not_open() {
 #[tokio::test]
 async fn a_shop_that_is_too_far_away_does_not_open() {
     let vendor = NpcRecord {
-        x: 108.0,
-        y: 113.5,
+        x: 84.0,
+        y: 12.6,
         ..vendor()
     };
     let (_server, mut ari) = enter(vec![vendor.clone()]).await;

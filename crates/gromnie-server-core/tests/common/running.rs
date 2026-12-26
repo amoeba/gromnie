@@ -6,7 +6,7 @@ use super::*;
 const AUTONOMOUS_POSITION: u32 = 0xF753;
 
 /// Where characters enter the world.
-pub const SPAWN: [f32; 3] = [108.0, 108.0, 0.005];
+pub const SPAWN: [f32; 3] = [84.0, 7.1, 94.005];
 
 /// Run east or west, from one distance east of the spawn point to another.
 pub async fn run(player: &mut Player, server: &Server, from: f32, to: f32) -> Vec<Received> {
@@ -17,7 +17,7 @@ pub async fn run(player: &mut Player, server: &Server, from: f32, to: f32) -> Ve
         let x = SPAWN[0] + from + (to - from) * step as f32 / steps;
         let block = (x / 192.0).floor();
         let x = x - block * 192.0;
-        let cell = ((0xED + block as u32) << 24) | 0xEE_0000 | ((x / 24.0) as u32 * 8 + 5);
+        let cell = ((0xA9 + block as u32) << 24) | 0xB4_0000 | ((x / 24.0) as u32 * 8 + 1);
         let place = [x, SPAWN[1], SPAWN[2], 1.0, 0.0, 0.0, 0.0];
         // The server's clock only goes up, so it can number the actions.
         let mut data = words(&[server.now() as u32, AUTONOMOUS_POSITION, cell]);

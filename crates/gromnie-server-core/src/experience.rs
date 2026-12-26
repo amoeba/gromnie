@@ -36,6 +36,7 @@ use crate::shortcuts::Shortcuts;
 use crate::skills::{RaiseError, Skills};
 use crate::squelch::{Kinds, Squelches};
 use crate::titles::Titles;
+use crate::towns::StartingTown;
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
@@ -285,6 +286,9 @@ pub struct CharacterStats {
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,
+    /// Where the character enters the world. Older ones do in Holtburg.
+    #[serde(default)]
+    pub starting_town: StartingTown,
 }
 
 impl CharacterStats {
