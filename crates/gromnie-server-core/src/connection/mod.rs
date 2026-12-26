@@ -714,14 +714,13 @@ impl Connection {
                             outputs.extend(self.build_age_update(age));
                         }
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
+                        let still = Snapshot::at(stats.starting_town.position());
                         let hidden = Snapshot {
                             hidden: true,
-                            ..Snapshot::default()
+                            ..still
                         };
                         outputs.extend(self.build_player_create_object(&avatar, &hidden));
-                        outputs.extend(
-                            self.build_position(parsed_enter.character_id, &Snapshot::default()),
-                        );
+                        outputs.extend(self.build_position(parsed_enter.character_id, &still));
                         outputs.extend(self.build_items(parsed_enter.character_id, &items));
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 

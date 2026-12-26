@@ -118,7 +118,8 @@ pub(crate) fn is_readable(text: &str) -> bool {
 }
 
 /// TODO: These are temporary, until there's data for real ones. They're made up,
-/// and stand a few steps from the spawn point, facing it.
+/// and stand a few steps from where new characters arrive in Holtburg, facing
+/// that. The ground there is flat, 94 m high.
 pub fn temporary() -> [NpcRecord; 2] {
     let [daily, once] = quests::temporary();
     let greeter = NpcRecord {
@@ -132,12 +133,12 @@ pub fn temporary() -> [NpcRecord; 2] {
         health: 100,
         greeting: "Welcome, traveler! There isn't much here yet, but you're in good company."
             .into(),
-        cell: 0xEDEE_0025,
-        x: 105.5,
-        y: 111.0,
-        z: 0.005,
-        qw: -0.326123,
-        qz: 0.945327,
+        cell: 0xA9B4_0019,
+        x: 86.5,
+        y: 10.6,
+        z: 94.005,
+        qw: 0.305167,
+        qz: 0.952299,
         shop: Some(vendors::temporary()),
         quests: vec![],
     };
@@ -150,10 +151,10 @@ pub fn temporary() -> [NpcRecord; 2] {
         gender: 1,
         level: 25,
         health: 150,
-        greeting: "I walked across this sand once. It took all day, and I ran out of food. I'd give my sack for a loaf of bread, and I pay for apples."
+        greeting: "I walked across the sand once. It took all day, and I ran out of food. I'd give my sack for a loaf of bread, and I pay for apples."
             .into(),
-        x: 108.0,
-        y: 112.5,
+        x: 84.0,
+        y: 11.6,
         qw: 0.0,
         qz: 1.0,
         shop: None,
@@ -321,16 +322,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_temporary_npcs_can_be_shown_and_reached_from_the_spawn_point() {
+    fn the_temporary_npcs_can_be_shown_and_reached_from_where_players_start() {
         for record in temporary() {
             let npc = record.npc().unwrap();
-            assert!(Position::SPAWN.can_reach(&npc.position), "{}", npc.name);
-            assert_eq!(npc.position.cell, Position::SPAWN.cell);
+            assert!(Position::HOLTBURG.can_reach(&npc.position), "{}", npc.name);
+            assert_eq!(npc.position.cell, Position::HOLTBURG.cell);
             // They turn left from north by twice the angle in the quaternion.
             let [w, z] = npc.position.heading;
             let angle = 2.0 * z.atan2(w);
             let [x, y, _] = npc.position.origin;
-            let [to_x, to_y] = [Position::SPAWN.origin[0] - x, Position::SPAWN.origin[1] - y];
+            let [to_x, to_y] = [
+                Position::HOLTBURG.origin[0] - x,
+                Position::HOLTBURG.origin[1] - y,
+            ];
             let ahead = (to_y * angle.cos() - to_x * angle.sin()) / to_x.hypot(to_y);
             assert!(ahead > 0.99, "{} looks away: {ahead}", npc.name);
         }

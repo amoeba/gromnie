@@ -75,8 +75,8 @@ async fn walk(
     }
 }
 
-const AWAY: [f32; 4] = [48.0, -12.0, -72.0, -109.0];
-const BACK: [f32; 1] = [-83.0];
+const AWAY: [f32; 4] = [24.0, -36.0, -96.0, -133.0];
+const BACK: [f32; 1] = [-107.0];
 
 #[tokio::test]
 async fn everyone_in_sight_examines_what_lies_on_the_ground() {

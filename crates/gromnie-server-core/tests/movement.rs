@@ -32,9 +32,9 @@ const JUMP: u32 = 0xF61B;
 const MOVE_TO_STATE: u32 = 0xF61C;
 const AUTONOMOUS_POSITION: u32 = 0xF753;
 
-const SPAWN_CELL: u32 = 0xEDEE_0025;
-const SPAWN: [f32; 3] = [108.0, 108.0, 0.005];
-const SPAWN_ROTATION: [f32; 4] = [0.9453, 0.0, 0.0, 0.3261];
+const SPAWN_CELL: u32 = 0xA9B4_0019;
+const SPAWN: [f32; 3] = [84.0, 7.1, 94.005];
+const SPAWN_ROTATION: [f32; 4] = [0.9969, 0.0, 0.0, -0.0785];
 
 // What the client sends for each key.
 const WALK_FORWARD: u32 = 0x4500_0005;
@@ -468,8 +468,8 @@ impl Player {
         let block = |v: f32| (v / 192.0).floor();
         let (x_block, y_block) = (block(x), block(y));
         let (x, y) = (x - x_block * 192.0, y - y_block * 192.0);
-        let cell = (((0xED as f32 + x_block) as u32) << 24)
-            | (((0xEE as f32 + y_block) as u32) << 16)
+        let cell = (((0xA9 as f32 + x_block) as u32) << 24)
+            | (((0xB4 as f32 + y_block) as u32) << 16)
             | ((x / 24.0) as u32 * 8 + (y / 24.0) as u32 + 1);
         position_bytes(cell, [x, y, z], self.rotation)
     }
@@ -570,7 +570,7 @@ async fn others_see_a_player_run_and_stop() {
     assert_eq!(watcher.pushed(), [start, Seen::Moves(runner.id, runs)]);
 
     server.wait(1.0);
-    runner.origin = [112.0, 109.0, 1.5];
+    runner.origin = [88.0, 8.1, 95.5];
     runner.report().await;
     assert_eq!(watcher.pushed(), [Seen::At(runner.id, runner.place())]);
 
@@ -1258,9 +1258,9 @@ async fn the_highest_jump_is_not_interrupted() {
     let [mut jumper, mut watcher] = server.two().await;
     jumper.jump(1.0, [0.0, 0.0, 21.0]).await;
     watcher.pushed();
-    for height in [16.0, 22.0, 18.0, 5.0] {
+    for height in [15.0, 21.0, 17.0, 4.0] {
         server.wait(1.0);
-        jumper.origin[2] = height;
+        jumper.origin[2] = SPAWN[2] + height;
         let data = [jumper.position(), jumper.stamps(Some(0))].concat();
         jumper.act(AUTONOMOUS_POSITION, &data).await;
         assert_eq!(watcher.pushed(), [], "{height}");
@@ -1411,28 +1411,28 @@ async fn lag_is_not_cheating() {
 async fn impossible_positions_move_nobody() {
     let facing = [1.0, 0.0, 0.0, 0.0];
     let nan = f32::NAN;
-    let near = [109.0, 108.0, 0.0];
+    let near = [85.0, 8.0, 94.0];
     for (cell, origin, rotation) in [
-        (SPAWN_CELL, [nan, 108.0, 0.0], facing),
-        (SPAWN_CELL, [108.0, f32::INFINITY, 0.0], facing),
-        (SPAWN_CELL, [108.0, 108.0, f32::NEG_INFINITY], facing),
+        (SPAWN_CELL, [nan, 8.0, 94.0], facing),
+        (SPAWN_CELL, [84.0, f32::INFINITY, 94.0], facing),
+        (SPAWN_CELL, [84.0, 8.0, f32::NEG_INFINITY], facing),
         (SPAWN_CELL, [f32::MAX, f32::MIN, 0.0], facing),
-        (SPAWN_CELL, [108.0, 108.0, 1e6], facing),
-        (SPAWN_CELL, [193.0, 108.0, 0.0], facing),
-        (SPAWN_CELL, [-1.0, 108.0, 0.0], facing),
+        (SPAWN_CELL, [84.0, 8.0, 1e6], facing),
+        (SPAWN_CELL, [193.0, 8.0, 94.0], facing),
+        (SPAWN_CELL, [-1.0, 8.0, 94.0], facing),
         (SPAWN_CELL, near, [nan, 0.0, 0.0, 0.0]),
         (SPAWN_CELL, near, [0.0; 4]),
         (SPAWN_CELL, near, [1e30; 4]),
         (SPAWN_CELL, near, [0.0, 1.0, 0.0, 0.0]),
         (0, near, facing),
-        (0xEDEE_0000, near, facing),
-        (0xEDEE_0041, near, facing), // Between outdoor and indoor cells
-        (0xEDEE_00FF, near, facing),
-        (0xEDEE_FFFE, near, facing),
-        (0xEDEE_FFFF, near, facing),
-        (0xFFEE_0025, near, facing), // Off the map
-        (0xEDFF_0025, near, facing),
-        (0xEDEE_0100, [1e5, 0.0, 0.0], facing),
+        (0xA9B4_0000, near, facing),
+        (0xA9B4_0041, near, facing), // Between outdoor and indoor cells
+        (0xA9B4_00FF, near, facing),
+        (0xA9B4_FFFE, near, facing),
+        (0xA9B4_FFFF, near, facing),
+        (0xFFB4_0019, near, facing), // Off the map
+        (0xA9FF_0019, near, facing),
+        (0xA9B4_0100, [1e5, 0.0, 0.0], facing),
         (0x0102_0100, near, facing), // A dungeon elsewhere
     ] {
         let server = Server::new();
@@ -1460,14 +1460,14 @@ async fn impossible_positions_move_nobody() {
 async fn the_server_works_out_the_cell() {
     let server = Server::new();
     let [mut player, mut watcher] = server.two().await;
-    let position = position_bytes(0xEDEE_0001, [100.0, 90.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+    let position = position_bytes(0xA9B4_0001, [100.0, 30.0, 94.0], [1.0, 0.0, 0.0, 0.0]);
     let data = [position, player.stamps(Some(1))].concat();
     player.act(AUTONOMOUS_POSITION, &data).await;
     let seen = watcher.pushed();
     let [Seen::At(_, place)] = seen[..] else {
         panic!("{seen:?}");
     };
-    assert_eq!(place.cell, 0xEDEE_0024);
+    assert_eq!(place.cell, 0xA9B4_0022);
 }
 
 #[tokio::test]

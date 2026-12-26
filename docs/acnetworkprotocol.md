@@ -274,11 +274,11 @@ player object in the 3D world:
 - `Login_CreatePlayer` (0xF746, SmartBoxQueue 0xA) followed by
   `Item_CreateObject` (0xF745, SmartBoxQueue 0xA) for the player creature with
   name, physics state/flags, the body setup id selected by the character's
-  heritage/gender at creation, and an outdoor spawn landcell/frame in a flat,
-  object-free retail landblock (`0xEDEE0025`, flat SandYellow height 0; all
-  3x3 neighbours are flat too), so the client renders a flat plane from its
-  local cell/portal DATs without any server-supplied DAT or DDD data.
-- `Movement_PositionEvent` (0xF748) with the same valid spawn PositionPack
+  heritage/gender at creation, and the place where characters arrive in the
+  town chosen at creation (`towns.rs`), such as `0xA9B40019` in Holtburg. The
+  client draws the town from its own cell/portal DATs, without any
+  server-supplied DAT or DDD data.
+- `Movement_PositionEvent` (0xF748) with the same PositionPack
   (including orientation quaternion and IsGrounded flag). Remember that
   PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`):
   a set bit means that the value isn't sent. asheron-rs reads and writes them that way.
@@ -303,7 +303,7 @@ C2S `Character_SendCharGenResult` (0xF656). The server answers with S2C
 | --- | --- | --- |
 | 3 | NameInUse | Any account has a character with that name, whatever its case |
 | 4 | NameBanned | The name breaks the rules below |
-| 5 | Corrupt | The skills are impossible: too expensive, unknown or retired, or not 55 of them |
+| 5 | Corrupt | The skills are impossible: too expensive, unknown or retired, or not 55 of them. Or the starting town isn't one of the client's five start areas |
 | 6 | Corrupt_0x0006 (ACE's DatabaseDown) | The character couldn't be stored |
 | 7 | AdminPrivilegeDenied | Never |
 
@@ -328,7 +328,8 @@ Character creation establishes the player's appearance setup:
   retail CharacterGenerator table (human heritages share setup `0x02000001`
   for male and `0x0200004E` for female; non-human heritages have their own
   setups).
-  It also stores the chosen face, hair, skin and clothes (`looks.rs`).
+  It also stores the chosen face, hair, skin and clothes (`looks.rs`), and the
+  starting town (`towns.rs`).
 - On successful creation the server sends
   `Character_CharGenVerificationResponse` (0xF643, OK) with the new character
   id/name and then re-sends `LoginLoginCharacterSet` (0xF658).

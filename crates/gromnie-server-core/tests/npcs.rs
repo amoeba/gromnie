@@ -429,7 +429,7 @@ async fn players_can_enter_while_the_npcs_cannot_be_loaded() {
 #[tokio::test]
 async fn npcs_that_load_late_appear_to_everyone() {
     let npc = NpcRecord {
-        cell: 0xF1EE_000D, // Four landblocks east
+        cell: 0xADB4_000D, // Four landblocks east
         x: 40.0,
         ..npc(0.0)
     };
