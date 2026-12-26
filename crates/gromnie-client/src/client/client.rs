@@ -19,6 +19,8 @@ use asheron_rs::message::{C2SMessage, GameActionMessage};
 use asheron_rs::messages::c2s::{LoginSendEnterWorld, LoginSendEnterWorldRequest};
 use tokio::sync::mpsc;
 
+use crate::client::event_queue::EventSender;
+
 // Import from our new modules
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
@@ -81,7 +83,7 @@ pub struct Client {
     pending_fragments: HashMap<u32, PendingMessage>,    // Track incomplete fragment sequences
     message_queue: VecDeque<RawMessage>,                // Queue of parsed messages to process
     pub(crate) outgoing_message_queue: VecDeque<OutgoingMessage>, // Queue of messages to send with optional delays
-    pub(crate) raw_event_tx: mpsc::Sender<ClientEvent>,           // Raw event sender to runner
+    pub(crate) raw_event_tx: EventSender,                         // Raw event sender to runner
     action_rx: mpsc::UnboundedReceiver<gromnie_events::SimpleClientAction>, // Receive actions from handlers
     pub game_action_tx: mpsc::UnboundedSender<GameActionMessage>, // Direct game action sender for scripting
     game_action_rx: mpsc::UnboundedReceiver<GameActionMessage>,   // Receive direct game actions
@@ -107,7 +109,8 @@ pub struct Client {
     pub(crate) character: Option<String>,
     /// Pending auto-login action to be processed after character list is received
     pub(crate) pending_auto_login: Option<gromnie_events::SimpleClientAction>,
-    /// Cached trade registration data (set when server sends TradeRegisterTrade)
+    /// The open trade, from the server's TradeRegisterTrade. Only TradeCloseTrade or
+    /// leaving the world ends it: a declined or failed trade can still be accepted.
     pub(crate) pending_trade: Option<PendingTradeState>,
     /// Set by `ClientCommand::Disconnect`: send a Disconnect packet when the loop exits.
     pub(crate) send_disconnect_on_exit: bool,
@@ -168,7 +171,7 @@ impl Client {
         name: String,
         password: String,
         character: Option<String>,
-        raw_event_tx: mpsc::Sender<ClientEvent>, // Raw event sender to runner
+        raw_event_tx: EventSender, // Raw event sender to runner
         reconnect: bool,
     ) -> (
         Client,
@@ -193,7 +196,7 @@ impl Client {
         name: String,
         password: String,
         character: Option<String>,
-        raw_event_tx: mpsc::Sender<ClientEvent>, // Raw event sender to runner
+        raw_event_tx: EventSender, // Raw event sender to runner
         reconnect_enabled: bool,
     ) -> (
         Client,
@@ -222,7 +225,7 @@ impl Client {
         name: String,
         password: String,
         character: Option<String>,
-        raw_event_tx: mpsc::Sender<ClientEvent>,
+        raw_event_tx: EventSender,
         reconnect_enabled: bool,
         transport: Box<dyn ClientTransport>,
     ) -> (
@@ -494,7 +497,7 @@ impl Client {
         }
 
         // Notify observers that we are entering the world (auto-login path included)
-        let _ = self.raw_event_tx.try_send(ClientEvent::State(
+        self.raw_event_tx.send(ClientEvent::State(
             crate::client::ClientStateEvent::EnteringWorld,
         ));
 
@@ -504,11 +507,10 @@ impl Client {
 
     /// Emit a strongly-typed protocol event on the raw event channel.
     ///
-    /// Dropped silently when no consumer is attached.
+    /// Dropped silently once nothing is reading events.
     pub(crate) fn emit_protocol(&self, event: gromnie_events::S2CEvent) {
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
+        self.raw_event_tx
+            .send(ClientEvent::Protocol(ProtocolEvent::S2C(event)));
     }
 
     /// Emit a successfully parsed message that has no dedicated typed event.
@@ -522,9 +524,8 @@ impl Client {
             "Parsed message opcode=0x{:08X} type={} seq={}",
             parsed.opcode, parsed.message_type, parsed.sequence
         );
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
+        self.raw_event_tx
+            .send(ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)));
     }
 
     /// Surface a wire message that has no typed handler (or failed to parse).
@@ -545,14 +546,13 @@ impl Client {
             data: message.data.clone(),
             reason,
         };
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
+        self.raw_event_tx
+            .send(ClientEvent::Protocol(ProtocolEvent::Unhandled(event)));
     }
 
     /// Emit a client lifecycle event (progress reporting and friends).
     pub(crate) fn emit_progress(&self, event: ClientSystemEvent) {
-        let _ = self.raw_event_tx.try_send(ClientEvent::System(event));
+        self.raw_event_tx.send(ClientEvent::System(event));
     }
 
     /// Send LoginComplete notification to server after receiving initial world state
@@ -586,12 +586,11 @@ impl Client {
         let character_name = entering.character_name.clone();
 
         // Emit LoginSucceeded event to update UI
-        let _ =
-            self.raw_event_tx
-                .try_send(ClientEvent::System(ClientSystemEvent::LoginSucceeded {
-                    character_id,
-                    character_name: character_name.clone(),
-                }));
+        self.raw_event_tx
+            .send(ClientEvent::System(ClientSystemEvent::LoginSucceeded {
+                character_id,
+                character_name: character_name.clone(),
+            }));
 
         // Mark login as complete in scene
         if let Some(char_select) = self.scene.as_character_select_mut() {
@@ -834,7 +833,7 @@ impl Client {
                 self.transition_to_error(error, false);
 
                 // Emit authentication failed system event
-                let _ = self.raw_event_tx.try_send(ClientEvent::System(
+                self.raw_event_tx.send(ClientEvent::System(
                     ClientSystemEvent::AuthenticationFailed {
                         reason: "Connection timeout - server not responding".to_string(),
                     },
@@ -948,9 +947,8 @@ impl Client {
 
         // Emit reconnection event
         let delay_secs: u64 = delay.as_secs();
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::System(ClientSystemEvent::Reconnecting {
+        self.raw_event_tx
+            .send(ClientEvent::System(ClientSystemEvent::Reconnecting {
                 attempt: self.reconnect_attempt_count,
                 delay_secs,
             }));
@@ -990,6 +988,7 @@ impl Client {
         // Clear session state
         self.session.connection = None;
         self.pending_fragments.clear();
+        self.pending_trade = None;
 
         // Reset sequence counters for fresh connection
         self.send_count = 0;
@@ -1001,9 +1000,8 @@ impl Client {
         self.next_game_action_sequence = 0;
 
         // Emit disconnected event
-        let _ = self
-            .raw_event_tx
-            .try_send(ClientEvent::System(ClientSystemEvent::Disconnected {
+        self.raw_event_tx
+            .send(ClientEvent::System(ClientSystemEvent::Disconnected {
                 will_reconnect: self.reconnect_config.enabled,
                 reconnect_attempt: self.reconnect_attempt_count,
                 delay_secs: delay.as_secs(),
@@ -1311,8 +1309,9 @@ impl Client {
         let mut message_data = Vec::new();
         {
             let mut cursor = Cursor::new(&mut message_data);
-            // Write opcode first (0xF656 = Character_SendCharGenResult)
-            write_u32(&mut cursor, 0xF656)
+            // Write opcode first
+            let opcode = asheron_rs::enums::C2SMessage::CharacterSendCharGenResult;
+            write_u32(&mut cursor, opcode as u32)
                 .map_err(|e| std::io::Error::other(format!("Write error: {}", e)))?;
             // Write account string (outer wrapper field)
             write_string(&mut cursor, &account)
@@ -1573,12 +1572,9 @@ impl Client {
                 .transition_to(SessionState::AuthConnectResponse);
 
             // Emit authentication success system event
-            let _ = self
-                .raw_event_tx
-                .send(ClientEvent::System(
-                    ClientSystemEvent::AuthenticationSucceeded,
-                ))
-                .await;
+            self.raw_event_tx.send(ClientEvent::System(
+                ClientSystemEvent::AuthenticationSucceeded,
+            ));
 
             info!(target: "net", "Authentication succeeded - received ConnectRequest from server");
 
@@ -1606,7 +1602,7 @@ impl Client {
             }
 
             // Emit Connected event to notify UI/scripts that connection is established
-            let _ = self.raw_event_tx.try_send(ClientEvent::State(
+            self.raw_event_tx.send(ClientEvent::State(
                 crate::client::ClientStateEvent::Connected,
             ));
             info!(target: "net", "Emitted Connected event - connection handshake complete");
@@ -1764,7 +1760,7 @@ impl Client {
 
         // Write packet header (sequence will be overwritten by send_packet, but we need placeholder)
         buffer.extend_from_slice(&0u32.to_le_bytes()); // sequence (4) - will be set by send_packet
-        buffer.extend_from_slice(&0x00010000u32.to_le_bytes()); // flags: LOGIN_REQUEST (4)
+        buffer.extend_from_slice(&PacketHeaderFlags::LOGIN_REQUEST.bits().to_le_bytes()); // flags (4)
         buffer.extend_from_slice(&0u32.to_le_bytes()); // checksum placeholder (4)
         buffer.extend_from_slice(&0u16.to_le_bytes()); // recipient_id (2)
         buffer.extend_from_slice(&0u16.to_le_bytes()); // time_since_last_packet (2)
@@ -1960,19 +1956,18 @@ impl Client {
         // Emit appropriate event based on new scene
         match &self.scene {
             Scene::Connecting(_) => {
-                let _ = self.raw_event_tx.try_send(ClientEvent::State(
+                self.raw_event_tx.send(ClientEvent::State(
                     crate::client::ClientStateEvent::Connecting,
                 ));
             }
             Scene::CharacterSelect(_) => {
-                let _ = self.raw_event_tx.try_send(ClientEvent::State(
+                self.raw_event_tx.send(ClientEvent::State(
                     crate::client::ClientStateEvent::CharacterSelect,
                 ));
             }
             Scene::InWorld(_) => {
-                let _ = self
-                    .raw_event_tx
-                    .try_send(ClientEvent::State(crate::client::ClientStateEvent::InWorld));
+                self.raw_event_tx
+                    .send(ClientEvent::State(crate::client::ClientStateEvent::InWorld));
             }
             Scene::Error(error) => {
                 use crate::client::ClientStateEvent;
@@ -1990,7 +1985,7 @@ impl Client {
                         }
                     }
                 };
-                let _ = self.raw_event_tx.try_send(ClientEvent::State(event));
+                self.raw_event_tx.send(ClientEvent::State(event));
             }
             Scene::CharacterCreate(_) => {
                 // No specific event for character create yet
@@ -2080,7 +2075,6 @@ impl GameEventHandler<TradeAcceptTradeEvent> for Client {
 impl GameEventHandler<TradeDeclineTradeEvent> for Client {
     fn handle(&mut self, _event: TradeDeclineTradeEvent) {
         info!(target: "net", "Trade declined");
-        self.pending_trade = None;
     }
 }
 
@@ -2093,7 +2087,6 @@ impl GameEventHandler<TradeResetTradeEvent> for Client {
 impl GameEventHandler<TradeTradeFailure> for Client {
     fn handle(&mut self, event: TradeTradeFailure) {
         info!(target: "net", "Trade failure: {:?}", event);
-        self.pending_trade = None;
     }
 }
 
@@ -2173,8 +2166,11 @@ fn parse_turbine_chat(d: &[u8]) -> Option<Option<(u32, String, String, u32, u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::event_queue::{EventReceiver, event_queue};
     use crate::client::message_handlers::parse_boot_reason;
     use crate::transport::TransportFuture;
+    use asheron_rs::message::GameEventMessage;
+    use asheron_rs::types::ObjectId;
 
     /// A transport that never talks to the network.
     struct NoopTransport;
@@ -2200,7 +2196,7 @@ mod tests {
         for (trailing_bytes, invalid_trailing_size) in
             [(0, false), (8, false), (18, false), (16, true)]
         {
-            let (event_tx, _event_rx) = mpsc::channel(8);
+            let (event_tx, _event_rx) = event_queue();
             let (mut client, _action_tx) = Client::new_with_transport(
                 1,
                 "127.0.0.1:9000".to_string(),
@@ -2255,7 +2251,7 @@ mod tests {
     }
 
     async fn fragment_test_client() -> Client {
-        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = event_queue();
         let (client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2395,7 +2391,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordered_game_event_reads_opcode_metadata_and_payload_at_correct_offsets() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2453,7 +2449,7 @@ mod tests {
 
     #[tokio::test]
     async fn unparseable_s2c_message_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2486,7 +2482,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_s2c_opcode_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2514,7 +2510,7 @@ mod tests {
 
     #[tokio::test]
     async fn unparseable_game_event_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2545,7 +2541,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_game_event_opcode_is_surfaced_as_unhandled() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2589,7 +2585,7 @@ mod tests {
 
     #[tokio::test]
     async fn custom_s2c_handler_still_emits_its_typed_event() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2616,10 +2612,10 @@ mod tests {
 
     async fn test_client() -> (
         Client,
-        mpsc::Receiver<ClientEvent>,
+        EventReceiver,
         mpsc::UnboundedSender<gromnie_events::SimpleClientAction>,
     ) {
-        let (event_tx, event_rx) = mpsc::channel(8);
+        let (event_tx, event_rx) = event_queue();
         let (client, action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -2794,8 +2790,7 @@ mod tests {
         }
     }
 
-    /// asheron-rs can't read either of these: a quitter's ID isn't a boolean,
-    /// and it doesn't know the status code.
+    /// asheron-rs doesn't know this status code.
     #[tokio::test]
     async fn fellowship_and_status_events_are_typed() {
         let (mut client, mut event_rx, _action_tx) = test_client().await;
@@ -2821,6 +2816,106 @@ mod tests {
             }
         }
         assert!(event_rx.try_recv().is_err(), "each arrives once");
+    }
+
+    /// A client in a trade the server has just opened.
+    async fn trading_client() -> (Client, EventReceiver) {
+        let (mut client, event_rx, _action_tx) = test_client().await;
+        client.handle_message(game_event_wire_message(
+            GameEventMessage::TradeRegisterTrade(TradeRegisterTrade {
+                initiator_id: ObjectId(0x5000_0001),
+                partner_id: ObjectId(0x5000_0002),
+                stamp: 42,
+            }),
+            GameEventType::TradeRegisterTrade,
+        ));
+        assert!(client.pending_trade().is_some(), "the trade is open");
+        (client, event_rx)
+    }
+
+    /// Retail servers and ACE keep the trade open after these, and players go on to
+    /// accept it without opening it again.
+    #[tokio::test]
+    async fn a_trade_stays_open_until_the_server_closes_it() {
+        for (event, event_type) in [
+            (
+                GameEventMessage::TradeDeclineTrade(TradeDeclineTradeEvent {
+                    object_id: ObjectId(0x5000_0002),
+                }),
+                GameEventType::TradeDeclineTrade,
+            ),
+            (
+                GameEventMessage::TradeTradeFailure(TradeTradeFailure {
+                    object_id: ObjectId(0x8000_0001),
+                    reason: 0,
+                }),
+                GameEventType::TradeTradeFailure,
+            ),
+        ] {
+            let (mut client, _event_rx) = trading_client().await;
+            let name = format!("{event_type:?}");
+            client.handle_message(game_event_wire_message(event, event_type));
+            let trade = client
+                .pending_trade()
+                .unwrap_or_else(|| panic!("{name} closed the trade"));
+            assert_eq!(trade.initiator_id, 0x5000_0001);
+            assert_eq!(trade.partner_id, 0x5000_0002);
+            assert_eq!(trade.stamp, 42);
+        }
+
+        let (mut client, _event_rx) = trading_client().await;
+        client.handle_message(game_event_wire_message(
+            GameEventMessage::TradeCloseTrade(TradeCloseTrade {
+                reason: asheron_rs::enums::EndTradeReason::Normal,
+            }),
+            GameEventType::TradeCloseTrade,
+        ));
+        assert!(client.pending_trade().is_none());
+    }
+
+    /// ACE sends 0x1 for a normal close, and retail servers sent 0x451 for most closes.
+    /// These are the bytes on the wire, since a reason that can't be read leaves the
+    /// trade open.
+    #[tokio::test]
+    async fn every_close_reason_ends_the_trade() {
+        for reason in [0x0_u32, 0x1, 0x2, 0x51, 0x451] {
+            let (mut client, mut event_rx) = trading_client().await;
+            while event_rx.try_recv().is_ok() {}
+
+            let mut message = ordered_game_event_message_for(GameEventType::TradeCloseTrade);
+            message.data.truncate(16);
+            message.data.extend_from_slice(&reason.to_le_bytes());
+            client.handle_message(message);
+
+            assert!(client.pending_trade().is_none(), "reason {reason:#x}");
+            match event_rx.try_recv().expect("expected an event") {
+                ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) => {
+                    assert!(
+                        matches!(event.event, gromnie_events::GameEventMsg::TradeClosed),
+                        "reason {reason:#x}: got {:?}",
+                        event.event
+                    );
+                }
+                other => panic!("reason {reason:#x}: expected TradeClosed, got {other:?}"),
+            }
+        }
+    }
+
+    /// The server doesn't send a close to a player who leaves.
+    #[tokio::test]
+    async fn leaving_the_world_ends_the_trade() {
+        let (mut client, _event_rx) = trading_client().await;
+        client.handle_message(raw_message(
+            S2CMessage::LoginLogOffCharacter as u32,
+            (S2CMessage::LoginLogOffCharacter as u32)
+                .to_le_bytes()
+                .to_vec(),
+        ));
+        assert!(client.pending_trade().is_none(), "after logging off");
+
+        let (mut client, _event_rx) = trading_client().await;
+        client.enter_disconnected();
+        assert!(client.pending_trade().is_none(), "after disconnecting");
     }
 
     #[tokio::test]
@@ -3281,7 +3376,7 @@ mod tests {
 
     #[tokio::test]
     async fn login_account_booted_fails_authentication_and_stops_retries() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -3350,7 +3445,7 @@ mod tests {
 
     #[tokio::test]
     async fn error_scenes_emit_phase_specific_state_events() {
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let (event_tx, mut event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),
@@ -3427,7 +3522,7 @@ mod tests {
 
     #[tokio::test]
     async fn login_retry_is_off_by_default_and_opt_in() {
-        let (event_tx, _event_rx) = mpsc::channel(8);
+        let (event_tx, _event_rx) = event_queue();
         let (mut client, _action_tx) = Client::new_with_transport(
             1,
             "127.0.0.1:9000".to_string(),

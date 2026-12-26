@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::moderation::{Action, Record, Report, Role, Sanction};
 use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
@@ -183,7 +184,15 @@ async fn only_existing_accounts_get_a_role() {
     store.create_account("admin", "pw", 1.0).await.unwrap();
     assert_eq!(store.get_role("admin").await.unwrap(), Role::Player);
 
-    for role in [Role::Moderator, Role::Admin, Role::Player] {
+    for role in [
+        Role::Advocate,
+        Role::Admin,
+        Role::Moderator,
+        Role::Advocate,
+        Role::Player,
+        Role::Admin,
+        Role::Player,
+    ] {
         assert!(store.set_role("admin", role).unwrap());
         assert_eq!(store.get_role("admin").await.unwrap(), role);
         // It's the exact name that counts.
@@ -196,12 +205,15 @@ async fn only_existing_accounts_get_a_role() {
 async fn a_role_does_not_outlive_its_account() {
     let dir = TempDir::new("roles");
     let store = SqliteStore::open_file(&dir.0).unwrap();
-    store.create_account("admin", "pw", 1.5).await.unwrap();
-    assert!(store.set_role("admin", Role::Admin).unwrap());
     let auth = dir.auth();
-    auth.execute_batch("DELETE FROM accounts;").unwrap();
-    store.create_account("admin", "other", 2.5).await.unwrap();
-    assert_eq!(store.get_role("admin").await.unwrap(), Role::Player);
+    for role in [Role::Admin, Role::Advocate] {
+        store.create_account("admin", "pw", 1.5).await.unwrap();
+        assert!(store.set_role("admin", role).unwrap());
+        auth.execute_batch("DELETE FROM accounts;").unwrap();
+        store.create_account("admin", "other", 2.5).await.unwrap();
+        assert_eq!(store.get_role("admin").await.unwrap(), Role::Player);
+        auth.execute_batch("DELETE FROM accounts;").unwrap();
+    }
 
     // Mistakes in SQL by hand don't get in.
     for sql in [
@@ -239,4 +251,36 @@ async fn older_databases_get_the_new_tables() {
     drop(store);
     let store = SqliteStore::open_file(&dir.0).unwrap();
     assert_eq!(store.get_role("bob").await.unwrap(), Role::Moderator);
+}
+
+/// The first version of the table for roles doesn't allow advocates.
+#[tokio::test]
+async fn databases_with_roles_can_get_advocates() {
+    let dir = TempDir::new("advocates");
+    dir.auth()
+        .execute_batch(
+            "CREATE TABLE accounts (name TEXT PRIMARY KEY, password TEXT NOT NULL, created_at REAL NOT NULL); INSERT INTO accounts VALUES ('bob', 'pw', 1.25), ('mo', 'pw', 1.25);
+             CREATE TABLE account_roles (account TEXT PRIMARY KEY, account_created_at REAL NOT NULL, role TEXT NOT NULL CHECK (role IN ('moderator', 'admin'))); INSERT INTO account_roles VALUES ('mo', 1.25, 'moderator');",
+        )
+        .unwrap();
+    let store = SqliteStore::open_file(&dir.0).unwrap();
+    assert_eq!(store.get_role("mo").await.unwrap(), Role::Moderator);
+    for account in ["bob", "mo"] {
+        assert!(store.set_role(account, Role::Advocate).unwrap());
+        assert_eq!(store.get_role(account).await.unwrap(), Role::Advocate);
+    }
+    // What the Worker's README says to run
+    let sql = "INSERT OR REPLACE INTO account_roles SELECT name, created_at, 'moderator' FROM accounts WHERE name = 'bob'";
+    dir.auth().execute_batch(sql).unwrap();
+    assert_eq!(store.get_role("bob").await.unwrap(), Role::Moderator);
+}
+
+/// The channels that someone left are stored with the character, and older
+/// characters don't have them.
+#[test]
+fn older_characters_are_on_every_channel() {
+    let mut json = serde_json::to_value(CharacterStats::new()).unwrap();
+    json.as_object_mut().unwrap().remove("left_staff_channels");
+    let stats: CharacterStats = serde_json::from_value(json).unwrap();
+    assert_eq!(stats, CharacterStats::new());
 }

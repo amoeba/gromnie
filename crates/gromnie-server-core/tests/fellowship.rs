@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::gameevents::{FellowshipFullUpdate, LoginPlayerDescription};
+use asheron_rs::enums::Channel;
+use asheron_rs::gameevents::{
+    CommunicationChannelBroadcast, FellowshipFullUpdate, LoginPlayerDescription,
+};
 use asheron_rs::readers::{ACDataType, read_string, read_u32, read_wstring};
 use asheron_rs::types::{Fellowship, ObjectId};
 use asheron_rs::writers::write_wstring;
@@ -321,9 +324,9 @@ impl Inbox {
                 }
             }
             CHANNEL_BROADCAST => {
-                assert_eq!(read_u32(&mut reader).unwrap(), FELLOW_CHANNEL);
-                let sender = read_string(&mut reader).unwrap();
-                Seen::Chat(sender, read_string(&mut reader).unwrap())
+                let chat = CommunicationChannelBroadcast::read(&mut reader).unwrap();
+                assert_eq!(chat.channel, Channel::FELLOW);
+                Seen::Chat(chat.sender_name, chat.message)
             }
             0x2BD => {
                 let text = read_string(&mut reader).unwrap();
@@ -1503,6 +1506,34 @@ async fn one_kind_of_message_can_be_squelched() {
     assert_eq!(heard(&mut pest, &mut player).await, [0, 1, 1, 0]);
     player.squelch(false, pest.id, "", TELLS).await;
     assert_eq!(heard(&mut pest, &mut player).await, [0, 1, 1, 1]);
+}
+
+/// The bytes on the wire of what a player is told when `leader` talks and leaves
+#[tokio::test]
+async fn chat_and_departures_are_laid_out_as_in_retail() {
+    let server = Server::new();
+    let [mut leader, _second, _third] = fellowship_of_three(&server).await;
+    let mut said = 0x800u32.to_le_bytes().to_vec();
+    said.extend(string_bytes("Hey"));
+    let said = game_action(CHANNEL_BROADCAST, &said);
+    let said = leader.conn.handle_datagram(&said).await;
+    let quit = game_action(QUIT, &0u32.to_le_bytes());
+    let quit = leader.conn.handle_datagram(&quit).await;
+
+    let event = |sequence: u32, words: &[u32], text: &[u8]| {
+        let header = [0xF7B0, leader.id, sequence];
+        let words = header.iter().chain(words).flat_map(|w| w.to_le_bytes());
+        words.chain(text.iter().copied()).collect::<Vec<u8>>()
+    };
+    let sequence = |datagram: &[u8]| u32::from_le_bytes(datagram[44..48].try_into().unwrap());
+    let echo = event(
+        sequence(&said[0]),
+        &[0x147, 0x800],
+        b"\0\0\0\0\x03\0Hey\0\0\0",
+    );
+    assert_eq!(said[0][36..], echo);
+    let left = event(sequence(&quit[0]), &[0xA3, leader.id], b"");
+    assert_eq!(quit[0][36..], left);
 }
 
 #[tokio::test]

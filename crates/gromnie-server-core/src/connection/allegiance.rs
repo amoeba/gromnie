@@ -1,24 +1,26 @@
 //! Allegiance game actions and events.
-//!
-//! asheron-rs can't read or write an `AllegianceProfile`: it expects 8 bytes too
-//! few where a member has flags besides `HasAllegianceAge`, as all of them do
-//! in retail.
 
 use std::io::Cursor;
 
-use asheron_rs::enums::{Channel, CharacterOptions1, ConfirmationType};
-use asheron_rs::readers::{read_bool, read_u32};
+use asheron_rs::enums::{Channel, CharacterOptions1, ConfirmationType, Gender, HeritageGroup};
+use asheron_rs::gameactions::CommunicationChannelBroadcast;
+use asheron_rs::gameevents::{AllegianceAllegianceInfoResponseEvent, AllegianceAllegianceUpdate};
+use asheron_rs::readers::{ACDataType, read_bool, read_u32};
+use asheron_rs::types::{
+    AllegianceData, AllegianceHierarchy, AllegianceProfile, AllegianceRecord, Frame, LandcellId,
+    ObjectId, PHashTable, PackableList, Position, Quaternion, Vector3,
+};
 
 use super::Connection;
 use super::charter::parse_order;
-use super::world_entry::{push_u16, write_string16l, write_u32s};
+use super::world_entry::{write_string16l, write_u32s};
 use crate::allegiance::{Event, Kin, Listed, Options, Profile};
 use crate::charter::Order;
 use crate::protocol::{
     GAME_ACTION_ALLEGIANCE_BREAK, GAME_ACTION_ALLEGIANCE_INFO_REQUEST,
     GAME_ACTION_ALLEGIANCE_SWEAR, GAME_ACTION_ALLEGIANCE_UPDATE_REQUEST,
-    GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CONFIRMATION_RESPONSE, parse_character_option,
-    read_short_string,
+    GAME_ACTION_CHANNEL_BROADCAST, GAME_ACTION_CONFIRMATION_RESPONSE, encode_message,
+    parse_character_option, read_short_string,
 };
 use crate::store::StoreError;
 use crate::world::{Presence, SpeechKind, Standing};
@@ -27,7 +29,6 @@ const EVENT_ALLEGIANCE_UPDATE: u32 = 0x0020;
 const EVENT_ALLEGIANCE_UPDATE_DONE: u32 = 0x01C8;
 const EVENT_ALLEGIANCE_LOGIN_NOTIFICATION: u32 = 0x027A;
 const EVENT_ALLEGIANCE_INFO_RESPONSE: u32 = 0x027C;
-const EVENT_COMMUNICATION_CHANNEL_BROADCAST: u32 = 0x0147;
 const EVENT_CHARACTER_CONFIRMATION_REQUEST: u32 = 0x0274;
 const EVENT_CHARACTER_CONFIRMATION_DONE: u32 = 0x0276;
 
@@ -70,7 +71,7 @@ pub(super) fn parse_action(opcode: u32, data: &[u8]) -> Option<Action> {
             }
         }
         GAME_ACTION_CHANNEL_BROADCAST => {
-            let channel = read_u32(&mut cursor).ok()?;
+            let chat = CommunicationChannelBroadcast::read(&mut cursor).ok()?;
             let all = [
                 Kin::Vassals,
                 Kin::Patron,
@@ -78,22 +79,23 @@ pub(super) fn parse_action(opcode: u32, data: &[u8]) -> Option<Action> {
                 Kin::CoVassals,
                 Kin::Everyone,
             ];
-            let kin = all.into_iter().find(|kin| channel_of(*kin) == channel)?;
-            Action::Say(kin, read_short_string(&mut cursor)?)
+            let kin = all
+                .into_iter()
+                .find(|kin| channel_of(*kin) == chat.channel)?;
+            Action::Say(kin, chat.message)
         }
         _ => Action::Order(parse_order(opcode, data)?),
     })
 }
 
-fn channel_of(kin: Kin) -> u32 {
-    let channel = match kin {
+fn channel_of(kin: Kin) -> Channel {
+    match kin {
         Kin::Vassals => Channel::VASSALS,
         Kin::Patron => Channel::PATRON,
         Kin::Monarch => Channel::MONARCH,
         Kin::CoVassals => Channel::CO_VASSALS,
         Kin::Everyone => Channel::ALLEGIANCE_BROADCAST,
-    };
-    channel.bits()
+    }
 }
 
 /// A change to one option, by its number, unless it isn't about allegiances.
@@ -136,61 +138,99 @@ fn from_client_options(all: CharacterOptions1) -> Options {
 
 /// The payload of Allegiance_AllegianceUpdate.
 fn encode_update(profile: Option<&Profile>, now: f64) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_u32s(&mut out, &[profile.map_or(0, |profile| profile.rank)]);
-    out.extend(encode_profile(profile, now));
-    out
+    encode_message(&AllegianceAllegianceUpdate {
+        rank: profile.map_or(0, |profile| profile.rank),
+        profile: to_client_profile(profile, now),
+    })
 }
 
-/// An `AllegianceProfile`. Like in retail, it doesn't say anything about
-/// officers, the message of the day or the lock. All of it is zero for a player without an allegiance, except for the
-/// bindstone's rotation.
-fn encode_profile(profile: Option<&Profile>, now: f64) -> Vec<u8> {
+/// Like in retail, this doesn't say anything about officers, the message of the
+/// day or the lock. All of it is zero for a player without an allegiance, except
+/// for the version of the layout, the size of the table and the bindstone's
+/// rotation.
+fn to_client_profile(profile: Option<&Profile>, now: f64) -> AllegianceProfile {
     let listed = profile.map_or(&[][..], |profile| &profile.listed);
-    let mut out = Vec::new();
-    let sizes = profile.map_or([0; 2], |p| [p.members, p.followers]);
-    write_u32s(&mut out, &sizes);
-    push_u16(&mut out, listed.len() as u16);
-    push_u16(&mut out, 0xB); // The version of this layout
-    push_u16(&mut out, 0); // A hash table of officers
-    push_u16(&mut out, 256);
-    write_u32s(&mut out, &[0]); // Officer titles
-    write_u32s(&mut out, &[0; 4]); // When members last used broadcasts, and how often
-    write_string16l(&mut out, ""); // The message of the day
-    write_string16l(&mut out, ""); // Who set it
-    write_u32s(&mut out, &[profile.map_or(0, |profile| profile.room)]);
-    write_u32s(&mut out, &[0; 4]); // Where the bindstone is
-    for value in [1f32, 0.0, 0.0, 0.0] {
-        out.extend_from_slice(&value.to_le_bytes());
+    let mut members = listed.iter().map(|member| AllegianceRecord {
+        tree_parent: ObjectId(member.parent),
+        allegiance_data: to_client_member(member, now),
+    });
+    let monarch_data = members.next().map(|monarch| monarch.allegiance_data);
+    let zero = Vector3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    AllegianceProfile {
+        total_members: profile.map_or(0, |profile| profile.members),
+        total_vassals: profile.map_or(0, |profile| profile.followers),
+        hierarchy: AllegianceHierarchy {
+            record_count: listed.len() as u16,
+            old_version: 0xB,
+            officers: PHashTable {
+                packed_size: 256 << 16, // That many buckets, all empty
+                table: Default::default(),
+            },
+            officer_titles: PackableList {
+                count: 0,
+                list: Vec::new(),
+            },
+            monarch_broadcast_time: 0,
+            monarch_broadcasts_today: 0,
+            spokes_broadcast_time: 0,
+            spokes_broadcasts_today: 0,
+            motd: String::new(),
+            motd_set_by: String::new(),
+            chat_room_id: profile.map_or(0, |profile| profile.room),
+            bindpoint: Position {
+                landcell: LandcellId(0),
+                frame: Frame {
+                    origin: zero.clone(),
+                    orientation: Quaternion {
+                        w: 1.0,
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                },
+            },
+            allegiance_name: profile.map_or(String::new(), |profile| profile.name.clone()),
+            name_last_set_time: profile.map_or(0.0, |profile| profile.named_at) as u32,
+            is_locked: false,
+            approved_vassal: 0,
+            monarch_data,
+            records: members.collect(),
+        },
     }
-    write_string16l(&mut out, profile.map_or("", |profile| &profile.name));
-    let named_at = profile.map_or(0.0, |profile| profile.named_at);
-    write_u32s(&mut out, &[named_at as u32, 0, 0]); // Also the lock, and an approved vassal
-    for (index, member) in listed.iter().enumerate() {
-        if index > 0 {
-            write_u32s(&mut out, &[member.parent]);
-        }
-        encode_member(&mut out, member, now);
-    }
-    out
 }
 
-fn encode_member(out: &mut Vec<u8>, member: &Listed, now: f64) {
+fn to_client_member(member: &Listed, now: f64) -> AllegianceData {
     const LOGGED_IN: u32 = 0x1;
     const HAS_ALLEGIANCE_AGE: u32 = 0x4;
     const HAS_PACKED_LEVEL: u32 = 0x8;
     let record = &member.record;
     let online = if member.online { LOGGED_IN } else { 0 };
-    let flags = HAS_ALLEGIANCE_AGE | HAS_PACKED_LEVEL | online;
-    write_u32s(out, &[record.id, 0, 0, flags]); // Two amounts of experience
-    out.extend([record.gender as u8, record.heritage_group as u8]);
-    push_u16(out, member.rank as u16);
-    write_u32s(out, &[record.level]);
-    push_u16(out, 0); // Loyalty
-    push_u16(out, 0); // Leadership
-    let age = record.oath.map_or(0.0, |oath| now - oath.sworn_at);
-    write_u32s(out, &[0, age as u32]); // Time online, and since the oath
-    write_string16l(out, &record.name);
+    // Clients choose these numbers when they create a character.
+    let gender = u8::try_from(record.gender).ok();
+    let heritage = u8::try_from(record.heritage_group).ok();
+    AllegianceData {
+        character_id: ObjectId(record.id),
+        xp_cached: 0,
+        xp_tithed: 0,
+        flags: HAS_ALLEGIANCE_AGE | HAS_PACKED_LEVEL | online,
+        gender: gender
+            .and_then(|gender| Gender::try_from(gender).ok())
+            .unwrap_or(Gender::Invalid),
+        heritage: heritage
+            .and_then(|heritage| HeritageGroup::try_from(heritage).ok())
+            .unwrap_or(HeritageGroup::Invalid),
+        rank: member.rank as u16,
+        level: Some(record.level),
+        loyalty: 0,
+        leadership: 0,
+        time_online: Some(0),
+        allegiance_age: Some(record.oath.map_or(0.0, |oath| now - oath.sworn_at) as u32),
+        name: record.name.clone(),
+    }
 }
 
 impl Connection {
@@ -234,8 +274,10 @@ impl Connection {
                 let found = presence.look_up(&*store, now, &name).await;
                 answer = match found {
                     Ok(Ok((member, profile))) => {
-                        let mut payload = member.to_le_bytes().to_vec();
-                        payload.extend(encode_profile(Some(&profile), now));
+                        let payload = encode_message(&AllegianceAllegianceInfoResponseEvent {
+                            target_id: ObjectId(member),
+                            profile: to_client_profile(Some(&profile), now),
+                        });
                         self.build_ordered_game_event(id, EVENT_ALLEGIANCE_INFO_RESPONSE, &payload)
                     }
                     Ok(Err(text)) => self.build_textbox_string(text),
@@ -355,8 +397,7 @@ impl Connection {
         self.build_ordered_game_event(id, opcode, &payload)
     }
 
-    /// Give the client what `speaker` said to these relatives. The speaker's own
-    /// copy has no name, which clients show as "You say".
+    /// Give the client what `speaker` said to these relatives.
     pub(super) fn build_kin_chat(
         &mut self,
         kin: Kin,
@@ -365,10 +406,8 @@ impl Connection {
         text: &str,
     ) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let mut payload = channel_of(kin).to_le_bytes().to_vec();
-        write_string16l(&mut payload, if speaker_id == id { "" } else { speaker });
-        write_string16l(&mut payload, text);
-        self.build_ordered_game_event(id, EVENT_COMMUNICATION_CHANNEL_BROADCAST, &payload)
+        let speaker = if speaker_id == id { "" } else { speaker };
+        self.build_channel_broadcast(channel_of(kin), speaker, text)
     }
 
     /// Change an option about allegiances. `None` if this is about another one,
@@ -434,6 +473,7 @@ const BOOTED_FROM_CHAT: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{MemberRecord, Oath};
 
     #[test]
     fn options_survive_a_client() {
@@ -460,6 +500,63 @@ mod tests {
     }
 
     #[test]
+    fn an_update_has_everyone_in_order() {
+        let listed = |id, name: &str, sworn_at: Option<f64>, parent, rank, online| Listed {
+            record: MemberRecord {
+                id,
+                account: String::new(),
+                name: name.to_string(),
+                heritage_group: 2,
+                gender: 2,
+                level: id + 100,
+                oath: sworn_at.map(|sworn_at| Oath {
+                    patron: parent,
+                    sworn_at,
+                }),
+            },
+            parent,
+            rank,
+            online,
+        };
+        let profile = Profile {
+            rank: 1,
+            members: 3,
+            followers: 2,
+            room: 0x1001,
+            name: "Caf\u{e9}".to_string(),
+            named_at: 77.5,
+            listed: vec![
+                listed(1, "Mo", None, 0, 2, true),
+                // An oath can't be from the future, but clocks can change.
+                listed(3, "Vassal", Some(1001.0), 1, 1, false),
+                listed(2, "Bo", Some(900.0), 1, 0, true),
+            ],
+        };
+        let words = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let expected: [Vec<u8>; 13] = [
+            words(&[1, 3, 2, 3 | 0xB << 16, 256 << 16, 0, 0, 0, 0, 0, 0, 0]),
+            words(&[0x1001, 0, 0, 0, 0, 1f32.to_bits(), 0, 0, 0]),
+            b"\x04\0Caf\xE9\0\0".to_vec(),
+            words(&[77, 0, 0]),
+            words(&[1, 0, 0, 0xD]),
+            b"\x02\x02\x02\0".to_vec(),
+            words(&[101, 0, 0, 0]),
+            b"\x02\0Mo".to_vec(),
+            [
+                words(&[1, 3, 0, 0, 0xC]),
+                b"\x02\x02\x01\0".to_vec(),
+                words(&[103, 0, 0, 0]),
+            ]
+            .concat(),
+            b"\x06\0Vassal".to_vec(),
+            words(&[1, 2, 0, 0, 0xD]),
+            b"\x02\x02\0\0".to_vec(),
+            [words(&[102, 0, 0, 100]), b"\x02\0Bo".to_vec()].concat(),
+        ];
+        assert_eq!(encode_update(Some(&profile), 1000.0), expected.concat());
+    }
+
+    #[test]
     fn lengths_are_not_trusted() {
         for opcode in [
             GAME_ACTION_ALLEGIANCE_INFO_REQUEST,
@@ -475,6 +572,33 @@ mod tests {
                 assert_eq!(parse_action(opcode, &data), None);
             }
             assert!(parse_action(opcode, &[prefix, b"\x02\0Hi"].concat()).is_some());
+        }
+    }
+
+    #[test]
+    fn clients_only_get_heritages_that_exist() {
+        let member = |heritage_group, gender| {
+            let listed = Listed {
+                record: MemberRecord {
+                    id: 1,
+                    account: String::new(),
+                    name: "Mo".to_string(),
+                    level: 1,
+                    heritage_group,
+                    gender,
+                    oath: None,
+                },
+                parent: 0,
+                rank: 0,
+                online: false,
+            };
+            let data = to_client_member(&listed, 0.0);
+            (data.heritage, data.gender)
+        };
+        assert_eq!(member(13, 1), (HeritageGroup::OlthoiAcid, Gender::Male));
+        for (heritage, gender) in [(14, 3), (257, 258), (u32::MAX, u32::MAX)] {
+            let expected = (HeritageGroup::Invalid, Gender::Invalid);
+            assert_eq!(member(heritage, gender), expected);
         }
     }
 }

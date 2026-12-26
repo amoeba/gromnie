@@ -8,8 +8,8 @@ use asheron_rs::messages::s2c::LoginAccountBanned;
 use super::Connection;
 use super::state::Phase;
 use super::world_entry::write_string16l;
+use crate::moderation::{AUDIT, ban_notice, suffix};
 use crate::moderation::{Action, Command, CommandError, Order, Record, Report, Role, Sanction};
-use crate::moderation::{ban_notice, suffix};
 use crate::protocol::{
     OPCODE_LOGIN_ACCOUNT_BANNED, OPCODE_LOGIN_ACCOUNT_BOOTED, encode_message, parse_abuse_report,
     parse_communication_talk,
@@ -152,7 +152,7 @@ impl Connection {
         let account = self.flow.account.clone().unwrap_or_default();
         // For everyone else, all of this is the same as a typo, and it doesn't
         // use the store.
-        if self.flow.role == Role::Player {
+        if self.flow.role < Role::Moderator {
             return Err(unknown());
         }
         if !self.world.accounts.may_command(now, &account) {
@@ -162,7 +162,7 @@ impl Connection {
         // in. A higher one needs another login, and so the password.
         let role = self.role_of(&account).await?.min(self.flow.role);
         self.flow.role = role;
-        if role == Role::Player {
+        if role < Role::Moderator {
             return Err(unknown());
         }
         // The reasons that moderators give reach other players.
@@ -199,12 +199,18 @@ impl Connection {
                     until,
                     reason,
                 };
-                self.moderate(role, &record).await.map(|line| vec![line])
+                let line = self.moderate(role, &record).await?;
+                let mut notice = line.clone();
+                if !record.reason.is_empty() {
+                    notice.push_str(&format!(" Reason: {}", record.reason));
+                }
+                self.announce_to_staff(&AUDIT, notice).await;
+                Ok(vec![line])
             }
         }
     }
 
-    async fn role_of(&self, account: &str) -> Result<Role, String> {
+    pub(super) async fn role_of(&self, account: &str) -> Result<Role, String> {
         self.store.get_role(account).await.map_err(|err| {
             self.log(&format!("STORE_ERROR get_role({account:?}): {err}"));
             NOTHING_DONE.to_string()

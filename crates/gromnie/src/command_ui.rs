@@ -675,14 +675,12 @@ impl App {
                 let message = argument.to_string();
                 self.busy = "sending";
                 self.operation = Some(tokio::spawn(async move {
-                    let echo = if let Some((name, message)) = recipient_message {
-                        client.tell(&name, &message).await?;
-                        format!("You tell {name}: {message}")
-                    } else {
-                        client.say(&message).await?;
-                        format!("You say: {message}")
-                    };
-                    Ok(Outcome::Done(echo))
+                    // The server sends back what was said, or why it wasn't.
+                    match recipient_message {
+                        Some((name, message)) => client.tell(&name, &message).await?,
+                        None => client.say(&message).await?,
+                    }
+                    Ok(Outcome::Sent)
                 }));
             }
             "/who" if argument.is_empty() => {
@@ -1949,6 +1947,59 @@ mod tests {
             "This account has no characters. Use /create NAME to make one."
         );
         assert!(!app.quit);
+    }
+
+    /// Run a server for one client, and return its port.
+    async fn serve_one_client() -> u16 {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let started = std::time::Instant::now();
+        let mut connection = gromnie_server_core::Connection::new(
+            move || started.elapsed().as_secs_f64(),
+            |_| {},
+            Arc::new(gromnie_server_core::store::MemoryStore::new()),
+        )
+        .without_world_port();
+        tokio::spawn(async move {
+            let mut buffer = [0; 2048];
+            while let Ok((length, peer)) = socket.recv_from(&mut buffer).await {
+                for reply in connection.handle_datagram(&buffer[..length]).await {
+                    socket.send_to(&reply, peer).await.unwrap();
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn sent_chat_is_shown_once() {
+        let port = serve_one_client().await;
+        let client = GromnieClient::builder()
+            .with_server(format!("127.0.0.1:{port}"))
+            .with_account("chatty", "pw")
+            .connect()
+            .await
+            .unwrap();
+        client.create_character("Ari").await.unwrap();
+        client.enter_world("Ari").await.unwrap();
+
+        let mut app = App::new(GromnieConfig::default());
+        app.events = Some(client.subscribe());
+        app.client = Some(Arc::new(client));
+        for (command, expected) in [
+            ("/say one", "Ari says, \"one\""),
+            ("/tell Ari, two", "Ari tells you, \"two\""),
+            ("/tell Bob, three", "That character is not available."),
+        ] {
+            app.transcript.clear();
+            submit(&mut app, command);
+            // Leave time for a second copy after the first
+            for _ in 0..50 {
+                app.tick().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(app.transcript, [expected], "{command}");
+        }
     }
 
     #[tokio::test]

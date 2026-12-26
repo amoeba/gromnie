@@ -287,6 +287,36 @@ fn handle_protocol_event(protocol_event: gromnie::ProtocolEvent) {
     }
 }
 
+fn handle_state_event(state_event: host::StateEvent) {
+    match state_event {
+        host::StateEvent::InWorld => {
+            host::log("Entered world!");
+        }
+        host::StateEvent::CharacterSelect => {
+            host::log("At character selection");
+        }
+        _ => {}
+    }
+}
+
+fn handle_system_event(system_event: host::SystemEvent) {
+    match system_event {
+        host::SystemEvent::LoginSucceeded(info) => {
+            host::log(&format!("Welcome back, {}!", info.character_name));
+        }
+        host::SystemEvent::Disconnected(info) => {
+            host::log(&format!(
+                "Lost connection (reconnect={}, attempt={}, delay={}s)",
+                info.will_reconnect, info.reconnect_attempt, info.delay_secs
+            ));
+        }
+        _ => {}
+    }
+}
+
+export!(MyScript);
+```
+
 ### Typed receive fields
 
 Typed WIT records mirror the fields carried by their Rust events. For example,
@@ -320,33 +350,3 @@ Fellowship, channel chat, confirmation, and `WeenieError` events also arrive thi
 way. In `CommunicationChannelBroadcast`, `SenderName` is who spoke and `Message`
 is what they said. `SenderName` is empty for your own messages. (Before gromnie
 had `SenderName`, `Message` was the sender's name.)
-
-fn handle_state_event(state_event: host::StateEvent) {
-    match state_event {
-        host::StateEvent::InWorld => {
-            host::log("Entered world!");
-        }
-        host::StateEvent::CharacterSelect => {
-            host::log("At character selection");
-        }
-        _ => {}
-    }
-}
-
-fn handle_system_event(system_event: host::SystemEvent) {
-    match system_event {
-        host::SystemEvent::LoginSucceeded(info) => {
-            host::log(&format!("Welcome back, {}!", info.character_name));
-        }
-        host::SystemEvent::Disconnected(info) => {
-            host::log(&format!(
-                "Lost connection (reconnect={}, attempt={}, delay={}s)",
-                info.will_reconnect, info.reconnect_attempt, info.delay_secs
-            ));
-        }
-        _ => {}
-    }
-}
-
-export!(MyScript);
-```

@@ -5,7 +5,9 @@ use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use gromnie_client::client::{ClientEvent, Pump, PumpError, SimpleClientAction, Step};
+use gromnie_client::client::{
+    ClientEvent, EventReceiver, EventSender, Pump, PumpError, SimpleClientAction, Step, event_queue,
+};
 
 use crate::GromnieWispClient;
 use crate::transport::{NetLogCallback, format_net_entry};
@@ -42,7 +44,7 @@ fn event_to_js(event: &ClientEvent) -> JsValue {
 fn spawn_session(
     mut client: gromnie_client::client::Client,
     net_log: NetLogCallback,
-    error_tx: tokio::sync::mpsc::Sender<ClientEvent>,
+    error_tx: EventSender,
 ) {
     spawn_local(async move {
         let on_packet = |bytes: &[u8]| {
@@ -63,15 +65,13 @@ fn spawn_session(
                 Err(e @ PumpError::Send(_)) => log_error(&e.to_string()),
                 Err(e @ PumpError::Recv(_)) => {
                     log_error(&e.to_string());
-                    let _ = error_tx
-                        .send(ClientEvent::System(
-                            gromnie_client::client::ClientSystemEvent::Disconnected {
-                                will_reconnect: false,
-                                reconnect_attempt: 0,
-                                delay_secs: 0,
-                            },
-                        ))
-                        .await;
+                    error_tx.send(ClientEvent::System(
+                        gromnie_client::client::ClientSystemEvent::Disconnected {
+                            will_reconnect: false,
+                            reconnect_attempt: 0,
+                            delay_secs: 0,
+                        },
+                    ));
                     break;
                 }
             }
@@ -83,10 +83,7 @@ fn spawn_session(
 ///
 /// Receives `ClientEvent`s from the channel and forwards them to the
 /// JS callback registered via `set_on_event`.
-fn spawn_event_forwarder(
-    event_rx: tokio::sync::mpsc::Receiver<ClientEvent>,
-    on_event: AsyncCallback,
-) {
+fn spawn_event_forwarder(event_rx: EventReceiver, on_event: AsyncCallback) {
     spawn_local(async move {
         let mut rx = event_rx;
         while let Some(event) = rx.recv().await {
@@ -151,7 +148,7 @@ impl GromnieClient {
         web_sys::console::log_1(&"[wasm] step 5: creating event channel".into());
 
         // 5. Create event channel
-        let (event_tx, event_rx) = tokio::sync::mpsc::channel(256);
+        let (event_tx, event_rx) = event_queue();
         let error_tx_clone = event_tx.clone();
 
         web_sys::console::log_1(&"[wasm] step 6: creating gromnie client".into());
