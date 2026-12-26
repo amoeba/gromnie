@@ -19,12 +19,7 @@ pub fn add_host_imports(linker: &mut Linker<WasmScriptState>) -> Result<()> {
 
 /// Get the current ScriptContext from the WasmScriptState.
 fn get_context(state: &WasmScriptState) -> Arc<ScriptContext> {
-    Arc::clone(
-        state
-            .host_context
-            .as_ref()
-            .expect("host_context not set - this is a bug in WasmScript"),
-    )
+    Arc::clone(&state.host_context)
 }
 
 impl gromnie::scripting::host::Host for WasmScriptState {
@@ -140,9 +135,9 @@ impl gromnie::scripting::host::Host for WasmScriptState {
         use gromnie_client::client::SessionState;
 
         let ctx = get_context(self);
-        let client_state = ctx.client_sync();
+        let client_state = ctx.client_snapshot();
 
-        let session_state = match client_state.session.state {
+        let session_state = match client_state.session {
             SessionState::AuthLoginRequest => {
                 gromnie::scripting::host::SessionState::AuthLoginRequest
             }

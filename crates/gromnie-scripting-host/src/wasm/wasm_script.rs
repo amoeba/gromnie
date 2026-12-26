@@ -1,9 +1,10 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tracing::warn;
+use tracing::{error, warn};
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{Engine, Store, error::Context};
 use wasmtime_wasi::{WasiCtx, WasiView};
@@ -21,7 +22,7 @@ wasmtime::component::bindgen!({
     world: "script",
 });
 
-// Re-export for convenience
+use exports::gromnie::scripting::guest::Guest;
 
 /// State held in the WASM store
 pub struct WasmScriptState {
@@ -29,9 +30,9 @@ pub struct WasmScriptState {
     wasi: WasiCtx,
     /// Resource table for WASI
     table: ResourceTable,
-    /// Current host context, set for the duration of each callback.
-    pub(crate) host_context: Option<Arc<ScriptContext>>,
-    /// Script ID (for logging)
+    /// The context of the current call into the script, or of the last one
+    pub(crate) host_context: Arc<ScriptContext>,
+    /// Script ID (for logging), or the file's name until the script has told its ID
     pub(crate) script_id: String,
 }
 
@@ -56,6 +57,8 @@ pub struct WasmScript {
     name: String,
     description: String,
     subscribed_events: Vec<EventFilter>,
+    /// Set once a call has failed. WASM can't be entered again after that.
+    stopped: bool,
 
     /// File path for hot reload tracking
     file_path: PathBuf,
@@ -64,8 +67,13 @@ pub struct WasmScript {
 }
 
 impl WasmScript {
-    /// Load a WASM component from a file
-    pub async fn from_file(engine: &Engine, path: impl AsRef<std::path::Path>) -> Result<Self> {
+    /// Load a WASM component from a file. This already runs code of the script, which can
+    /// use the context.
+    pub async fn from_file(
+        engine: &Engine,
+        path: impl AsRef<std::path::Path>,
+        ctx: Arc<ScriptContext>,
+    ) -> Result<Self> {
         let path = path.as_ref();
 
         // Get file metadata for hot reload tracking
@@ -86,8 +94,12 @@ impl WasmScript {
         let state = WasmScriptState {
             wasi,
             table,
-            host_context: None,
-            script_id: String::new(), // Will be updated after instantiation
+            host_context: ctx,
+            script_id: path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
         };
 
         let mut store = Store::new(engine, state);
@@ -102,42 +114,35 @@ impl WasmScript {
         // Add our host imports (will be implemented separately)
         crate::wasm::bindings::add_host_imports(&mut linker)?;
 
-        // Instantiate the component (async)
-        let script = Script::instantiate(&mut store, &component, &linker)
-            .context("Failed to instantiate WASM script")?;
+        let (script, id, name, description, subscribed_event_ids) = run_script(|| {
+            let script = Script::instantiate(&mut store, &component, &linker)
+                .context("Failed to instantiate WASM script")?;
+            let guest = script.gromnie_scripting_guest();
 
-        // Call metadata functions to cache values
-        let guest = script.gromnie_scripting_guest();
+            // Initialize the script first
+            guest
+                .call_init(&mut store)
+                .context("Failed to initialize script")?;
+            let id = guest
+                .call_get_id(&mut store)
+                .context("Failed to get script ID")?;
 
-        // Initialize the script first
-        guest
-            .call_init(&mut store)
-            .context("Failed to initialize script")?;
+            // Update the script_id in the store state now that we have it
+            store.data_mut().script_id = id.clone();
 
-        let id = guest
-            .call_get_id(&mut store)
-            .context("Failed to get script ID")?;
-
-        // Update the script_id in the store state now that we have it
-        store.data_mut().script_id = id.clone();
-
-        let name = guest
-            .call_get_name(&mut store)
-            .context("Failed to get script name")?;
-
-        let description = guest
-            .call_get_description(&mut store)
-            .context("Failed to get script description")?;
-
-        let subscribed_event_ids = guest
-            .call_subscribed_events(&mut store)
-            .context("Failed to get subscribed events")?;
-
-        // Convert u32 discriminants to EventFilter enum
-        let subscribed_events = subscribed_event_ids
-            .into_iter()
-            .filter_map(EventFilter::from_discriminant)
-            .collect();
+            // Get the rest of the metadata once
+            let name = guest
+                .call_get_name(&mut store)
+                .context("Failed to get script name")?;
+            let description = guest
+                .call_get_description(&mut store)
+                .context("Failed to get script description")?;
+            let subscribed_events = guest
+                .call_subscribed_events(&mut store)
+                .context("Failed to get subscribed events")?;
+            Ok((script, id, name, description, subscribed_events))
+        })?;
+        let subscribed_events = event_filters(&name, &id, &subscribed_event_ids);
 
         Ok(Self {
             store,
@@ -146,20 +151,77 @@ impl WasmScript {
             name,
             description,
             subscribed_events,
+            stopped: false,
             file_path: path.to_path_buf(),
             modified_time,
         })
     }
 
-    /// Set the host context for the current operation.
-    fn set_context(&mut self, ctx: Arc<ScriptContext>) {
-        self.store.data_mut().host_context = Some(ctx);
+    /// Call into the script, unless an earlier call failed. If this one does, that's
+    /// logged and the script is stopped, while the others go on.
+    fn call(
+        &mut self,
+        callback: &str,
+        ctx: Arc<ScriptContext>,
+        call: impl FnOnce(&Guest, &mut Store<WasmScriptState>) -> wasmtime::Result<()> + Send,
+    ) {
+        if self.stopped {
+            return;
+        }
+        self.store.data_mut().host_context = ctx;
+        let guest = self.script.gromnie_scripting_guest();
+        if let Err(err) = run_script(|| call(guest, &mut self.store)) {
+            self.stopped = true;
+            error!(
+                target: "scripting",
+                "Script {} ({}) failed in {callback} and is stopped until it's reloaded: {err:#}",
+                self.name,
+                self.id,
+            );
+        }
     }
+}
 
-    /// Clear the host context.
-    fn clear_context(&mut self) {
-        self.store.data_mut().host_context = None;
+/// Run code of a script, and turn a panic of the host into an error. Otherwise it would
+/// end the task that runs all scripts.
+fn run_script<T: Send>(run: impl FnOnce() -> wasmtime::Result<T> + Send) -> Result<T> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    // WASI blocks when a script prints something or uses files, which panics in async
+    // code without this. Only a multi-thread runtime can let its own thread block.
+    let run = AssertUnwindSafe(run);
+    let result = match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => catch_unwind(|| tokio::task::block_in_place(run)),
+        Ok(_) => std::thread::scope(|scope| scope.spawn(run).join()),
+        Err(_) => catch_unwind(run),
+    };
+    match result {
+        Ok(result) => Ok(result?),
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown reason");
+            Err(anyhow!("the host panicked: {message}"))
+        }
     }
+}
+
+/// The events that a script subscribes to, by their IDs in `gromnie_scripting_api::events`
+fn event_filters(name: &str, id: &str, event_ids: &[u32]) -> Vec<EventFilter> {
+    let known = |event_id: &u32| {
+        let filter = EventFilter::from_discriminant(*event_id);
+        if filter.is_none() {
+            warn!(
+                target: "scripting",
+                "Script {name} ({id}) subscribes to an event that doesn't exist: {event_id:#x}. \
+                 EVENT_ALL, which is 0, is for all events."
+            );
+        }
+        filter
+    };
+    event_ids.iter().filter_map(known).collect()
 }
 
 impl HostScript for WasmScript {
@@ -176,35 +238,11 @@ impl HostScript for WasmScript {
     }
 
     fn on_load(&mut self, ctx: Arc<ScriptContext>) {
-        self.set_context(ctx);
-        let guest = self.script.gromnie_scripting_guest();
-        let result = guest.call_on_load(&mut self.store);
-        self.clear_context();
-        if let Err(err) = result {
-            warn!(
-                target: "scripting",
-                "Script {} ({}) on_load failed: {:#}",
-                self.name,
-                self.id,
-                err
-            );
-        }
+        self.call("on_load", ctx, |guest, store| guest.call_on_load(store));
     }
 
     fn on_unload(&mut self, ctx: Arc<ScriptContext>) {
-        self.set_context(ctx);
-        let guest = self.script.gromnie_scripting_guest();
-        let result = guest.call_on_unload(&mut self.store);
-        self.clear_context();
-        if let Err(err) = result {
-            warn!(
-                target: "scripting",
-                "Script {} ({}) on_unload failed: {:#}",
-                self.name,
-                self.id,
-                err
-            );
-        }
+        self.call("on_unload", ctx, |guest, store| guest.call_on_unload(store));
     }
 
     fn subscribed_events(&self) -> &[EventFilter] {
@@ -217,36 +255,16 @@ impl HostScript for WasmScript {
             // their producer and intentionally not delivered to scripts.
             return;
         };
-        self.set_context(ctx);
-        let guest = self.script.gromnie_scripting_guest();
-        let result = guest.call_on_event(&mut self.store, &wasm_event);
-        self.clear_context();
-        if let Err(err) = result {
-            warn!(
-                target: "scripting",
-                "Script {} ({}) on_event failed: {:#}",
-                self.name,
-                self.id,
-                err
-            );
-        }
+        self.call("on_event", ctx, |guest, store| {
+            guest.call_on_event(store, &wasm_event)
+        });
     }
 
     fn on_tick(&mut self, ctx: Arc<ScriptContext>, delta: Duration) {
         let delta_millis = delta.as_millis() as u64;
-        self.set_context(ctx);
-        let guest = self.script.gromnie_scripting_guest();
-        let result = guest.call_on_tick(&mut self.store, delta_millis);
-        self.clear_context();
-        if let Err(err) = result {
-            warn!(
-                target: "scripting",
-                "Script {} ({}) on_tick failed: {:#}",
-                self.name,
-                self.id,
-                err
-            );
-        }
+        self.call("on_tick", ctx, |guest, store| {
+            guest.call_on_tick(store, delta_millis)
+        });
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -956,7 +974,7 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
         GameEventMsg::TradeAccepted => WitGameEventMsg::TradeAccepted,
         GameEventMsg::TradeDeclined => WitGameEventMsg::TradeDeclined,
         GameEventMsg::TradeReset => WitGameEventMsg::TradeReset,
-        GameEventMsg::TradeFailure { reason } => {
+        GameEventMsg::TradeFailure { reason, .. } => {
             WitGameEventMsg::TradeFailure(TradeFailureMsg { reason: *reason })
         }
         GameEventMsg::EnchantmentUpdated {
@@ -996,6 +1014,21 @@ mod tests {
     };
 
     use super::*;
+
+    /// docs/scripting.md said to use 0xFFFFFFFF for all events, which gave none at all.
+    #[test]
+    fn subscribing_to_an_unknown_event_is_logged() {
+        let log = crate::test_log::Log::capture();
+        let filters = event_filters("My Script", "my_script", &[0xFFFF_FFFF, 0, 3]);
+        assert_eq!(
+            filters,
+            [EventFilter::All, EventFilter::ProtocolChatMessage]
+        );
+        let log = log.text();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("My Script (my_script)"), "{log}");
+        assert!(log.contains("0xffffffff"), "{log}");
+    }
 
     #[test]
     fn supported_s2c_events_are_delivered_to_scripts() {

@@ -46,6 +46,19 @@ impl TimerManager {
         }
     }
 
+    /// One whose every use panics
+    #[cfg(test)]
+    pub(crate) fn poisoned() -> Self {
+        let manager = Self::new();
+        let state = Arc::clone(&manager.state);
+        let _ = std::thread::spawn(move || {
+            let _state = state.lock();
+            panic!("poisoning the timers for a test");
+        })
+        .join();
+        manager
+    }
+
     /// Schedule a one-shot timer that fires after a delay
     pub fn schedule_timer(&self, delay: Duration, name: String) -> TimerId {
         let (id, cancel) = self.insert_timer();

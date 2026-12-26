@@ -5,10 +5,10 @@
 //! the commands, reconnection and scene snapshots that only this loop has.
 //!
 //! Consumers interact through [`ClientHandle`], which exposes channels and a
-//! [`Scene`] watch. It deliberately exposes no `Arc<RwLock<Client>>`: callers
-//! that need direct access (the scripting host) keep their own clone of the
-//! arc they already hold, and new callers are pushed toward channels, which
-//! avoids contending on a lock that this loop holds across `recv_packet`.
+//! [`Scene`] watch. The scripting host has a [`ClientLink`](super::ClientLink)
+//! instead, which also works before the loop starts. Neither exposes the
+//! `Arc<RwLock<Client>>`, because this loop holds that lock across
+//! `recv_packet`: waiting for it is slow, and trying to get it mostly fails.
 //!
 //! Note the module name: this is not `loop.rs`, since `loop` is a keyword.
 
@@ -441,10 +441,11 @@ async fn run(
             }
         }
 
-        // Publish a scene snapshot for observers. `send_replace` is
-        // synchronous and non-blocking, so this adds no await while the client
-        // lock is held.
-        scene_tx.send_replace(client.read().await.scene.clone());
+        // Publish the state for observers. `send_replace` is synchronous and
+        // non-blocking, so this adds no await while the client lock is held.
+        let guard = client.read().await;
+        scene_tx.send_replace(guard.scene.clone());
+        guard.publish_snapshot();
     };
 
     {
@@ -463,7 +464,11 @@ async fn run(
     // Publish the scene the client actually stopped in. Without this, a loop
     // that breaks out of `check_state_timeout` would leave observers watching a
     // stale scene, because the publication above is skipped on every `break`.
-    scene_tx.send_replace(client.read().await.scene.clone());
+    {
+        let guard = client.read().await;
+        scene_tx.send_replace(guard.scene.clone());
+        guard.publish_snapshot();
+    }
     // Recorded last, so anything that observes an exit reason is guaranteed to
     // be able to read the final scene as well.
     set_exit(&exit, reason.clone());

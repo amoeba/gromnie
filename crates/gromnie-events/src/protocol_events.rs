@@ -307,6 +307,8 @@ pub enum GameEventMsg {
     TradeReset,
     /// Trade failed for some reason
     TradeFailure {
+        /// The item that couldn't be offered
+        item_id: u32,
         reason: u32,
     },
 

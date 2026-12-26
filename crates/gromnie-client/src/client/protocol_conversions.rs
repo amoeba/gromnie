@@ -397,6 +397,7 @@ pub fn trade_failure_to_game_event_msg(
     event: asheron_rs::gameevents::TradeTradeFailure,
 ) -> GameEventMsg {
     GameEventMsg::TradeFailure {
+        item_id: event.object_id.0,
         reason: event.reason,
     }
 }
