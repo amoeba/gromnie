@@ -641,6 +641,7 @@ impl Connection {
                         self.flow.clothes = worn_clothes(items.items());
                         self.flow.look_is_outdated = false;
                         self.flow.next_look_at = 0.0;
+                        self.flow.has_no_look = false;
                         // The client isn't told about the other items, but they
                         // can come back.
                         stats.shortcuts.retain(|item| item == id || items.has(item));

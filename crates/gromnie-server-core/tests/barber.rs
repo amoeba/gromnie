@@ -467,6 +467,21 @@ async fn empyreans_can_walk_instead_of_floating() {
     assert_eq!(started(&shop.open().await), form);
     assert_eq!(motion(&shop.finish(form).await), EARTHBOUND);
 
+    // The look comes without the barber too, with the way that it moves.
+    shop.player.log_off().await;
+    shop.server.wait(60);
+    shop.store.failing_looks.store(true, Ordering::Relaxed);
+    shop.player = shop.server.enter("Bones", shop.id).await;
+    shop.player.pushed();
+    shop.store.failing_looks.store(false, Ordering::Relaxed);
+    shop.server.wait(10);
+    let mut received = shop.player.pushed();
+    received.retain(|it| {
+        [PRIVATE_UPDATE_DATA_ID, OBJ_DESC_EVENT].contains(&opcodes(std::slice::from_ref(it))[0])
+    });
+    assert_eq!(opcodes(&received), [PRIVATE_UPDATE_DATA_ID, OBJ_DESC_EVENT]);
+    assert_eq!(motion(&received), EARTHBOUND);
+
     shop.open().await;
     form[OPTION] = 0;
     assert_eq!(motion(&shop.finish(form).await), FLOATING);

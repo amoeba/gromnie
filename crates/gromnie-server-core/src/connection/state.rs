@@ -200,6 +200,9 @@ pub(crate) struct FlowState {
     pub(crate) look_is_outdated: bool,
     /// When a push may show an outdated look again.
     pub(crate) next_look_at: f64,
+    /// Whether the character entered without its look because the store failed, and
+    /// the client doesn't know yet how that look moves.
+    pub(crate) has_no_look: bool,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -259,6 +262,7 @@ impl FlowState {
             clothes: Vec::new(),
             look_is_outdated: false,
             next_look_at: 0.0,
+            has_no_look: false,
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }
@@ -287,6 +291,7 @@ impl FlowState {
         self.clothes.clear();
         self.look_is_outdated = false;
         self.next_look_at = 0.0;
+        self.has_no_look = false;
         self.item_totals.clear();
     }
 }
@@ -309,9 +314,11 @@ mod tests {
         }];
         flow.look_is_outdated = true;
         flow.next_look_at = 10.0;
+        flow.has_no_look = true;
         flow.forget_character();
         assert!(flow.clothes.is_empty());
         assert!(!flow.look_is_outdated);
         assert_eq!(flow.next_look_at, 0.0);
+        assert!(!flow.has_no_look);
     }
 }
