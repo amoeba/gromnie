@@ -54,6 +54,7 @@ use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::npcs::{self, NpcRecord};
 use crate::quests::{Completion, Progress};
+use crate::recipes::{self, RecipeRecord};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -503,6 +504,11 @@ pub trait Store: Send + Sync + 'static {
     fn npcs(&self)
     -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
 
+    /// All recipes for crafting.
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>>;
+
     /// What characters of a heritage and gender can look like. `None` if the
     /// operator didn't import that, which only they can.
     fn look_table(
@@ -616,7 +622,7 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, and NPCs). The default rows are inserted by the schema migration;
+/// there are, recipes, and NPCs). The default rows are inserted by the schema migration;
 /// customize by updating them afterwards. See `items::definitions` and `npcs`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
@@ -626,9 +632,10 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let items = definitions::schema(prefix);
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
+    let recipes = recipes::schema(prefix);
     let npcs = npcs::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {npcs}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {npcs}"
     )
 }
 
@@ -654,6 +661,8 @@ pub struct MemoryStore {
     /// By character and quest. Lock it after `stats` and before `items`.
     quests: Arc<Mutex<HashMap<(u32, u32), Progress>>>,
     npcs: Arc<Vec<NpcRecord>>,
+    /// Those from `recipes::temporary`, unless there are others.
+    recipes: Option<Arc<Vec<RecipeRecord>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -671,6 +680,12 @@ impl MemoryStore {
     pub fn with_npcs(mut self, mut npcs: Vec<NpcRecord>) -> Self {
         npcs.sort_by_key(|npc| npc.id);
         self.npcs = Arc::new(npcs);
+        self
+    }
+
+    /// Have these recipes instead of the temporary ones.
+    pub fn with_recipes(mut self, recipes: Vec<RecipeRecord>) -> Self {
+        self.recipes = Some(Arc::new(recipes));
         self
     }
 
@@ -1282,6 +1297,16 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.npcs.to_vec()) })
+    }
+
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
+        let recipes = match &self.recipes {
+            Some(recipes) => recipes.to_vec(),
+            None => recipes::temporary().into(),
+        };
+        Box::pin(std::future::ready(Ok(recipes)))
     }
 
     fn look_table(

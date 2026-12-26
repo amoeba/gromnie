@@ -33,6 +33,7 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -146,6 +147,8 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// Only for reading the NPCs.
     pub failing_npcs: AtomicBool,
+    /// Only for reading the recipes.
+    pub failing_recipes: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
@@ -521,6 +524,13 @@ impl Store for FlakyStore {
 
     fn clear_friends(&self, id: u32) -> StoreFuture<'_, ()> {
         self.unless_failing(self.inner.clear_friends(id))
+    }
+
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        if self.failing_recipes.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.recipes())
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

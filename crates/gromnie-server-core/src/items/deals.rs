@@ -1,16 +1,19 @@
-//! Buying from vendors, selling to them, and handing in items for quests.
+//! Buying from vendors, selling to them, handing in items for quests, and
+//! crafting.
 //!
 //! Unlike a `Move`, a `Deal` creates items out of nothing. So only `Inventory`
 //! makes these, and works out the price itself: whatever a client asks for,
 //! nobody ever has more value after a deal with a vendor than before. Rewards for
-//! quests can be worth more, so those need a `quests::Completion`. The store applies it as
-//! it does a move, completely or not at all, and only if the character still has
+//! quests can be worth more, so those need a `quests::Completion`. What's crafted
+//! can also be worth more, and is whatever the recipe in the database says. The
+//! store applies a deal as it does a move, completely or not at all, and only if the character still has
 //! exactly what it was planned with.
 
 use std::sync::Arc;
 
 use super::moves::{ChangedItem, Inventory};
 use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
+use crate::recipes::Recipe;
 
 /// The class of coins, each of which is worth 1. Nothing else counts as money.
 pub const PYREAL: u32 = 273;
@@ -184,6 +187,30 @@ impl Inventory {
         }
         let reward = reward.map(|stack| (stack.definition.clone(), stack.amount.into()));
         self.exchange(vec![item], reward.as_slice())
+    }
+
+    /// Use up as much of both items as the recipe says, by their IDs, for what it
+    /// makes. That's always a new item, as in retail.
+    pub fn craft(&self, source: u32, target: u32, recipe: &Recipe) -> Result<Exchange, NoDeal> {
+        if source == target {
+            return Err(NoDeal::BadRequest);
+        }
+        let mut taken = Vec::new();
+        for (id, used) in [(source, recipe.source_used), (target, recipe.target_used)] {
+            let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+            let left = item.stack.amount.checked_sub(used);
+            item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
+            // Also what nobody sees now
+            let is_empty = self.records.iter().all(|record| record.container != id);
+            if item.stack.amount == 0 && !is_empty {
+                return Err(NoDeal::NotEmpty);
+            }
+            if used > 0 {
+                taken.push(item);
+            }
+        }
+        let result = &recipe.result;
+        self.exchange(taken, &[(result.definition.clone(), result.amount.into())])
     }
 
     /// Take these, which have what's left of each, and give the others instead.
@@ -657,6 +684,72 @@ mod tests {
             Err(NoDeal::NoRoom)
         );
         assert!(sell(&items, terms(0.9), &[(apples, 5)]).is_ok());
+    }
+
+    fn recipe(source_used: u16, target_used: u16, class: u32, amount: u16) -> Recipe {
+        Recipe {
+            source_used,
+            target_used,
+            result: stack(class, amount),
+            text: "You make it.".into(),
+        }
+    }
+
+    #[test]
+    fn crafting_uses_up_what_the_recipe_says_and_puts_the_result_in_front() {
+        let mut items = with(&[(APPLE, 5), (SACK, 1), (BREAD, 2)]);
+        let ids: Vec<u32> = has(&items).items().iter().map(|item| item.id).collect();
+        let [apples, sack, bread] = ids[..] else {
+            panic!("{ids:?}")
+        };
+        for (recipe, expected) in [
+            (recipe(2, 1, BREAD, 3), [(BREAD, 3), (APPLE, 3), (BREAD, 1)]),
+            // It keeps one of them, even if there's nothing to take.
+            (
+                recipe(3, 0, PYREAL, 7),
+                [(PYREAL, 7), (BREAD, 3), (BREAD, 1)],
+            ),
+        ] {
+            let inventory = has(&items);
+            let crafted = inventory.craft(apples, bread, &recipe).unwrap();
+            let moved = items.change(OWNER, crafted.deal.change()).unwrap().unwrap();
+            let mut now = contents(&items);
+            now.retain(|(class, _)| *class != SACK);
+            assert_eq!(now, expected);
+            let mut after = crafted.after(&inventory, &moved.new_ids);
+            after.sort_by_key(|item| (item.place, item.id));
+            assert_eq!(after, has(&items).items());
+        }
+        assert!(has(&items).has(sack));
+    }
+
+    #[test]
+    fn impossible_crafts_are_refused() {
+        let mut items = with(&[(APPLE, 5), (SACK, 1), (BREAD, 2), (BREAD, 1)]);
+        let ids: Vec<u32> = has(&items).items().iter().map(|item| item.id).collect();
+        let [apples, sack, bread, other] = ids[..] else {
+            panic!("{ids:?}")
+        };
+        let (planned, _) = has(&items).put(other, sack, 0).unwrap();
+        items.change(OWNER, &planned).unwrap().unwrap();
+        for (source, target, recipe, reason) in [
+            (apples, 12_345, recipe(1, 1, BREAD, 1), NoDeal::BadRequest),
+            (12_345, apples, recipe(1, 1, BREAD, 1), NoDeal::BadRequest),
+            (apples, apples, recipe(1, 1, BREAD, 1), NoDeal::BadRequest),
+            (apples, bread, recipe(6, 1, BREAD, 1), NoDeal::BadRequest),
+            (apples, bread, recipe(1, 3, BREAD, 1), NoDeal::BadRequest),
+            // There's still something in it.
+            (apples, sack, recipe(1, 1, BREAD, 1), NoDeal::NotEmpty),
+        ] {
+            let crafted = has(&items).craft(source, target, &recipe);
+            assert_eq!(crafted, Err(reason));
+        }
+        // It's fine if it stays.
+        assert!(
+            has(&items)
+                .craft(apples, sack, &recipe(1, 0, BREAD, 1))
+                .is_ok()
+        );
     }
 
     #[test]

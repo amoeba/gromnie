@@ -8,7 +8,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, log_out_command};
+use crate::emotes::{BY_PLAYER, clap_command, log_out_command};
 use crate::movement::{
     Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
     Snapshot,
@@ -238,10 +238,32 @@ impl Connection {
         self.build_object_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
     }
 
-    /// Show the client that its own character logs off. It has never been told
-    /// how that moves, so the numbers start at 1.
+    /// Show the client that its own character logs off.
     pub(super) fn build_own_log_out(&mut self, id: u32, state: &Snapshot) -> Vec<Vec<u8>> {
-        self.build_motion(id, &Motion::default(), vec![log_out_command(1)], 1, state)
+        let number = self.next_own_motion();
+        let log_out = vec![log_out_command(number)];
+        self.build_motion(id, &Motion::default(), log_out, number, state)
+    }
+
+    /// Clap while crafting. Returns what the client is told. Whatever else the
+    /// character does goes on.
+    pub(super) fn clap(&mut self) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let state = self.presence.as_ref().and_then(|it| it.clap(now));
+        let Some(state) = state else {
+            return Vec::new();
+        };
+        let (id, _) = self.actor_identity();
+        let number = self.next_own_motion();
+        let clap = vec![clap_command(number)];
+        self.build_motion(id, &state.motion, clap, number, &state)
+    }
+
+    /// The client only hears how its own character moves if that's the server's
+    /// doing, so those have numbers of their own.
+    fn next_own_motion(&mut self) -> u16 {
+        self.flow.own_motions = self.flow.own_motions.wrapping_add(1);
+        self.flow.own_motions
     }
 
     /// Show the client a character that it doesn't know yet.

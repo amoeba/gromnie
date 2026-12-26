@@ -997,6 +997,17 @@ impl Body {
         self.has_news |= std::mem::take(&mut self.state.hidden);
     }
 
+    /// Clap while crafting. If that happens too often, others don't see each time.
+    pub(crate) fn clap(&mut self, now: f64) {
+        bump(&mut self.state.sequences.server_control);
+        if self.gestures.spend(now, 1.0) {
+            self.state.gestures.clap();
+            self.state.sequences.gestures = self.state.gestures.count();
+            bump(&mut self.state.sequences.movement);
+            self.has_news = true;
+        }
+    }
+
     /// Stop, and start the animation for logging off. Someone who was hidden
     /// shows.
     pub(crate) fn log_out(&mut self) {

@@ -38,6 +38,7 @@ pub(crate) mod gifts;
 pub(crate) mod ground;
 mod npcs;
 mod oaths;
+mod recipes;
 mod staff;
 pub(crate) mod trades;
 
@@ -94,6 +95,7 @@ pub struct World {
     /// The same for the items on the ground.
     ground_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     npcs: npcs::Npcs,
+    recipes: recipes::Cookbook,
 }
 
 /// What others see of a character.
@@ -366,6 +368,7 @@ impl Default for World {
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
+            recipes: recipes::Cookbook::default(),
         }
     }
 }

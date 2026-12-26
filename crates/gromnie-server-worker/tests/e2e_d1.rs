@@ -1541,48 +1541,109 @@ async fn worker_d1_makes_deals_with_vendors() {
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     drop(enter(udp, "ari", "Ari").await);
     let file = shard_file(&persist).expect("a shard database");
-    let shard = || rusqlite::Connection::open(&file).unwrap();
-    let owner: u32 = shard()
+    let owner: u32 = rusqlite::Connection::open(&file)
+        .unwrap()
         .query_row("SELECT DISTINCT owner FROM items", [], |row| row.get(0))
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
     let [vendor, _] = temporary();
     let buy = GameAction::VendorBuy as u32;
-    // 5 apples for 7 each, and a sack for 65. That's all of the first 100 pyreals.
-    let wanted = [5, 0x7F00_0000, 1, 0x7F00_0002];
+    // An apple for 10, and a sack for 88. That leaves 2 of the first 100 pyreals.
+    let wanted = [1, 0x7F00_0000, 1, 0x7F00_0002];
     let request = [&[0, buy, vendor.id, 2], &wanted[..], &[0]].concat();
     client.send(0xF7B1, &words(&request));
     client.send(0xF7B1, &words(&request));
 
-    let classes = || {
-        let shard = shard();
-        let sql = "SELECT class, amount FROM items ORDER BY id";
-        let mut stmt = shard.prepare(sql).ok()?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
-        rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
-    };
-    let become_classes = async |expected: &[(u32, u32)]| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while classes().as_deref() != Some(expected) {
-            assert!(Instant::now() < deadline, "{:?}", classes());
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    };
-    let expected = [(258, 5), (259, 5), (258, 5), (166, 1)];
-    become_classes(&expected).await;
+    let expected = [(258, 5), (259, 5), (273, 2), (258, 1), (166, 1)];
+    wait_for_items(&file, &expected).await;
     // There was no money left for the second time.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(classes().as_deref(), Some(&expected[..]));
+    assert_eq!(items(&file).as_deref(), Some(&expected[..]));
 
     // The vendor pays 0.9 times the value, rounded down: 58 and 12.
     let sell = GameAction::VendorSell as u32;
     let [sack, apples] = [0x8000_0004, 0x8000_0000];
     let request = [0, sell, vendor.id, 2, 1, sack, 2, apples];
     client.send(0xF7B1, &words(&request));
-    become_classes(&[(258, 3), (259, 5), (258, 5), (273, 70)]).await;
+    let expected = [(258, 3), (259, 5), (273, 2), (258, 1), (273, 70)];
+    wait_for_items(&file, &expected).await;
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// The recipes are in the world database, and what they make in the shard one.
+#[tokio::test]
+async fn worker_d1_makes_things_out_of_items() {
+    if !gate() {
+        return;
+    }
+
+    let (udp, http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-crafting",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("crafting", udp, http, &persist, "crafting");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(udp, "ari", "Ari").await);
+    let file = shard_file(&persist).expect("a shard database");
+    let owner: u32 = rusqlite::Connection::open(&file)
+        .unwrap()
+        .query_row("SELECT DISTINCT owner FROM items", [], |row| row.get(0))
+        .unwrap();
+    let client = SkillClient::connect_as(udp, "ari");
+    client.enter_as("ari", owner);
+    let [vendor, _] = temporary();
+    let buy = GameAction::VendorBuy as u32;
+    // 3 flour for 13, and a water for 3
+    let wanted = [3, 0x7F00_0003, 1, 0x7F00_0004];
+    let request = [&[0, buy, vendor.id, 2], &wanted[..], &[0]].concat();
+    client.send(0xF7B1, &words(&request));
+    wait_for_items(
+        &file,
+        &[(258, 5), (259, 5), (273, 84), (4761, 3), (4746, 1)],
+    )
+    .await;
+
+    let use_on = GameAction::InventoryUseWithTargetEvent as u32;
+    let [apples, flour, water, dough] = [0x8000_0000, 0x8000_0003, 0x8000_0004, 0x8000_0005];
+    client.send(0xF7B1, &words(&[0, use_on, flour, water]));
+    client.wait_for(b"You make dough.");
+    wait_for_items(
+        &file,
+        &[(258, 5), (259, 5), (273, 84), (4761, 2), (4760, 1)],
+    )
+    .await;
+    client.send(0xF7B1, &words(&[0, use_on, flour, dough]));
+    client.wait_for(b"You cannot use Bags of Flour on Dough.");
+    client.send(0xF7B1, &words(&[0, use_on, dough, apples]));
+    client.wait_for(b"You make an apple pie.");
+    wait_for_items(
+        &file,
+        &[(258, 4), (259, 5), (273, 84), (4761, 2), (4709, 1)],
+    )
+    .await;
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// The class and amount of all items, by their IDs. `None` if the database can't be
+/// read right now.
+fn items(file: &Path) -> Option<Vec<(u32, u32)>> {
+    let shard = rusqlite::Connection::open(file).ok()?;
+    let sql = "SELECT class, amount FROM items ORDER BY id";
+    let mut stmt = shard.prepare(sql).ok()?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+    rows.ok()?.collect::<Result<_, _>>().ok()
+}
+
+async fn wait_for_items(file: &Path, expected: &[(u32, u32)]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while items(file).as_deref() != Some(expected) {
+        assert!(Instant::now() < deadline, "{:?}", items(file));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// A quest changes items, stats and what the character did in one transaction.

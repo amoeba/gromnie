@@ -116,19 +116,24 @@ impl ShopRecord {
     }
 }
 
-/// TODO: This is temporary, like the NPC that has it. Retail vendors had these
-/// rates too.
+/// TODO: This is temporary, like the NPC that has it. The rates are those that
+/// retail vendors who sold apples, flour, water and baking pans had most often in
+/// the captures of January 2017. ACE-World has the same for 17 of its 41 vendors
+/// who sell those.
 pub(crate) fn temporary() -> ShopRecord {
     ShopRecord {
         kinds: (ItemType::FOOD | ItemType::CONTAINER).bits(),
         min_value: 0,
         max_value: 100_000,
         buy_rate: 0.9,
-        sell_rate: 1.0,
+        sell_rate: 1.35,
         goods: vec![
-            258, // Apple
-            259, // Bread
-            166, // Sack
+            258,  // Apple
+            259,  // Bread
+            166,  // Sack
+            4761, // Flour
+            4746, // Water
+            4754, // Baking Pan
         ],
     }
 }
