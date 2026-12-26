@@ -13,7 +13,8 @@ use asheron_rs::gameactions::{
     InventoryStackableMerge, InventoryStackableSplitTo3D, InventoryStackableSplitToContainer,
 };
 use asheron_rs::gameevents::{
-    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem,
+    CommunicationWeenieError, ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem,
+    ItemWearItem,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, InventoryPickupEvent, ItemCreateObject, ItemParentEvent,
@@ -29,10 +30,13 @@ use asheron_rs::types::{
 use super::Connection;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
+use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
+use crate::quests::duration;
+use crate::stamps::{StampChange, time_left};
 use crate::world::gifts::Deliveries;
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::holding::Held;
@@ -221,7 +225,8 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(parent.is_some(), PARENT)
         | when(spot.is_some(), POSITION);
     let combat_use = definition.combat_use.and_then(|n| n.try_into().ok());
-    let header = VALUE
+    let value = Some(stack.value()).filter(|value| *value > 0);
+    let header = when(value.is_some(), VALUE)
         | when(container.is_some(), CONTAINER)
         | when(wielder.is_some(), WIELDER)
         | when(slots.is_some(), SLOTS)
@@ -297,7 +302,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             items_capacity: definition.items_capacity,
             container_capacity: None,
             ammunition_type: None,
-            value: Some(stack.value()),
+            value,
             useability: definition.usable.map(Usable::from_bits_retain),
             use_radius: definition.use_radius,
             target_type: definition.target_kind.map(ItemType::from_bits_retain),
@@ -416,6 +421,7 @@ pub(super) fn reason(refusal: Refusal) -> WeenieError {
         Refusal::NotEmpty => WeenieError::TradeNonEmptyContainer,
         Refusal::WrongSlots => WeenieError::InvalidInventoryLocation,
         Refusal::SlotsInUse => WeenieError::ConflictingInventoryLocation,
+        Refusal::Attuned => WeenieError::AttunedItem,
     }
 }
 
@@ -588,11 +594,19 @@ impl Connection {
             let found = presence.map_or(Err(OutOfReach::Unknown), |presence| {
                 presence.reach_for(request.item())
             });
-            let (item, spot) = found.map_err(|reason| match reason {
+            let (item, spot, placement) = found.map_err(|reason| match reason {
                 OutOfReach::Unknown => WeenieError::IllegalInventoryTransaction,
                 // TODO: In retail, the character went there first.
                 OutOfReach::TooFar => WeenieError::YouHaveMovedTooFar,
             })?;
+            let quest = placement.as_ref().and_then(|there| there.quest.as_ref());
+            if let Some(quest) = quest {
+                let id = item.id;
+                match self.next_stamp(character_id, quest, now).await? {
+                    Ok(stamp) => inventory.stamp_with(stamp),
+                    Err(left) => return Ok(self.build_too_early(id, left)),
+                }
+            }
             inventory.reach_for(item, spot);
         }
         let from_ground = max_burden.is_some();
@@ -711,6 +725,42 @@ impl Connection {
         }
     }
 
+    /// The stamp for doing `quest` now, or how many seconds that isn't possible yet.
+    async fn next_stamp(
+        &self,
+        character_id: u32,
+        quest: &PlacedQuest,
+        now: f64,
+    ) -> Result<Result<StampChange, u32>, WeenieError> {
+        let before = match self.store.stamp(character_id, &quest.name).await {
+            Ok(before) => before,
+            Err(err) => {
+                self.log(&format!("STORE_ERROR stamp({character_id}): {err}"));
+                return Err(WeenieError::ActionCancelled);
+            }
+        };
+        let left = before.and_then(|stamp| time_left(stamp.stamped_at, quest.wait, now));
+        Ok(match left {
+            Some(left) => Err(left),
+            None => Ok(StampChange::new(&quest.name, before, now)),
+        })
+    }
+
+    /// The player has to wait until they can take this item, as retail said it.
+    fn build_too_early(&mut self, id: u32, left: u32) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let reason = WeenieError::YouHaveSolvedThisQuestTooRecently;
+        let error = protocol::encode_message(&CommunicationWeenieError {
+            type_: reason.clone(),
+        });
+        let event = GameEvent::CommunicationWeenieError as u32;
+        let mut outputs = self.build_ordered_game_event(character_id, event, &error);
+        let text = format!("You may complete this quest again in {}.", duration(left));
+        outputs.extend(self.build_textbox_string(&text));
+        outputs.extend(self.build_item_refusal(id, reason));
+        outputs
+    }
+
     fn footing(&self) -> Result<movement::Position, WeenieError> {
         let footing = self.presence.as_ref().and_then(Presence::footing);
         footing.ok_or(WeenieError::ActionCancelled)
@@ -728,6 +778,9 @@ impl Connection {
             Ok(turn) => {
                 for row in &turn.unreadable {
                     self.log(&format!("UNKNOWN_ITEM on the ground: {row:?}"));
+                }
+                for id in &turn.unusable {
+                    self.log(&format!("UNUSABLE_PLACEMENT {id}"));
                 }
                 Ok(turn)
             }

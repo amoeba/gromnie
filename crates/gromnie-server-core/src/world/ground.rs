@@ -5,14 +5,20 @@
 //! everything that's dropped or picked up happens one after the other. If the
 //! store fails, nobody knows what it did, so the copy is loaded again before
 //! anything else changes.
+//!
+//! Some items are there because the world has them in that place. The store doesn't
+//! know that: it's any item of the same class in exactly that place. So the world
+//! never adds a second one, whatever happened before. See `items::placements`.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
 use tokio::sync::MutexGuard;
 
 use super::{Presence, State, World};
-use crate::items::{GroundRow, Item, Spot, Stack, definitions};
+use crate::items::placements::Placement;
+use crate::items::{GroundRow, Item, Move, ON_GROUND, Spot, Stack, definitions};
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
 
@@ -47,11 +53,13 @@ struct Lying {
     /// Every time that an item is dropped or changes, it gets a new one. Clients
     /// that see it have to be told.
     token: u64,
+    /// Why the world has it there. Then it stays until someone takes it.
+    placement: Option<Arc<Placement>>,
 }
 
 impl Lying {
     fn is_old(&self, now: f64) -> bool {
-        is_old(&self.spot, now)
+        self.placement.is_none() && is_old(&self.spot, now)
     }
 }
 
@@ -61,11 +69,29 @@ fn is_old(spot: &Spot, now: f64) -> bool {
     !(-LASTS..LASTS).contains(&(now - spot.since))
 }
 
+/// A place where the world has an item, or will have one.
+struct Placed {
+    placement: Arc<Placement>,
+    /// When the next one appears, if someone took the last.
+    due_at: Option<f64>,
+}
+
+impl Placed {
+    fn is_due(&self, now: f64) -> bool {
+        // It never takes longer than this, even if the clock went back.
+        let wait = f64::from(self.placement.respawn);
+        self.due_at
+            .is_some_and(|at| !(0.0..=wait).contains(&(at - now)) || at <= now)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Ground {
     items: BTreeMap<u32, Lying>,
     last_token: u64,
     failed_at: Option<f64>,
+    /// `None` until they're loaded.
+    placed: Option<Vec<Placed>>,
 }
 
 impl Ground {
@@ -77,6 +103,7 @@ impl Ground {
             item,
             spot,
             token: self.last_token,
+            placement: None,
         };
         self.items.insert(id, lying);
         self.last_token
@@ -87,11 +114,48 @@ impl Ground {
         old.map(|(id, _)| *id).collect()
     }
 
+    /// The places where another item has to appear.
+    fn missing(&self, now: f64) -> Vec<Arc<Placement>> {
+        let placed = self.placed.iter().flatten();
+        let missing = placed.filter(|placed| placed.is_due(now));
+        missing.map(|placed| placed.placement.clone()).collect()
+    }
+
+    /// Whether the store failed a moment ago.
+    fn waits(&self, now: f64) -> bool {
+        self.failed_at
+            .is_some_and(|at| (0.0..RETRY_DELAY).contains(&(now - at)))
+    }
+
     fn is_due(&self, now: f64) -> bool {
-        let waits = self
-            .failed_at
-            .is_some_and(|at| (0.0..RETRY_DELAY).contains(&(now - at)));
-        !waits && self.items.values().any(|lying| lying.is_old(now))
+        let mut placed = self.placed.iter().flatten();
+        placed.any(|placed| placed.is_due(now))
+            || self.items.values().any(|lying| lying.is_old(now))
+    }
+
+    /// This item is the one that the world has there.
+    fn settle(&mut self, id: u32, placement: &Arc<Placement>) {
+        if let Some(lying) = self.items.get_mut(&id) {
+            lying.placement = Some(placement.clone());
+        }
+        self.set_due(placement, None);
+    }
+
+    /// There's no item, and nobody knows since when. If it was missing before,
+    /// that doesn't start again.
+    fn miss(&mut self, placement: &Arc<Placement>, now: f64) {
+        let due_at = now + f64::from(placement.respawn);
+        let placed = self.placed.iter_mut().flatten();
+        for placed in placed.filter(|placed| Arc::ptr_eq(&placed.placement, placement)) {
+            placed.due_at.get_or_insert(due_at);
+        }
+    }
+
+    fn set_due(&mut self, placement: &Arc<Placement>, at: Option<f64>) {
+        let placed = self.placed.iter_mut().flatten();
+        for placed in placed.filter(|placed| Arc::ptr_eq(&placed.placement, placement)) {
+            placed.due_at = at;
+        }
     }
 
     /// The item with this ID, if it's among those `seen` before and someone who's
@@ -149,6 +213,8 @@ pub(super) struct Changed {
     pub(super) new: Vec<(Item, Position)>,
 }
 
+pub(crate) type Found = (Item, Spot, Option<Arc<Placement>>);
+
 /// Why someone can't pick an item up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum OutOfReach {
@@ -165,6 +231,9 @@ pub(crate) struct Turn<'a> {
     /// What was just loaded and makes no sense. It stays in the store, but nobody
     /// sees it.
     pub(crate) unreadable: Vec<GroundRow>,
+    /// The placements that make no sense, by their IDs, if they were just loaded.
+    pub(crate) unusable: Vec<u32>,
+    now: f64,
 }
 
 impl Turn<'_> {
@@ -197,7 +266,7 @@ impl Turn<'_> {
     ) {
         let mut seen = BTreeMap::new();
         let mut state = self.world.lock();
-        state.remove(gone);
+        state.remove(gone, self.now);
         for item in new {
             let id = item.id;
             seen.insert(id, state.ground.put(item, spot));
@@ -213,9 +282,13 @@ impl Turn<'_> {
 }
 
 impl State {
-    fn remove(&mut self, items: &[u32]) {
+    fn remove(&mut self, items: &[u32], now: f64) {
         for id in items {
             if let Some(lying) = self.ground.items.remove(id) {
+                if let Some(placement) = &lying.placement {
+                    let due_at = now + f64::from(placement.respawn);
+                    self.ground.set_due(placement, Some(due_at));
+                }
                 self.tell_near([lying.spot.position; 2], None);
             }
         }
@@ -240,24 +313,61 @@ impl World {
             world: self,
             known,
             unreadable: Vec::new(),
+            unusable: Vec::new(),
+            now,
         };
         if *turn.known {
             return Ok(turn);
         }
+        let is_first = self.lock().ground.placed.is_none();
+        let new = match is_first {
+            true => Some(store.item_placements().await?),
+            false => None,
+        };
         let rows = store.ground_items().await?;
         let mut classes: Vec<u32> = rows.iter().map(|row| row.class).collect();
+        classes.extend(new.iter().flatten().map(|record| record.class));
         classes.sort_unstable();
         classes.dedup();
         let definitions = store.item_definitions(&classes).await?;
         let definitions = definitions::by_class(definitions);
+        let new = new.map(|records| {
+            let mut placements = Vec::new();
+            for record in records {
+                match record.placement(&definitions) {
+                    Some(placement) => placements.push(Arc::new(placement)),
+                    None => turn.unusable.push(record.id),
+                }
+            }
+            placements
+        });
+        let placements = new.clone().unwrap_or_else(|| {
+            let state = self.lock();
+            let placed = state.ground.placed.iter().flatten();
+            placed.map(|placed| placed.placement.clone()).collect()
+        });
         let mut lying = Vec::new();
         let mut old = Vec::new();
+        // Which item is in each of those places.
+        let mut found: Vec<Option<u32>> = vec![None; placements.len()];
         for row in rows {
-            match row.item(&definitions) {
-                Some((item, spot)) if is_old(&spot, now) => old.push(item.id),
-                Some(found) => lying.push(found),
-                None => turn.unreadable.push(row),
+            let Some((item, spot)) = row.item(&definitions) else {
+                turn.unreadable.push(row);
+                continue;
+            };
+            let place = placements.iter().zip(&mut found).find(|(place, found)| {
+                found.is_none()
+                    && item.stack.amount == 1
+                    && item.stack.class() == place.definition.class
+                    && spot.position == place.position
+            });
+            if let Some((_, found)) = place {
+                *found = Some(item.id);
+            } else if is_old(&spot, now) {
+                old.push(item.id);
+                continue;
             }
+            lying.push((item, spot));
         }
         // Their time was up while no server was there, so nobody sees them again.
         if !old.is_empty() {
@@ -276,6 +386,19 @@ impl World {
                 }
             }
         }
+        if let Some(placements) = new {
+            let placed = placements.into_iter().map(|placement| Placed {
+                placement,
+                due_at: Some(now),
+            });
+            state.ground.placed = Some(placed.collect());
+        }
+        for (placement, found) in placements.iter().zip(found) {
+            match found {
+                Some(id) => state.ground.settle(id, placement),
+                None => state.ground.miss(placement, now),
+            }
+        }
         for session in state.sessions.values_mut() {
             session.tell_about_players();
         }
@@ -284,32 +407,67 @@ impl World {
         Ok(turn)
     }
 
-    /// Remove the items that have been on the ground for too long. A host should
-    /// call this as often as `expire`. It only uses the store if there are any.
+    /// Remove the items that have been on the ground for too long, and put those
+    /// back that the world has there. A host should call this as often as `expire`.
+    /// It only uses the store if there's something to do.
     pub async fn clear_ground(&self, store: &dyn Store, now: f64) -> Result<(), StoreError> {
-        if !self.lock().ground.is_due(now) {
-            return Ok(());
-        }
         // Whoever has the turn doesn't need long, and this comes again soon.
         let Ok(known) = self.ground_known.try_lock() else {
             return Ok(());
         };
-        let result = self.remove_old_items(known, store, now).await;
+        let is_due = {
+            let ground = &self.lock().ground;
+            // After a failure, an item that the world has can be gone.
+            let is_unclear = !*known && ground.placed.as_ref().is_some_and(|p| !p.is_empty());
+            !ground.waits(now) && (is_unclear || ground.is_due(now))
+        };
+        if !is_due {
+            return Ok(());
+        }
+        let result = self.renew_ground(known, store, now).await;
         self.lock().ground.failed_at = result.is_err().then_some(now);
         result
     }
 
-    async fn remove_old_items(
+    async fn renew_ground(
         &self,
         known: MutexGuard<'_, bool>,
         store: &dyn Store,
         now: f64,
     ) -> Result<(), StoreError> {
         let mut turn = self.load_ground(known, store, now).await?;
-        let old = self.lock().ground.old(now);
+        let (old, missing) = {
+            let ground = &self.lock().ground;
+            (ground.old(now), ground.missing(now))
+        };
         turn.start();
-        store.remove_ground_items(&old).await?;
-        self.lock().remove(&old);
+        if !old.is_empty() {
+            store.remove_ground_items(&old).await?;
+            self.lock().remove(&old, now);
+        }
+        for placement in missing {
+            let spot = Spot {
+                position: placement.position,
+                since: now,
+            };
+            let planned = Move::place(placement.definition.class, spot);
+            let moved = store.move_items(0, &planned).await?;
+            let id = moved.and_then(|moved| moved.new_ids.first().copied());
+            let id = id.ok_or_else(|| StoreError::new("an item has no ID"))?;
+            let item = Item {
+                id,
+                stack: Stack {
+                    definition: placement.definition.clone(),
+                    amount: 1,
+                },
+                container: ON_GROUND,
+                place: 0,
+            };
+            let mut state = self.lock();
+            state.ground.put(item, spot);
+            state.ground.settle(id, &placement);
+            state.tell_near([spot.position; 2], None);
+        }
         *turn.known = true;
         Ok(())
     }
@@ -324,9 +482,9 @@ impl Presence {
         Some(session.body.footing())
     }
 
-    /// An item on the ground that the character can pick up, and where it lies.
-    /// Do this during a `Turn`.
-    pub(crate) fn reach_for(&self, id: u32) -> Result<(Item, Spot), OutOfReach> {
+    /// An item on the ground that the character can pick up, where it lies, and why
+    /// if the world has it there. Do this during a `Turn`.
+    pub(crate) fn reach_for(&self, id: u32) -> Result<Found, OutOfReach> {
         let state = self.world().ok_or(OutOfReach::Unknown)?;
         let session = state.sessions.get(&self.character);
         let here = session.ok_or(OutOfReach::Unknown)?.body.position();
@@ -337,7 +495,7 @@ impl Presence {
         if !here.can_reach(&lying.spot.position) {
             return Err(OutOfReach::TooFar);
         }
-        Ok((lying.item.clone(), lying.spot))
+        Ok((lying.item.clone(), lying.spot, lying.placement.clone()))
     }
 }
 
@@ -440,6 +598,28 @@ mod tests {
             world.lock().ground.put(item(id), at(far, 0.0));
         }
         assert!(!turn.has_room(&Position::SPAWN));
+    }
+
+    #[test]
+    fn an_item_comes_back_in_time_even_if_the_clock_goes_back() {
+        let definitions = definitions::by_class(temporary().into());
+        let [axe, _] = crate::items::placements::temporary();
+        let mut placed = Placed {
+            placement: Arc::new(axe.placement(&definitions).unwrap()),
+            due_at: Some(1025.0),
+        };
+        for (now, is_due) in [
+            (1000.0, false),
+            (1024.9, false),
+            (1025.0, true),
+            (9999.0, true),
+            (999.0, true),
+            (f64::NAN, true),
+        ] {
+            assert_eq!(placed.is_due(now), is_due, "{now}");
+        }
+        placed.due_at = None;
+        assert!(!placed.is_due(9999.0));
     }
 
     #[test]

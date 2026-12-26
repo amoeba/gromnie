@@ -141,6 +141,7 @@ impl Connection {
         let inventory = inventory.ok_or(NoOffer::NotTheirs)?;
         let item = inventory.carried(id).cloned();
         let item = item.map_err(|_| NoOffer::NotTheirs)?;
+        inventory.loose(id).map_err(|_| NoOffer::Attuned)?;
         // TODO: undecided: a pack has to be empty, as for gifts.
         inventory.check_empty(id).map_err(|_| NoOffer::NotEmpty)?;
         let presence = self.presence.as_ref().ok_or(NoOffer::NoTrade)?;

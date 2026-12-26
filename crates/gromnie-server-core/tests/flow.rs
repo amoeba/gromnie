@@ -14,6 +14,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
+use gromnie_server_core::items::placements::PlacementRecord;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -23,6 +24,7 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -1413,6 +1415,14 @@ impl Store for FlakyStore {
 
     fn make_deal<'a>(&'a self, id: u32, deal: &'a Deal) -> StoreFuture<'a, Option<Moved>> {
         self.inner.make_deal(id, deal)
+    }
+
+    fn item_placements(&self) -> StoreFuture<'_, Vec<PlacementRecord>> {
+        self.inner.item_placements()
+    }
+
+    fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
+        self.inner.stamp(id, quest)
     }
 
     fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {

@@ -14,11 +14,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    CombatUse, CoverageMask, EquipMask, ItemType, ObjectDescriptionFlag, Usable,
+    AttunedStatus, BondedStatus, CombatUse, CoverageMask, EquipMask, ItemType,
+    ObjectDescriptionFlag, Usable,
 };
 use serde::Deserialize;
 
 use super::store::table;
+use crate::stamps;
 use crate::store::StoreError;
 
 /// A kind of item: a row of `item_definitions`, with a field for each column
@@ -71,10 +73,19 @@ pub struct Definition {
     pub palette_template: Option<u32>,
     /// Which shade of that color, from 0 to 1.
     pub shade: Option<f32>,
+    /// `AttunedStatus`: whether whoever has it can't give it to other players, or
+    /// put it down.
+    pub attuned: Option<u8>,
+    /// `BondedStatus`: whether someone keeps it when they die.
+    pub bonded: Option<u8>,
+    /// What someone did who takes one that the world has: see `placements`.
+    pub quest: Option<String>,
+    /// What the client shows when someone examines it.
+    pub description: Option<String>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 26] = [
+const COLUMNS: [(&str, Column); 30] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -101,6 +112,10 @@ const COLUMNS: [(&str, Column); 26] = [
     ("clothing_id", Column::OptionalNumber),
     ("palette_template", Column::OptionalNumber),
     ("shade", Column::OptionalShade),
+    ("attuned", Column::OptionalCapacity),
+    ("bonded", Column::OptionalCapacity),
+    ("quest", Column::OptionalText),
+    ("description", Column::OptionalText),
 ];
 
 #[derive(Clone, Copy)]
@@ -155,6 +170,11 @@ fn column_names(prefix: &str) -> String {
 }
 
 impl Definition {
+    /// Whether it stays with whoever has it. Only NPCs can still get it.
+    pub(crate) fn is_attuned(&self) -> bool {
+        self.attuned.is_some_and(|status| status > 0)
+    }
+
     /// What more than one are called. Without a plural of their own, retail's server
     /// only added an s, also to "The Story of the Lost Sisters". ACE adds "es" there.
     pub(crate) fn plural(&self) -> String {
@@ -194,14 +214,19 @@ impl Definition {
             number(self.clothing_id),
             number(self.palette_template),
             length(self.shade),
+            number(self.attuned.map(Into::into)),
+            number(self.bonded.map(Into::into)),
+            self.quest.as_deref().map_or("NULL".into(), text),
+            self.description.as_deref().map_or("NULL".into(), text),
         ];
         values.join(", ")
     }
 }
 
 /// TODO: These are temporary, until there's data for all items. All of it is
-/// from what retail servers sent about these in January 2017.
-pub(crate) fn temporary() -> [Definition; 13] {
+/// from what retail servers sent about these in January 2017, apart from the names
+/// of the quests.
+pub(crate) fn temporary() -> [Definition; 15] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -229,6 +254,10 @@ pub(crate) fn temporary() -> [Definition; 13] {
         clothing_id: None,
         palette_template: None,
         shade: None,
+        attuned: None,
+        bonded: None,
+        quest: None,
+        description: None,
     };
     // The file is the one that character creation has for this class, in the
     // client's data. Retail's items had many colors and shades: each has one that
@@ -260,6 +289,13 @@ pub(crate) fn temporary() -> [Definition; 13] {
         max_stack: 1,
         max_pages: Some(max_pages),
         ..food(class, name, None, icon, setup_id)
+    };
+    let bound = |quest: &str, description: &str, definition| Definition {
+        attuned: Some(AttunedStatus::Attuned as u8),
+        bonded: Some(BondedStatus::Bonded as u8),
+        quest: Some(quest.into()),
+        description: Some(description.into()),
+        ..definition
     };
     [
         food(258, "Apple", None, 0x1049, 0x0200_00EB),
@@ -433,6 +469,36 @@ pub(crate) fn temporary() -> [Definition; 13] {
                 )
             },
         ),
+        // TODO: retail's also had an inscription by the one who made it, "Crafted by
+        // my own hand in the third year of our exile.", and what it does as a
+        // weapon.
+        Definition {
+            value: 0,
+            burden: 940,
+            combat_use: Some(CombatUse::Melee as u8),
+            ..bound(
+                stamps::AXE_QUEST,
+                "A rough-hewn forestry axe.",
+                wearable(
+                    5027,
+                    "Brogord's Axe",
+                    ItemType::MELEE_WEAPON,
+                    EquipMask::MELEE_WEAPON,
+                    0x1639,
+                    0x0200_0125,
+                ),
+            )
+        },
+        Definition {
+            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::BOOK).bits(),
+            value: 0,
+            burden: 10,
+            ..bound(
+                stamps::LETTER_QUEST,
+                "A very old, torn and stained letter, penned in a hasty hand.",
+                book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
+            )
+        },
     ]
 }
 

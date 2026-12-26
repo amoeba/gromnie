@@ -1107,7 +1107,7 @@ async fn the_database_refuses_pages_that_do_not_fit() {
     let dir = TempDir::new("bad-pages");
     drop(dir.open());
     let set = |change: &str| {
-        let sql = format!("UPDATE book_pages SET {change} WHERE page = 0");
+        let sql = format!("UPDATE book_pages SET {change} WHERE class = {GUIDE} AND page = 0");
         dir.execute_in("world.db", &sql)
     };
     for change in [

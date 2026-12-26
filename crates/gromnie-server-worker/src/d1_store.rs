@@ -15,6 +15,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
+use gromnie_server_core::items::placements::{self, PlacementRecord};
 use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -26,6 +27,7 @@ use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::shard_sql;
+use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
     FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
@@ -182,6 +184,11 @@ struct NpcRow {
 #[derive(serde::Deserialize)]
 struct MonsterRow {
     monster: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PlacementRow {
+    placement: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -377,6 +384,11 @@ impl D1Store {
         character_id: u32,
         planned: &Move,
     ) -> Result<Option<Moved>, StoreError> {
+        if let Some(stamp) = planned.stamp() {
+            return self
+                .change_items_with_stamp(character_id, planned, stamp)
+                .await;
+        }
         let statements = {
             let params = item_store::move_parameters(character_id, planned);
             let params: [JsValue; 3] = params.map(Into::into);
@@ -385,6 +397,49 @@ impl D1Store {
             vec![change, self.shard.prepare(clean_up)]
         };
         let rows: Vec<MovedRow> = self.change_rows(statements).await?;
+        item_store::moved(planned, &rows)
+    }
+
+    /// The same, for a move that comes with a stamp.
+    async fn change_items_with_stamp(
+        &self,
+        character_id: u32,
+        planned: &Move,
+        stamp: &StampChange,
+    ) -> Result<Option<Moved>, StoreError> {
+        let statements = {
+            let items = item_store::move_parameters(character_id, planned);
+            let [owners, before, changed] = items.map(JsValue::from);
+            let key = [
+                character_id.into(),
+                stamp.quest.as_str().into(),
+                stamp.after.times.into(),
+                stamp.after.stamped_at.into(),
+            ];
+            let old = match stamp.before {
+                Some(old) => [old.times.into(), old.stamped_at.into()],
+                None => [JsValue::NULL, JsValue::NULL],
+            };
+            let [record, change, clean_up] = stamps::move_items(None);
+            let bind = |sql, rest: &[JsValue]| {
+                let params = [&key[..], rest].concat();
+                self.shard.prepare(sql).bind(&params).map_err(err)
+            };
+            let [old_times, old_time] = old;
+            vec![
+                bind(
+                    record,
+                    &[old_times, old_time, owners.clone(), before.clone()],
+                )?,
+                bind(change, &[owners, before, changed])?,
+                self.shard.prepare(clean_up),
+            ]
+        };
+        let results = self.run_batch(statements).await?;
+        let [_, moved, _] = &results[..] else {
+            return Err(StoreError::new("a batch returned nothing"));
+        };
+        let rows: Vec<MovedRow> = moved.results().map_err(err)?;
         item_store::moved(planned, &rows)
     }
 
@@ -872,6 +927,34 @@ impl Store for D1Store {
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move { self.change_items(character_id, deal.change()).await })
+    }
+
+    fn item_placements(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlacementRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(placements::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<PlacementRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            Ok(rows
+                .iter()
+                .filter_map(|row| serde_json::from_str(&row.placement).ok())
+                .collect())
+        })
+    }
+
+    fn stamp<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let key = [character_id.into(), quest.into()];
+            let stmt = self.shard.prepare(stamps::find(None));
+            let stmt = stmt.bind(&key).map_err(err)?;
+            SendFuture::new(stmt.first(None)).await.map_err(err)
+        })
     }
 
     fn quest_progress(

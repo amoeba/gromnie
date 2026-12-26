@@ -194,7 +194,7 @@ impl Column {
 
 pub(crate) const ANY: Column = Column::Number(0, u32::MAX);
 pub(crate) const CLASS: Column = Column::Number(0, MAX_CLASS);
-const LENGTH: Column = Column::Real(-10_000, 10_000);
+pub(crate) const LENGTH: Column = Column::Real(-10_000, 10_000);
 
 /// The columns of both tables, apart from `temporary`. The first is the key.
 /// Monsters are placed in the same way.

@@ -14,6 +14,7 @@ use asheron_rs::enums::EquipMask;
 use super::{
     Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack, WORN,
 };
+use crate::stamps::StampChange;
 
 /// Rings and bracelets, which go on one of two sides.
 const PAIRS: [EquipMask; 2] = [
@@ -58,6 +59,8 @@ pub enum Refusal {
     WrongSlots,
     /// Something else is.
     SlotsInUse,
+    /// It has to stay with the character.
+    Attuned,
 }
 
 /// How one item changes. Where it's new, it has no ID yet.
@@ -81,9 +84,8 @@ pub struct Recipient {
     pub(crate) before: Vec<ItemRecord>,
 }
 
-/// A planned move. Only `Inventory` makes these, and they never change how many
-/// of each item there are. The one in a `Deal` does, so that has a type of its
-/// own.
+/// A planned move. Those that `Inventory` makes never change how many of each item
+/// there are. The one in a `Deal` does, so that has a type of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
     /// Everything that the character has before the move, and the item on the
@@ -93,9 +95,36 @@ pub struct Move {
     pub(crate) spot: Option<Spot>,
     pub(crate) to: Option<Recipient>,
     pub(crate) changed: Vec<ChangedItem>,
+    /// What the character did for a quest with it.
+    pub(crate) stamp: Option<StampChange>,
 }
 
 impl Move {
+    /// Have the world put a new item on the ground, for `items::placements`. Nobody
+    /// makes this move, so the character is 0.
+    pub fn place(class: u32, spot: Spot) -> Self {
+        let item = ChangedItem {
+            id: None,
+            class,
+            amount: 1,
+            container: ON_GROUND,
+            place: 0,
+            theirs: false,
+        };
+        Self {
+            before: Vec::new(),
+            spot: Some(spot),
+            to: None,
+            changed: vec![item],
+            stamp: None,
+        }
+    }
+
+    /// The stamp that comes with it.
+    pub fn stamp(&self) -> Option<&StampChange> {
+        self.stamp.as_ref()
+    }
+
     /// Who has a changed item then, unless it's on the ground, if `character`
     /// makes the move.
     pub(crate) fn owner(&self, character: u32, item: &ChangedItem) -> u32 {
@@ -122,6 +151,8 @@ pub struct Inventory {
     closed: Vec<u32>,
     /// What can't be spent.
     pub(super) kept: Vec<u32>,
+    /// What comes with every move, if one takes an item of a quest.
+    stamp: Option<StampChange>,
 }
 
 impl Inventory {
@@ -158,6 +189,7 @@ impl Inventory {
             spot: None,
             closed: Vec::new(),
             kept: Vec::new(),
+            stamp: None,
         };
         (inventory, wrong)
     }
@@ -186,6 +218,11 @@ impl Inventory {
             ..item
         });
         self.spot = Some(spot);
+    }
+
+    /// Stamp the character if they do something with the item on the ground.
+    pub fn stamp_with(&mut self, change: StampChange) {
+        self.stamp = Some(change);
     }
 
     /// Whether this is stored for the character, also if it doesn't make sense
@@ -257,12 +294,22 @@ impl Inventory {
         is_carried.then_some(item).ok_or(Refusal::NotCarried)
     }
 
+    /// The same, but only if the character can part with it.
+    pub(crate) fn loose(&self, id: u32) -> Result<&Item, Refusal> {
+        let item = self.carried(id)?;
+        match item.stack.definition.is_attuned() {
+            true => Err(Refusal::Attuned),
+            false => Ok(item),
+        }
+    }
+
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
         Move {
             before: self.records.clone(),
             spot: self.spot,
             to: None,
             changed,
+            stamp: self.stamp.clone(),
         }
     }
 
@@ -401,7 +448,7 @@ impl Inventory {
     /// TODO: undecided: a pack has to be empty. In retail, it could have
     /// something in it, but then others have to be able to look into it.
     pub fn drop(mut self, id: u32, spot: Spot) -> Result<(Move, Item), Refusal> {
-        let mut item = self.carried(id)?.clone();
+        let mut item = self.loose(id)?.clone();
         self.check_empty(id)?;
         self.spot = Some(spot);
         item.container = ON_GROUND;
@@ -417,7 +464,7 @@ impl Inventory {
         amount: u32,
         spot: Spot,
     ) -> Result<(Move, Item, Item), Refusal> {
-        self.carried(id)?;
+        self.loose(id)?;
         let (item, stack) = self.take(id, amount)?;
         self.spot = Some(spot);
         let new = Item {
@@ -458,6 +505,7 @@ impl Inventory {
         to: u32,
         theirs: &Self,
     ) -> Result<(Move, Option<Item>, Item), Refusal> {
+        self.loose(id)?;
         let (stack, left) = self.part(id, amount)?;
         self.check_empty(id)?;
         let room = theirs.first_room(&stack);
@@ -513,7 +561,7 @@ impl Inventory {
         let mut left = self.clone();
         let mut taken = Vec::new();
         for &id in ids {
-            taken.push(left.carried(id)?.clone());
+            taken.push(left.loose(id)?.clone());
             self.check_empty(id)?;
             left.records.retain(|record| record.id != id);
             left.items.retain(|item| item.id != id);
@@ -1059,6 +1107,32 @@ mod tests {
         assert_eq!(left_out, [vec![inner], wrong.to_vec()].concat());
         // The store has to compare all of it.
         assert_eq!(inventory.put(13, 11, 0).unwrap().0.before, all);
+    }
+
+    /// Its owner can still put it anywhere that's theirs.
+    #[test]
+    fn an_attuned_item_stays_with_its_owner() {
+        const AXE: u32 = 5027;
+        let mut items = Items::default();
+        items.give(OWNER, stack(SACK, 1)).unwrap();
+        items.give(OWNER, stack(AXE, 1)).unwrap();
+        let inventory = has(&items);
+        let [sack, axe] = [0, 1].map(|index| inventory.items()[index].id);
+        let spot = Spot {
+            position: crate::movement::Position::SPAWN,
+            since: 1.0,
+        };
+        let nobody = Inventory::default();
+        let refused = Err(Refusal::Attuned);
+        assert_eq!(inventory.clone().drop(axe, spot).map(|_| ()), refused);
+        let split = inventory.clone().split_to_ground(axe, 1, spot);
+        assert_eq!(split.map(|_| ()), refused);
+        assert_eq!(inventory.give(axe, 1, 8, &nobody).map(|_| ()), refused);
+        let trade = inventory.trade(&[axe], 8, &nobody, &[]);
+        assert_eq!(trade.map(|_| ()), refused);
+        assert!(inventory.put(axe, sack, 0).is_ok());
+        assert!(inventory.wear(axe, EquipMask::MELEE_WEAPON).is_ok());
+        assert!(inventory.hand_in(axe, None).is_ok(), "NPCs take them");
     }
 
     /// It's hidden as long as there's no definition of it, but still needs room.

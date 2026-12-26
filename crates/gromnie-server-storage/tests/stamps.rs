@@ -1,0 +1,243 @@
+//! Taking an item that the world has for a quest: every store has to move the item
+//! and stamp the character together, or neither, and never twice.
+
+use std::path::PathBuf;
+
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::placements::{PlacementRecord, temporary};
+use gromnie_server_core::items::{Move, Position, Spot};
+use gromnie_server_core::stamps::{Stamp, StampChange};
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
+use gromnie_server_storage::SqliteStore;
+use rusqlite::Connection;
+
+const AXE: u32 = 5027;
+const QUEST: &str = "AxeBrogordQuest";
+const NOON: f64 = 1_798_286_400.25;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let name = format!("gromnie-stamps-{tag}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+
+    fn open(&self) -> SqliteStore {
+        SqliteStore::open_file(&self.0).unwrap()
+    }
+
+    fn database(&self, name: &str) -> Connection {
+        Connection::open(self.0.join(name)).unwrap()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stores() -> [Box<dyn Store>; 2] {
+    let memory = MemoryStore::new().with_placements(temporary().into());
+    [
+        Box::new(memory),
+        Box::new(SqliteStore::in_memory().unwrap()),
+    ]
+}
+
+async fn add(store: &dyn Store, name: &str) -> u32 {
+    store.create_account(name, "pw", 0.0).await.unwrap();
+    let setup = CharacterSetup::default();
+    match store.add_character(name, name, setup, 0.0).await.unwrap() {
+        AddCharacter::Added(id) => id,
+        other => panic!("couldn't add {name}: {other:?}"),
+    }
+}
+
+/// Have the world put an axe on the ground. Returns its ID.
+async fn place(store: &dyn Store) -> u32 {
+    let spot = Spot {
+        position: Position::from_text("3991797797 108 108 0.005 1 0").unwrap(),
+        since: NOON,
+    };
+    let moved = store.move_items(0, &Move::place(AXE, spot)).await;
+    moved.unwrap().unwrap().new_ids[0]
+}
+
+/// Take that axe, with this stamp.
+async fn take(store: &dyn Store, character: u32, axe: u32, stamp: StampChange) -> Move {
+    let definitions = by_class(store.item_definitions(&[AXE]).await.unwrap());
+    let records = store.list_items(character).await.unwrap();
+    let (mut inventory, _) = Inventory::new(records, &definitions);
+    let rows = store.ground_items().await.unwrap();
+    let row = rows.iter().find(|row| row.id == axe).unwrap();
+    let (item, spot) = row.item(&definitions).unwrap();
+    inventory.reach_for(item, spot);
+    inventory.stamp_with(stamp);
+    inventory.put(axe, 0, 0).unwrap().0
+}
+
+/// How many axes a character has, how many lie on the ground, and the stamp.
+async fn state(store: &dyn Store, character: u32) -> (usize, usize, Option<Stamp>) {
+    (
+        store.list_items(character).await.unwrap().len(),
+        store.ground_items().await.unwrap().len(),
+        store.stamp(character, QUEST).await.unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn an_item_and_its_stamp_come_together() {
+    for store in stores() {
+        let store = store.as_ref();
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        let [first, second] = [place(store).await, place(store).await];
+        assert_ne!(first, second);
+        let once = StampChange::new(QUEST, None, NOON);
+        let taken = take(store, ari, first, once.clone()).await;
+        assert!(store.move_items(ari, &taken).await.unwrap().is_some());
+        let expected = (1, 1, Some(once.after));
+        assert_eq!(state(store, ari).await, expected);
+        assert_eq!(store.stamp(ari, "Another").await.unwrap(), None);
+
+        // Neither again, nor by someone else.
+        for id in [ari, bo] {
+            assert_eq!(store.move_items(id, &taken).await.unwrap(), None);
+        }
+        assert_eq!(state(store, ari).await, expected);
+        assert_eq!(state(store, bo).await, (0, 1, None));
+
+        // Nothing happens if there's another stamp than expected.
+        let mut wrong_time = once.after;
+        wrong_time.stamped_at += 0.25;
+        let mut wrong_count = once.after;
+        wrong_count.times = 2;
+        for before in [None, Some(wrong_time), Some(wrong_count)] {
+            let stamp = StampChange::new(QUEST, before, NOON + 9.0);
+            let wrong = take(store, ari, second, stamp).await;
+            assert_eq!(store.move_items(ari, &wrong).await.unwrap(), None);
+            assert_eq!(state(store, ari).await, expected);
+        }
+        let twice = StampChange::new(QUEST, Some(once.after), NOON + 9.0);
+        let taken = take(store, ari, second, twice.clone()).await;
+        assert!(store.move_items(ari, &taken).await.unwrap().is_some());
+        assert_eq!(state(store, ari).await, (2, 0, Some(twice.after)));
+        assert_eq!(twice.after.times, 2);
+    }
+}
+
+#[tokio::test]
+async fn stamps_go_with_their_character() {
+    for store in stores() {
+        let store = store.as_ref();
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        for id in [ari, bo] {
+            let axe = place(store).await;
+            let stamp = StampChange::new(QUEST, None, NOON);
+            let taken = take(store, id, axe, stamp).await;
+            assert!(store.move_items(id, &taken).await.unwrap().is_some());
+        }
+        assert!(store.delete_character("Ari", ari, 10.0).await.unwrap());
+        assert_eq!(store.remove_deleted(10.0).await.unwrap(), [ari]);
+        assert_eq!(state(store, ari).await, (0, 0, None));
+        assert_eq!(state(store, bo).await.2.unwrap().times, 1);
+    }
+}
+
+#[tokio::test]
+async fn stamps_survive_a_restart() {
+    let dir = TempDir::new("restart");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    let axe = place(&store).await;
+    let stamp = StampChange::new(QUEST, None, NOON);
+    let taken = take(&store, ari, axe, stamp.clone()).await;
+    // Another process that knows the same can't take it too.
+    let other = dir.open();
+    assert!(store.move_items(ari, &taken).await.unwrap().is_some());
+    assert_eq!(other.move_items(ari, &taken).await.unwrap(), None);
+    drop((store, other));
+    assert_eq!(state(&dir.open(), ari).await, (1, 0, Some(stamp.after)));
+}
+
+async fn placements(store: &dyn Store) -> Vec<PlacementRecord> {
+    store.item_placements().await.unwrap()
+}
+
+#[tokio::test]
+async fn every_store_has_the_temporary_items() {
+    for store in stores() {
+        assert_eq!(placements(&*store).await, temporary());
+    }
+}
+
+#[tokio::test]
+async fn the_operator_decides_which_items_there_are() {
+    let dir = TempDir::new("operator");
+    drop(dir.open());
+    let world = dir.database("world.db");
+    world
+        .execute_batch(
+            "UPDATE item_placements SET respawn = 60, temporary = 0 WHERE id = 1;
+             UPDATE item_placements SET respawn = 70 WHERE id = 2;
+             UPDATE quest_definitions SET min_delta = 5, temporary = 0 WHERE name = 'AxeBrogordQuest';
+             UPDATE item_definitions SET quest = 'Unknown', temporary = 0 WHERE class = 30492;
+             INSERT INTO item_placements (id, class, cell, x, y, z, qw, qz, respawn)
+                 VALUES (7, 258, 3991797797, 100.5, 100.0, 0.0, 1.0, 0.0, 9);",
+        )
+        .unwrap();
+    let [axe, letter] = temporary();
+    let mine = PlacementRecord {
+        respawn: 60,
+        min_delta: Some(5),
+        ..axe.clone()
+    };
+    let without_quest = PlacementRecord {
+        min_delta: None,
+        ..letter
+    };
+    let apple = PlacementRecord {
+        id: 7,
+        class: 258,
+        x: 100.5,
+        y: 100.0,
+        z: 0.0,
+        qw: 1.0,
+        qz: 0.0,
+        respawn: 9,
+        min_delta: None,
+        ..axe
+    };
+    let expected = [mine, without_quest, apple];
+    assert_eq!(placements(&dir.open()).await, expected);
+}
+
+#[test]
+fn the_databases_refuse_rows_that_cannot_be() {
+    let dir = TempDir::new("checks");
+    drop(dir.open());
+    let world = dir.database("world.db");
+    for change in [
+        "item_placements SET respawn = 0",
+        "item_placements SET class = -1",
+        "item_placements SET x = 'far'",
+        "quest_definitions SET min_delta = -1",
+        "quest_definitions SET name = ''",
+        "item_definitions SET quest = ''",
+        "item_definitions SET attuned = 256",
+        "item_definitions SET description = ''",
+    ] {
+        let update = format!("UPDATE {change}");
+        assert!(world.execute(&update, []).is_err(), "{change}");
+    }
+    let shard = dir.database("shard.db");
+    for row in ["1, '', 0, 1.0", "1, 'a', 1, 'now'", "1, NULL, 1, 1.0"] {
+        let insert = format!("INSERT INTO character_stamps VALUES ({row})");
+        assert!(shard.execute(&insert, []).is_err(), "{row}");
+    }
+}
