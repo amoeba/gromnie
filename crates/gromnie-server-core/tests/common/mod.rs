@@ -18,7 +18,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
+use gromnie_server_core::items::store::Moved;
+use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
@@ -126,6 +127,10 @@ pub struct FlakyStore {
     pub failing_oaths: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
+    /// Only for moving items.
+    pub failing_moves: AtomicBool,
+    /// What another connection does right before the next move.
+    pub earlier_move: Mutex<Option<Move>>,
     /// What everyone has besides their own items.
     pub stray_items: Mutex<Vec<ItemRecord>>,
     /// Classes without a definition.
@@ -347,6 +352,20 @@ impl Store for FlakyStore {
             let mut found = found.await?;
             found.retain(|definition| !missing.contains(&definition.class));
             Ok(found)
+        })
+    }
+
+    fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_moves.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        let earlier = self.earlier_move.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(earlier) = earlier {
+                assert!(self.inner.move_items(id, &earlier).await?.is_some());
+            }
+            self.unless_failing(self.inner.move_items(id, planned))
+                .await
         })
     }
 

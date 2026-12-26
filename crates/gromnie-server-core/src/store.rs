@@ -41,8 +41,8 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
-use crate::items::store::Items;
-use crate::items::{Definition, GiveItem, ItemRecord, NewItem, Stack, definitions};
+use crate::items::store::{Items, Moved};
+use crate::items::{Definition, GiveItem, ItemRecord, Move, NewItem, Stack, definitions};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 
@@ -290,7 +290,7 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
 
     /// List the items that a character has, in the order of their IDs. Apart
-    /// from `create_character`, there's no way to create one here, as only the
+    /// from `create_character`, there's no way to give them more here, as only the
     /// operator can, outside of the game.
     fn list_items(
         &self,
@@ -303,6 +303,16 @@ pub trait Store: Send + Sync + 'static {
         &'a self,
         classes: &'a [u32],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>>;
+
+    /// Move, merge or split items that a character has, completely or not at
+    /// all. Returns `None` without doing anything if what they have isn't
+    /// exactly what the move was planned with. This has to be atomic, so that no
+    /// two connections can lose or double an item.
+    fn move_items<'a>(
+        &'a self,
+        character_id: u32,
+        planned: &'a Move,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
 
     /// List a character's friends in the order of their IDs.
     fn list_friends<'a>(
@@ -785,6 +795,14 @@ impl Store for MemoryStore {
         let all = definitions::temporary().into_iter();
         let wanted = all.filter(|definition| classes.contains(&definition.class));
         Box::pin(std::future::ready(Ok(wanted.collect())))
+    }
+
+    fn move_items<'a>(
+        &'a self,
+        character_id: u32,
+        planned: &'a Move,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { lock(&self.items)?.change(character_id, planned) })
     }
 
     fn list_friends<'a>(

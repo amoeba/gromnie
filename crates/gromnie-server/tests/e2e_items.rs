@@ -46,7 +46,7 @@ async fn enter(client: &GromnieClient, name: &str, count: usize) -> Vec<(String,
                 ..
             })) = event
             {
-                items.push((name, stack_size.unwrap()));
+                items.push((name, stack_size.unwrap_or(1)));
             }
         }
     };
@@ -77,11 +77,22 @@ async fn a_player_gets_what_the_operator_gave_them() {
     assert!(!worked && said.contains("Apple, Bread, Pyreal"), "{said}");
     let (worked, said) = give(&server, &["Ari", "apple", "101"]);
     assert!(!worked && said.contains("1 to 100"), "{said}");
+    for _ in 0..7 {
+        assert!(give(&server, &["Ari", "sack"]).0);
+    }
+    let (worked, said) = give(&server, &["Ari", "sack"]);
+    assert!(!worked && said.contains("has 7 packs"), "{said}");
     let (worked, said) = give(&server, &["ari", "apple", "12"]);
     assert!(worked, "{said}");
 
     let client = log_in(&server).await;
-    let items = enter(&client, "Ari", 4).await;
-    let expected = [("Apple", 5), ("Bread", 5), ("Pyreal", 100), ("Apple", 12)];
-    assert_eq!(items, expected.map(|(name, amount)| (name.into(), amount)));
+    let items = enter(&client, "Ari", 11).await;
+    let mut expected = vec![("Apple", 5), ("Bread", 5), ("Pyreal", 100)];
+    expected.extend([("Sack", 1); 7]);
+    expected.push(("Apple", 12));
+    let expected = expected.into_iter();
+    let expected: Vec<_> = expected
+        .map(|(name, amount)| (name.to_string(), amount))
+        .collect();
+    assert_eq!(items, expected);
 }

@@ -16,7 +16,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
+use gromnie_server_core::items::store::Moved;
+use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{
@@ -149,6 +150,10 @@ impl Store for TestStore {
 
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
         self.inner.item_definitions(classes)
+    }
+
+    fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {
+        self.inner.move_items(id, planned)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

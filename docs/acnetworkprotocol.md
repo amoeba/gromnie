@@ -281,7 +281,9 @@ player object in the 3D world:
   PositionPack orientation presence bits are inverted (`OrientationHasNoW/X/Y/Z`):
   a set bit means that the value isn't sent. asheron-rs reads and writes them that way.
 - `Item_CreateObject` for each item in the main pack, after the player and their
-  position. It names the player as its container and has no position.
+  position. It names the player as its container and has no position. Then, for
+  each side pack, `Item_OnViewContents` (0x0196) with the IDs of what's in it,
+  and an `Item_CreateObject` for each.
 
 ## Character creation
 

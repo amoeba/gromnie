@@ -23,7 +23,8 @@ use super::movement::write_position;
 use super::skills::write_skill_table;
 use crate::appearance::{CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
-use crate::items::{Item, MAX_PACK_ITEMS};
+use crate::items::moves::Inventory;
+use crate::items::{MAX_PACK_ITEMS, MAX_SIDE_PACKS};
 use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
 use crate::protocol;
 use crate::protocol::{
@@ -78,7 +79,7 @@ pub(crate) fn encode_login_player_description(
     stats: &CharacterStats,
     setup: CharacterSetup,
     allegiance_rank: u32,
-    items: &[Item],
+    items: &Inventory,
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
@@ -96,8 +97,11 @@ pub(crate) fn encode_login_player_description(
         (PropertyInt::Gender as u32, setup.gender as i32),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
-        (PropertyInt::EncumbranceVal as u32, total_burden(items)),
-        (PropertyInt::CoinValue as u32, total_coins(items)),
+        (
+            PropertyInt::EncumbranceVal as u32,
+            total_burden(items.items().iter()),
+        ),
+        (PropertyInt::CoinValue as u32, total_coins(items.items())),
     ];
     let int64_props: [(u32, i64); 2] = [
         (
@@ -176,7 +180,7 @@ pub(crate) fn encode_login_player_description(
     }
     options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
     write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
-    let content = content_profile(items);
+    let content = content_profile(items.contents(0));
     write_u32s(&mut out, &[content.count]);
     for entry in &content.list {
         out.extend(protocol::encode_message(entry));
@@ -288,7 +292,7 @@ pub(crate) fn encode_player_create_object(
     write_u32s(&mut out, &[0x04 | 0x08 | 0x10]); // STUCK|PLAYER|ATTACKABLE
     align4(&mut out);
     write_u8_into(&mut out, MAX_PACK_ITEMS); // ItemsCapacity
-    write_u8_into(&mut out, 7); // ContainersCapacity
+    write_u8_into(&mut out, MAX_SIDE_PACKS); // ContainersCapacity
     write_u32s(&mut out, &[0x0000_0001]); // Usable::No
     out.extend_from_slice(&0.5f32.to_le_bytes()); // UseRadius
     write_u8_into(&mut out, 4); // RadarBehavior::ShowAlways
@@ -321,7 +325,7 @@ impl Connection {
         name: &str,
         stats: &CharacterStats,
         setup: CharacterSetup,
-        items: &[Item],
+        items: &Inventory,
     ) -> Vec<Vec<u8>> {
         let payload =
             encode_login_player_description(name, stats, setup, self.flow.allegiance_rank, items);
