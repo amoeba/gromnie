@@ -4,8 +4,9 @@
 //! NPC is like, and `npc_placements` where there is one. The server reads them
 //! once, so changes need a restart.
 //!
-//! TODO: They only stand still and say one line. What an NPC does besides that,
-//! such as selling things, can become more columns, or tables with its `class`.
+//! TODO: They only stand still, say one line, and show what they sell (see
+//! `vendors`). What an NPC does besides that can become more columns, or tables
+//! with its `class`.
 
 use serde::Deserialize;
 
@@ -13,12 +14,13 @@ use crate::appearance::CharacterSetup;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
 use crate::protocol;
+use crate::vendors::{self, Shop, ShopRecord};
 
 /// The IDs that NPCs can have: ACE's range for what's part of the world
 /// (`ObjectGuid.cs`, `StaticObjectMin` and `StaticObjectMax`). Players and items
 /// have others. Retail did the same, with the landblock in the middle: 0x7AABB000
 /// is the first in landblock AABB. The IDs from 0x7F000000 aren't for NPCs, but
-/// for what vendors will sell, which needs IDs that no item has.
+/// for what vendors sell, which needs IDs that no item has.
 pub const FIRST_NPC_ID: u32 = 0x7000_0000;
 pub const LAST_NPC_ID: u32 = 0x7EFF_FFFF;
 
@@ -57,6 +59,8 @@ pub struct NpcRecord {
     /// Which way it faces, as the W and Z of a quaternion. The others are 0.
     pub qw: f32,
     pub qz: f32,
+    /// If it's a vendor.
+    pub shop: Option<ShopRecord>,
 }
 
 /// An NPC that clients can be told about.
@@ -71,10 +75,12 @@ pub(crate) struct Npc {
     pub(crate) health: u32,
     pub(crate) greeting: String,
     pub(crate) position: Position,
+    pub(crate) shop: Option<Shop>,
 }
 
 impl NpcRecord {
-    /// `None` if clients couldn't be told about it.
+    /// `None` if clients couldn't be told about it. This leaves out its shop,
+    /// which needs more to be read.
     pub(crate) fn npc(self) -> Option<Npc> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
@@ -98,6 +104,7 @@ impl NpcRecord {
             health: self.health,
             greeting: self.greeting,
             position,
+            shop: None,
         })
     }
 }
@@ -122,6 +129,7 @@ pub fn temporary() -> [NpcRecord; 2] {
         z: 0.005,
         qw: -0.326123,
         qz: 0.945327,
+        shop: Some(vendors::temporary()),
     };
     let wanderer = NpcRecord {
         id: 0x7EDE_E001,
@@ -138,19 +146,21 @@ pub fn temporary() -> [NpcRecord; 2] {
         y: 112.5,
         qw: 0.0,
         qz: 1.0,
+        shop: None,
         ..greeter.clone()
     };
     [greeter, wanderer]
 }
 
 #[derive(Clone, Copy)]
-enum Column {
+pub(crate) enum Column {
     /// From the first to the last.
     Number(u32, u32),
     Text,
     /// Text that can't be empty.
     Name,
-    Real,
+    /// From the first to the last.
+    Real(i32, i32),
 }
 
 impl Column {
@@ -163,16 +173,17 @@ impl Column {
             ),
             Self::Text => ("TEXT", format!("typeof({name}) = 'text'")),
             Self::Name => ("TEXT", format!("typeof({name}) = 'text' AND {name} <> ''")),
-            Self::Real => (
+            Self::Real(first, last) => (
                 "REAL",
-                format!("typeof({name}) = 'real' AND {name} BETWEEN -10000 AND 10000"),
+                format!("typeof({name}) = 'real' AND {name} BETWEEN {first} AND {last}"),
             ),
         }
     }
 }
 
 const ANY: Column = Column::Number(0, u32::MAX);
-const CLASS: Column = Column::Number(0, MAX_CLASS);
+pub(crate) const CLASS: Column = Column::Number(0, MAX_CLASS);
+const LENGTH: Column = Column::Real(-10_000, 10_000);
 
 /// The columns of both tables, apart from `temporary`. The first is the key.
 const DEFINITIONS: [(&str, Column); 8] = [
@@ -189,30 +200,35 @@ const PLACEMENTS: [(&str, Column); 8] = [
     ("id", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
     ("class", CLASS),
     ("cell", ANY),
-    ("x", Column::Real),
-    ("y", Column::Real),
-    ("z", Column::Real),
-    ("qw", Column::Real),
-    ("qz", Column::Real),
+    ("x", LENGTH),
+    ("y", LENGTH),
+    ("z", LENGTH),
+    ("qw", LENGTH),
+    ("qz", LENGTH),
 ];
 
-fn table_name(prefix: Option<&str>, name: &str) -> String {
+pub(crate) fn table_name(prefix: Option<&str>, name: &str) -> String {
     prefix.map_or(name.into(), |prefix| format!("{prefix}.{name}"))
 }
 
-/// Create a table and put its temporary rows in. This also corrects those that
+/// Create a table and put its temporary rows in. The first `keys` columns are
+/// its key. This also corrects those that
 /// are there already, but leaves alone any with `temporary` = 0, which is what
 /// new rows have. Running it again writes nothing.
-fn table(name: &str, columns: &[(&str, Column)], rows: &[String]) -> String {
+pub(crate) fn table(
+    name: &str,
+    columns: &[(&str, Column)],
+    keys: usize,
+    rows: &[String],
+) -> String {
     let join = |parts: Vec<String>| parts.join(", ");
     let list = |prefix: &str| {
         let names = columns.iter().map(|(name, _)| format!("{prefix}{name}"));
         join(names.collect())
     };
-    let definitions = columns.iter().enumerate().map(|(i, (name, column))| {
+    let definitions = columns.iter().map(|(name, column)| {
         let (kind, check) = column.check(name);
-        let key = if i == 0 { " PRIMARY KEY" } else { "" };
-        format!("{name} {kind}{key} NOT NULL CHECK ({check})")
+        format!("{name} {kind} NOT NULL CHECK ({check})")
     });
     let definitions = join(definitions.collect());
     let changes = columns
@@ -221,9 +237,10 @@ fn table(name: &str, columns: &[(&str, Column)], rows: &[String]) -> String {
     let changes = join(changes.collect());
     let rows = join(rows.iter().map(|row| format!("({row}, 1)")).collect());
     let (names, new) = (list(""), list("excluded."));
-    let key = columns[0].0;
+    let key = columns[..keys].iter().map(|(name, _)| name.to_string());
+    let key = join(key.collect());
     format!(
-        "CREATE TABLE IF NOT EXISTS {name} ({definitions}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))); INSERT INTO {name} ({names}, temporary) VALUES {rows} ON CONFLICT ({key}) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
+        "CREATE TABLE IF NOT EXISTS {name} ({definitions}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1)), PRIMARY KEY ({key})); INSERT INTO {name} ({names}, temporary) VALUES {rows} ON CONFLICT ({key}) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
     )
 }
 
@@ -253,15 +270,18 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         table(
             &table_name(prefix, "npc_definitions"),
             &DEFINITIONS,
+            1,
             &definitions,
         ),
         table(
             &table_name(prefix, "npc_placements"),
             &PLACEMENTS,
+            1,
             &placements,
         ),
     ];
-    format!("{definitions} {placements}")
+    let vendors = vendors::schema(prefix, &npcs);
+    format!("{definitions} {placements} {vendors}")
 }
 
 /// Selects `npc`: an `NpcRecord` as JSON. Leaves out placements of a class that
@@ -276,8 +296,9 @@ pub fn list(prefix: Option<&str>) -> String {
         .map(|(table, name)| format!("'{name}', {table}.{name}"))
         .collect();
     let fields = fields.join(", ");
+    let shop = vendors::select(prefix, "p.class");
     format!(
-        "SELECT json_object({fields}) AS npc FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'shop', {shop}) AS npc FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 

@@ -1,15 +1,17 @@
 //! What NPCs are to players: whom they see, and whom they can use.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
 use super::{Presence, Sighting, World};
+use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::npcs::Npc;
 use crate::store::{Store, StoreError};
+use crate::vendors::GoodsIds;
 
 /// How often an account can use something: this many times at once, and then
 /// once per interval, in seconds.
@@ -52,23 +54,45 @@ impl Npcs {
 }
 
 impl World {
-    /// Load the NPCs unless the world has them already. Returns the IDs of those
-    /// that clients can't be told about, which are left out.
+    /// Load the NPCs unless the world has them already. Returns what's wrong with
+    /// those that clients can't be told about, which are left out, as lines for
+    /// the log.
     ///
     /// If this failed before, there can be players already. They're told, wherever
     /// they are.
-    pub(crate) async fn load_npcs(&self, store: &dyn Store) -> Result<Vec<u32>, StoreError> {
-        let mut unusable = Vec::new();
+    pub(crate) async fn load_npcs(&self, store: &dyn Store) -> Result<Vec<String>, StoreError> {
+        let mut problems = Vec::new();
         let load = async {
+            let records = store.npcs().await?;
+            let shops = records.iter().filter_map(|npc| npc.shop.as_ref());
+            let mut classes: Vec<u32> = shops.flat_map(|shop| shop.goods.clone()).collect();
+            classes.sort_unstable();
+            classes.dedup();
+            let definitions = match classes.is_empty() {
+                true => HashMap::new(),
+                false => by_class(store.item_definitions(&classes).await?),
+            };
+            let mut ids = GoodsIds::default();
             let mut npcs = BTreeMap::new();
-            for record in store.npcs().await? {
+            for mut record in records {
                 let id = record.id;
-                match record.npc() {
-                    Some(npc) => {
-                        npcs.insert(id, Arc::new(npc));
+                let shop = record.shop.take();
+                let Some(mut npc) = record.npc() else {
+                    problems.push(format!("UNUSABLE_NPC 0x{id:08X}"));
+                    continue;
+                };
+                if let Some(shop) = shop {
+                    match shop.shop(&definitions, &mut ids) {
+                        Some((shop, unknown)) => {
+                            npc.shop = Some(shop);
+                            if !unknown.is_empty() {
+                                problems.push(format!("UNKNOWN_GOODS of 0x{id:08X}: {unknown:?}"));
+                            }
+                        }
+                        None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
                     }
-                    None => unusable.push(id),
                 }
+                npcs.insert(id, Arc::new(npc));
             }
             Ok(npcs)
         };
@@ -85,7 +109,7 @@ impl World {
                 session.tell_about_players();
             }
         }
-        Ok(unusable)
+        Ok(problems)
     }
 }
 

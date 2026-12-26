@@ -24,9 +24,9 @@ const GUIDE: u32 = 29328;
 /// What the client gets as the ID of an author who isn't a player.
 const NOBODY: ObjectId = ObjectId(u32::MAX);
 
-/// With an NPC next to Ari. Returns its ID too.
+/// With an NPC near Ari who sells nothing. Returns its ID too.
 async fn with_npc() -> (Test, u32) {
-    let [npc, _] = temporary();
+    let [_, npc] = temporary();
     let id = npc.id;
     let mut store = FlakyStore::default();
     store.inner = MemoryStore::new().with_npcs(vec![npc]);

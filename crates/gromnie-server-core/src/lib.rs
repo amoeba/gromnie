@@ -97,6 +97,7 @@ pub mod store;
 mod throttle;
 mod time_played;
 pub mod titles;
+pub mod vendors;
 pub mod world;
 
 pub use connection::Connection;

@@ -159,7 +159,7 @@ impl Load {
 }
 
 /// Where an item is, as the client is told.
-enum Place {
+pub(super) enum Place {
     /// In this container.
     In(u32),
     /// On the ground, and the number of the message that says so.
@@ -170,7 +170,7 @@ enum Place {
 /// servers sent. `contents` is the burden of what's in it.
 /// The value of that doesn't count: retail's packs that weighed up to 13481
 /// still had a value of 65, the same as empty ones.
-fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateObject {
+pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateObject {
     let stack = &item.stack;
     let definition = &*stack.definition;
     // A pack can weigh more than the message has room for.
