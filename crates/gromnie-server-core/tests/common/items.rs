@@ -4,14 +4,17 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ContainerProperties, GameAction, GameEvent, PropertyInstanceId, PropertyInt, S2CMessage,
-    WeenieError,
+    ChatFragmentType, ContainerProperties, GameAction, GameEvent, PropertyInstanceId, PropertyInt,
+    S2CMessage, WeenieError, WeenieErrorWithString,
 };
-use asheron_rs::gameevents::{ItemServerSaysContainId, ItemServerSaysMoveItem};
+use asheron_rs::gameevents::{
+    CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
+    ItemServerSaysMoveItem,
+};
 use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
-    ItemServerSaysRemove, ItemUpdateStackSize, MovementPositionEvent, QualitiesPrivateUpdateInt,
-    QualitiesUpdateInstanceId,
+    CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
+    ItemCreateObject, ItemDeleteObject, ItemServerSaysRemove, ItemUpdateStackSize,
+    MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
 };
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::items::{GiveItem, Stack};
@@ -93,6 +96,8 @@ pub enum Told {
     /// The player's own item now lies there.
     Lies(u32, [f32; 3]),
     Dropped(u32),
+    /// What's in a pack. Without this, the client can't put anything in it.
+    Holds(u32, Vec<u32>),
     /// The player has it now, so it isn't in the world anymore.
     Taken(u32),
     /// An item disappeared from the world.
@@ -100,6 +105,9 @@ pub enum Told {
     Burden(i32),
     Coins(i32),
     Refused(u32, WeenieError),
+    /// The reason, and whom it's about.
+    Error(WeenieErrorWithString, String),
+    Text(String),
 }
 
 pub fn told(received: &[Received]) -> Vec<Told> {
@@ -152,6 +160,11 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 other => panic!("{other:?}"),
             };
         }
+        if is(S2CMessage::CommunicationTextboxString) {
+            let text: CommunicationTextboxString = read(payload);
+            assert_eq!(text.type_, ChatFragmentType::Default);
+            return Told::Text(text.text);
+        }
         assert_eq!(*opcode, GAME_EVENT);
         let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
         if event == GameEvent::ItemServerSaysContainId as u32 {
@@ -169,6 +182,15 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if event == GameEvent::ItemServerSaysMoveItem as u32 {
             return Told::Dropped(read::<ItemServerSaysMoveItem>(&payload[12..]).object_id.0);
+        }
+        if event == GameEvent::ItemOnViewContents as u32 {
+            let list: ItemOnViewContents = read(&payload[12..]);
+            let items = list.items.list.iter().map(|item| item.object_id.0);
+            return Told::Holds(list.container_id.0, items.collect());
+        }
+        if event == GameEvent::CommunicationWeenieErrorWithString as u32 {
+            let error: CommunicationWeenieErrorWithString = read(&payload[12..]);
+            return Told::Error(error.type_, error.text);
         }
         assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
         let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
@@ -210,6 +232,11 @@ pub fn drop_item(item: u32) -> Vec<u8> {
 
 pub fn split_to_ground(stack: u32, amount: u32) -> Vec<u8> {
     action(GameAction::InventoryStackableSplitTo3D, &[stack, amount])
+}
+
+/// Give some of a stack, or all of it, to someone.
+pub fn give(to: u32, item: u32, amount: u32) -> Vec<u8> {
+    action(GameAction::InventoryGiveObjectRequest, &[to, item, amount])
 }
 
 pub const SPAWN_CELL: u32 = 0xEDEE_0025;

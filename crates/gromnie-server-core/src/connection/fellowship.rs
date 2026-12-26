@@ -169,6 +169,9 @@ impl Connection {
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
+            News::Offered { from, gift } => {
+                self.build_textbox_string(&format!("{from} tries to give you {gift}."))
+            }
         }
     }
 
@@ -193,6 +196,7 @@ impl Connection {
                 Sighting::Left(id) => self.build_player_delete_object(id),
                 Sighting::ItemAppeared(item, spot) => self.build_ground_item(&item, spot),
                 Sighting::ItemLeft(id) => self.build_ground_item_gone(id),
+                Sighting::Received(gift) => self.build_gift(gift),
             });
         }
         outputs

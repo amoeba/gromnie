@@ -416,7 +416,16 @@ async fn an_empty_pack_can_be_dropped() {
     let sack = test.give(SACK, 1).await;
     let mut alice = test.play().await;
     assert_eq!(tell(&mut alice, drop_item(sack)).await.len(), 4);
-    assert_eq!(alice.send(put(sack, test.ari, 0)).await.len(), 4);
+    assert_eq!(
+        tell(&mut alice, put(sack, test.ari, 0)).await,
+        [
+            Told::Burden(15),
+            Told::Holds(sack, vec![]),
+            Told::ContainsPack(sack, test.ari, 0),
+            Told::Taken(sack),
+            Told::ContainerIs(sack, test.ari),
+        ]
+    );
     assert_eq!(test.has().await, [(sack, 1, 0)]);
 }
 

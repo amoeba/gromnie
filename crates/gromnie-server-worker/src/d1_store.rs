@@ -723,12 +723,8 @@ impl Store for D1Store {
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let statements = {
-                let [before, changed] = item_store::move_parameters(planned);
-                let params = [
-                    JsValue::from_f64(character_id.into()),
-                    before.into(),
-                    changed.into(),
-                ];
+                let params = item_store::move_parameters(character_id, planned);
+                let params: [JsValue; 3] = params.map(Into::into);
                 let [change, clean_up] = item_store::move_items(None);
                 let change = self.shard.prepare(change).bind(&params).map_err(err)?;
                 vec![change, self.shard.prepare(clean_up)]

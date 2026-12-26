@@ -353,7 +353,7 @@ async fn an_outdated_move_is_refused_completely() {
     let found = test.store.inner.item_definitions(&[APPLE]).await.unwrap();
     let (has, _) = Inventory::new(records, &by_class(found));
     let earlier = has.split(from, 0, 9, 2).unwrap().0;
-    *test.store.earlier_move.lock().unwrap() = Some(earlier);
+    *test.store.earlier_move.lock().unwrap() = Some((test.ari, earlier));
     assert_eq!(
         tell(&mut alice, merge(from, to, 5)).await,
         [Told::Refused(from, WeenieError::ActionCancelled)]

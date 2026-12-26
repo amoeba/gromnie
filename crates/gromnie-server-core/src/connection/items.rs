@@ -1,5 +1,6 @@
 //! Telling the client about the items that its character has, and moving them.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
@@ -28,6 +29,7 @@ use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
+use crate::world::gifts::Gift;
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::{Presence, World};
 
@@ -67,7 +69,7 @@ const BURDEN_PER_STRENGTH: u32 = 150;
 /// to let someone pick up too much, too (`WeenieError::YouAreTooEncumbered`).
 const MAX_LOAD: u32 = 3;
 
-fn container_type(item: &Item) -> ContainerProperties {
+pub(super) fn container_type(item: &Item) -> ContainerProperties {
     match item.stack.capacity() {
         Some(_) => ContainerProperties::Container,
         None => ContainerProperties::None,
@@ -105,13 +107,51 @@ pub(super) fn total_burden<'a>(items: impl Iterator<Item = &'a Item>) -> i32 {
     total(burdens(items))
 }
 
-/// How much all of the coins are worth. The client shows it next to a stack of
-/// them.
-pub(super) fn total_coins(items: &[Item]) -> i32 {
+/// How much each stack of coins is worth.
+fn coins(items: &[Item]) -> impl Iterator<Item = u32> {
     let coins = items
         .iter()
         .filter(|item| item.stack.definition.kind == ItemType::MONEY.bits());
-    total(coins.map(|item| item.stack.value()))
+    coins.map(|item| item.stack.value())
+}
+
+/// How much all of the coins are worth. The client shows it next to a stack of
+/// them.
+pub(super) fn total_coins(items: &[Item]) -> i32 {
+    total(coins(items))
+}
+
+/// The burden and worth in coins of each item that the player carries, by ID, as
+/// far as their client knows. News of a gift can arrive after news of what was
+/// stored later, so it only brings the item, not what everything weighs then.
+#[derive(Debug, Default)]
+pub(crate) struct Load(BTreeMap<u32, (u32, u32)>);
+
+impl Load {
+    pub(super) fn new(items: &[Item]) -> Self {
+        let mut load = Self::default();
+        items.iter().for_each(|item| load.add(item));
+        load
+    }
+
+    /// Adding an item again changes nothing.
+    pub(super) fn add(&mut self, item: &Item) {
+        let coins = coins(std::slice::from_ref(item)).sum();
+        self.0.insert(item.id, (item.stack.burden(), coins));
+    }
+
+    /// Returns whether it was there.
+    fn remove(&mut self, id: u32) -> bool {
+        self.0.remove(&id).is_some()
+    }
+
+    pub(super) fn burden(&self) -> i32 {
+        total(self.0.values().map(|(burden, _)| *burden))
+    }
+
+    pub(super) fn coins(&self) -> i32 {
+        total(self.0.values().map(|(_, coins)| *coins))
+    }
 }
 
 /// Where an item is, as the client is told.
@@ -297,19 +337,21 @@ impl Request {
 }
 
 /// How the client calls a pack. The main one has the character's ID.
-fn container_id(container: u32, owner: u32) -> u32 {
+pub(super) fn container_id(container: u32, owner: u32) -> u32 {
     match container {
         0 => owner,
         container => container,
     }
 }
 
-fn reason(refusal: Refusal) -> WeenieError {
+pub(super) fn reason(refusal: Refusal) -> WeenieError {
     match refusal {
         Refusal::NotCarried => WeenieError::IllegalInventoryTransaction,
         Refusal::BadContainer => WeenieError::BadContain,
         Refusal::BadAmount => WeenieError::BadParam,
         Refusal::DifferentStacks => WeenieError::YouCannotMergeDifferentStacks,
+        // Only for gifts, which have an error with a name for it
+        Refusal::TheirsFull => WeenieError::BadContain,
         Refusal::NotEmpty => WeenieError::TradeNonEmptyContainer,
     }
 }
@@ -368,15 +410,22 @@ impl Connection {
         let mut outputs = self.build_objects(character_id, inventory, &main);
         for pack in main.iter().filter(|item| item.stack.capacity().is_some()) {
             let contents: Vec<Item> = inventory.contents(pack.id).cloned().collect();
-            let list = protocol::encode_message(&ItemOnViewContents {
-                container_id: ObjectId(pack.id),
-                items: content_profile(contents.iter()),
-            });
-            let event = GameEvent::ItemOnViewContents as u32;
-            outputs.extend(self.build_ordered_game_event(character_id, event, &list));
+            outputs.extend(self.build_contents(pack.id, &contents));
             outputs.extend(self.build_objects(character_id, inventory, &contents));
         }
         outputs
+    }
+
+    /// What's in a pack. The client can't put anything in a pack that it got
+    /// without this.
+    pub(super) fn build_contents(&mut self, pack: u32, contents: &[Item]) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let list = protocol::encode_message(&ItemOnViewContents {
+            container_id: ObjectId(pack),
+            items: content_profile(contents.iter()),
+        });
+        let event = GameEvent::ItemOnViewContents as u32;
+        self.build_ordered_game_event(character_id, event, &list)
     }
 
     fn build_objects(
@@ -532,6 +581,10 @@ impl Connection {
                 let kind = item.map_or(ContainerProperties::None, container_type);
                 // Retail had another order for each.
                 if from_ground {
+                    if kind == ContainerProperties::Container {
+                        // Only empty ones can be on the ground.
+                        outputs.extend(self.build_contents(id, &[]));
+                    }
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));
@@ -607,7 +660,7 @@ impl Connection {
     }
 
     /// The most that the character can carry, in burden units.
-    async fn max_burden(&self, character_id: u32) -> Result<i32, WeenieError> {
+    pub(super) async fn max_burden(&self, character_id: u32) -> Result<i32, WeenieError> {
         let stats = match self.store.get_stats(character_id).await {
             Ok(stats) => stats.unwrap_or_else(CharacterStats::new),
             Err(err) => {
@@ -623,7 +676,7 @@ impl Connection {
     /// Store a move, and change the world if it's about the ground, which needs a
     /// `turn`. Returns what the client is told about the character first.
     /// `max_burden` is how much they can have then.
-    async fn change_items(
+    pub(super) async fn change_items(
         &mut self,
         mut turn: Option<Turn<'_>>,
         max_burden: Option<i32>,
@@ -634,8 +687,7 @@ impl Connection {
         let before = carried(inventory.items());
         // The ID doesn't matter yet.
         let after = carried(&inventory.after(planned, Some(0)));
-        let [old_burden, burden] = [&before, &after].map(|items| total_burden(items.iter()));
-        if max_burden.is_some_and(|max| burden > max) {
+        if max_burden.is_some_and(|max| total_burden(after.iter()) > max) {
             return Err(WeenieError::YouAreTooEncumbered);
         }
         let drops = max_burden.is_none();
@@ -649,6 +701,9 @@ impl Connection {
             turn.start();
         }
         let moved = self.store_move(character_id, planned).await?;
+        // The move may put a gift on the ground, so gifts come first.
+        let received = self.presence.as_mut().map(Presence::take_gifts);
+        let received = received.unwrap_or_default();
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())
                 .iter()
@@ -658,11 +713,26 @@ impl Connection {
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
         let mut outputs = Vec::new();
-        if burden != old_burden {
+        for id in received.left_ground {
+            outputs.extend(self.build_ground_item_gone(id));
+        }
+        self.flow.load = Load::new(&before);
+        let mut load = Load::new(&carried(&inventory.after(planned, moved.new_id)));
+        for Gift { item, .. } in &received.gifts {
+            // Otherwise the move knew about it, and may have changed it.
+            if !self.flow.load.remove(item.id) {
+                load.add(item);
+            }
+        }
+        for gift in received.gifts {
+            outputs.extend(self.build_gift(gift));
+        }
+        let old = std::mem::replace(&mut self.flow.load, load);
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
-        let coins = total_coins(&after);
-        if coins != total_coins(&before) {
+        if coins != old.coins() {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
         Ok((outputs, moved))
@@ -685,7 +755,7 @@ impl Connection {
         }
     }
 
-    fn build_item_refusal(&mut self, item: u32, reason: WeenieError) -> Vec<Vec<u8>> {
+    pub(super) fn build_item_refusal(&mut self, item: u32, reason: WeenieError) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let payload = protocol::encode_message(&CharacterServerSaysAttemptFailed {
             object_id: ObjectId(item),
@@ -695,6 +765,12 @@ impl Connection {
         // an event, and in ACE too.
         let event = S2CMessage::CharacterServerSaysAttemptFailed as u32;
         self.build_ordered_game_event(character_id, event, &payload)
+    }
+
+    /// Tell the client about an item that it didn't know, in this container.
+    pub(super) fn build_new_item(&mut self, item: &Item, container: u32) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&describe(item, Place::In(container), 0));
+        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
     /// Show the client an item on the ground.
@@ -731,7 +807,7 @@ impl Connection {
         *sequence
     }
 
-    fn build_item_total(&mut self, key: PropertyInt, value: i32) -> Vec<Vec<u8>> {
+    pub(super) fn build_item_total(&mut self, key: PropertyInt, value: i32) -> Vec<Vec<u8>> {
         let sequence = self.flow.item_totals.entry(key.clone() as u32).or_default();
         *sequence = sequence.wrapping_add(1);
         let payload = protocol::encode_message(&QualitiesPrivateUpdateInt {
@@ -756,7 +832,7 @@ impl Connection {
     }
 
     /// Tell the client where in a pack to show an item.
-    fn build_item_position(
+    pub(super) fn build_item_position(
         &mut self,
         item: u32,
         container: u32,
@@ -774,7 +850,7 @@ impl Connection {
         self.build_ordered_game_event(character_id, event, &payload)
     }
 
-    fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {
+    pub(super) fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item.id).or_default().amount;
         *sequence = sequence.wrapping_add(1);
         let payload = protocol::encode_message(&ItemUpdateStackSize {
