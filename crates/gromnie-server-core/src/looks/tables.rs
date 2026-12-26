@@ -39,6 +39,9 @@ const EYE_COLORS: (u8, u8) = (32, 8);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookTable {
     pub base_palette: u32,
+    /// What's different about every body. Some are bare where their setup has
+    /// clothes.
+    pub body: Changes,
     /// Palettes, one of which a hue picks.
     pub skins: Vec<u32>,
     /// The same for each color.
@@ -99,6 +102,7 @@ impl LookTable {
         let mut palettes = |id| palette_set(id).map(|set| set.palettes);
         Ok(Self {
             base_palette: sex.base_palette,
+            body: Changes::from(&sex.base_obj_desc),
             skins: palettes(sex.skin_palette_set)?,
             hair_colors: sex
                 .hair_colors
@@ -172,8 +176,7 @@ impl LookTable {
     ///
     /// This does what the client does on its creation screen
     /// (`ACCharGenData::GenerateBaseAppearanceData`, and
-    /// `ClothingTable::BuildObjDesc` between the hair and the face), except that
-    /// it leaves out the body, as the setup already has it.
+    /// `ClothingTable::BuildObjDesc` between the hair and the face).
     pub(crate) fn look(
         &self,
         looks: &Looks,
@@ -191,6 +194,7 @@ impl LookTable {
         let hair_colors = pick(&self.hair_colors, looks.hair_color)?;
 
         let mut description = Description::default();
+        description.change(&self.body);
         description.change(&hair.changes);
         // Clothes don't know all the bodies that come with hair.
         let setups = [hair.setup_id.unwrap_or(setup_id), setup_id];
@@ -379,6 +383,7 @@ mod tests {
     fn sex() -> SexCG {
         let mut sex = SexCG::default();
         sex.base_palette = 0x0400_007E;
+        sex.base_obj_desc = description(0x0500_0008, Some(0x0100_0009));
         sex.skin_palette_set = 0x0F00_0001;
         sex.hair_colors = vec![0x0F00_0002, 0x0F00_0003];
         sex.eye_colors = vec![0x0400_0009];
@@ -447,6 +452,10 @@ mod tests {
         };
         let expected = LookTable {
             base_palette: 0x0400_007E,
+            body: Changes {
+                parts: vec![(16, 0x0100_0009)],
+                ..texture(0x0500_0008)
+            },
             skins: vec![0x0400_0100, 0x0400_0101],
             hair_colors: vec![
                 vec![0x0400_0200, 0x0400_0201],
