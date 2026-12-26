@@ -154,6 +154,32 @@ async fn a_login_that_was_booted_takes_no_room() {
     assert_eq!(handshake.handle_datagram(&login("oldest")).await, oldest);
 }
 
+/// However many there are.
+#[tokio::test]
+async fn wrong_passwords_do_not_push_a_player_out() {
+    let server = Arc::new(Server::new());
+    server.add("player", "Ari").await;
+    server.log_in("other").await;
+    let mut handshake = handshake(&server);
+    let mut player = server.connect("player");
+    let answer = handshake.handle_datagram(&login("player")).await;
+    player.sealer.receive(&answer[0]);
+    let wrong = |i| PacketSealer::default().seal(&login_request_with("other", &format!("{i}")));
+    for i in 0..MAX_LOGINS {
+        handshake.handle_datagram(&wrong(i)).await;
+    }
+    // Nor if the others that wait have the right one.
+    for i in 1..MAX_LOGINS {
+        handshake.handle_datagram(&login(&format!("{i}"))).await;
+    }
+    handshake.handle_datagram(&wrong(MAX_LOGINS)).await;
+
+    assert_eq!(handshake.handle_datagram(&login("player")).await, answer);
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    assert!(!handshake.handle_datagram(&response).await.is_empty());
+    assert!(handshake.take_connection().is_some());
+}
+
 #[tokio::test]
 async fn garbage_and_wrong_passwords_take_no_room() {
     let server = Arc::new(Server::new());

@@ -139,6 +139,11 @@ impl Connection {
         })
     }
 
+    /// Whether the client had the wrong password.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.flow.phase == Phase::AwaitLogin && self.flow.credentials.is_some()
+    }
+
     pub(super) fn forget_first_reply(&mut self) {
         if let Some(credentials) = &mut self.flow.credentials {
             credentials.reply.clear();
