@@ -1,5 +1,7 @@
 use crate::ChatWidget;
 use crate::app::{App, GameWorldState, GameWorldTab};
+use asheron_rs::enums::ChatFragmentType;
+use gromnie_events::ChatType;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
@@ -187,13 +189,12 @@ fn render_chat_tab(frame: &mut Frame, area: Rect, app: &App) {
 
     // Render chat messages using the ChatWidget
     let chat_widget = ChatWidget::new(&app.chat_messages, |msg| {
-        let color = match msg.message_type {
-            0x00 => Color::White,   // Broadcast
-            0x03 => Color::Cyan,    // Tell (incoming)
-            0x04 => Color::Green,   // OutgoingTell
-            0x05 => Color::Yellow,  // System
-            0x06 => Color::Red,     // Combat
-            0x07 => Color::Magenta, // Magic
+        let color = match &msg.message_type {
+            ChatType::Fragment(ChatFragmentType::Tell) => Color::Cyan,
+            ChatType::Fragment(ChatFragmentType::OutgoingTell) => Color::Green,
+            ChatType::Fragment(ChatFragmentType::System) => Color::Yellow,
+            ChatType::Fragment(ChatFragmentType::Combat) => Color::Red,
+            ChatType::Fragment(ChatFragmentType::Magic) => Color::Magenta,
             _ => Color::White,
         };
 

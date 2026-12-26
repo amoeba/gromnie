@@ -56,6 +56,10 @@ use crate::protocol::{ParsedLoginRequest, ParsedSendEnterWorld};
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::world::{Presence, World};
 
+/// The account that launchers and server lists log in as, without a password,
+/// to see if a server is up. Any reply will do, but ACE has its own for this.
+const SERVER_CHECK_ACCOUNT: &str = "acservertracker:jj9h26hcsggc";
+
 /// A single inbound connection. Owns all per-connection state; drive it with
 /// `handle_datagram`.
 pub struct Connection {
@@ -254,6 +258,19 @@ impl Connection {
         outputs
     }
 
+    /// Refuse a login that came without a password, as ACE does.
+    fn refuse_without_password(&mut self, account: &str) -> Vec<Vec<u8>> {
+        self.log(&format!("LOGIN_FAILED {account} (no password)"));
+        let reason = if account == SERVER_CHECK_ACCOUNT {
+            CharacterErrorType::ServerCrash
+        } else {
+            CharacterErrorType::AccountInvalid
+        };
+        let mut outputs = vec![self.build_connect_request((self.now_fn)())];
+        outputs.extend(self.build_character_error(reason));
+        outputs
+    }
+
     /// Handle one whole message, or a datagram without any (`None`).
     /// `datagram` is the one that completed the message.
     async fn handle_message(
@@ -288,19 +305,10 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = ParsedLoginRequest::parse(datagram) {
-                    // Thwarg-Launcher ping: send the ConnectRequest, then a
-                    // CharacterError Pong and reset, matching the real ACE server.
-                    // Do not create/store the account.
-                    if req.account == "acservertracker:jj9h26hcsggc" {
-                        let server_time = (self.now_fn)();
-                        outputs.push(self.build_connect_request(server_time));
-                        outputs.extend(self.build_character_error(CharacterErrorType::ServerCrash));
-                        self.log("sent ConnectRequest + CharacterError (Pong) — launcher ping");
-                        return outputs;
-                    }
-
-                    let authenticated = match self.ensure_account(&req.account, &req.password).await
-                    {
+                    let Some(password) = &req.password else {
+                        return self.refuse_without_password(&req.account);
+                    };
+                    let authenticated = match self.ensure_account(&req.account, password).await {
                         Ok(ok) => ok,
                         Err(err) => {
                             self.log(&format!(

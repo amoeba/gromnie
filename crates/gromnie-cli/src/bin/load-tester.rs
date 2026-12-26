@@ -87,12 +87,7 @@ async fn main() {
 
     // Create the run configuration
     let server_address = format!("{}:{}", run_args.host, run_args.port);
-    let config = RunConfig::multi(
-        server_address,
-        run_args.clients,
-        run_args.rate_limit,
-        false, // shared_event_bus
-    );
+    let config = RunConfig::multi(server_address, run_args.clients, run_args.rate_limit);
 
     // Create stats for tracking
     let stats = Arc::new(MultiClientStats::default());
