@@ -11,7 +11,7 @@ use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
@@ -552,7 +552,7 @@ async fn character_creation_sends_roster() {
         t.codes(&replies),
         vec![
             0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
-            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0x2CF, 0x2CF
         ]
     );
 }
@@ -742,13 +742,12 @@ async fn login_with_wrong_password_is_rejected() {
     let mut a = TestConn::with_store(store.clone());
     a.handle(&login_request_datagram("flow-pw", "pw")).await;
 
-    // A fresh connection with a wrong password: no reply, LOGIN_FAILED logged.
+    // A fresh connection with a wrong password doesn't get into a session.
     let mut b = TestConn::with_store(store.clone());
-    let replies = b
-        .handle(&login_request_datagram("flow-pw", "wrong-pw"))
+    b.handle(&login_request_datagram("flow-pw", "wrong-pw"))
         .await;
-    assert!(replies.is_empty(), "rejected login sends no replies");
     assert!(b.log_contains("LOGIN_FAILED"));
+    assert!(!b.log_contains("LOGIN_REQUEST"));
 
     // A fresh connection with the right password succeeds.
     let mut c = TestConn::with_store(store);
@@ -916,7 +915,13 @@ async fn logins_without_a_password_are_refused() {
     ] {
         let store = Arc::new(MemoryStore::new());
         let mut t = TestConn::with_store(store.clone());
-        let replies = t.handle(&login_without_password(login_type, account)).await;
+        let mut replies = t.handle(&login_without_password(login_type, account)).await;
+        // Launchers want an answer at once. Others get the reason once they
+        // show that they're really at their address.
+        if account != ping {
+            assert_eq!(replies.len(), 1, "only the ConnectRequest");
+            replies.extend(t.handle(&connect_response_datagram(1)).await);
+        }
         assert_eq!(replies.len(), 2, "ConnectRequest and the error");
         let flags = u32::from_le_bytes(replies[0][4..8].try_into().unwrap());
         assert_eq!(flags, 0x0004_0000, "ConnectRequest");
@@ -1312,9 +1317,10 @@ impl Store for FlakyStore {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> StoreFuture<'a, AddCharacter> {
         self.inner
-            .create_character(account, name, setup, created_at, stats)
+            .create_character(account, name, setup, created_at, stats, items)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -1337,6 +1343,10 @@ impl Store for FlakyStore {
 
     fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
         self.inner.list_items(id)
+    }
+
+    fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        self.inner.item_definitions(classes)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
@@ -1711,4 +1721,92 @@ async fn characters_move_sound_and_are_as_big_as_their_heritage() {
         assert_eq!(look_of(FIRST_ID + 1, &own), expected, "to the player");
         assert_eq!(look_of(FIRST_ID + 1, &pushed), expected, "to others");
     }
+}
+
+/// The keep-alive that the retail client sends: ACK + TimeSync + EchoRequest.
+fn echo_request_datagram(client_time: f32) -> Vec<u8> {
+    let mut body = 5u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&1_000.0f64.to_le_bytes());
+    body.extend_from_slice(&client_time.to_le_bytes());
+    packet(0x0300_4002, &body)
+}
+
+fn read_s2c(datagram: &[u8]) -> asheron_rs::packets::s2c_packet::S2CPacket {
+    use asheron_rs::readers::ACDataType;
+    asheron_rs::packets::s2c_packet::S2CPacket::read(&mut std::io::Cursor::new(datagram)).unwrap()
+}
+
+#[tokio::test]
+async fn echo_request_is_answered_with_the_clients_time() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "echo-alice").await;
+
+    let first = t.handle(&echo_request_datagram(26.25)).await;
+    let second = t.handle(&echo_request_datagram(28.5)).await;
+
+    assert_eq!((first.len(), second.len()), (1, 1));
+    let (first, second) = (read_s2c(&first[0]), read_s2c(&second[0]));
+    // EchoResponse with an encrypted checksum, as in entergameworld.pcap.
+    assert_eq!(first.flags.bits(), 0x0400_0002);
+    let echo = first.echo_response.unwrap();
+    // The client subtracts the holding time from the round trip. It's how long
+    // we had the request.
+    assert_eq!((echo.local_time, echo.holding_time), (26.25, 0.0));
+    assert_eq!(second.echo_response.unwrap().local_time, 28.5);
+    assert_eq!(second.sequence, first.sequence + 1);
+}
+
+#[tokio::test]
+async fn echo_request_with_a_message_answers_both() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "echo-bob").await;
+
+    let mut body = 26.25f32.to_le_bytes().to_vec();
+    body.extend_from_slice(&fragment(1, 1, 0, &0xF7C8u32.to_le_bytes()));
+    let replies = t.handle(&packet(0x0200_0006, &body)).await;
+
+    assert_eq!(replies.len(), 2);
+    assert!(read_s2c(&replies[0]).echo_response.is_some());
+    assert_eq!(t.codes(&replies[1..]), vec![0xF7DF]);
+}
+
+#[tokio::test]
+async fn echo_request_before_the_session_starts_is_ignored() {
+    let mut t = TestConn::new();
+    assert!(t.handle(&echo_request_datagram(1.0)).await.is_empty());
+    log_in(&mut t, "echo-carol").await;
+    assert!(t.handle(&echo_request_datagram(2.0)).await.is_empty());
+}
+
+/// Otherwise anyone could make us send packets to a player.
+#[tokio::test]
+async fn only_the_clients_own_echo_requests_are_answered() {
+    let mut t = TestConn::new();
+    complete_handshake(&mut t, "echo-dora").await;
+    let forged = PacketSealer::default().seal(&echo_request_datagram(1.0));
+    assert!(t.conn.handle_datagram(&forged).await.is_empty());
+    let sealed = t.sealer.seal(&packet(0x0200_0000, &2.0f32.to_le_bytes()));
+    assert_eq!(t.conn.handle_datagram(&sealed).await.len(), 1);
+    // Someone sends it again.
+    assert!(t.conn.handle_datagram(&sealed).await.is_empty());
+    assert!(!t.log_contains("UNHANDLED"));
+}
+
+#[tokio::test]
+async fn ping_request_is_answered_with_a_ping_response() {
+    let mut t = TestConn::new();
+    log_in(&mut t, "ping-alice").await;
+    let id = t.store.list_characters("ping-alice").await.unwrap()[0].id;
+    enter_world_ready(&mut t, "ping-alice", id).await;
+
+    let ping = ordered_game_action_payload(0x01E9, Vec::new());
+    let replies = t.handle(&c2s_fragment(0xF7B1, &ping)).await;
+
+    assert_eq!(t.codes(&replies), vec![0xF7B0]);
+    let payload = t.payload_of(&replies[0]);
+    // Character, sequence, event. It has no content.
+    assert_eq!(payload[..4], id.to_le_bytes());
+    assert_eq!(payload[8..], 0x01EAu32.to_le_bytes());
+    // UIQueue, like ACE
+    assert_eq!(fragment_summaries(&replies[0])[0].4, 9);
 }

@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use super::{FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, Stack};
+use super::{FIRST_ITEM_ID, GiveItem, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, NewItem, Stack};
 use crate::store::StoreError;
 
-fn table(prefix: Option<&str>, name: &str) -> String {
+pub(super) fn table(prefix: Option<&str>, name: &str) -> String {
     prefix.map_or(name.into(), |prefix| format!("{prefix}.{name}"))
 }
 
@@ -45,6 +45,25 @@ pub fn give_item(prefix: Option<&str>) -> String {
     )
 }
 
+/// Gives a new character their first items. This has to run in the transaction
+/// that adds them, and only if it did. Parameters: account, name, and the items
+/// from `new_items`.
+pub fn add_starting_items(prefix: Option<&str>) -> String {
+    let [items, characters] = ["items", "characters"].map(|name| table(prefix, name));
+    // CROSS JOIN keeps the order of the items.
+    format!(
+        "INSERT INTO {items} (class, amount, owner) SELECT json_extract(n.value, '$[0]'), json_extract(n.value, '$[1]'), c.id FROM json_each(?3) n CROSS JOIN {characters} c WHERE c.account = ?1 AND c.name = ?2"
+    )
+}
+
+/// As JSON, for `add_starting_items`.
+pub fn new_items(items: &[NewItem]) -> String {
+    let items = items
+        .iter()
+        .map(|item| format!("[{},{}]", item.class, item.amount));
+    format!("[{}]", items.collect::<Vec<_>>().join(","))
+}
+
 /// The items in memory, by ID, with their owners.
 #[derive(Debug, Default)]
 pub(crate) struct Items {
@@ -63,18 +82,32 @@ impl Items {
         if self.list(owner).len() >= MAX_PACK_ITEMS.into() {
             return Ok(GiveItem::PackFull);
         }
-        let id = FIRST_ITEM_ID.checked_add(self.created);
-        let id = id
-            .filter(|id| *id <= LAST_ITEM_ID)
-            .ok_or_else(|| StoreError::new("no item IDs are left"))?;
-        self.created += 1;
-        let item = ItemRecord {
-            id,
-            class: stack.template.class,
-            amount: stack.amount.into(),
+        let item = NewItem {
+            class: stack.class(),
+            amount: stack.amount,
         };
-        self.items.insert(id, (owner, item));
-        Ok(GiveItem::Given(id))
+        let first = self.add(owner, &[item])?;
+        Ok(GiveItem::Given(first))
+    }
+
+    /// Create all of `items`, or none. Returns the ID of the first.
+    pub(crate) fn add(&mut self, owner: u32, items: &[NewItem]) -> Result<u32, StoreError> {
+        let first = u64::from(FIRST_ITEM_ID) + u64::from(self.created);
+        let ids = first..=u64::from(LAST_ITEM_ID);
+        let ids: Vec<u32> = ids.take(items.len()).map(|id| id as u32).collect();
+        if ids.len() < items.len() {
+            return Err(StoreError::new("no item IDs are left"));
+        }
+        self.created += ids.len() as u32;
+        for (id, item) in ids.into_iter().zip(items) {
+            let record = ItemRecord {
+                id,
+                class: item.class,
+                amount: item.amount.into(),
+            };
+            self.items.insert(id, (owner, record));
+        }
+        Ok(first as u32)
     }
 
     pub(crate) fn remove_owners(&mut self, owners: &[u32]) {

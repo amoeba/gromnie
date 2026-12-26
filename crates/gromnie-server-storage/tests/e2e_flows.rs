@@ -274,7 +274,13 @@ async fn full_flow_in_memory_and_file() {
         let replies = wrong
             .handle(&login_request_datagram(&account, "wrong-pw"))
             .await;
-        assert!(replies.is_empty(), "wrong password rejected");
+        assert_eq!(wrong.codes(&replies), vec![0]); // Only the ConnectRequest
+        let replies = wrong.handle(&connect_response_datagram(1)).await;
+        assert_eq!(
+            wrong.codes(&replies),
+            vec![0xF7DC],
+            "wrong password rejected"
+        );
         assert!(wrong.log_contains("LOGIN_FAILED"));
 
         if file {
@@ -323,7 +329,13 @@ async fn character_creation_roster_and_persistence_across_connections() {
         let replies = wrong
             .handle(&login_request_datagram(&account, "wrong-pw"))
             .await;
-        assert!(replies.is_empty());
+        assert_eq!(wrong.codes(&replies), vec![0]); // Only the ConnectRequest
+        let replies = wrong.handle(&connect_response_datagram(1)).await;
+        assert_eq!(
+            wrong.codes(&replies),
+            vec![0xF7DC],
+            "wrong password rejected"
+        );
         assert!(wrong.log_contains("LOGIN_FAILED"));
 
         if file {
@@ -528,8 +540,9 @@ async fn passwords_are_neither_in_the_files_nor_in_the_log() {
     let (store, dir) = make_store("passwords", true);
     for (password, let_in) in [(PASSWORD, true), (PASSWORD, true), ("wrong-pw", false)] {
         let mut t = TestConn::new(store.clone());
-        let replies = t.handle(&login_request_datagram("alice", password)).await;
-        assert_eq!(!replies.is_empty(), let_in);
+        t.handle(&login_request_datagram("alice", password)).await;
+        let replies = t.handle(&connect_response_datagram(1)).await;
+        assert_eq!(t.codes(&replies) != [0xF7DC], let_in);
         for secret in [password, "$argon2id$"] {
             assert!(!t.log_contains(secret));
         }

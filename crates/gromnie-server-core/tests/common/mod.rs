@@ -19,7 +19,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
@@ -136,6 +136,8 @@ pub struct FlakyStore {
     pub failing_items: AtomicBool,
     /// What everyone has besides their own items.
     pub stray_items: Mutex<Vec<ItemRecord>>,
+    /// Classes without a definition.
+    pub missing_definitions: Mutex<Vec<u32>>,
     stuck: AtomicBool,
     /// How many uses still work while it's stuck.
     uses_left: AtomicUsize,
@@ -239,10 +241,11 @@ impl Store for FlakyStore {
         setup: CharacterSetup,
         now: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> StoreFuture<'a, AddCharacter> {
         self.unless_failing(
             self.inner
-                .create_character(account, name, setup, now, stats),
+                .create_character(account, name, setup, now, stats, items),
         )
     }
 
@@ -346,6 +349,16 @@ impl Store for FlakyStore {
         let strays = self.stray_items.lock().unwrap().clone();
         let items = self.unless_failing(self.inner.list_items(id));
         Box::pin(async move { Ok([items.await?, strays].concat()) })
+    }
+
+    fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        let missing = self.missing_definitions.lock().unwrap().clone();
+        let found = self.unless_failing(self.inner.item_definitions(classes));
+        Box::pin(async move {
+            let mut found = found.await?;
+            found.retain(|definition| !missing.contains(&definition.class));
+            Ok(found)
+        })
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

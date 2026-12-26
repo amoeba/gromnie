@@ -163,20 +163,7 @@ impl UdpClient {
     }
 
     fn parse_fragment_message(data: Vec<u8>) -> Option<S2CMessage> {
-        let opcode = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
-        match opcode {
-            0xF748 => gromnie_events::wire::parse_movement_position_event(&data)
-                .ok()
-                .map(S2CMessage::MovementPositionEvent),
-            0xF619 => gromnie_events::wire::parse_movement_position_and_movement_event(&data)
-                .ok()
-                .map(S2CMessage::MovementPositionAndMovementEvent),
-            0xF7B0 => parse_ordered_game_event(&data),
-            _ => {
-                let mut message = Cursor::new(data);
-                S2CMessage::read(&mut message).ok()
-            }
-        }
+        S2CMessage::read(&mut Cursor::new(data)).ok()
     }
 
     async fn receive(&mut self, deadline: Instant) -> Result<ServerMessage, String> {
@@ -242,11 +229,6 @@ impl UdpClient {
         }
         Err("received an AC packet without a connect request or fragment".to_string())
     }
-}
-
-fn parse_ordered_game_event(data: &[u8]) -> Option<S2CMessage> {
-    let mut message = Cursor::new(data);
-    S2CMessage::read(&mut message).ok()
 }
 
 fn write_error(error: Box<dyn std::error::Error>) -> String {

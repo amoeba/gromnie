@@ -1,70 +1,81 @@
-use asheron_rs::writers::{ACWritable, ACWriter, write_i32, write_string, write_u32};
+use std::error::Error;
+use std::io::Cursor;
 
-/// Custom LoginRequest structure that matches the actual C# client implementation.
-/// This is needed because acprotocol's LoginRequestHeaderType2 is missing the timestamp field.
-#[derive(Clone, Debug)]
-pub struct CustomLoginRequest {
-    pub client_version: String,
-    pub length: u32,
-    pub login_type: u32, // Password authentication type
-    pub unknown: u32,    // Always 0
-    pub timestamp: i32,  // Unix timestamp
-    pub account: String,
-    pub password: String, // Raw password string (not WString)
+use asheron_rs::enums::AuthFlags;
+use asheron_rs::types::{LoginRequestHeader, LoginRequestHeaderType2, String32L};
+
+/// The last version of the retail client, which ACE expects.
+const CLIENT_VERSION: &str = "1802";
+
+/// The version in front, and the length itself, aren't included in the length.
+const BYTES_BEFORE_LENGTH_COUNTS: usize = 12;
+
+/// The payload of a login with a password. `timestamp` is in Unix time.
+pub fn encode_login_request(
+    account: &str,
+    password: &str,
+    timestamp: u32,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut request = LoginRequestHeaderType2 {
+        client_version: CLIENT_VERSION.to_string(),
+        length: 0,
+        flags: AuthFlags::None,
+        sequence: timestamp,
+        account: account.to_string(),
+        account_to_login_as: String::new(),
+        password: String32L(password.to_string()),
+    };
+    let length = encode(&request)?.len() - BYTES_BEFORE_LENGTH_COUNTS;
+    request.length = u32::try_from(length)?;
+    encode(&request)
 }
 
-impl ACWritable for CustomLoginRequest {
-    fn write(&self, writer: &mut dyn ACWriter) -> Result<(), Box<dyn std::error::Error>> {
-        // Write client_version string (AC format: i16 length + data + padding to 4-byte alignment)
-        write_string(writer, &self.client_version)?;
+fn encode(request: &LoginRequestHeaderType2) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut writer = Cursor::new(Vec::new());
+    LoginRequestHeader::Type2(request.clone()).write(&mut writer)?;
+    Ok(writer.into_inner())
+}
 
-        // Write length field
-        write_u32(writer, self.length)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        // Write login type (2 for password)
-        write_u32(writer, self.login_type)?;
+    fn round_trip(account: &str, password: &str) -> (LoginRequestHeaderType2, usize) {
+        let bytes = encode_login_request(account, password, 7).unwrap();
+        let mut reader = Cursor::new(&bytes);
+        let read = LoginRequestHeader::read(&mut reader)
+            .unwrap_or_else(|error| panic!("{} characters: {error}", password.len()));
+        assert_eq!(reader.position(), bytes.len() as u64);
+        let LoginRequestHeader::Type2(read) = read else {
+            panic!("expected a login with a password");
+        };
+        (read, bytes.len())
+    }
 
-        // Write unknown (always 0)
-        write_u32(writer, self.unknown)?;
-
-        // Write timestamp
-        write_i32(writer, self.timestamp)?;
-
-        // Write account name
-        write_string(writer, &self.account)?;
-
-        // Write account_to_login_as (always empty = 4 zero bytes for u32)
-        write_u32(writer, 0)?;
-
-        // Write password in C# format (NOT WString):
-        // 1. 4-byte int: length of (packed_byte + string_data)
-        // 2. 1-byte packed length
-        // 3. char array data
-        // 4. padding to 4-byte alignment
-        let password_len = self.password.len();
-        let packed_byte_size = if password_len > 255 { 2 } else { 1 };
-        let total_data_len = packed_byte_size + password_len;
-
-        write_u32(writer, total_data_len as u32)?;
-
-        if password_len <= 255 {
-            writer.write_all(&[password_len as u8])?;
-        } else {
-            // 2-byte packed length for strings > 255
-            let high_byte = ((password_len >> 8) as u8) | 0x80;
-            let low_byte = (password_len & 0xFF) as u8;
-            writer.write_all(&[high_byte, low_byte])?;
+    /// Lengths from 128 take 2 bytes, in passwords too
+    #[test]
+    fn passwords_of_any_length_are_read_back() {
+        for length in [0, 1, 127, 128, 200, 255, 256] {
+            let password = "p".repeat(length);
+            let (read, size) = round_trip("account", &password);
+            assert_eq!(read.password.0, password);
+            assert_eq!(read.length as usize, size - 12);
         }
+    }
 
-        // Write password chars
-        writer.write_all(self.password.as_bytes())?;
+    /// ACE reads one byte per character
+    #[test]
+    fn accented_passwords_are_read_back() {
+        assert_eq!(round_trip("account", "pâté").0.password.0, "pâté");
+    }
 
-        // Write alignment padding if needed
-        let padding = (4 - (total_data_len % 4)) % 4;
-        if padding > 0 {
-            writer.write_all(&vec![0u8; padding])?;
-        }
-
-        Ok(())
+    #[test]
+    fn the_other_fields_are_what_ace_reads() {
+        let (read, _) = round_trip("account", "secret");
+        assert_eq!(
+            (&*read.client_version, &*read.account, read.sequence),
+            ("1802", "account", 7)
+        );
+        assert_eq!(read.account_to_login_as, "");
     }
 }

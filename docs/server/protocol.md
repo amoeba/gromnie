@@ -24,7 +24,9 @@ Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Sessions | C2S | `OrderedGameAction` |
+| Sessions | Action | `CharacterRequestPing` |
 | Sessions | S2C | `OrderedGameEvent` |
+| Sessions | Event | `CharacterReturnPing` |
 | Character select | C2S | `DDDInterrogationResponseMessage`, `DDDOnEndDDD`, `CharacterSendCharGenResult`, `LoginSendEnterWorldRequest`, `LoginSendEnterWorld`, `LoginLogOffCharacter` |
 | Character select | S2C | `DDDInterrogationMessage`, `DDDOnEndDDD`, `LoginLoginCharacterSet`, `LoginWorldInfo`, `LoginEnterGameServerReady`, `CharacterCharGenVerificationResponse`, `CharacterCharacterError`, `LoginLogOffCharacter` |
 | Character deletion | C2S | `CharacterCharacterDelete`, `AdminSendAdminRestoreCharacter` |
@@ -86,8 +88,6 @@ their poses and gestures are part of `MovementMoveToState` and
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Sessions | Action | `CharacterRequestPing` |
-| Sessions | Event | `CharacterReturnPing` |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
@@ -152,6 +152,6 @@ Flags in the packet header, below the messages. They all belong to Sessions.
 
 | Status | Flags |
 | --- | --- |
-| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC`, `NET_ERROR_DISCONNECT` |
-| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT`, `ECHO_REQUEST`, `ECHO_RESPONSE` |
+| Supported | `ENCRYPTED_CHECKSUM`, `BLOB_FRAGMENTS`, `ACK_SEQUENCE`, `DISCONNECT`, `LOGIN_REQUEST`, `CONNECT_REQUEST`, `CONNECT_RESPONSE`, `TIME_SYNC`, `ECHO_REQUEST`, `ECHO_RESPONSE`, `NET_ERROR_DISCONNECT` |
+| In scope, not supported yet | `RETRANSMISSION`, `REQUEST_RETRANSMIT`, `REJECT_RETRANSMIT` |
 | Not used | `SERVER_SWITCH`, `LOGON_SERVER_ADDR`, `EMPTY_HEADER1`, `REFERRAL`, `WORLD_LOGIN_REQUEST`, `NET_ERROR`, `CICMDCOMMAND`, `FLOW` |
