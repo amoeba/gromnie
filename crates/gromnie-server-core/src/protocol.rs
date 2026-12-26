@@ -26,13 +26,16 @@ use crate::looks::Looks;
 use crate::squelch;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
+const FRAGMENT_HEADER_SIZE: usize = 16;
+/// Retail clients never sent more than 484 bytes in a packet. ACE takes 1,024.
+pub const MAX_C2S_PACKET_SIZE: usize = 1024;
 // Kept for the unchanged local binary API; all core parsing uses the typed
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
 /// Parse untrusted input without panicking. Any failure — including a panic
 /// inside one of asheron-rs's generated readers — is reported as `None`.
-fn safe_parse<T, F>(f: F) -> Option<T>
+pub(crate) fn safe_parse<T, F>(f: F) -> Option<T>
 where
     F: FnOnce() -> Option<T>,
 {
@@ -727,16 +730,30 @@ impl ParsedLoginRequest {
     }
 }
 
-/// Whether a datagram is a structurally valid login request (flag plus
-/// parseable payload). Hosts use this to reset a stale per-peer connection
-/// only when the packet actually looks like a login attempt.
-pub fn is_login_request(datagram: &[u8]) -> bool {
-    ParsedLoginRequest::parse(datagram).is_some()
+/// Read a login request that has the right checksum. It's the only thing that a
+/// host should start a connection for.
+pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    if !is_handshake(datagram, PacketHeaderFlags::LOGIN_REQUEST) {
+        return None;
+    }
+    ParsedLoginRequest::parse(datagram)
+}
+
+/// Whether this is the packet of the handshake that has only `flag`. Clients
+/// send them without anything else.
+fn is_handshake(datagram: &[u8], flag: PacketHeaderFlags) -> bool {
+    // Hosts ask this about every datagram, so don't read all of it for nothing.
+    datagram.get(4..8) == Some(&flag.bits().to_le_bytes())
+        && ClientPacket::read(datagram).is_some_and(|packet| packet.is_plain())
 }
 
 /// Parse a ConnectResponse packet. Payload is a single u64 cookie.
-/// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse.
+/// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse, or
+/// has the wrong checksum.
 pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
+    if !is_handshake(datagram, PacketHeaderFlags::CONNECT_RESPONSE) {
+        return None;
+    }
     safe_parse(|| parse_connect_response_inner(datagram))
 }
 
@@ -752,7 +769,8 @@ fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
 /// Parse a received BlobFragments packet that holds one whole message.
 /// Returns (fragment_id, opcode, payload).
 pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let [fragment] = <[_; 1]>::try_from(parse_fragments(datagram)?).ok()?;
+    let (fragments, _) = safe_parse(|| read_fragments(datagram))?;
+    let [fragment] = <[_; 1]>::try_from(fragments).ok()?;
     if fragment.count != 1 || fragment.index != 0 {
         return None;
     }
@@ -766,25 +784,115 @@ pub(crate) fn split_opcode(message: &[u8]) -> Option<(u32, &[u8])> {
     Some((u32::from_le_bytes(*opcode), payload))
 }
 
-/// Parse every fragment in a received BlobFragments packet.
-pub(crate) fn parse_fragments(datagram: &[u8]) -> Option<Vec<BlobFragments>> {
-    safe_parse(|| parse_fragments_inner(datagram))
+/// The checksums of the two parts of a packet. A packet has their sum, but if
+/// it's encrypted, the payload's is combined with a key first.
+pub(crate) struct Checksums {
+    header: u32,
+    payload: u32,
 }
 
-fn parse_fragments_inner(datagram: &[u8]) -> Option<Vec<BlobFragments>> {
+impl Checksums {
+    /// `None` if the packet makes no sense. This doesn't look at the checksum
+    /// that it has.
+    pub(crate) fn of(datagram: &[u8]) -> Option<Self> {
+        ClientPacket::read(datagram).map(|packet| packet.checksums)
+    }
+
+    /// The checksum for a packet with this key, which is 0 for a plain one.
+    pub(crate) fn seal(&self, key: u32) -> u32 {
+        self.header.wrapping_add(self.payload ^ key)
+    }
+
+    /// The key that would lead to this checksum.
+    fn key(&self, checksum: u32) -> u32 {
+        checksum.wrapping_sub(self.header) ^ self.payload
+    }
+}
+
+/// A packet from a client, or from someone who pretends to be one.
+pub(crate) struct ClientPacket {
+    pub(crate) header: PacketHeader,
+    /// `None` if it isn't for any.
+    pub(crate) fragments: Option<Vec<BlobFragments>>,
+    checksums: Checksums,
+}
+
+impl ClientPacket {
+    pub(crate) fn read(datagram: &[u8]) -> Option<Self> {
+        safe_parse(|| Self::read_inner(datagram))
+    }
+
+    fn read_inner(datagram: &[u8]) -> Option<Self> {
+        let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+        let body = datagram.get(PACKET_HEADER_SIZE..)?;
+        if datagram.len() > MAX_C2S_PACKET_SIZE || usize::from(header.size) != body.len() {
+            return None;
+        }
+        let mut plain_header = [0; PACKET_HEADER_SIZE];
+        plain_header.copy_from_slice(&datagram[..PACKET_HEADER_SIZE]);
+        plain_header[8..12].copy_from_slice(&0xBADD_70DD_u32.to_le_bytes());
+
+        let has_fragments = header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS);
+        let (fragments, payload) = if has_fragments {
+            let (fragments, payload) = read_fragments(datagram)?;
+            (Some(fragments), payload)
+        } else {
+            (None, checksum(body))
+        };
+        Some(Self {
+            header,
+            fragments,
+            checksums: Checksums {
+                header: checksum(&plain_header),
+                payload,
+            },
+        })
+    }
+
+    pub(crate) fn is_encrypted(&self) -> bool {
+        let encrypted = PacketHeaderFlags::ENCRYPTED_CHECKSUM;
+        self.header.flags.contains(encrypted)
+    }
+
+    /// The key that its checksum was encrypted with, if it's from the client.
+    /// Without one, it should be 0.
+    pub(crate) fn key(&self) -> u32 {
+        self.checksums.key(self.header.checksum)
+    }
+
+    /// Whether it has a plain checksum that's right. Anyone can make those.
+    pub(crate) fn is_plain(&self) -> bool {
+        !self.is_encrypted() && self.key() == 0
+    }
+}
+
+/// Every fragment in a packet, and the checksum of its payload. What comes
+/// before the fragments is one part of that, and so are each fragment's header
+/// and data.
+fn read_fragments(datagram: &[u8]) -> Option<(Vec<BlobFragments>, u32)> {
     let mut cursor = Cursor::new(datagram);
     // This only reads the first fragment.
     let packet = C2SPacket::read(&mut cursor).ok()?;
-    if !packet.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
-        || packet.size as usize != datagram.len().checked_sub(PACKET_HEADER_SIZE)?
-    {
+    if usize::from(packet.size) != datagram.len().checked_sub(PACKET_HEADER_SIZE)? {
         return None;
     }
-    let mut fragments = vec![packet.fragments?];
-    while (cursor.position() as usize) < datagram.len() {
+    let first = packet.fragments?;
+    let mut end = cursor.position() as usize;
+    let start = end.checked_sub(usize::from(first.size))?;
+    let mut sum = checksum(datagram.get(PACKET_HEADER_SIZE..start)?);
+    let mut fragments = vec![first];
+    loop {
+        let size = usize::from(fragments.last()?.size);
+        let fragment = datagram.get(end.checked_sub(size)?..end)?;
+        let (header, data) = fragment.split_at_checked(FRAGMENT_HEADER_SIZE)?;
+        sum = sum.wrapping_add(checksum(header));
+        sum = sum.wrapping_add(checksum(data));
+        if end >= datagram.len() {
+            return Some((fragments, sum));
+        }
         fragments.push(BlobFragments::read(&mut cursor).ok()?);
+        end = cursor.position() as usize;
     }
-    Some(fragments)
 }
 
 /// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.
@@ -1247,6 +1355,19 @@ mod tests {
         let mut cursor = Cursor::new(Vec::new());
         write_string(&mut cursor, name).unwrap();
         cursor.into_inner()
+    }
+
+    #[test]
+    fn a_fragment_packet_has_the_size_that_it_says() {
+        let packet = build_c2s_fragment_packet(2, 0, 0, 1, 0xF7C8, &[]);
+        assert!(parse_fragment(&packet).is_some());
+        for difference in [-1, 1] {
+            let mut wrong = packet.clone();
+            let size = u16::from_le_bytes([wrong[16], wrong[17]]);
+            let size = size.checked_add_signed(difference).unwrap();
+            wrong[16..18].copy_from_slice(&size.to_le_bytes());
+            assert!(parse_fragment(&wrong).is_none(), "{difference}");
+        }
     }
 
     #[test]
