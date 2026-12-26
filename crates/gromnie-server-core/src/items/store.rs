@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use super::books::{Page, PageChange};
 use super::inscriptions::Inscription;
 use super::moves::{ChangedItem, Recipient};
 use super::{
@@ -247,6 +248,8 @@ pub(crate) struct Items {
     /// How many there ever were.
     created: u32,
     inscriptions: BTreeMap<u32, Inscription>,
+    /// What players wrote in books, by the ID of the book.
+    pages: BTreeMap<u32, Vec<Page>>,
 }
 
 impl Items {
@@ -409,6 +412,7 @@ impl Items {
     fn remove_lost_texts(&mut self) {
         self.inscriptions
             .retain(|id, _| self.items.contains_key(id));
+        self.pages.retain(|id, _| self.items.contains_key(id));
     }
 
     pub(crate) fn inscription(&self, item: u32) -> Option<Inscription> {
@@ -429,6 +433,45 @@ impl Items {
             return self.inscriptions.remove(&item).is_some();
         }
         self.inscriptions.insert(item, inscription.clone());
+        true
+    }
+
+    pub(crate) fn pages(&self, item: u32) -> Vec<Page> {
+        self.pages.get(&item).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn change_page(
+        &mut self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange,
+    ) -> bool {
+        if self.items.get(&item).is_none_or(|(has, _)| *has != owner) {
+            return false;
+        }
+        let pages = self.pages.entry(item).or_default();
+        let index = page as usize;
+        if let PageChange::Add { author } = change {
+            if index != pages.len() {
+                return false;
+            }
+            pages.push(Page {
+                author_id: Some(owner),
+                author: author.into(),
+                text: String::new(),
+            });
+            return true;
+        }
+        let page = pages.get_mut(index);
+        let Some(page) = page.filter(|page| page.author_id == Some(owner)) else {
+            return false;
+        };
+        if let PageChange::Write { text } = change {
+            page.text = text.into();
+        } else {
+            pages.remove(index);
+        }
         true
     }
 }
