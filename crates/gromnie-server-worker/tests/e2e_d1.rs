@@ -1330,6 +1330,19 @@ async fn worker_d1_opens_books() {
     let (heading, _) = pages[1].text.split_at(40);
     assert!(heading.contains('\n'));
     client.wait_for(heading.as_bytes());
+
+    let drop_item = GameAction::InventoryDropItem as u32;
+    client.send(0xF7B1, &words(&[0, drop_item, BOOK]));
+    client.wait_for(&words(&[GameEvent::ItemServerSaysMoveItem as u32, BOOK]));
+    // There's no answer about a book on the ground, except that this is done.
+    client.send(0xF7B1, &words(&[0, use_item, BOOK]));
+    client.wait_for(&words(&[GameEvent::ItemUseDone as u32, 0]));
+    let pick_up = GameAction::InventoryPutItemInContainer as u32;
+    client.send(0xF7B1, &words(&[0, pick_up, BOOK, FIRST_ID, 0]));
+    let contain = GameEvent::ItemServerSaysContainId as u32;
+    client.wait_for(&words(&[contain, BOOK, FIRST_ID]));
+    client.send(0xF7B1, &words(&[0, use_item, BOOK]));
+    client.wait_for(&words(&[open, BOOK, count]));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
