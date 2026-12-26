@@ -267,7 +267,6 @@ async fn a_player_who_leaves_after_vanishing_is_gone_at_once() {
     act(&mut player, RECALL, &[]).await;
     watcher.pushed();
     player.log_off().await;
-    wait(&server, 5);
     assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
     wait(&server, 10);
     assert_eq!(watcher.pushed(), []);
