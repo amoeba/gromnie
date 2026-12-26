@@ -611,15 +611,15 @@ impl Connection {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
-                                    let has = |item| item == id || items.has(item);
-                                    stats.shortcuts.retain(has);
+                                    let is_stored = |item| item == id || items.is_stored(item);
+                                    stats.shortcuts.retain(is_stored);
                                     stats.welcome()
                                 })
                                 .await
                             }
                             _ => None,
                         };
-                        let (Some((stats, leveled)), Some(friends), Some(items)) =
+                        let (Some((mut stats, leveled)), Some(friends), Some(items)) =
                             (gained, friends, items)
                         else {
                             outputs.extend(
@@ -629,6 +629,9 @@ impl Connection {
                             return outputs;
                         };
                         self.flow.load = Load::new(items.items());
+                        // The client isn't told about the other items, but they
+                        // can come back.
+                        stats.shortcuts.retain(|item| item == id || items.has(item));
                         if leveled {
                             self.log(&format!(
                                 "LEVEL_UP {} level={} total={}",

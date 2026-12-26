@@ -107,6 +107,24 @@ async fn shortcuts_stay_after_logging_in_again() {
     assert_eq!(test.enter_again().await.1, None);
 }
 
+/// The item isn't lost, so its shortcut comes back with it.
+#[tokio::test]
+async fn a_shortcut_waits_for_an_item_without_a_definition() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give(BREAD, 4).await;
+    let (mut player, _) = test.enter_again().await;
+    change(&mut player, [add(0, apples), add(1, bread)]).await;
+    drop(player);
+
+    let missing = &test.store.missing_definitions;
+    missing.lock().unwrap().push(APPLE);
+    assert_eq!(test.enter_again().await.1, Some(vec![(1, bread)]));
+    missing.lock().unwrap().clear();
+    let all = vec![(0, apples), (1, bread)];
+    assert_eq!(test.enter_again().await.1, Some(all));
+}
+
 #[tokio::test]
 async fn impossible_shortcuts_change_nothing() {
     let test = Test::new().await;

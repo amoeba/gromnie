@@ -55,7 +55,9 @@ impl Connection {
             return;
         };
         let (player, name) = self.actor_identity();
-        self.log(&format!("No shortcut of {name} ({player}) in slot {index}"));
+        self.log(&format!(
+            "Shortcut of {name} ({player}) in slot {index} to be removed"
+        ));
         if index < SLOTS && self.may_change_shortcuts() {
             self.change_shortcuts(|shortcuts| shortcuts.clear(index))
                 .await;
