@@ -18,7 +18,7 @@ use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
 use asheron_rs::readers::{
     ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64, read_wstring,
 };
-use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
+use asheron_rs::types::{BlobFragments, ConnectRequestHeader, EchoResponseHeader};
 use asheron_rs::writers::{ACWritable, write_string, write_wstring};
 
 use crate::fellowship::Action;
@@ -26,13 +26,16 @@ use crate::looks::Looks;
 use crate::squelch;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
+const FRAGMENT_HEADER_SIZE: usize = 16;
+/// Retail clients never sent more than 484 bytes in a packet. ACE takes 1,024.
+pub const MAX_C2S_PACKET_SIZE: usize = 1024;
 // Kept for the unchanged local binary API; all core parsing uses the typed
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
 /// Parse untrusted input without panicking. Any failure — including a panic
 /// inside one of asheron-rs's generated readers — is reported as `None`.
-fn safe_parse<T, F>(f: F) -> Option<T>
+pub(crate) fn safe_parse<T, F>(f: F) -> Option<T>
 where
     F: FnOnce() -> Option<T>,
 {
@@ -68,6 +71,9 @@ pub const OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE: u32 = message_opcode!(Communicat
 pub const OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT: u32 = message_opcode!(MovementSetObjectMovement);
 pub const OPCODE_MOVEMENT_VECTOR_UPDATE: u32 = message_opcode!(MovementVectorUpdate);
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
+pub const OPCODE_EFFECTS_SOUND_EVENT: u32 = message_opcode!(EffectsSoundEvent);
+pub const OPCODE_EFFECTS_PLAY_SCRIPT_TYPE: u32 = message_opcode!(EffectsPlayScriptType);
+pub const OPCODE_ITEM_SET_STATE: u32 = message_opcode!(ItemSetState);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
@@ -107,6 +113,7 @@ pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT_BY_NAME: u32 =
     action_opcode!(CommunicationTalkDirectByName);
 pub const GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION: u32 =
     action_opcode!(CharacterLoginCompleteNotification);
+pub const GAME_ACTION_CHARACTER_REQUEST_PING: u32 = action_opcode!(CharacterRequestPing);
 pub const GAME_ACTION_COMMUNICATION_EMOTE: u32 = action_opcode!(CommunicationEmote);
 pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = action_opcode!(CommunicationSoulEmote);
 pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(CharacterTeleToPKLArena);
@@ -662,6 +669,49 @@ pub fn build_s2c_time_sync_packet(
     buf
 }
 
+/// Build the answer to a client's echo request, which the client measures its
+/// ping with: `now - client_time - holding_time`. So `holding_time` is how
+/// many seconds we had the request for, as in ACE and on retail servers.
+pub fn build_s2c_echo_response_packet(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    time: u16,
+    client_time: f32,
+    holding_time: f32,
+    encrypted_key: u32,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::ECHO_RESPONSE | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
+        checksum: 0xbadd70dd,
+        recipient_id: server_id,
+        time_since_last_packet: time,
+        size: 8,
+        iteration: table,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        echo_response: Some(EchoResponseHeader {
+            local_time: client_time,
+            holding_time,
+        }),
+        fragments: None,
+    };
+    let mut buf = encode_message(&packet);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
+    buf[8..12].copy_from_slice(
+        &header_checksum
+            .wrapping_add(body_checksum ^ encrypted_key)
+            .to_le_bytes(),
+    );
+    buf
+}
+
 /// Encode a message payload using asheron-rs writers.
 #[expect(clippy::expect_used, reason = "writing to a Vec cannot fail")]
 pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
@@ -724,16 +774,30 @@ impl ParsedLoginRequest {
     }
 }
 
-/// Whether a datagram is a structurally valid login request (flag plus
-/// parseable payload). Hosts use this to reset a stale per-peer connection
-/// only when the packet actually looks like a login attempt.
-pub fn is_login_request(datagram: &[u8]) -> bool {
-    ParsedLoginRequest::parse(datagram).is_some()
+/// Read a login request that has the right checksum. It's the only thing that a
+/// host should start a connection for.
+pub fn parse_login_request(datagram: &[u8]) -> Option<ParsedLoginRequest> {
+    if !is_handshake(datagram, PacketHeaderFlags::LOGIN_REQUEST) {
+        return None;
+    }
+    ParsedLoginRequest::parse(datagram)
+}
+
+/// Whether this is the packet of the handshake that has only `flag`. Clients
+/// send them without anything else.
+fn is_handshake(datagram: &[u8], flag: PacketHeaderFlags) -> bool {
+    // Hosts ask this about every datagram, so don't read all of it for nothing.
+    datagram.get(4..8) == Some(&flag.bits().to_le_bytes())
+        && ClientPacket::read(datagram).is_some_and(|packet| packet.is_plain())
 }
 
 /// Parse a ConnectResponse packet. Payload is a single u64 cookie.
-/// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse.
+/// Returns `Some(cookie)` or `None` if the packet is not a ConnectResponse, or
+/// has the wrong checksum.
 pub fn parse_connect_response(datagram: &[u8]) -> Option<u64> {
+    if !is_handshake(datagram, PacketHeaderFlags::CONNECT_RESPONSE) {
+        return None;
+    }
     safe_parse(|| parse_connect_response_inner(datagram))
 }
 
@@ -746,10 +810,21 @@ fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
     packet.connect_response
 }
 
+/// The client's time in a packet with an echo request, which can come with
+/// anything else that a packet holds.
+pub fn parse_echo_request(datagram: &[u8]) -> Option<f32> {
+    safe_parse(|| {
+        C2SPacket::read(&mut Cursor::new(datagram))
+            .ok()
+            .and_then(|packet| packet.echo_time)
+    })
+}
+
 /// Parse a received BlobFragments packet that holds one whole message.
 /// Returns (fragment_id, opcode, payload).
 pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let [fragment] = <[_; 1]>::try_from(parse_fragments(datagram)?).ok()?;
+    let (fragments, _) = safe_parse(|| read_fragments(datagram))?;
+    let [fragment] = <[_; 1]>::try_from(fragments).ok()?;
     if fragment.count != 1 || fragment.index != 0 {
         return None;
     }
@@ -763,25 +838,115 @@ pub(crate) fn split_opcode(message: &[u8]) -> Option<(u32, &[u8])> {
     Some((u32::from_le_bytes(*opcode), payload))
 }
 
-/// Parse every fragment in a received BlobFragments packet.
-pub(crate) fn parse_fragments(datagram: &[u8]) -> Option<Vec<BlobFragments>> {
-    safe_parse(|| parse_fragments_inner(datagram))
+/// The checksums of the two parts of a packet. A packet has their sum, but if
+/// it's encrypted, the payload's is combined with a key first.
+pub(crate) struct Checksums {
+    header: u32,
+    payload: u32,
 }
 
-fn parse_fragments_inner(datagram: &[u8]) -> Option<Vec<BlobFragments>> {
+impl Checksums {
+    /// `None` if the packet makes no sense. This doesn't look at the checksum
+    /// that it has.
+    pub(crate) fn of(datagram: &[u8]) -> Option<Self> {
+        ClientPacket::read(datagram).map(|packet| packet.checksums)
+    }
+
+    /// The checksum for a packet with this key, which is 0 for a plain one.
+    pub(crate) fn seal(&self, key: u32) -> u32 {
+        self.header.wrapping_add(self.payload ^ key)
+    }
+
+    /// The key that would lead to this checksum.
+    fn key(&self, checksum: u32) -> u32 {
+        checksum.wrapping_sub(self.header) ^ self.payload
+    }
+}
+
+/// A packet from a client, or from someone who pretends to be one.
+pub(crate) struct ClientPacket {
+    pub(crate) header: PacketHeader,
+    /// `None` if it isn't for any.
+    pub(crate) fragments: Option<Vec<BlobFragments>>,
+    checksums: Checksums,
+}
+
+impl ClientPacket {
+    pub(crate) fn read(datagram: &[u8]) -> Option<Self> {
+        safe_parse(|| Self::read_inner(datagram))
+    }
+
+    fn read_inner(datagram: &[u8]) -> Option<Self> {
+        let header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+        let body = datagram.get(PACKET_HEADER_SIZE..)?;
+        if datagram.len() > MAX_C2S_PACKET_SIZE || usize::from(header.size) != body.len() {
+            return None;
+        }
+        let mut plain_header = [0; PACKET_HEADER_SIZE];
+        plain_header.copy_from_slice(&datagram[..PACKET_HEADER_SIZE]);
+        plain_header[8..12].copy_from_slice(&0xBADD_70DD_u32.to_le_bytes());
+
+        let has_fragments = header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS);
+        let (fragments, payload) = if has_fragments {
+            let (fragments, payload) = read_fragments(datagram)?;
+            (Some(fragments), payload)
+        } else {
+            (None, checksum(body))
+        };
+        Some(Self {
+            header,
+            fragments,
+            checksums: Checksums {
+                header: checksum(&plain_header),
+                payload,
+            },
+        })
+    }
+
+    pub(crate) fn is_encrypted(&self) -> bool {
+        let encrypted = PacketHeaderFlags::ENCRYPTED_CHECKSUM;
+        self.header.flags.contains(encrypted)
+    }
+
+    /// The key that its checksum was encrypted with, if it's from the client.
+    /// Without one, it should be 0.
+    pub(crate) fn key(&self) -> u32 {
+        self.checksums.key(self.header.checksum)
+    }
+
+    /// Whether it has a plain checksum that's right. Anyone can make those.
+    pub(crate) fn is_plain(&self) -> bool {
+        !self.is_encrypted() && self.key() == 0
+    }
+}
+
+/// Every fragment in a packet, and the checksum of its payload. What comes
+/// before the fragments is one part of that, and so are each fragment's header
+/// and data.
+fn read_fragments(datagram: &[u8]) -> Option<(Vec<BlobFragments>, u32)> {
     let mut cursor = Cursor::new(datagram);
     // This only reads the first fragment.
     let packet = C2SPacket::read(&mut cursor).ok()?;
-    if !packet.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS)
-        || packet.size as usize != datagram.len().checked_sub(PACKET_HEADER_SIZE)?
-    {
+    if usize::from(packet.size) != datagram.len().checked_sub(PACKET_HEADER_SIZE)? {
         return None;
     }
-    let mut fragments = vec![packet.fragments?];
-    while (cursor.position() as usize) < datagram.len() {
+    let first = packet.fragments?;
+    let mut end = cursor.position() as usize;
+    let start = end.checked_sub(usize::from(first.size))?;
+    let mut sum = checksum(datagram.get(PACKET_HEADER_SIZE..start)?);
+    let mut fragments = vec![first];
+    loop {
+        let size = usize::from(fragments.last()?.size);
+        let fragment = datagram.get(end.checked_sub(size)?..end)?;
+        let (header, data) = fragment.split_at_checked(FRAGMENT_HEADER_SIZE)?;
+        sum = sum.wrapping_add(checksum(header));
+        sum = sum.wrapping_add(checksum(data));
+        if end >= datagram.len() {
+            return Some((fragments, sum));
+        }
         fragments.push(BlobFragments::read(&mut cursor).ok()?);
+        end = cursor.position() as usize;
     }
-    Some(fragments)
 }
 
 /// Parsed `Login_SendEnterWorld` (0xF657) — character id + account.
@@ -1244,6 +1409,19 @@ mod tests {
         let mut cursor = Cursor::new(Vec::new());
         write_string(&mut cursor, name).unwrap();
         cursor.into_inner()
+    }
+
+    #[test]
+    fn a_fragment_packet_has_the_size_that_it_says() {
+        let packet = build_c2s_fragment_packet(2, 0, 0, 1, 0xF7C8, &[]);
+        assert!(parse_fragment(&packet).is_some());
+        for difference in [-1, 1] {
+            let mut wrong = packet.clone();
+            let size = u16::from_le_bytes([wrong[16], wrong[17]]);
+            let size = size.checked_add_signed(difference).unwrap();
+            wrong[16..18].copy_from_slice(&size.to_le_bytes());
+            assert!(parse_fragment(&wrong).is_none(), "{difference}");
+        }
     }
 
     #[test]

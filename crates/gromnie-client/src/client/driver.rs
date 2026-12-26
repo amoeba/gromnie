@@ -534,6 +534,8 @@ mod tests {
             cookie: 0,
             client_id: 1,
             table: 1,
+            seed: 0,
+            keys: asheron_rs::network::crypto::Isaac::new(0),
         });
         client.transition_to_char_select(Vec::new());
         let handle = spawn_client_loop(Arc::new(RwLock::new(client)), Duration::ZERO).await;

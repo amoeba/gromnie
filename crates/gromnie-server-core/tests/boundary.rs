@@ -9,6 +9,7 @@ use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 
 #[path = "common/messages.rs"]
@@ -116,33 +117,29 @@ fn assert_asheron_s2c(packet: &[u8]) {
 async fn connection_replies_are_asheron_packets() {
     let store = Arc::new(MemoryStore::new());
     let mut connection = Connection::new(|| 1_700_000_000.0, |_| {}, store.clone());
+    let mut sealer = PacketSealer::default();
     let mut replies = Vec::new();
 
-    replies.extend(
-        connection
-            .handle_datagram(&login_request("boundary", "pw"))
-            .await,
-    );
+    let datagram = sealer.seal(&login_request("boundary", "pw"));
+    replies.extend(connection.handle_datagram(&datagram).await);
+    replies.iter().for_each(|reply| sealer.receive(reply));
     let added = store.add_character("boundary", "Hero", CharacterSetup::default(), 0.0);
     assert_eq!(added.await.unwrap(), AddCharacter::Added(0x5000_0001));
-    replies.extend(connection.handle_datagram(&connect_response(1)).await);
-    replies.extend(connection.handle_datagram(&fragment(0xF7E6, &[])).await);
-    replies.extend(connection.handle_datagram(&fragment(0xF7C8, &[])).await);
-    replies.extend(
-        connection
-            .handle_datagram(&enter_world(0x5000_0001, "boundary"))
-            .await,
-    );
+    let datagram = sealer.seal(&connect_response(1));
+    replies.extend(connection.handle_datagram(&datagram).await);
+    let datagram = sealer.seal(&fragment(0xF7E6, &[]));
+    replies.extend(connection.handle_datagram(&datagram).await);
+    let datagram = sealer.seal(&fragment(0xF7C8, &[]));
+    replies.extend(connection.handle_datagram(&datagram).await);
+    let datagram = sealer.seal(&enter_world(0x5000_0001, "boundary"));
+    replies.extend(connection.handle_datagram(&datagram).await);
 
     let mut chat_payload = string_bytes("boundary hello");
     let mut ordered = 0u32.to_le_bytes().to_vec();
     ordered.extend_from_slice(&0x15u32.to_le_bytes());
     ordered.append(&mut chat_payload);
-    replies.extend(
-        connection
-            .handle_datagram(&fragment(0xF7B1, &ordered))
-            .await,
-    );
+    let datagram = sealer.seal(&fragment(0xF7B1, &ordered));
+    replies.extend(connection.handle_datagram(&datagram).await);
 
     for reply in &replies {
         assert_asheron_s2c(reply);

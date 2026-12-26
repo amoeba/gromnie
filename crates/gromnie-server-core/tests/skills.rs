@@ -8,6 +8,7 @@ use tokio::sync::Barrier;
 
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
@@ -196,10 +197,10 @@ impl Store for TestStore {
     fn create_account<'a>(
         &'a self,
         name: &'a str,
-        password: &'a str,
+        hash: &'a str,
         created_at: f64,
     ) -> StoreFuture<'a, bool> {
-        self.inner.create_account(name, password, created_at)
+        self.inner.create_account(name, hash, created_at)
     }
 
     fn create_character<'a>(
@@ -419,6 +420,7 @@ fn read(datagrams: &[Vec<u8>]) -> Vec<Seen> {
 
 struct Player {
     conn: Connection,
+    sealer: PacketSealer,
     store: Arc<TestStore>,
     clock: Arc<AtomicU64>,
     logs: Arc<Mutex<Vec<String>>>,
@@ -438,6 +440,7 @@ impl Player {
         );
         let mut player = Self {
             conn: conn.with_world(world.clone()),
+            sealer: PacketSealer::default(),
             store: store.clone(),
             clock,
             logs,
@@ -461,7 +464,10 @@ impl Player {
     }
 
     async fn send(&mut self, datagram: Vec<u8>) -> Vec<Seen> {
-        read(&self.conn.handle_datagram(&datagram).await)
+        let datagram = self.sealer.seal(&datagram);
+        let replies = self.conn.handle_datagram(&datagram).await;
+        replies.iter().for_each(|reply| self.sealer.receive(reply));
+        read(&replies)
     }
 
     async fn act(&mut self, opcode: u32, skill: u32, amount: u32) -> Vec<Seen> {

@@ -15,6 +15,7 @@ use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
 use super::allegiance::to_client_options;
+use super::effects::physics_state;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::items::{content_profile, total_burden, total_coins};
@@ -35,6 +36,7 @@ const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING: u32 = 0x028B;
 const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
+const EVENT_CHARACTER_RETURN_PING: u32 = 0x01EA;
 
 // WeenieError / WeenieErrorWithString / TurbineChatChannel values from ACE.
 const WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED: u32 = 0x051D;
@@ -243,9 +245,8 @@ pub(crate) fn encode_player_create_object(
     const PHYSICS_FLAGS: u32 = 0x0001 | 0x0002 | 0x0800 | 0x1000 | 0x8000;
     const OBJ_SCALE: u32 = 0x0080;
     let physics_flags = PHYSICS_FLAGS | scale.map_or(0, |_| OBJ_SCALE);
-    // PhysicsState: IGNORE_COLLISION | GRAVITY | EDGE_SLIDE.
-    const PHYSICS_STATE: u32 = 0x10 | 0x400 | 0x40_0000;
-    write_u32s(&mut out, &[physics_flags, PHYSICS_STATE]);
+    let physics_state = physics_state(state.hidden).bits();
+    write_u32s(&mut out, &[physics_flags, physics_state]);
     write_position(&mut out, state);
     // MotionId, SoundId, PhysicsScriptId, SetupId.
     write_u32s(
@@ -264,7 +265,7 @@ pub(crate) fn encode_player_create_object(
     for sequence in [
         sequences.position,
         sequences.movement,
-        0, // State
+        0, // State, see `Visibility`
         sequences.vector,
         sequences.teleport,
         sequences.server_control,
@@ -365,6 +366,10 @@ impl Connection {
             EVENT_COMMUNICATION_CHAT_ROOM_TRACKER,
             &payload,
         )
+    }
+
+    pub(crate) fn build_ping_response(&mut self, character_id: u32) -> Vec<Vec<u8>> {
+        self.build_ordered_game_event(character_id, EVENT_CHARACTER_RETURN_PING, &[])
     }
 
     pub(crate) fn build_textbox_string(&mut self, text: &str) -> Vec<Vec<u8>> {
