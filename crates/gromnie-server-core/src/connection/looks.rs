@@ -1,4 +1,4 @@
-//! What a character looks like when it enters the world.
+//! What a character looks like.
 
 use std::sync::Arc;
 
@@ -18,21 +18,39 @@ impl Connection {
         looks: Option<&Looks>,
     ) -> Option<Arc<Look>> {
         let looks = looks?;
-        let (heritage, gender) = (setup.heritage_group, setup.gender);
-        let table = self.store.look_table(heritage, gender).await;
-        let table = table.unwrap_or_else(|err| {
-            self.log(&format!(
-                "STORE_ERROR look_table({heritage}, {gender}): {err}"
-            ));
-            None
-        })?;
-        let clothes = self.load_clothes(&table, looks).await;
-        let look = table.look(looks, setup.setup_id, &clothes);
+        let table = self.load_look_table(setup).await.ok()??;
+        self.look_from(&table, setup, looks).await
+    }
+
+    /// The same, with what players can choose from already loaded.
+    pub(super) async fn look_from(
+        &self,
+        table: &LookTable,
+        setup: CharacterSetup,
+        looks: &Looks,
+    ) -> Option<Arc<Look>> {
+        let clothes = self.load_clothes(table, looks).await;
+        let look = table.look(looks, setup, &clothes);
         if look.is_none() {
             let (id, _) = self.actor_identity();
             self.log(&format!("character {id} has a look that nobody can choose"));
         }
         look.map(Arc::new)
+    }
+
+    /// What someone with this heritage and gender can choose from. `None` if the
+    /// operator didn't import that, and an error if the store failed.
+    pub(super) async fn load_look_table(
+        &self,
+        setup: CharacterSetup,
+    ) -> Result<Option<LookTable>, ()> {
+        let (heritage, gender) = (setup.heritage_group, setup.gender);
+        let table = self.store.look_table(heritage, gender).await;
+        table.map_err(|err| {
+            self.log(&format!(
+                "STORE_ERROR look_table({heritage}, {gender}): {err}"
+            ));
+        })
     }
 
     /// What the character wears, in the order that it's put on. It goes without

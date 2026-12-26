@@ -18,7 +18,7 @@ A mechanic that isn't listed is **undecided**.
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | Everyone enters at one fixed spawn point | |
-| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). The clothes aren't items, so nobody can take them off | Appearance changes |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). The clothes aren't items, so nobody can take them off | A new body for those already near when the barber changes it |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -41,6 +41,7 @@ A mechanic that isn't listed is **undecided**.
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 | Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart from that, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal and Sack so far | Data for more kinds of items, as those are temporary; the starting items that retail gave each profession; how fast players may move items (undecided: 30 at once, then 1 a second) |
+| Barber | `@barber` opens the client's barber, where players change their hair, face and colors, if the operator [imported the looks](#looks). Umbraen and Penumbraen can also turn off their crown, Undead their flames, and Empyreans can walk instead of floating. The server only accepts what the client offers for the heritage and gender. Everyone near sees the new look. Each visit is for one change. Three visits at once, then one every 20 seconds | A barber who stands somewhere, once there are NPCs |
 
 ### Looks
 
@@ -77,5 +78,4 @@ Cloudflare, see
 | Quests and contracts | Quest progress, the contract tracker |
 | Housing | Buying, renting, guests, storage. Recalling to a house is in, as a recall command |
 | Chess | The board game |
-| Barber | Changing appearance after creation |
 | Sounds and visual effects | All others than the teleport and training effects above: weather, portal storms, and effects for spells, combat or anything else |

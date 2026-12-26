@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clothing::{Clothing, ClothingTables, Worn};
 use super::{Garment, Looks};
+use crate::appearance::CharacterSetup;
 
 /// All that's imported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct Tables {
 pub type LookTables = BTreeMap<(u32, u32), LookTable>;
 
 /// The first byte of every object description.
-pub(crate) const OBJECT_DESCRIPTION: u8 = 0x11;
+const OBJECT_DESCRIPTION: u8 = 0x11;
 
 // Which groups of 8 colors these have in the palette, as offset and length. The
 // client's own creation screen uses these numbers, and so does ACE's
@@ -90,6 +91,8 @@ pub struct Changes {
 pub(crate) struct Look {
     /// If it isn't the one of the heritage and gender.
     pub(crate) setup_id: Option<u32>,
+    /// The same.
+    pub(crate) motion_table_id: Option<u32>,
     pub(crate) description: ObjDesc,
 }
 
@@ -172,7 +175,7 @@ impl LookTable {
     }
 
     /// What `looks` looks like in the clothes `worn`, or `None` if nobody can
-    /// choose that. `setup_id` is the body of the heritage and gender.
+    /// choose that. `setup` has the body of the heritage and gender.
     ///
     /// This does what the client does on its creation screen
     /// (`ACCharGenData::GenerateBaseAppearanceData`, and
@@ -180,15 +183,11 @@ impl LookTable {
     pub(crate) fn look(
         &self,
         looks: &Looks,
-        setup_id: u32,
+        setup: CharacterSetup,
         worn: &[(Worn, Clothing)],
     ) -> Option<Look> {
         let hair = pick(&self.hair_styles, looks.hair_style)?;
-        let eyes = pick(&self.eyes, looks.eyes)?;
-        let eyes = match hair.bald {
-            true => &eyes.changes_if_bald,
-            false => &eyes.changes,
-        };
+        let eyes = pick(&self.eyes, looks.eyes)?.on(hair);
         let nose = pick(&self.noses, looks.nose)?;
         let mouth = pick(&self.mouths, looks.mouth)?;
         let hair_colors = pick(&self.hair_colors, looks.hair_color)?;
@@ -197,7 +196,7 @@ impl LookTable {
         description.change(&self.body);
         description.change(&hair.changes);
         // Clothes don't know all the bodies that come with hair.
-        let setups = [hair.setup_id.unwrap_or(setup_id), setup_id];
+        let setups = [hair.setup_id.unwrap_or(setup.setup_id), setup.setup_id];
         for (worn, clothing) in worn {
             clothing.put_on(worn, setups, &mut description);
         }
@@ -207,10 +206,21 @@ impl LookTable {
         description.dye(looks.skin_hue?.palette(&self.skins)?, SKIN_COLORS);
         description.dye(looks.hair_hue?.palette(hair_colors)?, HAIR_COLORS);
         description.dye(*pick(&self.eye_colors, looks.eye_color)?, EYE_COLORS);
+        let (setup_id, motion_table_id) = looks.body(hair, setup);
         Some(Look {
-            setup_id: hair.setup_id,
+            setup_id,
+            motion_table_id,
             description: description.with_palette(self.base_palette)?,
         })
+    }
+}
+
+impl Eyes {
+    pub(super) fn on(&self, hair: &HairStyle) -> &Changes {
+        match hair.bald {
+            true => &self.changes_if_bald,
+            false => &self.changes,
+        }
     }
 }
 
@@ -277,7 +287,7 @@ impl Description {
     }
 }
 
-fn pick<T>(choices: &[T], place: u32) -> Option<&T> {
+pub(super) fn pick<T>(choices: &[T], place: u32) -> Option<&T> {
     choices.get(usize::try_from(place).ok()?)
 }
 
@@ -285,6 +295,20 @@ fn pick<T>(choices: &[T], place: u32) -> Option<&T> {
 /// ACE does this in `WritePackedDwordOfKnownType`.
 fn without_type(id: u32) -> DataId {
     DataId(id & 0x00FF_FFFF)
+}
+
+/// The description of someone who looks just like their setup.
+pub(crate) fn plain_description() -> ObjDesc {
+    ObjDesc {
+        version: OBJECT_DESCRIPTION,
+        palette_count: 0,
+        texture_count: 0,
+        model_count: 0,
+        palette: None,
+        subpalettes: Vec::new(),
+        tm_changes: Vec::new(),
+        ap_changes: Vec::new(),
+    }
 }
 
 impl From<&dat::ObjDesc> for Changes {

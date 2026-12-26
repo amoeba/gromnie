@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+pub mod looks;
 mod messages;
 
 use std::collections::HashMap;
@@ -123,6 +124,8 @@ pub struct FlakyStore {
     pub failing: AtomicBool,
     /// Whether to wait before replacing stats.
     pub hanging_stats: AtomicBool,
+    /// Only for replacing stats.
+    pub failing_saves: AtomicBool,
     /// Whether to wait before storing time played.
     pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
@@ -217,6 +220,9 @@ impl Store for FlakyStore {
                 false => Poll::Ready(()),
             })
             .await;
+            if self.failing_saves.load(Ordering::Relaxed) {
+                return Err(StoreError::new("unavailable"));
+            }
             result.await
         })
     }

@@ -492,6 +492,7 @@ async fn the_looks_chosen_at_creation_are_stored() {
         "shirt": {"style": 9, "palette_template": 10, "hue": hue(3)},
         "trousers": {"style": 11, "palette_template": 12, "hue": hue(4)},
         "shoes": {"style": 13, "palette_template": 14, "hue": hue(5)},
+        "without_effect": false,
     });
     assert_eq!(stored, [expected.clone(), expected]);
 }

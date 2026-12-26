@@ -10,7 +10,7 @@ use asheron_rs::enums::{
     GameAction, GameMessageGroup, NetAuthType, PacketHeaderFlags, S2CMessage,
 };
 use asheron_rs::gameactions::{
-    CommunicationChannelBroadcast, CommunicationTalkDirect, ItemAppraise,
+    CharacterFinishBarber, CommunicationChannelBroadcast, CommunicationTalkDirect, ItemAppraise,
 };
 use asheron_rs::messages::{
     c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
@@ -84,12 +84,15 @@ pub const OPCODE_MOVEMENT_VECTOR_UPDATE: u32 = message_opcode!(MovementVectorUpd
 pub const OPCODE_EFFECTS_PLAYER_TELEPORT: u32 = message_opcode!(EffectsPlayerTeleport);
 pub const OPCODE_EFFECTS_SOUND_EVENT: u32 = message_opcode!(EffectsSoundEvent);
 pub const OPCODE_EFFECTS_PLAY_SCRIPT_TYPE: u32 = message_opcode!(EffectsPlayScriptType);
+pub const OPCODE_ITEM_OBJ_DESC_EVENT: u32 = message_opcode!(ItemObjDescEvent);
 pub const OPCODE_ITEM_SET_STATE: u32 = message_opcode!(ItemSetState);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute2nd);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL: u32 = message_opcode!(QualitiesPrivateUpdateBool);
+pub const OPCODE_QUALITIES_PRIVATE_UPDATE_DATA_ID: u32 =
+    message_opcode!(QualitiesPrivateUpdateDataId);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_INT64: u32 = message_opcode!(QualitiesPrivateUpdateInt64);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL: u32 = message_opcode!(QualitiesPrivateUpdateSkill);
 
@@ -117,6 +120,7 @@ macro_rules! action_opcode {
     };
 }
 
+pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_COMMUNICATION_TALK: u32 = action_opcode!(CommunicationTalk);
 pub const GAME_ACTION_COMMUNICATION_TALK_DIRECT: u32 = action_opcode!(CommunicationTalkDirect);
@@ -1350,6 +1354,11 @@ pub(crate) fn parse_train_skill(data: &[u8]) -> Option<(u32, u32)> {
 /// Parse `SocialSetDisplayCharacterTitle`: the number of a title.
 pub(crate) fn parse_set_display_title(action_data: &[u8]) -> Option<u32> {
     read_u32(&mut Cursor::new(action_data)).ok()
+}
+
+/// Parse `CharacterFinishBarber`: what the character should look like.
+pub(crate) fn parse_finish_barber(action_data: &[u8]) -> Option<CharacterFinishBarber> {
+    CharacterFinishBarber::read(&mut Cursor::new(action_data)).ok()
 }
 
 /// Parse `ItemAppraise`: the ID of what to examine, or 0 for nothing.
