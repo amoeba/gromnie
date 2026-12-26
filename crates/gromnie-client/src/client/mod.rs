@@ -8,7 +8,7 @@ pub use self::driver::{
 };
 pub use self::event_queue::{EventReceiver, EventSender, event_queue};
 pub use self::messages::{OutgoingMessage, OutgoingMessageContent};
-pub use self::protocol::{C2SPacketExt, CustomLoginRequest};
+pub use self::protocol::C2SPacketExt;
 pub use self::pump::{Pump, PumpError, Step};
 pub use self::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError, ConnectingProgress, ConnectingScene,

@@ -50,7 +50,7 @@ use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
-    Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, GameMessageGroup,
+    Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, ChatType, GameMessageGroup,
     PropertyBool,
 };
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
@@ -63,8 +63,6 @@ use asheron_rs::types::ObjectId;
 /// The chat channels that everyone can be in, by number.
 pub(super) const OPEN_CHANNELS: [(u32, &str); 4] =
     [(2, "General"), (3, "Trade"), (4, "LFG"), (5, "Roleplay")];
-/// The type of chat in rooms for allegiances.
-const ALLEGIANCE_CHAT: u32 = 1;
 /// The number of the option to listen to the first of `OPEN_CHANNELS`. The
 /// others follow in the same order.
 const LISTEN_TO_GENERAL: u32 = 0x23;
@@ -193,8 +191,12 @@ impl Connection {
             self.build_turbine_chat(&line)
         };
         let (opcode, payload) = match speech.kind {
-            SpeechKind::Channel(channel) => return turbine_chat(channel, channel),
-            SpeechKind::Allegiance(room) => return turbine_chat(room, ALLEGIANCE_CHAT),
+            SpeechKind::Channel(channel) => {
+                // The channels that everyone can join have the number of their type.
+                let chat_type = ChatType::try_from(channel).unwrap_or(ChatType::Undef);
+                return turbine_chat(channel, chat_type);
+            }
+            SpeechKind::Allegiance(room) => return turbine_chat(room, ChatType::Allegiance),
             SpeechKind::Kin(kin) => {
                 return self.build_kin_chat(kin, speech.speaker_id, &sender_name, &text);
             }
