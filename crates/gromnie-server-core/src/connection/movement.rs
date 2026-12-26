@@ -159,9 +159,11 @@ impl Connection {
         };
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
-        let correction = presence.and_then(|presence| presence.follow(now, &report));
+        let Some(followed) = presence.and_then(|presence| presence.follow(now, &report)) else {
+            return self.drain_mailbox();
+        };
         let mut outputs = Vec::new();
-        if let Some(correction) = correction {
+        if let Some(correction) = followed.correction {
             let (id, name) = self.actor_identity();
             let kind = match correction {
                 Correction::Unneeded(_) => None,
@@ -172,6 +174,9 @@ impl Connection {
                 self.log(&format!("MOVEMENT_CORRECTED {name} ({id}): {kind}"));
             }
             outputs.extend(self.build_correction(correction));
+        }
+        if let Some(passage) = followed.passage {
+            outputs.extend(self.build_passage(passage));
         }
         outputs.extend(self.drain_mailbox());
         outputs
@@ -194,7 +199,7 @@ impl Connection {
     }
 
     /// Tell the client where the server has its own character.
-    fn build_correction(&mut self, correction: Correction) -> Vec<Vec<u8>> {
+    pub(super) fn build_correction(&mut self, correction: Correction) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         match correction {
             Correction::Unneeded(state) | Correction::PullBack(state) => {
