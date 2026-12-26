@@ -13,12 +13,14 @@ pub mod registry;
 pub mod reload;
 pub mod script_runner;
 pub mod script_scanner;
+#[cfg(test)]
+mod test_log;
 pub mod timer;
 pub mod wasm;
 
 // Re-export commonly used types for host-side scripting
 pub use api::Script as ApiScript;
-pub use context::{ClientState, ClientStateSnapshot, ScriptContext};
+pub use context::{ClientStateSnapshot, ScriptContext};
 pub use reload::setup_reload_signal_handler;
 pub use script_runner::{ScriptConsumer, ScriptRunner, create_script_consumer};
 pub use timer::{TimerId, TimerManager};

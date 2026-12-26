@@ -86,6 +86,7 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
                     "[Protocol] TextboxChat - {} (type: 0x{:02X})",
                     msg.message, msg.message_type
                 ));
+                run_command(&msg.message);
             }
             S2cEvent::TurbineChat(msg) => {
                 gromnie::log(&format!(
@@ -189,6 +190,26 @@ fn handle_protocol_event(protocol_event: ProtocolEvent) {
     }
 }
 
+/// Call the host from the event handler, when a test asks for it in a chat message.
+fn run_command(command: &str) {
+    match command {
+        "tell state" => {
+            let state = gromnie::get_client_state();
+            gromnie::log(&format!(
+                "State: {:?}, {:?}",
+                state.session.state, state.scene
+            ));
+        }
+        "accept trade" => gromnie::accept_trade(),
+        "schedule timer" => {
+            gromnie::schedule_timer(1, "test");
+        }
+        "print" => println!("asked to print"),
+        "panic" => panic!("asked to panic"),
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 pub struct TestScript;
 
@@ -220,7 +241,7 @@ impl gromnie::Script for TestScript {
 
     fn subscribed_events(&self) -> Vec<u32> {
         // Subscribe to all event types for testing
-        vec![0xFFFFFFFF] // All events
+        vec![gromnie::events::EVENT_ALL]
     }
 
     fn on_event(&mut self, event: ScriptEvent) {

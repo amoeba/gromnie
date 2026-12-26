@@ -1,16 +1,15 @@
 // Integration tests for scripting system
 
 use asheron_rs::types::{CharacterIdentity, ObjectId};
-use gromnie_client::client::Client;
+use gromnie_client::client::{Client, ClientLink};
 use gromnie_events::{ClientEvent, GameEventMsg, OrderedGameEvent, ProtocolEvent, S2CEvent};
 use gromnie_scripting_host::ScriptRunner;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 
-async fn create_mock_client() -> Arc<RwLock<Client>> {
+async fn create_mock_client() -> ClientLink {
     let (client, _action_tx) = Client::new(
         1,
         "127.0.0.1:9000".to_string(),
@@ -21,7 +20,7 @@ async fn create_mock_client() -> Arc<RwLock<Client>> {
         false,
     )
     .await;
-    Arc::new(RwLock::new(client))
+    client.link()
 }
 
 #[tokio::test]

@@ -222,8 +222,8 @@ async fn players_see_the_health_of_what_they_select() {
 #[tokio::test]
 async fn monsters_cannot_be_used() {
     let close = MonsterRecord {
-        x: 108.0,
-        y: 109.0,
+        x: 84.0,
+        y: 8.1,
         ..near()
     };
     let server = server(std::slice::from_ref(&close), &[]);

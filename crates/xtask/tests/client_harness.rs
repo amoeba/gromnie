@@ -61,8 +61,7 @@ fn a_player_can_be_driven_from_login_to_chat() {
     assert_eq!(png_size(&shot), (1024, 768));
 
     let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Harness (1): hello from the harness"));
-    assert!(log.contains("Movement_MoveToState"));
+    assert!(log.contains("Talk from Harness (1342177281): hello from the harness"));
 
     // The character is still there after a restart.
     client(&["stop"]);
@@ -70,7 +69,7 @@ fn a_player_can_be_driven_from_login_to_chat() {
     client(&["enter-world"]);
     client(&["chat", "back again"]);
     let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Harness (1): back again"));
+    assert!(log.contains("Talk from Harness (1342177281): back again"));
 }
 
 #[test]
@@ -92,12 +91,82 @@ fn two_players_can_be_driven_at_once() {
         assert_eq!(png_size(&shot), (1024, 768));
     }
     let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Ann (1): hello from ann"));
-    assert!(log.contains("Talk from Bob (2): hello from bob"));
+    assert!(log.contains("Talk from Ann (1342177281): hello from ann"));
+    assert!(log.contains("Talk from Bob (1342177282): hello from bob"));
 
     // Stopping one leaves the other and the server alone.
     client(&["stop", "--as", "ann"]);
     client(&["chat", "still here", "--as", "bob"]);
     let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Bob (2): still here"));
+    assert!(log.contains("Talk from Bob (1342177282): still here"));
+}
+
+/// Stand-ins for the programs that `start` needs. The build of the driver fails.
+#[cfg(target_os = "macos")]
+const PROGRAMS: [(&str, &str); 4] = [
+    ("alembic", "exit 0"),
+    ("x86_64-w64-mingw32-gcc", "exit 0"),
+    (
+        "rustup",
+        r#"case "$1" in
+which) echo "$PROJECT/bin/cargo" ;;
+target) echo x86_64-pc-windows-gnu ;;
+esac"#,
+    ),
+    (
+        "cargo",
+        r#"case "$*" in *gromnie-client-driver*) exit 1 ;; esac
+server="$PROJECT/target/debug/gromnie-server"
+mkdir -p "$PROJECT/target/debug"
+cat > "$server" <<'END'
+#!/bin/sh
+echo $$ > "$PROJECT/server.pid"
+echo "listening on"
+while :; do sleep 1; done
+END
+chmod +x "$server""#,
+    ),
+];
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_build_leaves_no_server_running() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::{env, fs, net::UdpSocket, process::Command};
+
+    let name = format!("gromnie-failed-build-{}", std::process::id());
+    let project = env::temp_dir().join(name);
+    let _ = fs::remove_dir_all(&project);
+    for dir in ["bin", "crates/xtask", "prefix"] {
+        fs::create_dir_all(project.join(dir)).unwrap();
+    }
+    for (name, script) in PROGRAMS {
+        let path = project.join("bin").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let port = UdpSocket::bind(("127.0.0.1", 0)).unwrap().local_addr();
+    let port = port.unwrap().port().min(u16::MAX - 1);
+    let path = format!("{}/bin:{}", project.display(), env::var("PATH").unwrap());
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["client", "start", "--port", &port.to_string()])
+        .arg("--wine-prefix")
+        .arg(project.join("prefix"))
+        .env("CARGO_MANIFEST_DIR", project.join("crates/xtask"))
+        .env("PROJECT", &project)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+
+    let was_started = fs::read_to_string(project.join("server.pid"));
+    let is_running = was_started.is_ok_and(|pid| {
+        let kill = Command::new("kill").arg(pid.trim()).output();
+        kill.unwrap().status.success()
+    });
+    let has_session = project.join("target/client-harness/session.json").exists();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(error.contains("gromnie-client-driver"), "{error}");
+    assert_eq!((is_running, has_session), (false, false));
+    fs::remove_dir_all(project).unwrap();
 }

@@ -1,10 +1,9 @@
-use gromnie_client::client::Client;
+use gromnie_client::client::{ClientLink, PendingTradeState};
 use gromnie_client::config::scripting_config::ScriptingConfig;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::RwLock;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info};
 
@@ -38,8 +37,10 @@ enum ReloadCandidate {
 
 /// Runs scripts and dispatches events to them — managed by a background tokio task
 pub struct ScriptRunner {
-    /// Shared reference to the client
-    client: Arc<RwLock<Client>>,
+    /// What scripts can use of the client
+    client: ClientLink,
+    /// The trade as the events up to now described it
+    trade: Option<PendingTradeState>,
     /// All registered WASM scripts
     scripts: Vec<WasmScript>,
     /// WASM engine (if WASM support is enabled)
@@ -62,10 +63,7 @@ pub struct ScriptRunner {
 
 impl ScriptRunner {
     /// Create a new script runner with default tick rate (20Hz) and default timeout (100ms)
-    pub fn new(
-        client: Arc<RwLock<Client>>,
-        action_tx: UnboundedSender<SimpleClientAction>,
-    ) -> Self {
+    pub fn new(client: ClientLink, action_tx: UnboundedSender<SimpleClientAction>) -> Self {
         Self::new_with_config(
             client,
             action_tx,
@@ -76,13 +74,14 @@ impl ScriptRunner {
 
     /// Create a new script runner with custom tick rate and timeout
     pub fn new_with_config(
-        client: Arc<RwLock<Client>>,
+        client: ClientLink,
         action_tx: UnboundedSender<SimpleClientAction>,
         tick_interval: Duration,
         script_timeout: Duration,
     ) -> Self {
         Self {
             client,
+            trade: None,
             scripts: Vec::new(),
             wasm_engine: None,
             action_tx,
@@ -97,7 +96,7 @@ impl ScriptRunner {
 
     /// Create a new script runner with custom tick rate
     pub fn new_with_tick_rate(
-        client: Arc<RwLock<Client>>,
+        client: ClientLink,
         action_tx: UnboundedSender<SimpleClientAction>,
         tick_interval: Duration,
     ) -> Self {
@@ -106,7 +105,7 @@ impl ScriptRunner {
 
     /// Create a new script runner with WASM support enabled
     pub fn new_with_wasm(
-        client: Arc<RwLock<Client>>,
+        client: ClientLink,
         action_tx: UnboundedSender<SimpleClientAction>,
     ) -> Self {
         Self::new_with_wasm_and_config(client, action_tx, Duration::from_millis(100))
@@ -114,7 +113,7 @@ impl ScriptRunner {
 
     /// Create a new script runner with WASM support and custom timeout
     pub fn new_with_wasm_and_config(
-        client: Arc<RwLock<Client>>,
+        client: ClientLink,
         action_tx: UnboundedSender<SimpleClientAction>,
         script_timeout: Duration,
     ) -> Self {
@@ -131,6 +130,7 @@ impl ScriptRunner {
 
         Self {
             client,
+            trade: None,
             scripts: Vec::new(),
             wasm_engine,
             action_tx,
@@ -148,13 +148,7 @@ impl ScriptRunner {
         debug!(target: "scripting", "Registering script: {} ({})", script.name(), script.id());
 
         // Create context for on_load
-        let ctx = Self::create_script_context(
-            self.client.clone(),
-            self.action_tx.clone(),
-            Arc::clone(&self.timer_manager),
-            SystemTime::now(),
-        )
-        .await;
+        let ctx = self.script_context();
 
         // Call on_load
         let mut script = script;
@@ -191,13 +185,14 @@ impl ScriptRunner {
     }
 
     /// Create a script context for the current state
-    async fn create_script_context(
-        client: Arc<RwLock<Client>>,
-        action_tx: UnboundedSender<SimpleClientAction>,
-        timer_manager: Arc<TimerManager>,
-        now: SystemTime,
-    ) -> Arc<ScriptContext> {
-        Arc::new(ScriptContext::new(client, action_tx, timer_manager, now).await)
+    fn script_context(&self) -> Arc<ScriptContext> {
+        Arc::new(ScriptContext::new(
+            self.client.clone(),
+            self.trade.clone(),
+            self.action_tx.clone(),
+            Arc::clone(&self.timer_manager),
+            SystemTime::now(),
+        ))
     }
 
     fn is_script_enabled(script_id: &str, script_config: &HashMap<String, toml::Value>) -> bool {
@@ -267,8 +262,9 @@ impl ScriptRunner {
         engine: &wasmtime::Engine,
         path: &Path,
         script_config: &HashMap<String, toml::Value>,
+        ctx: Arc<ScriptContext>,
     ) -> ReloadCandidate {
-        let script = match WasmScript::from_file(engine, path).await {
+        let script = match WasmScript::from_file(engine, path, ctx).await {
             Ok(script) => script,
             Err(err) => {
                 tracing::error!(
@@ -311,13 +307,7 @@ impl ScriptRunner {
         let mut unloaded = 0;
         for index in removed_indices.into_iter().rev() {
             let mut script = self.scripts.remove(index);
-            let ctx = Self::create_script_context(
-                self.client.clone(),
-                self.action_tx.clone(),
-                Arc::clone(&self.timer_manager),
-                SystemTime::now(),
-            )
-            .await;
+            let ctx = self.script_context();
 
             debug!(
                 target: "scripting",
@@ -345,7 +335,8 @@ impl ScriptRunner {
             return;
         };
 
-        let scripts = super::wasm::load_wasm_scripts(engine, dir, script_config).await;
+        let scripts =
+            super::wasm::load_wasm_scripts(engine, dir, script_config, self.script_context()).await;
         let loaded_count = scripts.len();
 
         for script in scripts {
@@ -416,7 +407,9 @@ impl ScriptRunner {
         let mut pending_scripts = Vec::new();
 
         for path in changed_paths {
-            match Self::load_reload_candidate(engine, &path, script_config).await {
+            match Self::load_reload_candidate(engine, &path, script_config, self.script_context())
+                .await
+            {
                 ReloadCandidate::Loaded(script) => pending_scripts.push((path, *script)),
                 ReloadCandidate::Disabled { script_id } => {
                     info!(
@@ -439,7 +432,8 @@ impl ScriptRunner {
 
         for path in added_paths {
             if let ReloadCandidate::Loaded(script) =
-                Self::load_reload_candidate(engine, &path, script_config).await
+                Self::load_reload_candidate(engine, &path, script_config, self.script_context())
+                    .await
             {
                 pending_scripts.push((path, *script));
             }
@@ -493,24 +487,12 @@ impl ScriptRunner {
                 script.id()
             );
 
-            let ctx = Self::create_script_context(
-                self.client.clone(),
-                self.action_tx.clone(),
-                Arc::clone(&self.timer_manager),
-                SystemTime::now(),
-            )
-            .await;
+            let ctx = self.script_context();
             script.on_load(Arc::clone(&ctx));
 
             if let Some(index) = self.script_index_by_path(&path) {
                 let mut old_script = std::mem::replace(&mut self.scripts[index], script);
-                let unload_ctx = Self::create_script_context(
-                    self.client.clone(),
-                    self.action_tx.clone(),
-                    Arc::clone(&self.timer_manager),
-                    SystemTime::now(),
-                )
-                .await;
+                let unload_ctx = self.script_context();
                 debug!(
                     target: "scripting",
                     "Calling on_unload for replaced script: {} ({})",
@@ -563,13 +545,7 @@ impl ScriptRunner {
         debug!(target: "scripting", "Unloading {} script(s)", count);
 
         // Create context once before the loop
-        let ctx = Self::create_script_context(
-            self.client.clone(),
-            self.action_tx.clone(),
-            Arc::clone(&self.timer_manager),
-            SystemTime::now(),
-        )
-        .await;
+        let ctx = self.script_context();
 
         // Unload all scripts
         for script in self.scripts.iter_mut() {
@@ -596,13 +572,7 @@ impl ScriptRunner {
         self.last_tick = now;
 
         // Create context once for all scripts
-        let ctx = Self::create_script_context(
-            self.client.clone(),
-            self.action_tx.clone(),
-            Arc::clone(&self.timer_manager),
-            SystemTime::now(),
-        )
-        .await;
+        let ctx = self.script_context();
 
         // Execute each script's tick with timeout protection
         for script in &mut self.scripts {
@@ -634,14 +604,10 @@ impl ScriptRunner {
         // THEN tick scripts
         self.tick_scripts(now).await;
 
+        PendingTradeState::follow(&mut self.trade, &raw_event);
+
         // Create context once before the loop
-        let ctx = Self::create_script_context(
-            self.client.clone(),
-            self.action_tx.clone(),
-            Arc::clone(&self.timer_manager),
-            SystemTime::now(),
-        )
-        .await;
+        let ctx = self.script_context();
 
         // Collect scripts that are subscribed to this event and execute them in parallel
         let subscribed_scripts: Vec<_> = self
@@ -807,7 +773,7 @@ impl ScriptConsumer {
     /// Start the runner task. Call this after construction.
     pub fn start(
         &mut self,
-        client: Arc<RwLock<Client>>,
+        client: ClientLink,
         action_tx: UnboundedSender<SimpleClientAction>,
         scripting_config: &ScriptingConfig,
     ) {
@@ -990,11 +956,119 @@ impl Drop for ScriptConsumer {
 
 /// Create a script runner consumer with the specified configuration
 pub fn create_script_consumer(
-    client: Arc<RwLock<Client>>,
+    client: ClientLink,
     action_tx: UnboundedSender<SimpleClientAction>,
     scripting_config: &ScriptingConfig,
 ) -> ScriptConsumer {
     let mut consumer = ScriptConsumer::new(ScriptRunner::new(client.clone(), action_tx.clone()));
     consumer.start(client, action_tx, scripting_config);
     consumer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gromnie_events::{ProtocolEvent, S2CEvent};
+
+    async fn test_runner() -> (
+        ScriptRunner,
+        tokio::sync::mpsc::UnboundedReceiver<SimpleClientAction>,
+    ) {
+        let (client, _) = gromnie_client::client::Client::new(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "test_user".to_string(),
+            "test_pass".to_string(),
+            None,
+            gromnie_client::client::event_queue().0,
+            false,
+        )
+        .await;
+        let (action_tx, actions) = tokio::sync::mpsc::unbounded_channel();
+        let mut runner = ScriptRunner::new_with_wasm(client.link(), action_tx);
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/scripting");
+        for dir in [scripts.clone(), scripts.join("examples")] {
+            runner.load_scripts(&dir, &HashMap::new()).await;
+        }
+        assert_eq!(runner.script_ids(), ["test_script", "my_script"]);
+        (runner, actions)
+    }
+
+    /// The scripts that log this message when they hear it
+    async fn who_hears(
+        runner: &mut ScriptRunner,
+        actions: &mut tokio::sync::mpsc::UnboundedReceiver<SimpleClientAction>,
+        text: &str,
+    ) -> Vec<String> {
+        let message = S2CEvent::TextboxChatMessage {
+            message: text.to_string(),
+            message_type: 0,
+        };
+        runner
+            .handle_event(ClientEvent::Protocol(ProtocolEvent::S2C(message)))
+            .await;
+        let mut heard = Vec::new();
+        while let Ok(action) = actions.try_recv() {
+            if let SimpleClientAction::LogScriptMessage { script_id, message } = action
+                && message.contains(text)
+            {
+                heard.push(script_id);
+            }
+        }
+        heard
+    }
+
+    /// WASI blocks when a script prints, which isn't allowed in async code, and a timer
+    /// needs the runtime.
+    #[tokio::test]
+    async fn scripts_can_print_and_use_timers_on_a_current_thread_runtime() {
+        let (mut runner, mut actions) = test_runner().await;
+        for command in ["print", "schedule timer"] {
+            who_hears(&mut runner, &mut actions, command).await;
+            let heard = who_hears(&mut runner, &mut actions, "later").await;
+            assert_eq!(heard, ["test_script", "my_script"], "{command}");
+        }
+        assert_eq!(runner.timer_manager.active_count(), 1);
+    }
+
+    /// Whether it's the script that panics or the host while it runs a call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_that_panics_is_stopped_and_named_in_the_log() {
+        for (command, reason) in [
+            ("panic", "on_event"),
+            ("schedule timer", "timer state poisoned"),
+        ] {
+            let (mut runner, mut actions) = test_runner().await;
+            let both = ["test_script", "my_script"];
+            let heard = who_hears(&mut runner, &mut actions, "first").await;
+            assert_eq!(heard, both, "{command}");
+
+            let log = crate::test_log::Log::capture();
+            if command == "schedule timer" {
+                // Its panic is the host's.
+                runner.timer_manager = Arc::new(TimerManager::poisoned());
+                // Dropping it would panic too.
+                std::mem::forget(Arc::clone(&runner.timer_manager));
+                let ctx = runner.script_context();
+                let event = S2CEvent::TextboxChatMessage {
+                    message: command.to_string(),
+                    message_type: 0,
+                };
+                let event = ClientEvent::Protocol(ProtocolEvent::S2C(event));
+                runner.scripts[0].on_event(&event, ctx);
+                runner.timer_manager = Arc::new(TimerManager::new());
+            } else {
+                who_hears(&mut runner, &mut actions, command).await;
+            }
+            for _ in 0..3 {
+                let heard = who_hears(&mut runner, &mut actions, "later").await;
+                assert_eq!(heard, ["my_script"], "{command}");
+            }
+            let log = log.text();
+            let errors: Vec<_> = log.lines().filter(|line| line.contains("ERROR")).collect();
+            assert_eq!(errors.len(), 1, "{log}");
+            assert!(errors[0].contains("Test Script (test_script)"), "{log}");
+            assert!(log.contains(reason), "{log}");
+        }
+    }
 }

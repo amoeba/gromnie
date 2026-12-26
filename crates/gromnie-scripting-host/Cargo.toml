@@ -29,3 +29,4 @@ serde_json.workspace = true
 [dev-dependencies]
 tempfile = "3"
 serde_json.workspace = true
+tracing-subscriber.workspace = true

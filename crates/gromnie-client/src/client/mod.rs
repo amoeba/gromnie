@@ -15,6 +15,8 @@ pub use self::scene::{
     EnteringWorldState, ErrorScene, InWorldScene, PatchingProgress, Scene,
 };
 pub use self::session::{Account, ClientSession, ConnectionState, SessionState};
+pub use self::snapshot::{ClientLink, ClientSnapshot};
+pub use self::trade::PendingTradeState;
 
 // Re-export event types from gromnie-events for compatibility
 pub use gromnie_events::{
@@ -45,4 +47,6 @@ pub mod protocol_coverage;
 mod pump;
 mod scene;
 mod session;
+mod snapshot;
+mod trade;
 pub mod types;

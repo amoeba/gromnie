@@ -1,21 +1,13 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::sync::RwLock;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::timer::TimerId;
 use asheron_rs::message::GameActionMessage;
-use gromnie_client::client::Client;
+use gromnie_client::client::{ClientLink, ClientSnapshot, PendingTradeState};
 use gromnie_events::SimpleClientAction;
 
-/// Client state snapshot for scripts (clones of session and scene state)
-#[derive(Debug, Clone)]
-pub struct ClientState {
-    pub session: gromnie_client::client::ClientSession,
-    pub scene: gromnie_client::client::Scene,
-}
-
-/// Snapshot of client state at the time of an event (deprecated - use ClientState instead)
+/// Snapshot of client state at the time of an event (deprecated - use ClientSnapshot instead)
 #[derive(Debug, Clone)]
 pub struct ClientStateSnapshot {
     /// Current character ID (if logged in)
@@ -48,60 +40,44 @@ impl Default for ClientStateSnapshot {
 
 /// Context provided to scripts for interacting with the client
 pub struct ScriptContext {
-    /// Shared reference to the client
-    client: Arc<RwLock<Client>>,
+    /// The client's state and game actions. The client itself is locked nearly all the
+    /// time, so nothing here may need it.
+    client: ClientLink,
+    /// The trade as the events up to now described it. The client may already know of a
+    /// change that scripts haven't heard of.
+    trade: Option<PendingTradeState>,
     /// Channel for sending client actions
     action_tx: UnboundedSender<SimpleClientAction>,
-    /// Channel for sending GameActionMessage directly to the client
-    game_action_tx: UnboundedSender<GameActionMessage>,
     /// Shared timer manager
     timer_manager: Arc<super::timer::TimerManager>,
     /// Timestamp when the current event occurred
     event_time: SystemTime,
+    /// Runs the timers, since a script's call may be on a thread outside of it
+    runtime: tokio::runtime::Handle,
 }
 
 impl ScriptContext {
-    /// Create a new script context
-    pub(crate) async fn new(
-        client: Arc<RwLock<Client>>,
+    /// Create a new script context. This has to be called in a Tokio runtime.
+    pub(crate) fn new(
+        client: ClientLink,
+        trade: Option<PendingTradeState>,
         action_tx: UnboundedSender<SimpleClientAction>,
         timer_manager: Arc<super::timer::TimerManager>,
         event_time: SystemTime,
     ) -> Self {
-        let game_action_tx = client.read().await.game_action_tx.clone();
         Self {
             client,
+            trade,
             action_tx,
-            game_action_tx,
             timer_manager,
             event_time,
+            runtime: tokio::runtime::Handle::current(),
         }
     }
 
-    /// Get current client state (clones session and scene from the client)
-    pub async fn client(&self) -> ClientState {
-        let client_guard = self.client.read().await;
-        ClientState {
-            session: client_guard.session.clone(),
-            scene: client_guard.scene.clone(),
-        }
-    }
-
-    /// Get current client state synchronously (uses try_read)
-    pub fn client_sync(&self) -> ClientState {
-        let client_guard = self
-            .client
-            .try_read()
-            .expect("client lock should not be contended during script event handling");
-        ClientState {
-            session: client_guard.session.clone(),
-            scene: client_guard.scene.clone(),
-        }
-    }
-
-    /// Get the shared client handle for callers that need to hold it across await boundaries.
-    pub fn client_arc(&self) -> Arc<RwLock<Client>> {
-        Arc::clone(&self.client)
+    /// Get the client's state, which is at least as new as the current event
+    pub fn client_snapshot(&self) -> ClientSnapshot {
+        self.client.snapshot()
     }
 
     // ===== Action Methods =====
@@ -132,7 +108,7 @@ impl ScriptContext {
         let Some(action) = parse_game_action(action_json) else {
             return false;
         };
-        self.game_action_tx.send(action).is_ok()
+        self.client.send_game_action(action)
     }
 
     // ===== Trading =====
@@ -140,9 +116,8 @@ impl ScriptContext {
     pub fn open_trade(&self, partner_id: u32) {
         use asheron_rs::gameactions::TradeOpenTradeNegotiations;
         use asheron_rs::types::ObjectId;
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::TradeOpenTradeNegotiations(
+        self.client
+            .send_game_action(GameActionMessage::TradeOpenTradeNegotiations(
                 TradeOpenTradeNegotiations {
                     object_id: ObjectId(partner_id),
                 },
@@ -152,47 +127,40 @@ impl ScriptContext {
     pub fn add_to_trade(&self, item_id: u32, slot: u32) {
         use asheron_rs::gameactions::TradeAddToTrade;
         use asheron_rs::types::ObjectId;
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::TradeAddToTrade(TradeAddToTrade {
+        self.client
+            .send_game_action(GameActionMessage::TradeAddToTrade(TradeAddToTrade {
                 object_id: ObjectId(item_id),
                 slot_index: slot,
             }));
     }
 
+    /// Accept the trade that scripts have heard of. The client doesn't send this if the
+    /// trade has changed since.
     pub fn accept_trade(&self) {
-        let client = self
-            .client
-            .try_read()
-            .expect("client lock should not be contended during accept_trade");
-        let Some(trade) = client.pending_trade() else {
+        let Some(trade) = &self.trade else {
             tracing::warn!(target: "scripting", "accept_trade called but no pending trade");
             return;
         };
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::TradeAcceptTrade(trade.accept()));
+        self.client
+            .send_game_action(GameActionMessage::TradeAcceptTrade(trade.accept()));
     }
 
     pub fn decline_trade(&self) {
         use asheron_rs::gameactions::TradeDeclineTrade;
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::TradeDeclineTrade(TradeDeclineTrade {}));
+        self.client
+            .send_game_action(GameActionMessage::TradeDeclineTrade(TradeDeclineTrade {}));
     }
 
     pub fn reset_trade(&self) {
         use asheron_rs::gameactions::TradeResetTrade;
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::TradeResetTrade(TradeResetTrade {}));
+        self.client
+            .send_game_action(GameActionMessage::TradeResetTrade(TradeResetTrade {}));
     }
 
     pub fn close_trade(&self) {
         use asheron_rs::gameactions::TradeCloseTradeNegotiations;
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::TradeCloseTradeNegotiations(
+        self.client
+            .send_game_action(GameActionMessage::TradeCloseTradeNegotiations(
                 TradeCloseTradeNegotiations {},
             ));
     }
@@ -202,9 +170,8 @@ impl ScriptContext {
     pub fn cast_targeted_spell(&self, target_id: u32, spell_id: u32) {
         use asheron_rs::gameactions::MagicCastTargetedSpell;
         use asheron_rs::types::{LayeredSpellId, ObjectId, SpellId};
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::MagicCastTargetedSpell(
+        self.client
+            .send_game_action(GameActionMessage::MagicCastTargetedSpell(
                 MagicCastTargetedSpell {
                     object_id: ObjectId(target_id),
                     spell_id: LayeredSpellId {
@@ -218,9 +185,8 @@ impl ScriptContext {
     pub fn cast_untargeted_spell(&self, spell_id: u32) {
         use asheron_rs::gameactions::MagicCastUntargetedSpell;
         use asheron_rs::types::{LayeredSpellId, SpellId};
-        let _ = self
-            .game_action_tx
-            .send(GameActionMessage::MagicCastUntargetedSpell(
+        self.client
+            .send_game_action(GameActionMessage::MagicCastUntargetedSpell(
                 MagicCastUntargetedSpell {
                     spell_id: LayeredSpellId {
                         id: SpellId(spell_id as u16),
@@ -245,12 +211,14 @@ impl ScriptContext {
 
     /// Schedule a one-shot timer that fires after a delay
     pub fn schedule_timer(&self, delay_secs: u64, name: impl Into<String>) -> TimerId {
+        let _runtime = self.runtime.enter();
         self.timer_manager
             .schedule_timer(Duration::from_secs(delay_secs), name.into())
     }
 
     /// Schedule a recurring timer that fires repeatedly at an interval
     pub fn schedule_recurring(&self, interval_secs: u64, name: impl Into<String>) -> TimerId {
+        let _runtime = self.runtime.enter();
         self.timer_manager
             .schedule_recurring(Duration::from_secs(interval_secs), name.into())
     }

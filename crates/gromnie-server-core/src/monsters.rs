@@ -113,7 +113,7 @@ impl MonsterRecord {
 }
 
 /// TODO: These are temporary, until there's data for real ones. They stand a few
-/// steps from the spawn point. What they're like is from retail captures.
+/// steps from where new characters arrive in Holtburg, facing that. What they're like is from retail captures.
 pub fn temporary() -> [MonsterRecord; 2] {
     let drudge = MonsterRecord {
         id: 0x7EDE_E100,
@@ -130,12 +130,12 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 0.95,
         base_palette: 0x0400_0F6C,
         palette: 0x0400_0F71,
-        cell: 0xEDEE_0025,
-        x: 117.0,
-        y: 99.0,
-        z: 0.005,
-        qw: 0.92388,
-        qz: 0.382683,
+        cell: 0xA9B4_0019,
+        x: 94.0,
+        y: 17.0,
+        z: 94.005,
+        qw: 0.385027,
+        qz: 0.922905,
     };
     let rat = MonsterRecord {
         id: 0x7EDE_E101,
@@ -152,10 +152,10 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 2.5,
         base_palette: 0x0400_01B4,
         palette: 0x0400_0AEE,
-        x: 99.0,
-        y: 99.0,
-        qw: 0.92388,
-        qz: -0.382683,
+        x: 75.0,
+        y: 16.0,
+        qw: 0.384875,
+        qz: -0.922969,
         ..drudge.clone()
     };
     [drudge, rat]
@@ -248,12 +248,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_temporary_monsters_are_in_sight_of_the_spawn_point_but_not_in_reach() {
+    fn the_temporary_monsters_are_in_sight_of_where_players_start_but_not_in_reach() {
         for record in temporary() {
             let monster = record.monster().unwrap();
-            assert_eq!(monster.position.cell, Position::SPAWN.cell);
-            assert!(!Position::SPAWN.can_reach(&monster.position));
-            assert!(Position::SPAWN.can_see(&monster.position, false));
+            assert_eq!(monster.position.cell, Position::HOLTBURG.cell);
+            assert!(!Position::HOLTBURG.can_reach(&monster.position));
+            assert!(Position::HOLTBURG.can_see(&monster.position, false));
         }
     }
 

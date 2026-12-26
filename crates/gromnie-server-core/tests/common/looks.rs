@@ -38,6 +38,8 @@ pub struct Choice {
     /// Styles and colors of the hat, shirt, trousers and shoes.
     pub clothes: [[u32; 2]; 4],
     pub clothing_hues: [f64; 4],
+    /// Where it starts, by number.
+    pub town: u32,
 }
 
 pub const CHOICE: Choice = Choice {
@@ -53,6 +55,7 @@ pub const CHOICE: Choice = Choice {
     hair_hue: 1.0,
     clothes: NAKED,
     clothing_hues: [0.0; 4],
+    town: 0,
 };
 
 pub const NAKED: [[u32; 2]; 4] = [[u32::MAX, 0]; 4];
@@ -81,7 +84,8 @@ impl Choice {
         data.extend(55u32.to_le_bytes());
         data.extend([0; 55 * 4]); // Skills
         data.extend(string_bytes(name));
-        data.extend([0; 4 * 4]);
+        data.extend(self.town.to_le_bytes());
+        data.extend([0; 3 * 4]); // Admin, envoy and checksum
         message(CHAR_GEN, &data)
     }
 }

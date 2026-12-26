@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::warn;
 use wasmtime::Engine;
 
 use super::WasmScript;
-use crate::Script;
+use crate::{Script, ScriptContext};
 
 /// Load all scripts from a directory, filtering by config
 ///
@@ -14,14 +15,16 @@ pub async fn load_wasm_scripts(
     engine: &Engine,
     dir: &Path,
     script_config: &HashMap<String, toml::Value>,
+    ctx: Arc<ScriptContext>,
 ) -> Vec<WasmScript> {
-    load_wasm_scripts_inner(engine, dir, script_config).await
+    load_wasm_scripts_inner(engine, dir, script_config, ctx).await
 }
 
 async fn load_wasm_scripts_inner(
     engine: &Engine,
     dir: &Path,
     script_config: &HashMap<String, toml::Value>,
+    ctx: Arc<ScriptContext>,
 ) -> Vec<WasmScript> {
     use tracing::debug;
 
@@ -60,7 +63,7 @@ async fn load_wasm_scripts_inner(
         }
 
         // Try to load the script to get its ID
-        let script = match WasmScript::from_file(engine, &path).await {
+        let script = match WasmScript::from_file(engine, &path, Arc::clone(&ctx)).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(

@@ -232,13 +232,13 @@ async fn both_have_to_be_near() {
     let [x, y, z] = SPAWN;
     let steps = [
         (x + 6.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (48.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (-12.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (-72.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (-109.0, Some(WeenieError::NoObject)), // Out of sight
-        (-60.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (0.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (60.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (24.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (-36.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (-96.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (-133.0, Some(WeenieError::NoObject)), // Out of sight
+        (-84.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (-24.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (36.0, Some(WeenieError::YouHaveMovedTooFar)),
         (x - 4.0, None),
     ];
     for (number, (x, refused)) in steps.into_iter().enumerate() {

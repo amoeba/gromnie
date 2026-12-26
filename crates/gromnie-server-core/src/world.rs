@@ -144,6 +144,23 @@ pub(crate) struct Speech {
     pub(crate) text: String,
 }
 
+/// How long a line in turbine chat can be, in UTF-16 units, which is how the
+/// message counts. The final retail client doesn't show longer ones, and none of
+/// the 669,899 in the retail captures is longer.
+const MAX_CHANNEL_LINE: usize = 255;
+
+/// As much of `line` as the client shows, without half a character at the end.
+fn cut_channel_line(line: &mut String) {
+    let mut units = 0;
+    let end = line.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > MAX_CHANNEL_LINE
+    });
+    if let Some((end, _)) = end {
+        line.truncate(end);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SpeechKind {
     Talk,
@@ -512,8 +529,9 @@ impl World {
     ) -> Presence {
         let appearance = appearance.into();
         let setup = appearance.setup;
+        let home = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
-        let mut body = Body::enter(now);
+        let mut body = Body::enter(now, home);
         body.run_rate = stats.run_rate();
         let character = fellow.id;
         let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
@@ -577,7 +595,7 @@ impl World {
         );
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
-        state.tell_near([Position::SPAWN; 2], Some(character));
+        state.tell_near([home; 2], Some(character));
         state.watch.note(character);
         drop(state);
         Presence {
@@ -902,9 +920,12 @@ impl Presence {
     /// Say something to everyone whom this kind of speech reaches, this
     /// character included. Someone with a lot of events waiting misses it, and
     /// so does anyone who squelched this character or doesn't listen to the
-    /// channel.
-    pub(crate) fn speak(&self, kind: SpeechKind, text: String) -> Result<(), MessageTooLong> {
-        check_length(&text)?;
+    /// channel. Lines in turbine chat are cut if they're too long.
+    pub(crate) fn speak(&self, kind: SpeechKind, mut text: String) -> Result<(), MessageTooLong> {
+        match kind {
+            SpeechKind::Channel(_) | SpeechKind::Allegiance(_) => cut_channel_line(&mut text),
+            _ => check_length(&text)?,
+        }
         if text.trim().is_empty() {
             return Ok(());
         }

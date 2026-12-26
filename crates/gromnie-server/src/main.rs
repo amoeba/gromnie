@@ -228,6 +228,8 @@ async fn main() -> std::io::Result<()> {
         EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
+    tracing::info!("storage: sqlite (DATA_DIR={})", data_dir().display());
     let store = match open_store() {
         Ok(store) => store,
         Err(err) => {
@@ -235,9 +237,6 @@ async fn main() -> std::io::Result<()> {
             std::process::exit(1);
         }
     };
-
-    tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
-    tracing::info!("storage: sqlite (DATA_DIR={})", data_dir().display());
     if let Some(notice) = looks::notice(&store).await {
         tracing::warn!("{notice}");
     }

@@ -102,6 +102,7 @@ pub mod store;
 mod throttle;
 mod time_played;
 pub mod titles;
+mod towns;
 pub mod vendors;
 pub mod world;
 

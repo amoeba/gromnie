@@ -277,7 +277,7 @@ impl ClientRunnerBuilder {
         };
 
         // Note: Scripting consumer will be created separately after client creation
-        // because it needs Arc<RwLock<Client>> which isn't available in the factory pattern
+        // because it needs the client's ClientLink, which the factories don't get
 
         Ok(ClientRunner {
             mode,
@@ -408,12 +408,12 @@ impl ClientRunner {
             .map(|factory| factory.create(&ctx))
             .collect();
 
-        // Add scripting consumer if enabled (needs Arc<RwLock<Client>>)
+        // Add scripting consumer if enabled
         if let Some(ref app_config) = self.app_config
             && app_config.scripting.enabled
         {
             let script_consumer = gromnie_scripting_host::create_script_consumer(
-                client.clone(),
+                client.read().await.link(),
                 action_tx.clone(),
                 &app_config.scripting,
             );

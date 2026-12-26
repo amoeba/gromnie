@@ -9,6 +9,15 @@ publish = false
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+# The example in docs/scripting.md. The tests of gromnie-scripting-host run the compiled
+# scripts that are checked in here, so rebuild both after a change:
+#   cargo build -p gromnie-test-script --lib --example complete_script --release --target wasm32-wasip2
+# Then copy them from target/wasm32-wasip2/release: gromnie_test_script.wasm to
+# test_script.wasm, and examples/complete_script.wasm to examples/.
+[[example]]
+name = "complete_script"
+crate-type = ["cdylib"]
+
 # Bindings come from gromnie-scripting-api, so there is only one copy of the WIT definitions.
 [dependencies]
 gromnie-scripting-api = { path = "../../crates/gromnie-scripting-api", version = "0.3.0" }

@@ -1,12 +1,11 @@
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 
 use gromnie_events::{ClientEvent, ProtocolEvent, S2CEvent, SimpleClientAction};
 use gromnie_scripting_host::ScriptRunner;
 
 // Helper to create a mock client for testing (based on existing integration tests)
-async fn create_test_client() -> Arc<RwLock<gromnie_client::client::Client>> {
+async fn create_test_client() -> gromnie_client::client::ClientLink {
     let (client, _action_tx) = gromnie_client::client::Client::new(
         1,
         "127.0.0.1:9000".to_string(),
@@ -17,7 +16,7 @@ async fn create_test_client() -> Arc<RwLock<gromnie_client::client::Client>> {
         false,
     )
     .await;
-    Arc::new(RwLock::new(client))
+    client.link()
 }
 
 #[tokio::test]
