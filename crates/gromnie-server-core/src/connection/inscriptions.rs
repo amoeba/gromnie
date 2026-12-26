@@ -8,7 +8,7 @@ use super::Connection;
 use super::examine::{int, properties};
 use super::items::parse;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
-use crate::items::{Definition, FIRST_ITEM_ID};
+use crate::items::{Definition, is_item_id};
 use crate::protocol;
 
 /// What there is to know about an item.
@@ -64,7 +64,7 @@ impl Connection {
     ///
     /// TODO: Retail also showed items that lie on the ground.
     pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
-        if id < FIRST_ITEM_ID {
+        if !is_item_id(id) {
             return None;
         }
         let (character_id, _) = self.actor_identity();
@@ -110,14 +110,15 @@ impl Connection {
             ));
             return;
         };
+        let id = set.object_id.0;
         if !self.has_character()
+            || !is_item_id(id)
             || !is_inscription(&set.inscription)
             || !self.flow.inscriptions.allow((self.now_fn)(), "")
         {
             return;
         }
         let (character_id, name) = self.actor_identity();
-        let id = set.object_id.0;
         let Some(inventory) = self.load_items(character_id).await else {
             return;
         };

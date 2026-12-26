@@ -325,12 +325,13 @@ async fn an_inscription_that_cannot_be_read_is_left_out() {
 
 /// They have IDs of their own, so nobody has to look for them there.
 #[tokio::test]
-async fn examining_what_cannot_be_an_item_does_not_load_the_items() {
+async fn what_cannot_be_an_item_does_not_load_the_items() {
     let test = Test::new().await;
     let mut ari = test.play().await;
     test.store.failing_items.store(true, Ordering::Relaxed);
-    for id in [1, test.ari + 1, FIRST_ITEM_ID - 1] {
+    for id in [1, test.ari + 1, FIRST_ITEM_ID - 1, u32::MAX] {
         examine(&mut ari, id).await;
+        ari.send(inscribe(id, "Ari's")).await;
     }
     assert!(!ari.log().contains("STORE_ERROR"));
     examine(&mut ari, FIRST_ITEM_ID).await;

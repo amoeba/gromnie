@@ -10,7 +10,7 @@ use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
 use super::Connection;
 use super::items::parse;
 use crate::items::books::{MAX_PAGE_LENGTH, Page};
-use crate::items::{FIRST_ITEM_ID, Item};
+use crate::items::{Item, is_item_id};
 use crate::protocol;
 
 /// What retail sent as the author's ID if it wasn't a player.
@@ -114,7 +114,7 @@ impl Connection {
         id: u32,
     ) -> Result<Option<(u32, Vec<Page>)>, WeenieError> {
         // NPCs and players can't be in anyone's inventory.
-        if id < FIRST_ITEM_ID {
+        if !is_item_id(id) {
             return Ok(None);
         }
         let inventory = self.load_items(character_id).await;
