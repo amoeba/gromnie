@@ -277,9 +277,15 @@ impl Connection {
             self.save_time_played(id, self.take_time_played()).await;
         }
 
+        // The client can ask for an echo in any packet of an open session.
+        if let Some(client_time) = protocol::parse_echo_request(datagram) {
+            outputs.push(self.build_echo_response(client_time));
+        }
+
         let Some(fragments) = packet.fragments else {
             // Pings without a message: the client sends these in every phase.
-            if packet.header.flags.contains(PacketHeaderFlags::TIME_SYNC) {
+            let pings = PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ECHO_REQUEST;
+            if packet.header.flags.intersects(pings) {
                 return outputs;
             }
             if packet

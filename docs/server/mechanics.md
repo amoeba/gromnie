@@ -15,7 +15,7 @@ A mechanic that isn't listed is **undecided**.
 
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
-| Sessions | Log in, connect, acknowledge, disconnect | Pings, resending lost packets (#179) |
+| Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select. The looks chosen at creation are stored, but nobody sees them yet | |
 | World entry | Everyone enters at one fixed spawn point | |
 | Seeing players | Players appear and disappear for others who are near | Appearance changes |
