@@ -168,6 +168,8 @@ struct Place {
 /// How someone moves: commands and speeds.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Moves {
+    /// Each with its number.
+    gestures: Vec<(Command, u16)>,
     forward: Option<(Command, f32)>,
     sidestep: Option<(Command, f32)>,
     turn: Option<(Command, f32)>,
@@ -270,7 +272,12 @@ fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
             known.update(event.object_id.0, 1, data.object_movement_sequence);
             assert_eq!(data.stance as u16, 0x3D, "stance");
             let state = data.state;
-            assert!(state.commands.is_empty(), "no animations");
+            let gestures = state.commands.into_iter().map(|gesture| {
+                assert_eq!(gesture.speed, 1.0);
+                assert_eq!(gesture.packed_sequence >> 15, 1, "the player's doing");
+                (gesture.command_id, gesture.packed_sequence & 0x7FFF)
+            });
+            let gestures = gestures.collect();
             assert_eq!(state.current_style, None);
             let motion = |command: Option<Command>, speed: Option<f32>| {
                 command.map(|command| (command, rounded(speed.unwrap_or(1.0))))
@@ -278,6 +285,7 @@ fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
             Seen::Moves(
                 event.object_id.0,
                 Moves {
+                    gestures,
                     forward: motion(state.forward_command, state.forward_speed),
                     sidestep: motion(state.sidestep_command, state.sidestep_speed),
                     turn: motion(state.turn_command, state.turn_speed),
@@ -1383,6 +1391,208 @@ async fn a_recall_after_a_flood_still_shows_who_is_there() {
     assert!(seen.contains(&appeared), "{seen:?}");
 }
 
+/// Poses and gestures, as the full motion IDs that clients send.
+const SIT: u32 = 0x4300_013D;
+const DANCE: u32 = 0x4300_0144;
+const ATOYOT: u32 = 0x4200_00F9;
+const WAVE: u16 = 0x87;
+const CHEER: u16 = 0x4C;
+
+fn posing(pose: u32) -> Keys {
+    Keys {
+        forward: Some(pose),
+        ..Keys::default()
+    }
+}
+
+fn poses(command: Command) -> Moves {
+    Moves {
+        forward: Some((command, 1.0)),
+        ..Moves::default()
+    }
+}
+
+fn gestures(gestures: &[(Command, u16)]) -> Moves {
+    Moves {
+        gestures: gestures.to_vec(),
+        ..Moves::default()
+    }
+}
+
+fn moves_in(seen: Vec<Seen>) -> Vec<Moves> {
+    let moves = seen.into_iter().filter_map(|seen| match seen {
+        Seen::Moves(_, moves) => Some(moves),
+        _ => None,
+    });
+    moves.collect()
+}
+
+impl Player {
+    /// How someone moves, without where they are.
+    fn sees_moves(&mut self) -> Vec<Moves> {
+        moves_in(self.pushed())
+    }
+
+    /// Make gestures while standing still, each with the client's number for
+    /// it.
+    async fn gesture(&mut self, gestures: &[(u16, u16)]) -> Vec<Seen> {
+        self.gesture_at(1.0, 1, gestures).await
+    }
+
+    async fn gesture_at(&mut self, speed: f32, contact: u8, gestures: &[(u16, u16)]) -> Vec<Seen> {
+        let mut data = ((gestures.len() as u32) << 11).to_le_bytes().to_vec();
+        for (command, number) in gestures {
+            data.extend(command.to_le_bytes());
+            data.extend((number | 0x8000).to_le_bytes());
+            data.extend(speed.to_le_bytes());
+        }
+        data.extend(self.position());
+        data.extend(self.stamps(Some(contact)));
+        self.act(MOVE_TO_STATE, &data).await
+    }
+}
+
+#[tokio::test]
+async fn others_see_a_player_pose_until_they_walk() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    for (pose, command) in [
+        (SIT, Command::SitState),
+        (DANCE, Command::DrudgeDanceState),
+        (ATOYOT, Command::ATOYOT),
+    ] {
+        assert_eq!(player.press(posing(pose)).await, []);
+        let sees = poses(command);
+        assert_eq!(watcher.sees_moves(), [sees]);
+    }
+
+    // The pose is still there for those who come later.
+    let (_, seen) = server.enter("third").await;
+    let sees = poses(Command::ATOYOT);
+    assert!(moves_in(seen.clone()).contains(&sees), "{seen:?}");
+
+    player.press(RUNNING).await;
+    let runs = Moves {
+        forward: Some((Command::RunForward, NEW_RATE)),
+        ..Moves::default()
+    };
+    assert_eq!(watcher.sees_moves(), [runs]);
+}
+
+#[tokio::test]
+async fn others_see_each_gesture_once() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    assert_eq!(player.gesture(&[(WAVE, 1)]).await, []);
+    let waves = gestures(&[(Command::Wave, 1)]);
+    assert_eq!(watcher.sees_moves(), [waves]);
+
+    // The client repeats a gesture until it's over.
+    player.gesture(&[(WAVE, 1), (CHEER, 2)]).await;
+    let cheers = gestures(&[(Command::Cheer, 2)]);
+    assert_eq!(watcher.sees_moves(), [cheers]);
+    player.gesture(&[(CHEER, 2)]).await;
+    let still = Moves::default();
+    assert_eq!(watcher.sees_moves(), slice::from_ref(&still));
+
+    // Those who come later don't see it.
+    let (_, seen) = server.enter("third").await;
+    assert_eq!(moves_in(seen), []);
+}
+
+#[tokio::test]
+async fn a_watcher_who_is_behind_sees_the_gestures_it_missed() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    player.gesture(&[(WAVE, 1)]).await;
+    player.gesture(&[(WAVE, 1), (CHEER, 2)]).await;
+    let both = gestures(&[(Command::Wave, 1), (Command::Cheer, 2)]);
+    assert_eq!(watcher.sees_moves(), [both]);
+}
+
+#[tokio::test]
+async fn a_jump_does_not_hide_the_gesture_before_it() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    player.gesture(&[(WAVE, 1)]).await;
+    player.jump(1.0, [0.0, 0.0, 5.0]).await;
+    let waves = gestures(&[(Command::Wave, 1)]);
+    assert_eq!(watcher.sees_moves(), [waves]);
+
+    // One that's made in the air comes after the jump, and only once.
+    player.jump(1.0, [0.0, 0.0, 5.0]).await;
+    player.gesture_at(1.0, 0, &[(CHEER, 2)]).await;
+    let cheers = gestures(&[(Command::Cheer, 2)]);
+    assert_eq!(watcher.sees_moves(), [Moves::default(), cheers]);
+
+    // On both sides of a jump
+    server.wait(10.0);
+    player.gesture(&[(WAVE, 3)]).await;
+    player.jump(1.0, [0.0, 0.0, 5.0]).await;
+    player.gesture_at(1.0, 0, &[(CHEER, 4)]).await;
+    let waves = gestures(&[(Command::Wave, 3)]);
+    let cheers = gestures(&[(Command::Cheer, 4)]);
+    assert_eq!(watcher.sees_moves(), [waves, cheers]);
+}
+
+#[tokio::test]
+async fn a_player_can_gesture_while_posing_or_running() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    for (number, forward, expected) in [
+        (1, WALK_FORWARD, (Command::RunForward, NEW_RATE)),
+        (2, SIT, (Command::SitState, 1.0)),
+    ] {
+        let wave = u32::from(WAVE) | (number | 0x8000) << 16;
+        let fields = [0x5 | 1 << 11, 2, forward, wave, 1.0f32.to_bits()];
+        let motion = fields.map(u32::to_le_bytes).concat();
+        let data = [motion, player.position(), player.stamps(Some(1))].concat();
+        player.act(MOVE_TO_STATE, &data).await;
+        let moves = Moves {
+            gestures: vec![(Command::Wave, number as u16)],
+            forward: Some(expected),
+            ..Moves::default()
+        };
+        assert_eq!(watcher.sees_moves(), [moves]);
+    }
+}
+
+#[tokio::test]
+async fn a_flood_of_gestures_is_limited() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    let mut seen = 0;
+    for number in 1..=200 {
+        player.gesture(&[(WAVE, number)]).await;
+        for moves in watcher.sees_moves() {
+            seen += moves.gestures.len();
+        }
+    }
+    assert!((1..=10).contains(&seen), "{seen} gestures");
+}
+
+#[tokio::test]
+async fn only_gestures_at_their_own_speed_are_passed_on() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    let still = Moves::default();
+    for (number, speed) in [1e30, 0.0, -1.0, f32::NAN].into_iter().enumerate() {
+        player
+            .gesture_at(speed, 1, &[(WAVE, number as u16 + 1)])
+            .await;
+        assert_eq!(watcher.sees_moves(), slice::from_ref(&still), "{speed}");
+    }
+    // Logging out, a sitting pose and a key
+    for (number, command) in [0x11E, 0x13D, 0x05].into_iter().enumerate() {
+        player.gesture(&[(command, number as u16 + 10)]).await;
+        assert_eq!(
+            watcher.sees_moves(),
+            slice::from_ref(&still),
+            "{command:#x}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn other_motions_are_not_passed_on() {
     let server = Server::new();
@@ -1393,15 +1603,20 @@ async fn other_motions_are_not_passed_on() {
             .flat_map(|value| value.to_le_bytes())
             .collect()
     };
-    let (sitting, waving) = (0x4300_0143, 0x1300_0087);
+    // Lying dead, logging out, and waving, which isn't a pose
+    let (dead, logging_out, waving) = (0x4000_0011, 0x1000_011E, 0x1300_0087);
     let run = Some((Command::RunForward, NEW_RATE));
     for (motion, forward) in [
-        // Sitting down, in place of a direction
-        (u32s(&[0x7, 2, NON_COMBAT, sitting]), None),
-        (u32s(&[0x120, waving, sitting]), None),
+        // In place of a direction
+        (u32s(&[0x7, 2, NON_COMBAT, dead]), None),
+        (u32s(&[0x7, 2, NON_COMBAT, logging_out]), None),
+        (u32s(&[0x7, 2, NON_COMBAT, waving]), None),
+        // The number of a pose, but not its ID
+        (u32s(&[0x7, 2, NON_COMBAT, SIT & 0xFFFF]), None),
+        (u32s(&[0x120, waving, SIT]), None),
         // In a combat stance
         (u32s(&[0x7, 2, 0x8000_003C, WALK_FORWARD]), run.clone()),
-        // Two emotes besides running
+        // Two gestures without a number or speed besides running
         (
             u32s(&[
                 0x7 | 2 << 11,

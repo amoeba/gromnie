@@ -10,6 +10,13 @@
 //! The limits come from retail captures of January 2017, where fast
 //! characters ran 12.5 to 13.3 m/s, and from ACE's formulas.
 
+use std::io::Cursor;
+
+use asheron_rs::enums::HoldKey;
+use asheron_rs::readers::ACDataType;
+use asheron_rs::types::RawMotionState;
+
+use crate::emotes::{Gesture, Gestures, Pose};
 use crate::experience::CharacterStats;
 use crate::skills;
 
@@ -54,6 +61,9 @@ const NEWS_BURST: f64 = 30.0;
 /// The shortest jumps last about half a second.
 const JUMP_RATE: f64 = 2.0;
 const JUMP_BURST: f64 = 4.0;
+/// How many gestures others see, per second. Even short ones take longer.
+const GESTURE_RATE: f64 = 1.0;
+const GESTURE_BURST: f64 = 5.0;
 /// How long to wait before telling a client its position again, in seconds.
 const CORRECTION_INTERVAL: f64 = 2.0;
 /// How often a client is told where its own character is, per second. The
@@ -88,7 +98,6 @@ const TURN_RIGHT: u32 = 0x6500_000D;
 const TURN_LEFT: u32 = 0x6500_000E;
 const SIDESTEP_RIGHT: u32 = 0x6500_000F;
 const SIDESTEP_LEFT: u32 = 0x6500_0010;
-const HOLD_KEY_RUN: u32 = 2;
 const MAX_TURN_SPEED: f32 = 1.5;
 
 /// A place that can exist. It's in a landblock, and either in one of its
@@ -250,7 +259,8 @@ impl CharacterStats {
     }
 }
 
-/// How a character moves. It can't have any other motions than these.
+/// How a character moves. It can't have any other motions than these, and
+/// gestures.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Motion {
     pub(crate) forward: Option<Forward>,
@@ -269,6 +279,7 @@ pub(crate) enum Forward {
     Walk,
     Run,
     Back,
+    Pose(Pose),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -290,6 +301,8 @@ pub(crate) struct Sequences {
     pub(crate) force_position: u16,
     /// Whether the character is hidden.
     pub(crate) state: u16,
+    /// How many gestures there were. It isn't in any message.
+    pub(crate) gestures: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -299,6 +312,8 @@ pub(crate) struct Jump {
     pub(crate) velocity: [f32; 3],
     /// The number of the message that stops the character first.
     pub(crate) movement_sequence: u16,
+    /// How many gestures there were before it.
+    pub(crate) gestures: u16,
 }
 
 /// What can be told about a character.
@@ -314,6 +329,7 @@ pub(crate) struct Snapshot {
     /// Whether others can't see the character, as its client is still loading.
     /// Clients show an effect when this begins, and when it ends.
     pub(crate) hidden: bool,
+    pub(crate) gestures: Gestures,
     pub(crate) sequences: Sequences,
 }
 
@@ -325,15 +341,18 @@ impl Default for Snapshot {
             run_rate: 1.0,
             jump: None,
             hidden: false,
+            gestures: Gestures::default(),
             sequences: Sequences::default(),
         }
     }
 }
 
 /// What a client says that its character does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Report {
     kind: Kind,
+    /// Also those that the client reported before.
+    gestures: Vec<Gesture>,
     /// The number of the game action.
     sequence: u32,
     /// `None` if there can't be such a position.
@@ -383,36 +402,23 @@ impl Reader<'_> {
     }
 
     /// Read a RawMotionState, and keep the parts that are allowed.
-    ///
-    /// asheron-rs 0.3.3 can't read these: it expects 2 bytes for the stance
-    /// and for each command, but there are 4, and it gets the length of the
-    /// list wrong. This matches ACE and retail captures. Remove it when
-    /// asheron-rs is fixed (issue #187).
-    fn motion(&mut self) -> Option<Motion> {
-        let flags = self.u32()?;
-        let mut field = |flag: u32| match flags & flag {
-            0 => Some(None),
-            _ => self.u32().map(Some),
-        };
-        let hold_key = field(0x1)?;
-        // The stance doesn't matter, as others always see the same one.
-        field(0x2)?;
-        let forward = field(0x4)?;
-        // Each direction also has a key and a speed. ACE ignores them, except
-        // for how fast the mouse turns the character.
-        field(0x8)?;
-        field(0x10)?;
-        let sidestep = field(0x20)?;
-        field(0x40)?;
-        field(0x80)?;
-        let turn = field(0x100)?;
-        field(0x200)?;
-        let turn_speed = field(0x400)?.map(f32::from_bits);
-        // Other motions, like emotes: 8 bytes each.
-        let length = (flags >> 11) as usize * 8;
-        self.0 = self.0.get(length..)?;
+    fn motion(&mut self) -> Option<(Motion, Vec<Gesture>)> {
+        let mut cursor = Cursor::new(self.0);
+        let raw = RawMotionState::read(&mut cursor).ok()?;
+        self.0 = self.0.get(cursor.position() as usize..)?;
+        // The stance doesn't matter, as others always see the same one. Each
+        // direction also has a key and a speed. ACE ignores them, except for
+        // how fast the mouse turns the character.
+        let RawMotionState {
+            forward_command: forward,
+            sidestep_command: sidestep,
+            turn_command: turn,
+            turn_speed,
+            ..
+        } = raw;
+        let gestures = raw.commands.iter().filter_map(Gesture::new).collect();
 
-        let runs = hold_key == Some(HOLD_KEY_RUN);
+        let runs = raw.current_holdkey == Some(HoldKey::Run);
         let turn_speed = turn_speed
             .filter(|speed| speed.is_finite() && *speed != 0.0)
             .map(|speed| speed.clamp(-MAX_TURN_SPEED, MAX_TURN_SPEED))
@@ -422,7 +428,8 @@ impl Reader<'_> {
                 Some(WALK_FORWARD) if !runs => Some(Forward::Walk),
                 Some(WALK_FORWARD | RUN_FORWARD) => Some(Forward::Run),
                 Some(WALK_BACKWARDS) => Some(Forward::Back),
-                _ => None,
+                Some(id) => Pose::from_motion_id(id).map(Forward::Pose),
+                None => None,
             },
             sidestep: match sidestep {
                 Some(SIDESTEP_RIGHT) => Some(Sidestep::Right),
@@ -437,10 +444,12 @@ impl Reader<'_> {
             runs: false,
             charging_jump: false,
         };
-        Some(Motion {
-            runs: runs && (motion.forward.is_some() || motion.sidestep.is_some()),
+        let walks = !matches!(motion.forward, None | Some(Forward::Pose(_)));
+        let motion = Motion {
+            runs: runs && (walks || motion.sidestep.is_some()),
             ..motion
-        })
+        };
+        Some((motion, gestures))
     }
 
     fn report(mut self, sequence: u32, kind: Kind) -> Option<Report> {
@@ -449,6 +458,7 @@ impl Reader<'_> {
         self.u16()?; // Server control, which ACE ignores too
         let mut report = Report {
             kind,
+            gestures: Vec::new(),
             sequence,
             position,
             instance,
@@ -485,8 +495,9 @@ impl Report {
     /// Movement_MoveToState.
     pub(crate) fn parse_motion(sequence: u32, data: &[u8]) -> Option<Self> {
         let mut reader = Reader(data);
-        let motion = reader.motion()?;
-        reader.report(sequence, Kind::Motion(motion))
+        let (motion, gestures) = reader.motion()?;
+        let report = reader.report(sequence, Kind::Motion(motion))?;
+        Some(Self { gestures, ..report })
     }
 
     /// Movement_Jump. ACE and asheron-rs expect the sequence numbers right
@@ -565,6 +576,9 @@ pub(crate) struct Body {
     fall: Budget,
     news: Budget,
     jumps: Budget,
+    gestures: Budget,
+    /// The client's number of its last gesture.
+    last_gesture: u16,
     /// The number of the last report of each kind.
     last_reports: [Option<u32>; 3],
     corrected_at: f64,
@@ -608,6 +622,8 @@ impl Body {
             fall: Budget::new(MAX_FALL_SPEED, MAX_FALL_SPEED * LAG),
             news: Budget::new(NEWS_RATE, NEWS_BURST),
             jumps: Budget::new(JUMP_RATE, JUMP_BURST),
+            gestures: Budget::new(GESTURE_RATE, GESTURE_BURST),
+            last_gesture: 0,
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             own_position: 0,
@@ -697,6 +713,7 @@ impl Body {
             Kind::Motion(motion) => {
                 self.state.motion = motion;
                 self.state.run_rate = self.run_rate;
+                self.gesture(now, &report.gestures);
                 bump(&mut self.state.sequences.movement);
                 self.has_news = true;
             }
@@ -716,6 +733,20 @@ impl Body {
     /// The same, unless the client was told too often.
     fn answer(&mut self, now: f64) -> Option<Snapshot> {
         self.answers.spend(now, 1.0).then(|| self.own_state())
+    }
+
+    /// Make the gestures that are new, unless there are too many.
+    fn gesture(&mut self, now: f64, gestures: &[Gesture]) {
+        for gesture in gestures {
+            if !gesture.is_after(self.last_gesture) {
+                continue;
+            }
+            self.last_gesture = gesture.number();
+            if self.gestures.spend(now, 1.0) {
+                self.state.gestures.add(gesture);
+            }
+        }
+        self.state.sequences.gestures = self.state.gestures.count();
     }
 
     /// Whether this isn't a replay, or older than the last report of its kind
@@ -773,6 +804,7 @@ impl Body {
             takeoff: self.state.position,
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
+            gestures: self.state.sequences.gestures,
         });
         self.jumped_at = now;
         self.has_news = true;
@@ -907,6 +939,7 @@ mod tests {
     fn report(sequence: u32, kind: Kind, origin: [f32; 3]) -> Report {
         Report {
             kind,
+            gestures: Vec::new(),
             sequence,
             position: Position::new(Position::SPAWN.cell, origin, [1.0, 0.0, 0.0, 0.0]),
             instance: INSTANCE_SEQUENCE,

@@ -69,6 +69,7 @@ mod allegiance;
 pub mod appearance;
 mod charter;
 mod connection;
+mod emotes;
 mod examine;
 pub mod experience;
 mod fellowship;

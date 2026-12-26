@@ -1185,8 +1185,8 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "Header": 0xDEAD,
                 "Name": "Magic Sword",
-                "WeenieClassId": {},
-                "Icon": {},
+                "WeenieClassId": 1,
+                "Icon": 0,
                 "Type": "ARMOR",
                 "Behavior": "PLAYER",
                 "Header2": 7,
