@@ -74,6 +74,10 @@ const ANSWER_BURST: f64 = 5.0;
 /// work it out from the jump, and a position would interrupt it. The highest
 /// jump takes 4.3 seconds.
 const AIRBORNE_SILENCE: f64 = 4.5;
+/// How long after a jump others are told that the character runs on. It has
+/// to leave the ground in their clients first: see `motion_goes_with`. The
+/// shortest jumps last about half a second.
+const RESUME_DELAY: f64 = 0.2;
 
 /// The number of a character's incarnation. Nothing changes it yet.
 pub(crate) const INSTANCE_SEQUENCE: u16 = 1;
@@ -300,6 +304,10 @@ pub(crate) struct Jump {
     pub(crate) movement_sequence: u16,
     /// How many gestures there were before it.
     pub(crate) gestures: u16,
+    /// The number of the last position that others have to know. They're only
+    /// told where the jump starts if they don't: in their clients, the
+    /// character goes back there after it lands.
+    pub(crate) needs_position: u16,
 }
 
 /// What can be told about a character.
@@ -314,6 +322,22 @@ pub(crate) struct Snapshot {
     pub(crate) jump: Option<Jump>,
     pub(crate) gestures: Gestures,
     pub(crate) sequences: Sequences,
+}
+
+impl Snapshot {
+    /// Whether there's a motion after `jump` that can be told together with
+    /// it. A client that knows already that the character walks on takes the
+    /// jump's speed from that, and it hardly leaves the ground.
+    pub(crate) fn motion_goes_with(&self, jump: &Jump) -> bool {
+        let walks = self.motion.forward.is_some() || self.motion.sidestep.is_some();
+        self.sequences.movement != jump.movement_sequence && !walks && self.moves_since(jump)
+    }
+
+    /// Whether it does anything that others don't see in the jump. They see
+    /// it stop first.
+    fn moves_since(&self, jump: &Jump) -> bool {
+        self.motion != Motion::default() || self.sequences.gestures != jump.gestures
+    }
 }
 
 impl Default for Snapshot {
@@ -570,8 +594,14 @@ pub(crate) struct Body {
     answers: Budget,
     /// The position that others know about, or will.
     told: Position,
-    /// When it jumped last.
-    jumped_at: f64,
+    /// Since when others haven't been told where it is, because it jumps.
+    hidden_since: Option<f64>,
+    /// The number of the last position that others have to know, even if it
+    /// jumps before they're told.
+    needs_position: u16,
+    /// When to tell others how it moves after a jump, if it hasn't landed by
+    /// then.
+    resumes_at: Option<f64>,
 }
 
 impl Default for Body {
@@ -592,7 +622,9 @@ impl Default for Body {
             own_position: 0,
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
             told: Position::SPAWN,
-            jumped_at: f64::NEG_INFINITY,
+            hidden_since: None,
+            needs_position: 0,
+            resumes_at: None,
         }
     }
 }
@@ -639,7 +671,6 @@ impl Body {
         let Some(position) = report.position.filter(|to| self.can_go_to(now, to)) else {
             self.corrected_at = now;
             self.stop();
-            bump(&mut self.state.sequences.position);
             bump(&mut self.state.sequences.force_position);
             // Without an answer now, there's one after `CORRECTION_INTERVAL`.
             return self.answer(now).map(Correction::PullBack);
@@ -650,17 +681,24 @@ impl Body {
         }
         let landed = !report.airborne && self.state.jump.take().is_some();
         if landed {
+            self.resumes_at = None;
             // Others saw the character stop for the jump.
             bump(&mut self.state.sequences.movement);
         }
-        let silent =
-            self.state.jump.is_some() && (0.0..AIRBORNE_SILENCE).contains(&(now - self.jumped_at));
+        let silent = self.state.jump.is_some() && self.can_hide(now);
         // Someone who came during a jump saw the character in the air, so
         // landing counts even if it's where the jump started.
         if landed || self.told != position && !silent {
             self.told = position;
             bump(&mut self.state.sequences.position);
             self.has_news = true;
+            if self.state.jump.is_none() && !matches!(report.kind, Kind::Jump(_)) {
+                self.end_hiding();
+            }
+            // The numbers wrap, so an old one would look new at some point.
+            let position = self.state.sequences.position;
+            let age = position.wrapping_sub(self.needs_position);
+            self.needs_position = position.wrapping_sub(age.min(0x4000));
         }
         match report.kind {
             Kind::Position => {}
@@ -668,8 +706,10 @@ impl Body {
                 self.state.motion = motion;
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
-                bump(&mut self.state.sequences.movement);
-                self.has_news = true;
+                if self.resumes_at.is_none() {
+                    bump(&mut self.state.sequences.movement);
+                    self.has_news = true;
+                }
             }
             Kind::Jump(velocity) => self.jump(now, velocity),
         }
@@ -740,6 +780,20 @@ impl Body {
             && self.fall.spend(now, fall)
     }
 
+    /// Whether others can still go without its position. Jumping again and
+    /// again doesn't make that longer.
+    fn can_hide(&self, now: f64) -> bool {
+        self.hidden_since
+            .is_none_or(|since| (0.0..AIRBORNE_SILENCE).contains(&(now - since)))
+    }
+
+    /// Whoever hasn't been told the position by now has to be.
+    fn end_hiding(&mut self) {
+        if self.hidden_since.take().is_some() {
+            self.needs_position = self.state.sequences.position;
+        }
+    }
+
     fn jump(&mut self, now: f64, velocity: [f32; 3]) {
         if std::mem::take(&mut self.state.motion.charging_jump) {
             // Others have to know, even if the jump is refused.
@@ -747,8 +801,14 @@ impl Body {
             self.has_news = true;
         }
         if !self.jumps.spend(now, 1.0) {
+            self.end_hiding();
             return;
         }
+        if !self.can_hide(now) {
+            self.end_hiding();
+        }
+        self.hidden_since.get_or_insert(now);
+        self.resumes_at = Some(now + RESUME_DELAY);
         let [x, y, up] = velocity.map(f64::from);
         let slower = (MAX_SPEED / x.hypot(y)).min(1.0);
         let [x, y] = self.state.position.turn([x * slower, y * slower]);
@@ -759,15 +819,20 @@ impl Body {
             velocity: [x as f32, y as f32, up.min(MAX_JUMP_SPEED) as f32],
             movement_sequence: self.state.sequences.movement,
             gestures: self.state.sequences.gestures,
+            needs_position: self.needs_position,
         });
-        self.jumped_at = now;
         self.has_news = true;
     }
 
+    /// Others have to know where it is after this.
     fn stop(&mut self) {
         self.state.motion = Motion::default();
         self.state.jump = None;
+        self.hidden_since = None;
+        self.resumes_at = None;
         bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.position);
+        self.needs_position = self.state.sequences.position;
         self.has_news = true;
     }
 
@@ -778,7 +843,6 @@ impl Body {
         self.told = to;
         self.corrected_at = now;
         let sequences = &mut self.state.sequences;
-        bump(&mut sequences.position);
         bump(&mut sequences.teleport);
         bump(&mut sequences.server_control);
         Correction::Teleport(self.own_state())
@@ -787,6 +851,15 @@ impl Body {
     /// Whether others should be told about the character now. If so, whoever
     /// is near `announced` and `position` has to be.
     pub(crate) fn has_news(&mut self, now: f64) -> bool {
+        // Also if the clock went back.
+        let is_due = |at: &mut f64| *at <= now || *at > now + RESUME_DELAY;
+        let resumes = self.resumes_at.take_if(is_due).is_some();
+        // Others saw the character stop for the jump.
+        let jump = self.state.jump.filter(|_| resumes);
+        if jump.is_some_and(|jump| self.state.moves_since(&jump)) {
+            bump(&mut self.state.sequences.movement);
+            self.has_news = true;
+        }
         self.has_news && self.news.spend(now, 1.0)
     }
 
@@ -1030,6 +1103,22 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_who_never_jumps_has_no_old_position_to_tell() {
+        let mut body = Body::default();
+        for i in 1..=70_000u32 {
+            let x = if i % 2 == 0 { 109.0 } else { 110.0 };
+            let now = f64::from(i);
+            body.follow(now, &report(i, Kind::Position, [x, 108.0, 0.0]));
+            let age = body
+                .state
+                .sequences
+                .position
+                .wrapping_sub(body.needs_position);
+            assert!(age <= 0x4000, "{age} after {i}");
+        }
+    }
+
+    #[test]
     fn a_fall_without_a_jump_is_told_at_once() {
         let mut body = Body::default();
         body.follow(10.0, &report(1, Kind::Position, [109.0, 108.0, 5.0]));
@@ -1115,21 +1204,40 @@ mod tests {
         body.follow(50.0, &airborne(2, 109.0));
         assert_eq!(body.state.sequences.position, told.wrapping_add(1));
 
+        let running = Motion {
+            forward: Some(Forward::Run),
+            ..Motion::default()
+        };
+        body.follow(100.0, &report(3, Kind::Motion(running), here));
+        body.follow(100.0, &report(4, Kind::Jump([0.0, 5.0, 5.0]), here));
+        body.announce();
+        assert!(!body.has_news(100.1), "it's too early to run on");
+        assert!(body.has_news(50.0));
+
         body.teleport(100.0, Position::SPAWN);
-        let correction = body.follow(50.0, &report(3, Kind::Position, here));
+        let correction = body.follow(50.0, &report(5, Kind::Position, here));
         assert!(matches!(correction, Some(Correction::Teleport(_))));
     }
 
     #[test]
     fn jumping_again_and_again_does_not_hide_anyone() {
         let mut body = Body::default();
-        for i in 0..10u8 {
-            let told = body.state.sequences.position;
+        let mut told = Vec::new();
+        for i in 0..12u8 {
             let x = 110.0 + f32::from(i);
             let jump = Kind::Jump([0.0, 5.0, 5.0]);
             body.follow(f64::from(i), &report(i.into(), jump, [x, 108.0, 0.0]));
-            assert_eq!(body.state.sequences.position, told.wrapping_add(1));
+            if body.state.jump.unwrap().needs_position == body.state.sequences.position {
+                told.push(i);
+            }
         }
+        assert_eq!(told, [5, 10]);
+        // Nor does it make the last jump's silence any longer.
+        let sequence = body.state.sequences.position;
+        body.follow(14.4, &airborne(12, 122.0));
+        assert_eq!(body.state.sequences.position, sequence);
+        body.follow(14.6, &airborne(13, 123.0));
+        assert_eq!(body.state.sequences.position, sequence.wrapping_add(1));
     }
 
     #[test]
