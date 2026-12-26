@@ -9,6 +9,8 @@ use std::sync::Arc;
 use common::*;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::handshake::{Handshake, MAX_LOGINS};
+use gromnie_server_core::moderation::Role;
+use gromnie_server_core::store::MemoryStore;
 
 const DDD_RESPONSE: u32 = 0xF7E6;
 
@@ -73,6 +75,30 @@ async fn a_player_who_was_pushed_out_can_log_in_again() {
     player.conn = handshake.take_connection().expect("the player connected");
     let ari = server.store.list_characters("player").await.unwrap()[0].id;
     assert!(entered(&player.enter(ari).await));
+}
+
+#[tokio::test]
+async fn a_player_who_was_booted_while_waiting_can_log_in_again() {
+    let store = Arc::new(MemoryStore::new());
+    let server = Arc::new(Server::with_store(store.clone()));
+    server.add("player", "Ari").await;
+    let mo = server.add("staff", "Mo").await;
+    assert!(store.set_role("staff", Role::Moderator).unwrap());
+    let mut moderator = server.enter("staff", mo).await;
+    let mut handshake = handshake(&server);
+    let answer = handshake.handle_datagram(&login("player")).await;
+
+    moderator.send(talk("@boot Ari")).await;
+    let booted = handshake.handle_datagram(&login("player")).await;
+    assert_eq!(booted.len(), 1);
+    assert_ne!(booted, answer);
+    let again = handshake.handle_datagram(&login("player")).await;
+    assert!(!again.is_empty(), "logging in again gets no answer");
+    let mut player = server.connect("player");
+    player.sealer.receive(&again[0]);
+    let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
+    assert!(!handshake.handle_datagram(&response).await.is_empty());
+    assert!(handshake.take_connection().is_some());
 }
 
 #[tokio::test]
