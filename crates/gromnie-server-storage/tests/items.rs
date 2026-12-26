@@ -815,6 +815,40 @@ async fn an_outdated_swap_changes_nothing() {
     }
 }
 
+/// They have the same class, amount, pack and place, so only their IDs tell who
+/// gets which. A swap creates nothing, so there's no new ID to mix up either.
+#[tokio::test]
+async fn equal_items_go_to_the_right_player() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        for name in ["Ari", "Bo", "Bo", "Ari"] {
+            store.give(name, stack(APPLE, 5).await).unwrap();
+        }
+        let [a, b, c, d] = [0, 1, 2, 3].map(|index| FIRST_ITEM_ID + index);
+        let ids = async |owner| {
+            let items = store.list_items(owner).await.unwrap();
+            assert!(
+                items
+                    .iter()
+                    .all(|item| (item.class, item.amount) == (APPLE, 5))
+            );
+            items.iter().map(|item| item.id).collect::<Vec<_>>()
+        };
+        for (gives, gets, aris, bos) in [
+            (vec![a], vec![b], [b, d], [a, c]),
+            (vec![b, d], vec![a, c], [a, c], [b, d]),
+        ] {
+            let theirs = inventory(&*store, bo).await;
+            let has = inventory(&*store, ari).await;
+            let planned = has.trade(&gives, bo, &theirs, &gets).unwrap().0;
+            let moved = store.move_items(ari, &planned).await.unwrap();
+            assert_eq!(moved.unwrap().new_id, None);
+            assert_eq!([ids(ari).await, ids(bo).await], [aris, bos]);
+        }
+    }
+}
+
 /// An item is with someone or on the ground, and only there has it a location.
 #[tokio::test]
 async fn the_database_refuses_items_that_are_in_two_places() {

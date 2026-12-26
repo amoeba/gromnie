@@ -1282,10 +1282,10 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         assert!(run_on_d1(&persist, &to_friend).is_empty(), "only once");
         become_stacks(&[(new, 5)]).await;
         assert!(!has_new(owner).await && has_new(friend).await);
-        // They swap it for something else, unless one of the items has changed.
+        // They swap it for an equal one, unless one of the items has changed.
         let other = {
             let shard = rusqlite::Connection::open(&file).unwrap();
-            let sql = "INSERT INTO items (class, amount, owner) VALUES (258, 1, ?1) RETURNING id";
+            let sql = "INSERT INTO items (class, amount, owner) VALUES (258, 5, ?1) RETURNING id";
             let id = shard.query_row(sql, [owner], |row| row.get::<_, u32>(0));
             id.unwrap()
         };
