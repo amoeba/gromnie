@@ -16,6 +16,7 @@ use asheron_rs::writers::ACWritable;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::store::Store;
 
 use common::items::*;
@@ -1044,6 +1045,30 @@ async fn nobody_pays_with_offered_coins() {
     assert_eq!(hears(&mut bob), [], "nothing about it changed");
     alice.send(reset()).await;
     traded(&mut alice, buy(&apple)).await;
+}
+
+/// Otherwise the other one could agree to get what an NPC has already.
+#[tokio::test]
+async fn npcs_do_not_take_offered_items() {
+    let [_, tomas] = temporary();
+    let test = Test::with_npcs(vec![tomas.clone()]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let (mut alice, mut bob) = enter(&test, bo).await;
+    let apples = test.give(APPLE, 5).await;
+    start(&mut alice, &mut bob, bo).await;
+    alice.send(offer(apples)).await;
+    hears(&mut bob);
+    for amount in [5, 1] {
+        assert_eq!(
+            tell(&mut alice, give(tomas.id, apples, amount)).await,
+            [Told::Refused(apples, WeenieError::TradeItemBeingTraded)]
+        );
+    }
+    assert_eq!(test.has().await, [(apples, 5, 0)]);
+    assert_eq!(hears(&mut bob), [], "nothing about it changed");
+    alice.send(reset()).await;
+    alice.send(give(tomas.id, apples, 1)).await;
+    assert!(test.has().await.contains(&(apples, 4, 0)));
 }
 
 /// How often the store is used until a swap is stored.

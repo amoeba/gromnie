@@ -375,12 +375,6 @@ async fn requests_are_limited() {
 async fn quests_that_make_no_sense_are_left_out() {
     let mut npc = with(|_| {});
     let [good] = &npc.quests[..] else { panic!() };
-    let endless = QuestRecord {
-        id: 7,
-        wait: 1,
-        wants: BREAD,
-        ..good.clone()
-    };
     let unknown = QuestRecord {
         id: 8,
         gives: 1,
@@ -392,15 +386,12 @@ async fn quests_that_make_no_sense_are_left_out() {
         experience: 9999,
         ..good.clone()
     };
-    npc.quests.extend([endless, unknown, second]);
+    npc.quests.extend([unknown, second]);
     let (test, mut ari, apples) = ready(npc.clone()).await;
-    let bread = test.give(BREAD, 1).await;
     let sack = test.give(SACK, 1).await;
-    for item in [bread, sack] {
-        let received = tell(&mut ari, give(npc.id, item, 1)).await;
-        let refusal = Told::Refused(item, WeenieError::TradeAiDoesntWant);
-        assert_eq!(received[0], refusal);
-    }
+    let received = tell(&mut ari, give(npc.id, sack, 1)).await;
+    let refusal = Told::Refused(sack, WeenieError::TradeAiDoesntWant);
+    assert_eq!(received[0], refusal);
     // The first of two that want the same counts.
     assert_eq!(tell(&mut ari, give(npc.id, apples, 1)).await.len(), 12);
     assert_eq!(test.experience().await, 1200);

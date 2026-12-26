@@ -31,6 +31,9 @@ impl Connection {
         request: InventoryGiveObjectRequest,
     ) -> Result<Vec<Vec<u8>>, NoGift> {
         let id = request.object_id.0;
+        if self.is_traded(id) {
+            return Err(WeenieError::TradeItemBeingTraded.into());
+        }
         let npc = self.npc_in_reach(request.target_id.0)?;
         let (character_id, _) = self.actor_identity();
         let failed = WeenieError::ActionCancelled;
