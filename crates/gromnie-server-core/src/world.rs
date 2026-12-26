@@ -1132,6 +1132,8 @@ impl Drop for Presence {
 mod tests {
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::items::{Item, Stack, WORN};
+    use asheron_rs::enums::EquipMask;
 
     fn fellow(id: u32) -> Fellow {
         Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
@@ -1275,6 +1277,38 @@ mod tests {
         assert_eq!(names(&watcher.look(0.0)), ["-2", "+2"]);
         assert_eq!(names(&old.look(0.0)), [""; 0]);
         assert_eq!(names(&new.look(0.0)), ["+1"]);
+    }
+
+    /// The client still knows an item in the hand of someone who vanished, and
+    /// then sees it in another one, whose owner gives it to the player.
+    #[test]
+    fn a_gift_that_two_others_held_is_not_put_away_again() {
+        let world = Arc::new(World::new());
+        let mut receiver = enter(&world, fellow(1), 0);
+        let _vanished = enter(&world, fellow(2), 0);
+        let giver = enter(&world, fellow(3), 0);
+        let mut definitions = crate::items::definitions::temporary().into_iter();
+        let dagger = definitions.find(|kind| kind.name == "Dagger").unwrap();
+        let slots = EquipMask::MELEE_WEAPON;
+        let mut item = Item {
+            id: 0x8000_0001,
+            stack: Stack::new(dagger.into(), 1).unwrap(),
+            container: WORN,
+            place: slots.bits(),
+        };
+        giver.hold(std::slice::from_ref(&item));
+        receiver.look(0.0);
+        let vanished = receiver.seen.get_mut(&2).unwrap();
+        vanished.held.insert(item.id, slots);
+        vanished.gone_at = Some(0.0);
+
+        giver.hold(&[]);
+        (item.container, item.place) = (0, 0);
+        let from = "Player 3".into();
+        let id = item.id;
+        giver.hand_over(1, gifts::Gift { from, item });
+        assert_eq!(receiver.take_gifts().left_world, [id]);
+        assert_eq!(names(&receiver.look(0.0)), ["-2", "+2"]);
     }
 
     #[test]
