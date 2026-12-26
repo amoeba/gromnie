@@ -1352,10 +1352,10 @@ impl Player {
     /// Make gestures while standing still, each with the client's number for
     /// it.
     async fn gesture(&mut self, gestures: &[(u16, u16)]) -> Vec<Seen> {
-        self.gesture_at(1.0, gestures).await
+        self.gesture_at(1.0, 1, gestures).await
     }
 
-    async fn gesture_at(&mut self, speed: f32, gestures: &[(u16, u16)]) -> Vec<Seen> {
+    async fn gesture_at(&mut self, speed: f32, contact: u8, gestures: &[(u16, u16)]) -> Vec<Seen> {
         let mut data = ((gestures.len() as u32) << 11).to_le_bytes().to_vec();
         for (command, number) in gestures {
             data.extend(command.to_le_bytes());
@@ -1363,7 +1363,7 @@ impl Player {
             data.extend(speed.to_le_bytes());
         }
         data.extend(self.position());
-        data.extend(self.stamps(Some(1)));
+        data.extend(self.stamps(Some(contact)));
         self.act(MOVE_TO_STATE, &data).await
     }
 }
@@ -1427,6 +1427,22 @@ async fn a_watcher_who_is_behind_sees_the_gestures_it_missed() {
 }
 
 #[tokio::test]
+async fn a_jump_does_not_hide_the_gesture_before_it() {
+    let server = Server::new();
+    let [mut player, mut watcher] = server.two().await;
+    player.gesture(&[(WAVE, 1)]).await;
+    player.jump(1.0, [0.0, 0.0, 5.0]).await;
+    let waves = gestures(&[(Command::Wave, 1)]);
+    assert_eq!(watcher.sees_moves(), [waves]);
+
+    // One that's made in the air comes after the jump, and only once.
+    player.jump(1.0, [0.0, 0.0, 5.0]).await;
+    player.gesture_at(1.0, 0, &[(CHEER, 2)]).await;
+    let cheers = gestures(&[(Command::Cheer, 2)]);
+    assert_eq!(watcher.sees_moves(), [Moves::default(), cheers]);
+}
+
+#[tokio::test]
 async fn a_player_can_gesture_while_posing_or_running() {
     let server = Server::new();
     let [mut player, mut watcher] = server.two().await;
@@ -1468,7 +1484,9 @@ async fn only_gestures_at_their_own_speed_are_passed_on() {
     let [mut player, mut watcher] = server.two().await;
     let still = Moves::default();
     for (number, speed) in [1e30, 0.0, -1.0, f32::NAN].into_iter().enumerate() {
-        player.gesture_at(speed, &[(WAVE, number as u16 + 1)]).await;
+        player
+            .gesture_at(speed, 1, &[(WAVE, number as u16 + 1)])
+            .await;
         assert_eq!(watcher.sees_moves(), slice::from_ref(&still), "{speed}");
     }
     // Logging out, a sitting pose and a key
