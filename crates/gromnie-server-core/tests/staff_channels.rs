@@ -394,6 +394,18 @@ async fn whoever_loses_the_right_while_speaking_is_not_heard() {
 }
 
 #[tokio::test]
+async fn a_replaced_session_only_learns_that() {
+    let notice = "Your character has entered the world from somewhere else.";
+    for action in [about(LIST, ABUSE), about(JOIN, ABUSE), about(INDEX, 0)] {
+        let mut staff = staff().await;
+        let id = staff.store.find("Ada").await;
+        let ask = staff.store.start_after(0, staff.admin.send(action));
+        let _new = staff.server.enter("ada", id).await;
+        assert_eq!(shown(&ask.await), [Shown::Text(notice.into())]);
+    }
+}
+
+#[tokio::test]
 async fn nobody_speaks_while_roles_cannot_be_read() {
     let mut staff = staff().await;
     staff.store.failing.store(true, Ordering::Relaxed);

@@ -110,6 +110,9 @@ impl Connection {
             Ok(role) => self.flow.role = role.min(self.flow.role),
             Err(line) => return self.build_textbox_string(&line),
         }
+        if !self.presence.as_ref().is_some_and(|p| p.is_current()) {
+            return self.drain_mailbox();
+        }
         if self.flow.role < action.needs() {
             return self.refuse_staff_channel(speaks);
         }

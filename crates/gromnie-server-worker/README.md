@@ -58,6 +58,8 @@ wrangler d1 execute gromnie-auth --remote --command \
   "INSERT OR REPLACE INTO advocates SELECT name, created_at FROM accounts WHERE name = 'their-account'"
 ```
 
+For the native server, it's `gromnie-server set-role their-account advocate`.
+
 An account can be in both tables. To take every role away, delete it from both:
 
 ```bash
