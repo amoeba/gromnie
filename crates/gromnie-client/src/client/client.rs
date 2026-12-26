@@ -2873,6 +2873,34 @@ mod tests {
         assert!(client.pending_trade().is_none());
     }
 
+    /// ACE sends 0x1 for a normal close, and retail servers sent 0x451 for most closes.
+    /// These are the bytes on the wire, since a reason that can't be read leaves the
+    /// trade open.
+    #[tokio::test]
+    async fn every_close_reason_ends_the_trade() {
+        for reason in [0x0_u32, 0x1, 0x2, 0x51, 0x451] {
+            let (mut client, mut event_rx) = trading_client().await;
+            while event_rx.try_recv().is_ok() {}
+
+            let mut message = ordered_game_event_message_for(GameEventType::TradeCloseTrade);
+            message.data.truncate(16);
+            message.data.extend_from_slice(&reason.to_le_bytes());
+            client.handle_message(message);
+
+            assert!(client.pending_trade().is_none(), "reason {reason:#x}");
+            match event_rx.try_recv().expect("expected an event") {
+                ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) => {
+                    assert!(
+                        matches!(event.event, gromnie_events::GameEventMsg::TradeClosed),
+                        "reason {reason:#x}: got {:?}",
+                        event.event
+                    );
+                }
+                other => panic!("reason {reason:#x}: expected TradeClosed, got {other:?}"),
+            }
+        }
+    }
+
     /// The server doesn't send a close to a player who leaves.
     #[tokio::test]
     async fn leaving_the_world_ends_the_trade() {
