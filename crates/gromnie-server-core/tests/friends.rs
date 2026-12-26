@@ -16,6 +16,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -33,7 +34,7 @@ use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 use tokio::sync::Notify;
@@ -342,8 +343,13 @@ impl Store for TestStore {
         })
     }
 
-    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
-        self.inner.add_time_played(id, seconds)
+    fn save_played(
+        &self,
+        id: u32,
+        seconds: u32,
+        place: Option<Position>,
+    ) -> StoreFuture<'_, Played> {
+        self.inner.save_played(id, seconds, place)
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

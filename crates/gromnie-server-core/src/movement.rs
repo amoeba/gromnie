@@ -630,8 +630,11 @@ pub(crate) enum Correction {
 #[derive(Debug)]
 pub(crate) struct Body {
     state: Snapshot,
-    /// Where it entered the world, and where recalls take it.
+    /// The town where it started. Recalls take it there.
     pub(crate) home: Position,
+    /// Where it was last on the ground, as far as its client said. It comes back
+    /// there.
+    ground: Position,
     /// How fast it runs from its next motion on, as a factor.
     pub(crate) run_rate: f32,
     /// Where it was when others were last told about it.
@@ -681,16 +684,17 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    /// The body of a character that enters the world at `home`, hidden.
-    pub(crate) fn enter(now: f64, home: Position) -> Self {
+    /// The body of a character that enters the world at `place`, hidden.
+    pub(crate) fn enter(now: f64, home: Position, place: Position) -> Self {
         Self {
             state: Snapshot {
                 hidden: true,
-                ..Snapshot::at(home)
+                ..Snapshot::at(place)
             },
             home,
+            ground: place,
             run_rate: 1.0,
-            announced: home,
+            announced: place,
             has_news: false,
             travel: Budget::new(MAX_SPEED, MAX_SPEED * LAG),
             fall: Budget::new(MAX_FALL_SPEED, MAX_FALL_SPEED * LAG),
@@ -706,9 +710,9 @@ impl Body {
                 number: 0,
             },
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
-            told: home,
+            told: place,
             loading: true,
-            loading_at: home,
+            loading_at: place,
             loading_since: now,
             has_loaded: false,
             flashes: Budget::new(FLASH_RATE, FLASH_BURST),
@@ -737,6 +741,11 @@ impl Body {
     pub(crate) fn footing(&self) -> Position {
         let jump = self.state.jump;
         jump.map_or(self.state.position, |jump| jump.takeoff)
+    }
+
+    /// Where to enter the world the next time.
+    pub(crate) fn ground(&self) -> Position {
+        self.ground
     }
 
     pub(crate) fn announced(&self) -> &Position {
@@ -777,6 +786,9 @@ impl Body {
             if self.loading && position.distance(&self.loading_at) > LOADING_RANGE {
                 self.show();
             }
+        }
+        if !report.airborne {
+            self.ground = position;
         }
         let landed = !report.airborne && self.state.jump.take().is_some();
         if landed {
@@ -939,6 +951,7 @@ impl Body {
     pub(crate) fn teleport(&mut self, now: f64, to: Position) -> Correction {
         self.stop();
         self.state.position = to;
+        self.ground = to;
         self.told = to;
         self.corrected_at = now;
         let sequences = &mut self.state.sequences;
@@ -1061,7 +1074,7 @@ mod tests {
 
     /// The body of a character whose client has loaded the world.
     fn loaded_body() -> Body {
-        let mut body = Body::enter(0.0, Position::HOLTBURG);
+        let mut body = Body::enter(0.0, Position::HOLTBURG, Position::HOLTBURG);
         body.finish_loading();
         body
     }
@@ -1448,7 +1461,7 @@ mod tests {
 
     #[test]
     fn a_character_is_hidden_until_its_client_has_loaded() {
-        let mut body = Body::enter(100.0, Position::HOLTBURG);
+        let mut body = Body::enter(100.0, Position::HOLTBURG, Position::HOLTBURG);
         assert!(body.state().hidden);
         let told = |hidden, number| Visibility { hidden, number };
         assert_eq!(body.finish_loading(), Some(told(false, 1)));
@@ -1465,7 +1478,7 @@ mod tests {
 
     #[test]
     fn hiding_ends_after_a_while() {
-        let mut body = Body::enter(100.0, Position::HOLTBURG);
+        let mut body = Body::enter(100.0, Position::HOLTBURG, Position::HOLTBURG);
         body.show_if_overdue(129.9);
         assert!(body.state().hidden);
         body.show_if_overdue(130.0);
@@ -1485,7 +1498,7 @@ mod tests {
         assert!(!body.state().hidden);
 
         // If the clock is set back, it doesn't take longer.
-        let mut body = Body::enter(100.0, Position::HOLTBURG);
+        let mut body = Body::enter(100.0, Position::HOLTBURG, Position::HOLTBURG);
         body.show_if_overdue(99.0);
         assert!(!body.state().hidden);
     }

@@ -66,7 +66,7 @@ async fn play(server: &Server, player: &mut Player, seconds: u64) {
 }
 
 async fn stored(server: &Server, id: u32) -> u32 {
-    server.store.add_time_played(id, 0).await.unwrap()
+    server.store.save_played(id, 0, None).await.unwrap().seconds
 }
 
 #[tokio::test]
@@ -251,7 +251,7 @@ async fn a_store_that_fails_does_not_lose_time() {
     play(&server, &mut player, 400).await;
     let received = ask(&mut player, QUERY_AGE, 0).await;
     assert_eq!(text(&received), "Couldn't look that up. Try again later.");
-    assert!(player.log().contains("STORE_ERROR add_time_played"));
+    assert!(player.log().contains("STORE_ERROR save_played"));
     store.failing.store(false, Ordering::Relaxed);
     assert_eq!(age(&mut player).await, "6m 40s");
     assert_eq!(age(&mut player).await, "6m 40s", "counted once");
@@ -322,7 +322,7 @@ async fn time_played_has_a_limit() {
     let server = Server::new();
     let id = server.add("one", "Ari").await;
     for seconds in [MAX_TIME_PLAYED - HOUR, u32::MAX, u32::MAX] {
-        server.store.add_time_played(id, seconds).await.unwrap();
+        server.store.save_played(id, seconds, None).await.unwrap();
     }
     let mut player = server.enter("one", id).await;
     play(&server, &mut player, 600).await;
