@@ -323,6 +323,25 @@ async fn plain_pings_are_fine_but_do_not_count() {
     assert!(player.talks().await);
 }
 
+/// The server would take skipped numbers for lost packets, and only so many.
+#[tokio::test]
+async fn packets_that_cannot_be_sent_do_not_use_up_keys() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let before = sequence(&player.sealer.seal(&talk("Hi")));
+    let too_long = talk(&"x".repeat(1024));
+    let mut wrong_size = talk("Hi");
+    wrong_size.push(0);
+    for _ in 0..2000 {
+        for invalid in [&too_long, &wrong_size] {
+            player.sealer.seal(invalid);
+        }
+    }
+    assert!(player.talks().await);
+    assert_eq!(sequence(&player.sealer.seal(&talk("Hi"))), before + 2);
+    assert!(player.sealer.seal(&too_long) == too_long, "changed");
+}
+
 /// What a retail client sends: an optional header with an odd size, and more
 /// than one message.
 #[tokio::test]

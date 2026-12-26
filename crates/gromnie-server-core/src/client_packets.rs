@@ -9,7 +9,7 @@ use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 
 use crate::packet_keys::FIRST_SEQUENCE;
-use crate::protocol::{Checksums, PACKET_HEADER_SIZE, safe_parse};
+use crate::protocol::{Checksums, safe_parse};
 
 /// Gives a client's packets their checksums and sequence numbers.
 pub struct PacketSealer {
@@ -52,28 +52,30 @@ impl PacketSealer {
     /// Finish a packet, whose sequence number and checksum don't matter yet.
     /// Those of the handshake get a plain checksum. All others get an encrypted
     /// one, and the next sequence number.
+    ///
+    /// The server drops packets that are too long or make no sense. Those are
+    /// returned as they are, and don't use up a number.
     pub fn seal(&mut self, datagram: &[u8]) -> Vec<u8> {
-        let mut datagram = datagram.to_vec();
-        let Some(flags) = datagram.get(4..8).and_then(|bytes| bytes.try_into().ok()) else {
-            return datagram;
-        };
-        let mut flags = PacketHeaderFlags::from_bits_retain(u32::from_le_bytes(flags));
+        self.try_seal(datagram).unwrap_or_else(|| datagram.to_vec())
+    }
+
+    fn try_seal(&mut self, datagram: &[u8]) -> Option<Vec<u8>> {
+        let mut sealed = datagram.to_vec();
+        let flags = u32::from_le_bytes(*datagram.get(4..)?.first_chunk()?);
+        let mut flags = PacketHeaderFlags::from_bits_retain(flags);
         let handshake = PacketHeaderFlags::LOGIN_REQUEST | PacketHeaderFlags::CONNECT_RESPONSE;
-        let mut key = 0;
-        if !flags.intersects(handshake)
-            && let Some(isaac) = &mut self.isaac
-        {
+        let isaac = self.isaac.as_mut().filter(|_| !flags.intersects(handshake));
+        if isaac.is_some() {
             flags |= PacketHeaderFlags::ENCRYPTED_CHECKSUM;
-            key = isaac.next_key();
-            datagram[4..8].copy_from_slice(&flags.bits().to_le_bytes());
-            datagram[..4].copy_from_slice(&self.next_sequence.to_le_bytes());
+            sealed[..4].copy_from_slice(&self.next_sequence.to_le_bytes());
+            sealed[4..8].copy_from_slice(&flags.bits().to_le_bytes());
+        }
+        let checksums = Checksums::of(&sealed)?;
+        let key = isaac.map_or(0, |isaac| {
             self.next_sequence += 1;
-        }
-        if datagram.len() >= PACKET_HEADER_SIZE
-            && let Some(checksums) = Checksums::of(&datagram)
-        {
-            datagram[8..12].copy_from_slice(&checksums.seal(key).to_le_bytes());
-        }
-        datagram
+            isaac.next_key()
+        });
+        sealed[8..12].copy_from_slice(&checksums.seal(key).to_le_bytes());
+        Some(sealed)
     }
 }
