@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, Stack, TEMPLATES};
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql};
@@ -72,6 +73,20 @@ enum Command {
         #[arg(long)]
         sql: Option<PathBuf>,
     },
+    /// Give a character a new item, and exit. The server can be running.
+    ///
+    /// This is the only way to create items. The player sees it the next time
+    /// they enter the world.
+    GiveItem {
+        /// The character's name, in any case
+        character: String,
+        /// The item's name, in any case. Without one that exists, this lists
+        /// them
+        item: String,
+        /// How many, as one stack
+        #[arg(default_value_t = 1)]
+        amount: u32,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -121,6 +136,29 @@ fn import_looks(client_portal: &Path, sql: Option<&Path>) -> Result<String, Stri
     ))
 }
 
+fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String> {
+    let mut templates = TEMPLATES.iter();
+    let Some(template) = templates.find(|template| template.name.eq_ignore_ascii_case(item)) else {
+        let names = TEMPLATES.each_ref().map(|template| template.name);
+        return Err(format!(
+            "there's no item {item:?}. There are: {}",
+            names.join(", ")
+        ));
+    };
+    let name = template.name;
+    let stack = Stack::new(template.class, amount)
+        .ok_or_else(|| format!("a stack of {name} has 1 to {}", template.max_stack))?;
+    let store = SqliteStore::open_file(data_dir());
+    let given = store.and_then(|store| store.give_item(character, stack));
+    match given.map_err(|err| format!("couldn't give the item: {err}"))? {
+        GiveItem::Given(id) => Ok(format!(
+            "{character:?} has a new item 0x{id:08X}: {name}, {amount}"
+        )),
+        GiveItem::NoCharacter => Err(format!("there's no character {character:?}")),
+        GiveItem::PackFull => Err(format!("{character:?} already has {MAX_PACK_ITEMS} items")),
+    }
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -154,6 +192,11 @@ fn run(command: Command) -> Result<String, String> {
             Ok(format!("{account:?} is now: {}", role.as_str()))
         }
         Command::ImportLooks { client_portal, sql } => import_looks(&client_portal, sql.as_deref()),
+        Command::GiveItem {
+            character,
+            item,
+            amount,
+        } => give_item(&character, &item, amount),
     }
 }
 

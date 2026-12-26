@@ -41,6 +41,8 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::items::store::Items;
+use crate::items::{GiveItem, ItemRecord, Stack};
 use crate::looks::clothing::ClothingTables;
 use crate::looks::tables::{LookTable, Tables as ImportedLooks};
 use crate::moderation::store::{self as moderation_store, Tables};
@@ -277,6 +279,13 @@ pub trait Store: Send + Sync + 'static {
         seconds: u32,
     ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
 
+    /// List the items that a character has, in the order of their IDs. There's no
+    /// way to create one here, as only the operator can, outside of the game.
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>>;
+
     /// List a character's friends in the order of their IDs.
     fn list_friends<'a>(
         &'a self,
@@ -439,7 +448,7 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
     )
 }
 
-/// Canonical schema for the shard database (characters and their friends).
+/// Canonical schema for the shard database (characters, their friends and items).
 /// Indexes are intentionally omitted: SQLite rejects schema-qualified table
 /// names in CREATE INDEX, and the prototype queries are small enough.
 pub fn shard_schema(prefix: Option<&str>) -> String {
@@ -458,8 +467,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let time_table = time_played_table(prefix);
     let deletion = crate::shard_sql::deletion_schema(prefix);
     let oaths = crate::shard_sql::oath_schema(prefix);
+    let items = crate::items::store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items}"
     )
 }
 
@@ -506,6 +516,8 @@ pub struct MemoryStore {
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
     looks: Arc<Mutex<ImportedLooks>>,
+    /// Lock the others first.
+    items: Arc<Mutex<Items>>,
 }
 
 #[derive(Clone, Debug)]
@@ -533,6 +545,18 @@ impl MemoryStore {
     pub fn set_look_tables(&self, tables: ImportedLooks) -> Result<(), StoreError> {
         *lock(&self.looks)? = tables;
         Ok(())
+    }
+
+    /// Give the character called `name`, in any case, a new item, for the
+    /// operator. They see it the next time they enter the world.
+    pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
+        let guard = lock(&self.inner)?;
+        let characters = guard.values().flat_map(|s| &s.characters);
+        let named = characters.filter(|c| c.name.eq_ignore_ascii_case(name));
+        let Some(owner) = named.map(|c| c.id).min() else {
+            return Ok(GiveItem::NoCharacter);
+        };
+        lock(&self.items)?.give(owner, stack)
     }
 
     /// What moderators did, oldest first.
@@ -737,6 +761,13 @@ impl Store for MemoryStore {
         })
     }
 
+    fn list_items(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.items)?.list(character_id)) })
+    }
+
     fn list_friends<'a>(
         &'a self,
         character_id: u32,
@@ -820,6 +851,7 @@ impl Store for MemoryStore {
             charters.retain(|monarch, _| !removed.contains(monarch));
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
             lock(&self.time_played)?.retain(|character, _| !removed.contains(character));
+            lock(&self.items)?.remove_owners(&removed);
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));
             }

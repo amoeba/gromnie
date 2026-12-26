@@ -29,6 +29,7 @@ A mechanic that isn't listed is **undecided**.
 | Attribute training | Spend experience on attributes and vitals | |
 | Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. It tells clients which of their positions it accepted, up to 5 times a second, or they'd hold their character back after 50 m. Others see everyone run as fast as their Run skill allows | |
 | Recall commands | All of them go to the spawn point | |
+| Teleport and training effects | Only these, chosen by the server. Characters are hidden, with the effect for that, from entering the world or recalling until their client has loaded; those left behind see them vanish. Raising an attribute, vital or skill makes a sound for the player, and at the maximum, fireworks that others who are near see too. Logging off has none, as retail only had an animation for it | |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
 | Titles | One title, from the template chosen at creation; choosing which one to show | |
@@ -38,6 +39,7 @@ A mechanic that isn't listed is **undecided**.
 | Character info | `/age` and `/birth`, about the player's own character | |
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
+| Carrying items | Players see the items in their main pack, and how much they weigh. Only the operator can create items, outside of the game: Apple, Bread and Pyreal so far | |
 
 ### Looks
 
@@ -64,7 +66,7 @@ Cloudflare, see
 | Combat | Melee and missile attacks, damage, combat modes, health queries |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
 | Spellcasting | Casting, spellbooks, components, enchantments, dispels |
-| Items and inventory | Carrying, wielding, using, giving and appraising items; shortcuts. Examining players is in |
+| Items and inventory | Moving, stacking, wielding, dropping, using, giving and appraising items; packs in the main pack; shortcuts. Carrying items and examining players are in |
 | Player trade | Trade windows between players |
 | Vendors | Buying and selling |
 | Crafting | Tinkering and salvage |
@@ -75,4 +77,4 @@ Cloudflare, see
 | Housing | Buying, renting, guests, storage. Recalling to a house is in, as a recall command |
 | Chess | The board game |
 | Barber | Changing appearance after creation |
-| Sounds and visual effects | Sounds, particle effects, weather, portal storms |
+| Sounds and visual effects | All others than the teleport and training effects above: weather, portal storms, and effects for spells, combat or anything else |

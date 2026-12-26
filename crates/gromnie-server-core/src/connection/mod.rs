@@ -15,10 +15,12 @@ mod builders;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod effects;
 mod examine;
 mod fellowship;
 mod friends;
 mod game_actions;
+mod items;
 mod log_off;
 mod looks;
 mod moderation;
@@ -533,9 +535,10 @@ impl Connection {
                         let id = parsed_enter.character_id;
                         let _lock = self.world.lock_friends(id).await;
                         let friends = self.load_friends(id).await;
+                        let items = self.load_items(id).await;
                         let heritage = self.flow.character_setup.heritage_group;
-                        let gained = match &friends {
-                            Some(_) => {
+                        let gained = match (&friends, &items) {
+                            (Some(_), Some(_)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
@@ -543,9 +546,11 @@ impl Connection {
                                 })
                                 .await
                             }
-                            None => None,
+                            _ => None,
                         };
-                        let (Some((stats, leveled)), Some(friends)) = (gained, friends) else {
+                        let (Some((stats, leveled)), Some(friends), Some(items)) =
+                            (gained, friends, items)
+                        else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
                             );
@@ -578,6 +583,7 @@ impl Connection {
                             &name,
                             &stats,
                             setup,
+                            &items,
                         ));
                         outputs.extend(
                             self.build_character_title_table(
@@ -595,9 +601,10 @@ impl Connection {
                             appearance: Appearance { setup, look },
                         };
                         let appearance = avatar.appearance.clone();
+                        let now = (self.now_fn)();
                         let world = &self.world;
-                        let presence = world.enter(fellow, appearance, account, stats.clone());
-                        let friends = presence.meet_friends((self.now_fn)(), friends);
+                        let presence = world.enter(now, fellow, appearance, account, stats.clone());
+                        let friends = presence.meet_friends(now, friends);
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
                         self.presence = Some(presence);
@@ -625,11 +632,15 @@ impl Connection {
                             outputs.extend(self.build_age_update(age));
                         }
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
-                        outputs
-                            .extend(self.build_player_create_object(&avatar, &Snapshot::default()));
+                        let hidden = Snapshot {
+                            hidden: true,
+                            ..Snapshot::default()
+                        };
+                        outputs.extend(self.build_player_create_object(&avatar, &hidden));
                         outputs.extend(
                             self.build_position(parsed_enter.character_id, &Snapshot::default()),
                         );
+                        outputs.extend(self.build_items(parsed_enter.character_id, &items));
                         self.log("sent PlayerDescription + chat channels + CreatePlayer/Object + PositionEvent");
 
                         outputs.extend(self.build_private_update_int64(
