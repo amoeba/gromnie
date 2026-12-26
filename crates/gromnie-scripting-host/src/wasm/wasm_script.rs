@@ -188,7 +188,8 @@ fn run_script<T>(run: impl FnOnce() -> wasmtime::Result<T>) -> Result<T> {
     use tokio::runtime::{Handle, RuntimeFlavor};
 
     // WASI blocks when a script prints something or uses files, which panics in async
-    // code without this.
+    // code without this. There's no such way out on a current-thread runtime, which none
+    // of gromnie's programs use: there, such a script is stopped with an error.
     let run = || match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
         Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(run),
         _ => run(),

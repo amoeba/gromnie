@@ -338,6 +338,9 @@ Typed WIT records mirror the fields carried by their Rust events. For example,
 include `secret-flags` / `side`. Scripts compiled against older WIT shapes need
 to be recompiled.
 
+`trade-failure-msg` leaves out the item's ID, since adding it would break scripts that
+are already compiled.
+
 The movement records leave out the animation data (`MovementData`) on purpose, to
 keep events small.
 

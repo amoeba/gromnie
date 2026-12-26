@@ -533,7 +533,8 @@ impl Client {
     }
 
     /// Queue an event. What reads it can get the state it's about from a [`ClientLink`],
-    /// so change the state first.
+    /// so change the state first. Only the events of a message's handler wait until it's
+    /// done.
     pub(crate) fn emit(&self, event: ClientEvent) {
         self.publish_snapshot();
         self.raw_event_tx.send(event);
@@ -1384,6 +1385,9 @@ impl Client {
     fn handle_message(&mut self, message: RawMessage) {
         debug!(target: "net", "Received message: {} (0x{:08X})", message.message_type, message.opcode);
 
+        // Many handlers send an event before they change the state, so keep those back
+        // until the state is published.
+        self.raw_event_tx.hold();
         match S2CMessage::try_from(message.opcode) {
             Ok(msg_type) => match s2c_coverage(msg_type) {
                 S2cCoverage::Typed(handler)
@@ -1397,6 +1401,9 @@ impl Client {
             },
             Err(_) => self.emit_unhandled(&message, "unknown S2C opcode".to_string()),
         }
+
+        self.publish_snapshot();
+        self.raw_event_tx.release();
     }
 
     /// Handle OrderedGameEvent (0xF7B0) messages
@@ -1436,8 +1443,6 @@ impl Client {
             return;
         }
 
-        // These events go to the queue without `emit`.
-        self.publish_snapshot();
         let event_tx = self.raw_event_tx.clone();
         match game_event_coverage(event_type) {
             GameEventCoverage::Typed(handler) | GameEventCoverage::Parsed(handler) => {
@@ -3018,6 +3023,43 @@ mod tests {
                 other => panic!("reason {reason:#x}: expected TradeClosed, got {other:?}"),
             }
         }
+    }
+
+    /// Reads the state at the moment that an event arrives, as a script on another thread
+    /// might.
+    struct ReadsState {
+        link: ClientLink,
+        scene: std::sync::Mutex<Option<Scene>>,
+    }
+
+    impl std::task::Wake for ReadsState {
+        fn wake(self: Arc<Self>) {
+            *self.scene.lock().unwrap() = Some(self.link.snapshot().scene);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_arrives_after_the_state_that_goes_with_it() {
+        let (mut client, mut event_rx, _action_tx) = test_client().await;
+        let script = Arc::new(ReadsState {
+            link: client.link(),
+            scene: Default::default(),
+        });
+        let waker = Arc::clone(&script).into();
+        let event = std::pin::pin!(event_rx.recv());
+        let waiting = event.poll(&mut std::task::Context::from_waker(&waker));
+        assert!(waiting.is_pending());
+
+        client.handle_message(s2c_wire_message(
+            asheron_rs::message::S2CMessage::CharacterCharacterError(
+                asheron_rs::messages::s2c::CharacterCharacterError {
+                    reason: asheron_rs::enums::CharacterErrorType::LogonServerFull,
+                },
+            ),
+            S2CMessage::CharacterCharacterError as u32,
+        ));
+        let scene = script.scene.lock().unwrap().take();
+        assert!(matches!(scene, Some(Scene::Error(_))), "{scene:?}");
     }
 
     /// Scripts follow the trade by its events, and agree to what those told them.
