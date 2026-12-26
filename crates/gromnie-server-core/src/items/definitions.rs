@@ -4,14 +4,18 @@
 //! anyone has.
 //!
 //! The columns are for what retail servers sent about nearly every kind of
-//! item, or about many, when somebody carried it. What retail only sent for
-//! what can be worn or wielded isn't here yet. What was different
+//! item, or about many, when somebody carried it. What was different
 //! for each item, such as its workmanship, doesn't belong here.
+//!
+//! TODO: what someone needs to wear or hold it, such as a skill, and what it does
+//! for them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{ItemType, ObjectDescriptionFlag, Usable};
+use asheron_rs::enums::{
+    CombatUse, CoverageMask, EquipMask, ItemType, ObjectDescriptionFlag, Usable,
+};
 use serde::Deserialize;
 
 use super::store::table;
@@ -54,10 +58,16 @@ pub struct Definition {
     pub items_capacity: Option<u8>,
     /// How many pages it can have, if it's a book. What's on them is in `books`.
     pub max_pages: Option<u8>,
+    /// `EquipMask`: where it's worn or held, if it can be.
+    pub slots: Option<u32>,
+    /// `CoverageMask`: what it covers, if it's clothing.
+    pub coverage: Option<u32>,
+    /// `CombatUse`
+    pub combat_use: Option<u8>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 20] = [
+const COLUMNS: [(&str, Column); 23] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -78,6 +88,9 @@ const COLUMNS: [(&str, Column); 20] = [
     ("max_stack", Column::Amount),
     ("items_capacity", Column::OptionalCapacity),
     ("max_pages", Column::OptionalCapacity),
+    ("slots", Column::OptionalNumber),
+    ("coverage", Column::OptionalNumber),
+    ("combat_use", Column::OptionalCapacity),
 ];
 
 #[derive(Clone, Copy)]
@@ -153,6 +166,9 @@ impl Definition {
             self.max_stack.to_string(),
             number(self.items_capacity.map(Into::into)),
             number(self.max_pages.map(Into::into)),
+            number(self.slots),
+            number(self.coverage),
+            number(self.combat_use.map(Into::into)),
         ];
         values.join(", ")
     }
@@ -160,7 +176,7 @@ impl Definition {
 
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017.
-pub(crate) fn temporary() -> [Definition; 5] {
+pub(crate) fn temporary() -> [Definition; 11] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -182,7 +198,20 @@ pub(crate) fn temporary() -> [Definition; 5] {
         max_stack: 100,
         items_capacity: None,
         max_pages: None,
+        slots: None,
+        coverage: None,
+        combat_use: None,
     };
+    let wearable =
+        |class, name: &str, kind: ItemType, slots: EquipMask, icon, setup_id| Definition {
+            kind: kind.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+            max_stack: 1,
+            slots: Some(slots.bits()),
+            ..food(class, name, None, icon, setup_id)
+        };
     [
         food(258, "Apple", None, 0x1049, 0x0200_00EB),
         Definition {
@@ -234,6 +263,103 @@ pub(crate) fn temporary() -> [Definition; 5] {
                 Some("Guides to Chat"),
                 0x12D5,
                 0x0200_0153,
+            )
+        },
+        // TODO: retail's also had palettes and textures, which matter when they're
+        // held or lie on the ground.
+        Definition {
+            value: 40,
+            burden: 135,
+            combat_use: Some(CombatUse::Melee as u8),
+            ..wearable(
+                314,
+                "Dagger",
+                ItemType::MELEE_WEAPON,
+                EquipMask::MELEE_WEAPON,
+                0x15CC,
+                0x0200_012F,
+            )
+        },
+        Definition {
+            scale: Some(0.5),
+            value: 1100,
+            burden: 420,
+            combat_use: Some(CombatUse::Shield as u8),
+            ..wearable(
+                44,
+                "Buckler",
+                ItemType::ARMOR,
+                EquipMask::SHIELD,
+                0x1426,
+                0x0200_0162,
+            )
+        },
+        Definition {
+            value: 1010,
+            burden: 23,
+            coverage: Some(CoverageMask::HEAD.bits()),
+            ..wearable(
+                118,
+                "Cloth Cap",
+                ItemType::CLOTHING,
+                EquipMask::HEAD,
+                0x1357,
+                0x0200_00D3,
+            )
+        },
+        Definition {
+            value: 15,
+            burden: 75,
+            // Retail's didn't cover the abdomen, although it's worn there.
+            coverage: Some(
+                (CoverageMask::CHEST_UNDERWEAR
+                    | CoverageMask::UPPER_ARMS_UNDERWEAR
+                    | CoverageMask::LOWER_ARMS_UNDERWEAR)
+                    .bits(),
+            ),
+            ..wearable(
+                130,
+                "Shirt",
+                ItemType::CLOTHING,
+                EquipMask::CHEST_UNDERWEAR
+                    | EquipMask::ABDOMEN_UNDERWEAR
+                    | EquipMask::UPPER_ARMS_UNDERWEAR
+                    | EquipMask::LOWER_ARMS_UNDERWEAR,
+                0x0FF0,
+                0x0200_00D4,
+            )
+        },
+        Definition {
+            value: 30,
+            burden: 135,
+            coverage: Some(
+                (CoverageMask::ABDOMEN_UNDERWEAR
+                    | CoverageMask::UPPER_LEGS_UNDERWEAR
+                    | CoverageMask::LOWER_LEGS_UNDERWEAR)
+                    .bits(),
+            ),
+            ..wearable(
+                127,
+                "Pants",
+                ItemType::CLOTHING,
+                EquipMask::ABDOMEN_UNDERWEAR
+                    | EquipMask::UPPER_LEGS_UNDERWEAR
+                    | EquipMask::LOWER_LEGS_UNDERWEAR,
+                0x0FEA,
+                0x0200_00DD,
+            )
+        },
+        Definition {
+            value: 1040,
+            burden: 90,
+            coverage: Some(CoverageMask::FEET.bits()),
+            ..wearable(
+                132,
+                "Shoes",
+                ItemType::CLOTHING,
+                EquipMask::FEET,
+                0x0FBD,
+                0x0200_00DE,
             )
         },
     ]

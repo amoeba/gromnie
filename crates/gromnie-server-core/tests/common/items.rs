@@ -4,19 +4,21 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, GameAction, GameEvent, PropertyInstanceId, PropertyInt,
-    S2CMessage, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, ContainerProperties, EquipMask, GameAction, GameEvent, ParentLocation,
+    PropertyInstanceId, PropertyInt, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
-    ItemServerSaysMoveItem,
+    ItemServerSaysMoveItem, ItemWearItem,
 };
 use asheron_rs::messages::s2c::{
     CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
-    ItemCreateObject, ItemDeleteObject, ItemServerSaysRemove, ItemUpdateStackSize,
+    ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
     MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
+    QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
+use asheron_rs::types::ObjectId;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::store::{MemoryStore, Store};
@@ -90,6 +92,16 @@ pub fn read<T: ACDataType>(payload: &[u8]) -> T {
 #[derive(Debug, PartialEq)]
 pub enum Told {
     ContainerIs(u32, u32),
+    /// Item, and who wears or holds it. 0 is nobody.
+    WielderIs(u32, u32),
+    /// Item, and the `EquipMask` of the slots that it's in.
+    SlotsAre(u32, u32),
+    /// The same, but this ends the client's wait.
+    Wears(u32, u32),
+    /// An item is in someone's hand now.
+    Held(u32, u32, ParentLocation),
+    /// Item, who wears or holds it, its slots, and in which hand if it's in one.
+    Worn(u32, u32, u32, Option<ParentLocation>),
     /// Item, container and place.
     Contains(u32, u32, u32),
     /// The same for a pack, which has its place among the other packs.
@@ -123,8 +135,21 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         let is = |message: S2CMessage| *opcode == message as u32;
         if is(S2CMessage::QualitiesUpdateInstanceId) {
             let update: QualitiesUpdateInstanceId = read(payload);
-            assert_eq!(update.key, PropertyInstanceId::Container);
-            return Told::ContainerIs(update.object_id.0, update.value.0);
+            let is = match update.key {
+                PropertyInstanceId::Container => Told::ContainerIs,
+                PropertyInstanceId::Wielder => Told::WielderIs,
+                other => panic!("{other:?}"),
+            };
+            return is(update.object_id.0, update.value.0);
+        }
+        if is(S2CMessage::QualitiesUpdateInt) {
+            let update: QualitiesUpdateInt = read(payload);
+            assert_eq!(update.key, PropertyInt::CurrentWieldedLocation);
+            return Told::SlotsAre(update.object_id.0, update.value as u32);
+        }
+        if is(S2CMessage::ItemParentEvent) {
+            let held: ItemParentEvent = read(payload);
+            return Told::Held(held.child_id.0, held.parent_id.0, held.location);
         }
         if is(S2CMessage::ItemUpdateStackSize) {
             let update: ItemUpdateStackSize = read(payload);
@@ -138,6 +163,13 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let id = item.object_id.0;
             let about = item.weenie_description;
             let amount = about.stack_size.unwrap_or(1);
+            if let Some(ObjectId(wielder)) = about.wielder_id {
+                assert_eq!(about.container_id, None);
+                let physics = item.physics_description;
+                let hand = physics.parent_location;
+                assert_eq!(physics.parent_id, hand.as_ref().map(|_| ObjectId(wielder)));
+                return Told::Worn(id, wielder, about.slot.unwrap().bits(), hand);
+            }
             return match (about.container_id, item.physics_description.position) {
                 (Some(container), None) => Told::New(id, container.0, amount),
                 (None, Some(position)) => {
@@ -188,6 +220,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 contain.slot_index,
             );
         }
+        if event == GameEvent::ItemWearItem as u32 {
+            let worn: ItemWearItem = read(&payload[12..]);
+            return Told::Wears(worn.object_id.0, worn.slot.bits());
+        }
         if event == GameEvent::ItemServerSaysMoveItem as u32 {
             return Told::Dropped(read::<ItemServerSaysMoveItem>(&payload[12..]).object_id.0);
         }
@@ -217,6 +253,11 @@ pub fn put(item: u32, container: u32, place: u32) -> Vec<u8> {
         GameAction::InventoryPutItemInContainer,
         &[item, container, place],
     )
+}
+
+/// Wear or hold an item in these slots.
+pub fn wear(item: u32, slots: EquipMask) -> Vec<u8> {
+    action(GameAction::InventoryGetAndWieldItem, &[item, slots.bits()])
 }
 
 pub fn merge(from: u32, to: u32, amount: u32) -> Vec<u8> {

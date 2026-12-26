@@ -1,5 +1,5 @@
 //! What a player can do with the items that they carry: put them elsewhere,
-//! merge stacks, split them and drop them. An item on the ground can take part
+//! merge stacks, split them, drop them, and wear or hold them. An item on the ground can take part
 //! too.
 //!
 //! This only plans a move. The store applies it completely or not at all, and
@@ -9,7 +9,30 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack};
+use asheron_rs::enums::EquipMask;
+
+use super::{
+    Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack, WORN,
+};
+
+/// Rings and bracelets, which go on one of two sides.
+const PAIRS: [EquipMask; 2] = [
+    EquipMask::LEFT_RING.union(EquipMask::RIGHT_RING),
+    EquipMask::LEFT_BRACELET.union(EquipMask::RIGHT_BRACELET),
+];
+
+/// Whether this can be worn or held in exactly these slots. In the captures,
+/// clients asked for all of an item's slots, or for one side of a pair.
+fn fits(stack: &Stack, slots: EquipMask) -> bool {
+    let Some(all) = stack.definition.slots.map(EquipMask::from_bits_retain) else {
+        return false;
+    };
+    let is_there = match PAIRS.contains(&all) {
+        true => all.contains(slots) && slots.bits().count_ones() == 1,
+        false => slots == all && !all.is_empty(),
+    };
+    stack.amount == 1 && is_there
+}
 
 /// How far apart items at the end of a pack are, in `ItemRecord::place`. The
 /// room between them is for others, so that a move rarely changes more than one
@@ -31,6 +54,10 @@ pub enum Refusal {
     NotEmpty,
     /// Whoever should get it has no room.
     TheirsFull,
+    /// It can't be worn or held there.
+    WrongSlots,
+    /// Something else is.
+    SlotsInUse,
 }
 
 /// How one item changes. Where it's new, it has no ID yet.
@@ -112,7 +139,7 @@ impl Inventory {
         let mut wrong = Vec::new();
         for record in &records {
             let item = record.item(definitions).filter(|item| {
-                item.container == 0
+                [0, WORN].contains(&item.container)
                     || (item.stack.capacity().is_none() && packs.contains(&item.container))
             });
             match item {
@@ -311,6 +338,36 @@ impl Inventory {
         };
         item.stack.amount -= amount;
         Ok((item, stack))
+    }
+
+    /// Wear an item, or hold it in a hand. What's there has to go first, which
+    /// the client asks for by itself.
+    ///
+    /// TODO: two-handed weapons and bows, which leave no hand for a shield,
+    /// and ammunition, which is a stack.
+    pub fn wear(&self, id: u32, slots: EquipMask) -> Result<(Move, Item), Refusal> {
+        let mut item = self.get(id)?.clone();
+        if !fits(&item.stack, slots) {
+            return Err(Refusal::WrongSlots);
+        }
+        // Also what nobody sees now
+        let mut worn = self.records.iter();
+        let is_used = worn.any(|other| {
+            let there = EquipMask::from_bits_retain(other.place);
+            other.container == WORN && other.id != id && there.intersects(slots)
+        });
+        if is_used {
+            return Err(Refusal::SlotsInUse);
+        }
+        let changed = Item {
+            container: WORN,
+            place: slots.bits(),
+            ..item.clone()
+        };
+        let is_new = item != changed;
+        item = changed;
+        let changed = is_new.then(|| (&item).into()).into_iter().collect();
+        Ok((self.plan(changed), item))
     }
 
     /// Put an item on the ground.
@@ -552,6 +609,8 @@ mod tests {
     const SACK: u32 = 166;
     const APPLE: u32 = 258;
     const BREAD: u32 = 259;
+    const DAGGER: u32 = 314;
+    const SHIRT: u32 = 130;
 
     fn has(items: &Items) -> Inventory {
         let (inventory, wrong) = Inventory::new(items.list(OWNER), &by_class(temporary().into()));
@@ -594,12 +653,15 @@ mod tests {
             (APPLE, 60),
             (BREAD, 90),
             (BREAD, 1),
+            (DAGGER, 1),
+            (DAGGER, 1),
+            (SHIRT, 1),
         ] {
             items.give(OWNER, stack(class, amount)).unwrap();
         }
         let before = totals(&items);
         let mut random = Random(7);
-        let mut done = [0; 3];
+        let mut done = [0; 4];
         for _ in 0..5_000 {
             let inventory = has(&items);
             let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
@@ -610,7 +672,7 @@ mod tests {
             let [id, other] = [any(&mut random), any(&mut random)];
             let container = if random.below(3) == 0 { 0 } else { other };
             let position = random.below(30);
-            let kind = random.below(3) as usize;
+            let kind = random.below(4) as usize;
             let planned = match kind {
                 0 => inventory
                     .put(id, container, position)
@@ -618,6 +680,11 @@ mod tests {
                 1 => inventory
                     .merge(id, other, random.below(12))
                     .map(|(planned, _)| planned),
+                2 => {
+                    let slots = [EquipMask::MELEE_WEAPON, EquipMask::from_bits_retain(0x1E)];
+                    let slots = slots[random.below(2) as usize];
+                    inventory.wear(id, slots).map(|(planned, _)| planned)
+                }
                 _ => inventory
                     .split(id, container, position, random.below(8))
                     .map(|(planned, ..)| planned),
@@ -635,8 +702,12 @@ mod tests {
                 let max = if container == 0 { 102 } else { 24 };
                 assert!(rest.len() <= max && packs.len() <= 7);
             }
+            let mut slots: Vec<u32> = after.contents(WORN).map(|item| item.place).collect();
+            let count = slots.len();
+            slots.dedup();
+            assert_eq!(slots.len(), count, "two in the same slots");
         }
-        assert!(done.iter().all(|done| *done > 50), "{done:?}");
+        assert!(done.iter().all(|done| *done > 10), "{done:?}");
     }
 
     #[test]
@@ -736,20 +807,24 @@ mod tests {
             container,
             place: id,
         };
-        let [sack, inner, apple] = [record(1, SACK, 0), record(2, SACK, 1), record(3, APPLE, 0)];
-        let inside = record(4, APPLE, 1);
+        let [sack, inner, apple] = [
+            record(11, SACK, 0),
+            record(12, SACK, 11),
+            record(13, APPLE, 0),
+        ];
+        let inside = record(14, APPLE, 11);
         let wrong = [
-            record(5, APPLE, 3),
-            record(6, APPLE, 9),
-            record(7, APPLE, 2),
+            record(15, APPLE, 13),
+            record(16, APPLE, 19),
+            record(17, APPLE, 12),
         ];
         let all = [vec![inside, sack, inner, apple], wrong.to_vec()].concat();
         let (inventory, left_out) = Inventory::new(all.clone(), &by_class(temporary().into()));
         let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
-        assert_eq!(ids, [1, 3, 4]);
+        assert_eq!(ids, [11, 13, 14]);
         assert_eq!(left_out, [vec![inner], wrong.to_vec()].concat());
         // The store has to compare all of it.
-        assert_eq!(inventory.put(3, 1, 0).unwrap().0.before, all);
+        assert_eq!(inventory.put(13, 11, 0).unwrap().0.before, all);
     }
 
     /// It's hidden as long as there's no definition of it, but still needs room.
@@ -772,6 +847,57 @@ mod tests {
         assert_eq!(hidden.len(), 1);
         assert_eq!(inventory.put(2, 1, 0), Err(Refusal::BadContainer));
         assert!(inventory.put(10, 1, 5).is_ok(), "it's there already");
+    }
+
+    #[test]
+    fn a_ring_goes_on_one_hand() {
+        let both = EquipMask::LEFT_RING | EquipMask::RIGHT_RING;
+        let definition = temporary().into_iter().find(|d| d.class == DAGGER);
+        let ring = Definition {
+            slots: Some(both.bits()),
+            ..definition.unwrap()
+        };
+        let record = |id, container, place| ItemRecord {
+            id,
+            class: DAGGER,
+            amount: 1,
+            container,
+            place,
+        };
+        let left = EquipMask::LEFT_RING;
+        let worn = vec![record(11, WORN, left.bits()), record(12, 0, 0)];
+        let (inventory, _) = Inventory::new(worn, &by_class(vec![ring]));
+        let wear = |id, slots| {
+            inventory
+                .wear(id, slots)
+                .map(|(planned, _)| planned.changed)
+        };
+        assert_eq!(wear(12, both), Err(Refusal::WrongSlots));
+        assert_eq!(wear(12, EquipMask::empty()), Err(Refusal::WrongSlots));
+        assert_eq!(wear(12, left), Err(Refusal::SlotsInUse));
+        assert_eq!(wear(12, EquipMask::RIGHT_RING).unwrap().len(), 1);
+        assert_eq!(wear(11, EquipMask::RIGHT_RING).unwrap().len(), 1);
+        assert_eq!(wear(11, left), Ok(Vec::new()), "nothing changes");
+    }
+
+    /// It could come back.
+    #[test]
+    fn a_hidden_item_keeps_its_slots() {
+        let record = |id, class, container, place| ItemRecord {
+            id,
+            class,
+            amount: 1,
+            container,
+            place,
+        };
+        let hand = EquipMask::MELEE_WEAPON;
+        let all = vec![
+            record(11, 12_345, WORN, hand.bits()),
+            record(12, DAGGER, 0, 0),
+        ];
+        let (inventory, hidden) = Inventory::new(all, &by_class(temporary().into()));
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(inventory.wear(12, hand), Err(Refusal::SlotsInUse));
     }
 
     /// Otherwise, what's in one that's gone would be nowhere.

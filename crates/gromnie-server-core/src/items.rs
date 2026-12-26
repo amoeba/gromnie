@@ -18,6 +18,7 @@ pub mod store;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use asheron_rs::enums::EquipMask;
 pub use definitions::Definition;
 pub use moves::Move;
 
@@ -48,6 +49,11 @@ pub(crate) const GROUND: u32 = 1;
 /// As an item's container: it lies on the ground. That can't be the ID of an
 /// item.
 pub(crate) const ON_GROUND: u32 = u32::MAX;
+
+/// As an item's container: its owner wears it, or has it in their hand. Its place
+/// is the `EquipMask` of the slots that it's in. This can't be the ID of an item
+/// either.
+pub(crate) const WORN: u32 = 2;
 
 /// An item to create, by its class.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,13 +144,20 @@ pub struct Item {
     pub(crate) place: u32,
 }
 
+impl Item {
+    /// The slots that it's worn or held in, if it is.
+    pub(crate) fn worn_in(&self) -> Option<EquipMask> {
+        (self.container == WORN).then(|| EquipMask::from_bits_retain(self.place))
+    }
+}
+
 /// An item as it's stored. There may be no definition of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemRecord {
     pub id: u32,
     pub class: u32,
     pub amount: u32,
-    /// The pack that it's in, or 0 for the main one, or `ON_GROUND`.
+    /// The pack that it's in, or 0 for the main one, or `ON_GROUND` or `WORN`.
     pub container: u32,
     /// Items in a pack are in the order of these, and then of their IDs.
     pub place: u32,

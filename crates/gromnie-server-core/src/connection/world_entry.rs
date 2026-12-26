@@ -19,7 +19,7 @@ use super::effects::physics_state;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::gifts;
-use super::items::{content_profile, total_burden, total_coins};
+use super::items::{content_profile, total_burden, total_coins, worn_items};
 use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
@@ -166,7 +166,7 @@ pub(crate) fn encode_login_player_description(
     write_skill_table(&mut out, stats);
 
     // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 empty spell lists,
-    // SpellbookFilters, CharacterOptions2, inventory, equipped count.
+    // SpellbookFilters, CharacterOptions2, inventory, and what's worn or held.
     // CharacterOptions2 | SpellbookFilters | SpellLists8, and maybe
     // CharacterOptionDataFlag.Shortcut in ACE, which asheron-rs has no name for
     const SHORTCUTS: u32 = 0x1;
@@ -199,7 +199,11 @@ pub(crate) fn encode_login_player_description(
     for entry in &content.list {
         out.extend(protocol::encode_message(entry));
     }
-    write_u32s(&mut out, &[0]); // equipped count
+    let worn = worn_items(items);
+    write_u32s(&mut out, &[worn.len() as u32]);
+    for entry in &worn {
+        out.extend(protocol::encode_message(entry));
+    }
     debug_assert_eq!(stats.attributes.len(), ATTRIBUTES_COUNT);
     debug_assert_eq!(stats.vitals.len(), VITALS_COUNT);
     out

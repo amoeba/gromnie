@@ -4,29 +4,33 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    ContainerProperties, GameEvent, GameMessageGroup, ItemType, ObjectDescriptionFlag,
-    PhysicsState, PropertyInstanceId, PropertyInt, S2CMessage, Usable, WeenieError,
+    ContainerProperties, CoverageMask, EquipMask, GameEvent, GameMessageGroup, ItemType,
+    ObjectDescriptionFlag, ParentLocation, PhysicsState, Placement, PropertyInstanceId,
+    PropertyInt, S2CMessage, Usable, WeenieError,
 };
 use asheron_rs::gameactions::{
-    InventoryDropItem, InventoryPutItemInContainer, InventoryStackableMerge,
-    InventoryStackableSplitTo3D, InventoryStackableSplitToContainer,
+    InventoryDropItem, InventoryGetAndWieldItem, InventoryPutItemInContainer,
+    InventoryStackableMerge, InventoryStackableSplitTo3D, InventoryStackableSplitToContainer,
 };
-use asheron_rs::gameevents::{ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem};
+use asheron_rs::gameevents::{
+    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem,
+};
 use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, InventoryPickupEvent, ItemCreateObject, ItemServerSaysRemove,
-    ItemUpdateStackSize, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
+    CharacterServerSaysAttemptFailed, InventoryPickupEvent, ItemCreateObject, ItemParentEvent,
+    ItemServerSaysRemove, ItemUpdateStackSize, QualitiesPrivateUpdateInt,
+    QualitiesUpdateInstanceId, QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
-    ContentProfile, DataId, Frame, LandcellId, ObjDesc, ObjectId, PackableList, PackedDWORD,
-    PhysicsDesc, PublicWeenieDesc, Quaternion, Vector3,
+    ContentProfile, DataId, Frame, InventoryPlacement, LandcellId, ObjDesc, ObjectId, PackableList,
+    PackedDWORD, PhysicsDesc, PublicWeenieDesc, Quaternion, Vector3,
 };
 
 use super::Connection;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::store::Moved;
-use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
+use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::world::gifts::{Gift, Gifts};
@@ -39,6 +43,7 @@ const SETUP: u32 = 0x1;
 const SCALE: u32 = 0x80;
 const SOUND_TABLE: u32 = 0x800;
 const EFFECT_TABLE: u32 = 0x1000;
+const PARENT: u32 = 0x20;
 const POSITION: u32 = 0x8000;
 const ANIMATION_FRAME: u32 = 0x2_0000;
 
@@ -49,17 +54,34 @@ const ITEMS_CAPACITY: u32 = 0x2;
 const VALUE: u32 = 0x8;
 const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
+const COMBAT_USE: u32 = 0x200;
 const STACK_SIZE: u32 = 0x1000;
 const MAX_STACK_SIZE: u32 = 0x2000;
 const CONTAINER: u32 = 0x4000;
+const WIELDER: u32 = 0x8000;
+const VALID_SLOTS: u32 = 0x1_0000;
+const SLOTS: u32 = 0x2_0000;
+const COVERAGE: u32 = 0x4_0000;
 const TARGET_TYPE: u32 = 0x8_0000;
 const BURDEN: u32 = 0x20_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;
 
-/// How an item that nobody holds lies: ACE's `Placement.Resting`.
-const RESTING: u32 = 101;
+/// Where a character holds what's in these slots, and how. `None` if it's worn,
+/// so that it only changes the character's looks. This is what retail servers
+/// sent.
+///
+/// TODO: bows are in the left hand, but thrown weapons aren't.
+pub(super) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
+    match slots {
+        EquipMask::MELEE_WEAPON | EquipMask::MISSILE_WEAPON | EquipMask::WAND => {
+            Some((ParentLocation::RightHand, Placement::RightHandCombat))
+        }
+        EquipMask::SHIELD => Some((ParentLocation::Shield, Placement::Shield)),
+        _ => None,
+    }
+}
 
 /// A character can carry this many burden units for each point of strength. Up to
 /// here, it doesn't slow them down. From ACE's `EncumbranceSystem`.
@@ -90,6 +112,16 @@ pub(super) fn content_profile<'a>(
         count: list.len() as u32,
         list,
     }
+}
+
+/// What the character wears and holds, as in Login_PlayerDescription.
+pub(super) fn worn_items(items: &Inventory) -> Vec<InventoryPlacement> {
+    let worn = items.contents(WORN).map(|item| InventoryPlacement {
+        object_id: ObjectId(item.id),
+        location: EquipMask::from_bits_retain(item.place),
+        priority: CoverageMask::from_bits_retain(item.stack.definition.coverage.unwrap_or(0)),
+    });
+    worn.collect()
 }
 
 /// The client gets totals as signed numbers.
@@ -164,6 +196,9 @@ pub(super) enum Place {
     In(u32),
     /// On the ground, and the number of the message that says so.
     At(movement::Position, u16),
+    /// Worn or held by this character in these slots. If it's known where they
+    /// stand, that's with it.
+    On(u32, EquipMask, Option<movement::Position>),
 }
 
 /// What the client needs to know about an item. The fields are those that retail
@@ -177,10 +212,18 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
     let burden = u16::try_from(stack.burden().saturating_add(contents)).unwrap_or(u16::MAX);
     let burden = Some(burden).filter(|burden| *burden > 0);
     let is_stack = definition.max_stack > 1 || stack.amount > 1;
-    let (container, spot, sequence) = match place {
-        Place::In(container) => (Some(ObjectId(container)), None, 0),
-        Place::At(spot, sequence) => (None, Some(spot), sequence),
-    };
+    let (mut container, mut wielder, mut slots, mut held) = (None, None, None, None);
+    let (mut spot, mut sequence) = (None, 0);
+    match place {
+        Place::In(id) => container = Some(ObjectId(id)),
+        Place::At(position, number) => (spot, sequence) = (Some(position), number),
+        Place::On(id, at, position) => {
+            (wielder, slots, held) = (Some(ObjectId(id)), Some(at), hand(at));
+            spot = position.filter(|_| held.is_some());
+        }
+    }
+    let parent = wielder.filter(|_| held.is_some());
+    let (location, placement) = held.unzip();
 
     let when = |there: bool, flag: u32| if there { flag } else { 0 };
     let physics_flags = SETUP
@@ -188,9 +231,16 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.sounds.is_some(), SOUND_TABLE)
         | when(definition.effects.is_some(), EFFECT_TABLE)
         | when(definition.scale.is_some(), SCALE)
+        | when(parent.is_some(), PARENT)
         | when(spot.is_some(), POSITION);
+    let combat_use = definition.combat_use.and_then(|n| n.try_into().ok());
     let header = VALUE
         | when(container.is_some(), CONTAINER)
+        | when(wielder.is_some(), WIELDER)
+        | when(slots.is_some(), SLOTS)
+        | when(definition.slots.is_some(), VALID_SLOTS)
+        | when(definition.coverage.is_some(), COVERAGE)
+        | when(combat_use.is_some(), COMBAT_USE)
         | when(is_stack, STACK_SIZE | MAX_STACK_SIZE)
         | when(definition.items_capacity.is_some(), ITEMS_CAPACITY)
         | when(definition.plural.is_some(), PLURAL_NAME)
@@ -220,14 +270,14 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             state: PhysicsState::ETHEREAL | PhysicsState::IGNORE_COLLISION | PhysicsState::GRAVITY,
             movement_buffer: None,
             autonomous: None,
-            animation_frame: Some(RESTING),
+            animation_frame: Some(placement.unwrap_or(Placement::Resting) as u32),
             position: spot.map(position),
             motion_id: None,
             sound_id: definition.sounds.map(DataId),
             physics_script_id: definition.effects.map(DataId),
             setup_id: Some(DataId(definition.setup_id)),
-            parent_id: None,
-            parent_location: None,
+            parent_id: parent,
+            parent_location: location,
             children: None,
             scale: definition.scale,
             friction: None,
@@ -265,16 +315,16 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             use_radius: definition.use_radius,
             target_type: definition.target_kind.map(ItemType::from_bits_retain),
             effects: None,
-            combat_use: None,
+            combat_use,
             structure: None,
             max_structure: None,
             stack_size: is_stack.then_some(stack.amount),
             max_stack_size: is_stack.then_some(definition.max_stack),
             container_id: container,
-            wielder_id: None,
-            valid_slots: None,
-            slot: None,
-            priority: None,
+            wielder_id: wielder,
+            valid_slots: definition.slots.map(EquipMask::from_bits_retain),
+            slot: slots,
+            priority: definition.coverage.map(CoverageMask::from_bits_retain),
             blip_color: None,
             radar_enum: None,
             physics_script: None,
@@ -321,6 +371,7 @@ enum Request {
     Put(InventoryPutItemInContainer),
     Merge(InventoryStackableMerge),
     Split(InventoryStackableSplitToContainer),
+    Wear(InventoryGetAndWieldItem),
 }
 
 impl Request {
@@ -332,6 +383,7 @@ impl Request {
             Self::Put(put) => put.object_id.0,
             Self::Merge(merge) => merge.object_id.0,
             Self::Split(split) => split.object_id.0,
+            Self::Wear(wear) => wear.object_id.0,
         }
     }
 
@@ -357,6 +409,8 @@ pub(super) fn reason(refusal: Refusal) -> WeenieError {
         // Only for gifts, which have an error with a name for it
         Refusal::TheirsFull => WeenieError::BadContain,
         Refusal::NotEmpty => WeenieError::TradeNonEmptyContainer,
+        Refusal::WrongSlots => WeenieError::InvalidInventoryLocation,
+        Refusal::SlotsInUse => WeenieError::ConflictingInventoryLocation,
     }
 }
 
@@ -408,7 +462,7 @@ impl Connection {
     }
 
     /// Tell the client about everything that the character has: first the main
-    /// pack, and then what's in each of the others.
+    /// pack, then what's in each of the others, and then what it wears or holds.
     pub(super) fn build_items(&mut self, character_id: u32, inventory: &Inventory) -> Vec<Vec<u8>> {
         let main: Vec<Item> = inventory.contents(0).cloned().collect();
         let mut outputs = self.build_objects(character_id, inventory, &main);
@@ -417,6 +471,8 @@ impl Connection {
             outputs.extend(self.build_contents(pack.id, &contents));
             outputs.extend(self.build_objects(character_id, inventory, &contents));
         }
+        let worn: Vec<Item> = inventory.contents(WORN).cloned().collect();
+        outputs.extend(self.build_objects(character_id, inventory, &worn));
         outputs
     }
 
@@ -438,11 +494,15 @@ impl Connection {
         inventory: &Inventory,
         items: &[Item],
     ) -> Vec<Vec<u8>> {
+        let position = self.presence.as_ref().and_then(Presence::footing);
         let payloads: Vec<Vec<u8>> = items
             .iter()
             .map(|item| {
                 let contents = burdens(inventory.contents(item.id)).fold(0, u32::saturating_add);
-                let place = Place::In(container_id(item.container, character_id));
+                let place = match item.worn_in() {
+                    Some(slots) => Place::On(character_id, slots, position),
+                    None => Place::In(container_id(item.container, character_id)),
+                };
                 protocol::encode_message(&describe(item, place, contents))
             })
             .collect();
@@ -457,7 +517,7 @@ impl Connection {
         self.build_s2c_messages(&messages)
     }
 
-    /// Put, merge, split, drop or pick up items. Returns what the client
+    /// Put, merge, split, drop, pick up or wear items. Returns what the client
     /// is told. It waits for an answer to each of these, so there has to be one
     /// even if nothing happens.
     pub(super) async fn handle_item_move(
@@ -469,6 +529,7 @@ impl Connection {
             protocol::GAME_ACTION_DROP_ITEM => parse(action_data).map(Request::Drop),
             protocol::GAME_ACTION_SPLIT_TO_GROUND => parse(action_data).map(Request::SplitToGround),
             protocol::GAME_ACTION_PUT_ITEM_IN_CONTAINER => parse(action_data).map(Request::Put),
+            protocol::GAME_ACTION_WEAR_ITEM => parse(action_data).map(Request::Wear),
             protocol::GAME_ACTION_MERGE_STACKS => parse(action_data).map(Request::Merge),
             _ => parse(action_data).map(Request::Split),
         };
@@ -596,6 +657,17 @@ impl Connection {
                     outputs.extend(self.build_item_container(id, is_in));
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                 }
+                Ok(outputs)
+            }
+            Request::Wear(wear) => {
+                let id = wear.object_id.0;
+                let (planned, _) = inventory.wear(id, wear.slot).map_err(reason)?;
+                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let (mut outputs, _) = changed.await?;
+                if from_ground {
+                    outputs.extend(self.build_item_taken(id));
+                }
+                outputs.extend(self.build_worn(id, wear.slot));
                 Ok(outputs)
             }
             Request::Merge(merge) => {
@@ -748,7 +820,50 @@ impl Connection {
             outputs.extend(self.build_gift(gift));
         }
         let old = std::mem::replace(&mut self.flow.load, load);
+        for item in before {
+            let stays = |other: &Item| other.id == item.id && other.worn_in().is_some();
+            if let Some(slots) = item.worn_in().filter(|_| !after.iter().any(stays)) {
+                outputs.extend(self.build_taken_off(item.id, slots));
+            }
+        }
         (outputs, old)
+    }
+
+    /// The player wears or holds an item now.
+    fn build_worn(&mut self, id: u32, slots: EquipMask) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let worn = protocol::encode_message(&ItemWearItem {
+            object_id: ObjectId(id),
+            slot: slots,
+        });
+        let event = GameEvent::ItemWearItem as u32;
+        let mut outputs = self.build_ordered_game_event(character_id, event, &worn);
+        outputs.extend(self.build_item_container(id, 0));
+        outputs.extend(self.build_wielder(id, character_id));
+        outputs.extend(self.build_item_slots(id, slots));
+        if let Some((location, placement)) = hand(slots) {
+            let payload = protocol::encode_message(&ItemParentEvent {
+                parent_id: ObjectId(character_id),
+                child_id: ObjectId(id),
+                location,
+                placement,
+                object_instance_sequence: INSTANCE_SEQUENCE,
+                child_position_sequence: self.next_item_spot(id),
+            });
+            outputs.extend(self.build_object_message(S2CMessage::ItemParentEvent as u32, &payload));
+        }
+        outputs
+    }
+
+    /// The player doesn't wear or hold an item anymore. Where it's now comes after
+    /// this.
+    fn build_taken_off(&mut self, id: u32, slots: EquipMask) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_wielder(id, 0);
+        outputs.extend(self.build_item_slots(id, EquipMask::empty()));
+        if hand(slots).is_some() {
+            outputs.extend(self.build_item_taken(id));
+        }
+        outputs
     }
 
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
@@ -835,13 +950,45 @@ impl Connection {
     fn build_item_container(&mut self, item: u32, container: u32) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item).or_default().container;
         *sequence = sequence.wrapping_add(1);
+        let sequence = *sequence;
+        self.build_item_link(sequence, item, PropertyInstanceId::Container, container)
+    }
+
+    /// Tell the client who wears or holds an item, or that nobody does.
+    fn build_wielder(&mut self, item: u32, wielder: u32) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.item_sequences.entry(item).or_default().wielder;
+        *sequence = sequence.wrapping_add(1);
+        let sequence = *sequence;
+        self.build_item_link(sequence, item, PropertyInstanceId::Wielder, wielder)
+    }
+
+    fn build_item_link(
+        &mut self,
+        sequence: u8,
+        item: u32,
+        key: PropertyInstanceId,
+        value: u32,
+    ) -> Vec<Vec<u8>> {
         let payload = protocol::encode_message(&QualitiesUpdateInstanceId {
-            sequence: *sequence,
+            sequence,
             object_id: ObjectId(item),
-            key: PropertyInstanceId::Container,
-            value: ObjectId(container),
+            key,
+            value: ObjectId(value),
         });
         self.build_ui_message(S2CMessage::QualitiesUpdateInstanceId as u32, &payload)
+    }
+
+    /// Tell the client in which slots an item is worn or held.
+    fn build_item_slots(&mut self, item: u32, slots: EquipMask) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.item_sequences.entry(item).or_default().slots;
+        *sequence = sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&QualitiesUpdateInt {
+            sequence: *sequence,
+            object_id: ObjectId(item),
+            key: PropertyInt::CurrentWieldedLocation,
+            value: slots.bits() as i32,
+        });
+        self.build_ui_message(S2CMessage::QualitiesUpdateInt as u32, &payload)
     }
 
     /// Tell the client where in a pack to show an item.

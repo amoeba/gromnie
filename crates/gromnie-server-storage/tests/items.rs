@@ -307,7 +307,7 @@ async fn characters_and_their_items_are_created_together() {
 async fn all_stores_have_the_same_definitions() {
     for store in stores() {
         assert_eq!(definition(&*store, 1).await, None);
-        for class in [SACK, APPLE, 259, PYREAL, GUIDE] {
+        for class in [SACK, APPLE, 259, PYREAL, GUIDE, 314, 44, 118, 130, 127, 132] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
             assert_eq!(definition(&*store, class).await, expected);
@@ -317,7 +317,7 @@ async fn all_stores_have_the_same_definitions() {
     let apple = definition(&store, APPLE).await;
     assert_eq!(store.find_definition("aPPle").unwrap(), apple);
     assert_eq!(store.find_definition("App").unwrap(), None);
-    assert_eq!(store.definition_names(2).unwrap(), ["Sack", "Apple"]);
+    assert_eq!(store.definition_names(2).unwrap(), ["Buckler", "Cloth Cap"]);
 }
 
 /// Real data can replace the temporary definitions, and what players have stays

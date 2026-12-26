@@ -38,6 +38,10 @@ const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 pub(crate) struct ItemSequences {
     /// Of which pack it's in.
     pub(crate) container: u8,
+    /// Of who wears or holds it.
+    pub(crate) wielder: u8,
+    /// Of where they do.
+    pub(crate) slots: u8,
     /// Of how many there are.
     pub(crate) amount: u8,
     /// Of where it is in the world.
