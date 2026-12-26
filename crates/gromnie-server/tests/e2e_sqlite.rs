@@ -380,7 +380,7 @@ async fn made_up_logins_do_not_fill_up_the_server() {
     let server = TestServer::spawn("flood", None);
     let mut flood = TwoSocketClient::connect(&server, "").await;
     let mut first = None;
-    for i in 0..1_100 {
+    for i in 0..100 {
         flood.account = Box::leak(format!("flood{i}").into_boxed_str());
         let cookie = flood.request_login().await;
         first.get_or_insert(cookie);

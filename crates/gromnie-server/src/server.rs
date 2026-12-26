@@ -28,6 +28,8 @@ const MAX_CONNECTIONS: usize = 10_000;
 /// address that they came from. The oldest makes room for a new one, so that
 /// someone who makes up lots of them can't keep players out.
 const MAX_HALF_OPEN: usize = 1_000;
+/// The same for one IP address, whose oldest makes room then.
+const MAX_HALF_OPEN_PER_IP: usize = 64;
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
 /// How long movement that was held back can stay unseen if nobody does
 /// anything.
@@ -66,6 +68,18 @@ struct HalfOpen {
     handle: ConnectionHandle,
     account: String,
     password: Option<String>,
+}
+
+fn add_half_open(half_open: &mut VecDeque<HalfOpen>, login: HalfOpen) {
+    let ip = login.handle.peer.ip();
+    let mut same_ip = (0..half_open.len()).filter(|&i| half_open[i].handle.peer.ip() == ip);
+    let oldest = same_ip.next();
+    if 1 + same_ip.count() >= MAX_HALF_OPEN_PER_IP {
+        oldest.map(|oldest| half_open.remove(oldest));
+    } else if half_open.len() >= MAX_HALF_OPEN {
+        half_open.pop_front();
+    }
+    half_open.push_back(login);
 }
 
 #[derive(Clone)]
@@ -236,14 +250,12 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             });
             let index = known.unwrap_or_else(|| {
                 info!("connect attempt from {peer}");
-                if half_open.len() >= MAX_HALF_OPEN {
-                    half_open.pop_front();
-                }
-                half_open.push_back(HalfOpen {
+                let login = HalfOpen {
                     handle: ConnectionHandle::spawn(peer, ctx()),
                     account: login.account,
                     password: login.password,
-                });
+                };
+                add_half_open(&mut half_open, login);
                 half_open.len() - 1
             });
             &half_open[index].handle
@@ -388,6 +400,38 @@ mod tests {
             assert!(!is_about_a_client(&kind.into()));
         }
     }
+
+    /// They would have to come from many addresses.
+    #[test]
+    fn many_logins_from_one_address_only_replace_each_other() {
+        let mut half_open = VecDeque::new();
+        let mut log_in = |ip: [u8; 4], port| {
+            let handle = ConnectionHandle {
+                tx: mpsc::channel(1).0,
+                peer: (ip, port).into(),
+                cookie: 0,
+            };
+            let (account, password) = Default::default();
+            add_half_open(
+                &mut half_open,
+                HalfOpen {
+                    handle,
+                    account,
+                    password,
+                },
+            );
+            half_open.iter().any(|h| h.handle.peer.port() == 1)
+        };
+        log_in([10, 0, 0, 1], 1);
+        for port in 2..5_000 {
+            assert!(log_in([10, 0, 0, 2], port), "{port}");
+        }
+        // In total, there's still a limit.
+        let others = (0..=u8::MAX).flat_map(|a| (0..4).map(move |b| [10, 1, a, b]));
+        assert!(!others.map(|ip| log_in(ip, 2)).last().unwrap());
+        assert_eq!(half_open.len(), MAX_HALF_OPEN);
+    }
+
     use asheron_rs::enums::PacketHeaderFlags;
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
     use gromnie_server_core::appearance::CharacterSetup;
