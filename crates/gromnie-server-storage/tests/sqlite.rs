@@ -307,6 +307,15 @@ async fn an_older_database_gets_a_place_for_time_played() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn older_characters_load_without_looks() {
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("looks").is_some());
+    let stats: CharacterStats = serde_json::from_value(old).unwrap();
+    assert_eq!(stats, CharacterStats::new());
+    assert_eq!(stats.looks, None);
+}
+
 #[tokio::test]
 async fn titles_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
@@ -330,7 +339,9 @@ async fn stats_are_only_replaced_if_nobody_else_wrote() {
     ] {
         let first = CharacterStats::new();
         let mut second = first.clone();
-        second.gain_experience(5000);
+        // More than 32 bits
+        second.gain_experience(u64::MAX);
+        assert_eq!(second.total_experience, 191_226_310_247);
         assert!(!store.replace_stats(1, Some(&first), &second).await.unwrap());
         assert_eq!(store.get_stats(1).await.unwrap(), None);
         assert!(store.replace_stats(1, None, &first).await.unwrap());

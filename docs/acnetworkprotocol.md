@@ -304,6 +304,8 @@ Character creation establishes the player's appearance setup:
   retail CharacterGenerator table (human heritages share setup `0x02000001`
   for male and `0x0200004E` for female; non-human heritages have their own
   setups).
+  It also stores the chosen face, hair, skin and clothes (`looks.rs`), but
+  doesn't send them to anyone yet.
 - On successful creation the server sends
   `Character_CharGenVerificationResponse` (0xF643, OK) with the new character
   id/name and then re-sends `LoginLoginCharacterSet` (0xF658).

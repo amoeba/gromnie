@@ -18,7 +18,7 @@ use super::allegiance::to_client_options;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::movement::write_position;
 use super::skills::write_skill_table;
-use crate::appearance::CharacterSetup;
+use crate::appearance::{CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
 use crate::protocol;
@@ -37,10 +37,6 @@ const EVENT_COMMUNICATION_CHAT_ROOM_TRACKER: u32 = 0x0295;
 const WEENIE_ERROR_TURBINE_CHAT_IS_ENABLED: u32 = 0x051D;
 const WEENIE_ERROR_STRING_ENTERED_CHANNEL: u32 = 0x051B;
 const WEENIE_ERROR_STRING_LEFT_CHANNEL: u32 = 0x051C;
-
-const PLAYER_MOTION_TABLE_ID: u32 = 0x0900_0001;
-const PLAYER_SOUND_TABLE_ID: u32 = 0x2000_0001;
-const PLAYER_PHYSICS_SCRIPT_ID: u32 = 0x3400_0004;
 
 pub(super) fn align4(buf: &mut Vec<u8>) {
     while !buf.len().is_multiple_of(4) {
@@ -220,31 +216,38 @@ pub(crate) fn encode_textbox_string(text: &str, chat_type: ChatFragmentType) -> 
 pub(crate) fn encode_player_create_object(
     character_id: u32,
     name: &str,
-    setup_id: u32,
+    setup: CharacterSetup,
     state: &Snapshot,
 ) -> Vec<u8> {
+    let body = body_for(setup.heritage_group, setup.gender);
+    let scale = body.scale();
     let mut out = Vec::new();
     out.extend_from_slice(&character_id.to_le_bytes());
 
     // ObjDesc: version 0x11 with empty palette/texture/model lists.
     out.extend_from_slice(&[0x11, 0, 0, 0]);
 
-    // PhysicsDesc: CSetup|MTable|STable|PeTable|Position.
+    // PhysicsDesc: CSetup|MTable|STable|PeTable|Position, and maybe ObjScale.
     const PHYSICS_FLAGS: u32 = 0x0001 | 0x0002 | 0x0800 | 0x1000 | 0x8000;
+    const OBJ_SCALE: u32 = 0x0080;
+    let physics_flags = PHYSICS_FLAGS | scale.map_or(0, |_| OBJ_SCALE);
     // PhysicsState: IGNORE_COLLISION | GRAVITY | EDGE_SLIDE.
     const PHYSICS_STATE: u32 = 0x10 | 0x400 | 0x40_0000;
-    write_u32s(&mut out, &[PHYSICS_FLAGS, PHYSICS_STATE]);
+    write_u32s(&mut out, &[physics_flags, PHYSICS_STATE]);
     write_position(&mut out, state);
     // MotionId, SoundId, PhysicsScriptId, SetupId.
     write_u32s(
         &mut out,
         &[
-            PLAYER_MOTION_TABLE_ID,
-            PLAYER_SOUND_TABLE_ID,
-            PLAYER_PHYSICS_SCRIPT_ID,
-            setup_id,
+            body.motion_table_id,
+            body.sound_table_id,
+            body.physics_table_id,
+            setup.setup_id,
         ],
     );
+    if let Some(scale) = scale {
+        out.extend_from_slice(&scale.to_le_bytes());
+    }
     let sequences = &state.sequences;
     for sequence in [
         sequences.position,
@@ -368,10 +371,10 @@ impl Connection {
         &mut self,
         character_id: u32,
         name: &str,
-        setup_id: u32,
+        setup: CharacterSetup,
         state: &Snapshot,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_player_create_object(character_id, name, setup_id, state);
+        let payload = encode_player_create_object(character_id, name, setup, state);
         self.build_s2c_message_in_group(
             protocol::OPCODE_ITEM_CREATE_OBJECT,
             &payload,

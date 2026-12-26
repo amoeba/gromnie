@@ -389,3 +389,111 @@ async fn stats_persist_across_connections_and_restart() {
         }
     }
 }
+
+/// A Character_SendCharGenResult as in retail captures.
+fn creation(account: &str, who: [u32; 2], styles: [u32; 14], hues: [f64; 6]) -> Vec<u8> {
+    let bytes = |values: &[u32]| values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    [
+        string_bytes(account),
+        bytes(&[1]),
+        bytes(&who),
+        bytes(&styles),
+        hues.iter().flat_map(|hue| hue.to_le_bytes()).collect(),
+        vec![0; 9 * 4], // Template, attributes, slot and class
+        bytes(&[55]),
+        vec![0; 55 * 4], // Skills
+        string_bytes("Newling"),
+        vec![0; 4 * 4], // Start area, admin, envoy, checksum
+    ]
+    .concat()
+}
+
+/// Create the first character of a new account, reopen the database, and enter
+/// the world. Returns the looks in the database, before and after that.
+async fn looks_after_creation(
+    account: &str,
+    who: [u32; 2],
+    styles: [u32; 14],
+    hues: [f64; 6],
+) -> [serde_json::Value; 2] {
+    let looks = async |store: &TestStore| {
+        let stats = store.get_stats(1).await.expect("the stats are readable");
+        serde_json::to_value(stats.unwrap()).unwrap()["looks"].clone()
+    };
+    let (store, dir) = make_store(account, true);
+    let mut t = TestConn::new(store.clone());
+    t.handle(&login_request_datagram(account, "pw")).await;
+    t.handle(&connect_response_datagram(1)).await;
+    let create = c2s_fragment(0xF656, &creation(account, who, styles, hues));
+    let replies = t.handle(&create).await;
+    assert_eq!(t.codes(&replies), [0xF643, 0xF658], "created");
+    let created = looks(&store).await;
+    drop((t, store));
+
+    let store = Arc::new(SqliteStore::open_file(&dir).unwrap());
+    let mut t = TestConn::new(store.clone());
+    t.handle(&login_request_datagram(account, "pw")).await;
+    t.handle(&connect_response_datagram(1)).await;
+    let roster = t.handle(&c2s_fragment(0xF7E6, &[])).await;
+    let roster = first_fragment_payload(&roster[1]);
+    assert!(roster.windows(7).any(|name| name == b"Newling"));
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    let enter = c2s_fragment(0xF657, &enter_world_payload(1, account));
+    let replies = t.handle(&enter).await;
+    assert!(t.codes(&replies).contains(&0xF745), "in the world");
+    assert!(!t.log_contains("STORE_ERROR"));
+    let entered = looks(&store).await; // Entering saves the welcome experience.
+    drop((t, store));
+    std::fs::remove_dir_all(dir).unwrap();
+    [created, entered]
+}
+
+const STYLES: [u32; 14] = [1, 2, 3, 4, 5, 6, u32::MAX, 8, 9, 10, 11, 12, 13, 14];
+
+#[tokio::test]
+async fn the_looks_chosen_at_creation_are_stored() {
+    let hues = [0.261146885586108, 1.0, 0.0, 0.1, 0.2, 0.3];
+    let stored = looks_after_creation("looks", [1, 2], STYLES, hues).await;
+    let hue = |index: usize| hues[index].to_bits();
+    let expected = serde_json::json!({
+        "eyes": 1,
+        "nose": 2,
+        "mouth": 3,
+        "hair_color": 4,
+        "eye_color": 5,
+        "hair_style": 6,
+        "skin_hue": hue(0),
+        "hair_hue": hue(1),
+        "hat": {"style": u32::MAX, "palette_template": 8, "hue": hue(2)},
+        "shirt": {"style": 9, "palette_template": 10, "hue": hue(3)},
+        "trousers": {"style": 11, "palette_template": 12, "hue": hue(4)},
+        "shoes": {"style": 13, "palette_template": 14, "hue": hue(5)},
+    });
+    assert_eq!(stored, [expected.clone(), expected]);
+}
+
+#[tokio::test]
+async fn hostile_looks_leave_the_character_and_account_usable() {
+    let hues = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 1.5, 0.5];
+    let [created, entered] = looks_after_creation("bad-hues", [1, 1], [u32::MAX; 14], hues).await;
+    assert_eq!(created, entered);
+    for part in ["skin_hue", "hair_hue"] {
+        assert_eq!(created.get(part), Some(&serde_json::Value::Null), "{part}");
+    }
+    for part in ["hat", "shirt", "trousers"] {
+        let hue = created[part].get("hue");
+        assert_eq!(hue, Some(&serde_json::Value::Null), "{part}");
+    }
+    assert_eq!(created["shoes"]["hue"], 0.5f64.to_bits());
+    assert_eq!(created["eyes"], u32::MAX);
+
+    for (account, who) in [
+        ("no-heritage", [0, 1]),
+        ("bad-heritage", [14, 1]),
+        ("no-gender", [1, 0]),
+        ("bad-gender", [u32::MAX, u32::MAX]),
+    ] {
+        let stored = looks_after_creation(account, who, STYLES, [0.5; 6]).await;
+        assert_eq!(stored, [(); 2].map(|()| serde_json::Value::Null), "{who:?}");
+    }
+}

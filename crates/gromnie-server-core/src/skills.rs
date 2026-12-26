@@ -124,10 +124,10 @@ pub const SKILLS: [SkillInfo; 38] = [
     skill(54, "Summoning", 8, Some(12), &[ENDURANCE, SELF], 3),
 ];
 
-/// The levels that give a skill credit, up to `experience::MAX_LEVEL`.
-const CREDIT_LEVELS: [u32; 32] = [
+/// The levels that give a skill credit.
+const CREDIT_LEVELS: [u32; 46] = [
     2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 23, 26, 29, 32, 35, 40, 45, 50, 55, 60, 65, 70,
-    75, 80, 85, 90, 95, 100,
+    75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 140, 150, 160, 180, 200, 225, 250, 275,
 ];
 
 const TRAINED_EXPERIENCE: [u32; 209] = [
@@ -456,8 +456,9 @@ mod tests {
 
     #[test]
     fn levels_give_credits() {
-        let credits = [1, 2, 10, 11, 12, 99, 100].map(|level| total_credits(1, level));
-        assert_eq!(credits, [52, 53, 61, 61, 62, 83, 84]);
+        let credits =
+            [1, 2, 10, 11, 12, 100, 104, 105, 274, 275].map(|level| total_credits(1, level));
+        assert_eq!(credits, [52, 53, 61, 61, 62, 84, 84, 85, 97, 98]);
         assert_eq!(total_credits(OLTHOI_SOLDIER, 1), 68);
         // The retail client shows this for the other kind of Olthoi.
         assert_eq!(total_credits(13, 1), 52);
