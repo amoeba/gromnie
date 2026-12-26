@@ -13,7 +13,10 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::Page;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::looks::clothing::ClothingTables;
+use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
+use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -230,6 +233,18 @@ impl Store for TestStore {
         key: CharacterKey<'a>,
     ) -> StoreFuture<'a, Option<CharacterRecord>> {
         self.inner.find_character(key)
+    }
+
+    fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
+        self.inner.npcs()
+    }
+
+    fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {
+        self.inner.clothing(ids)
+    }
+
+    fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
+        self.inner.look_table(heritage, gender)
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

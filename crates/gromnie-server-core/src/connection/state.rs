@@ -22,7 +22,7 @@ const TITLE_CHANGES: (u32, f64) = (5, 5.0);
 /// TODO: undecided. This lets someone sort a pack by hand.
 const ITEM_MOVES: (u32, f64) = (30, 1.0);
 
-/// The same for opening books and turning pages. Each one reads the database.
+/// The same for turning the pages of books. Each one reads the database.
 const BOOK_READS: (u32, f64) = (30, 0.5);
 
 /// Update sequence numbers of an item.
@@ -139,6 +139,10 @@ pub(crate) struct FlowState {
     pub(crate) awaits_motd: bool,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
+    /// Whether the player is at the barber.
+    pub(crate) at_barber: bool,
+    /// Update sequence number of the character's motion table.
+    pub(crate) motion_table_sequence: u8,
     /// How often the player can choose a title.
     pub(crate) title_changes: Throttle,
     /// When the character was created, in seconds.
@@ -147,7 +151,7 @@ pub(crate) struct FlowState {
     pub(crate) queries: Throttle,
     /// How often the player can move, merge or split items.
     pub(crate) item_moves: Throttle,
-    /// How often the player can use something or turn a page.
+    /// How often the player can turn a page.
     pub(crate) book_reads: Throttle,
     /// What the client was told about each item that changed.
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
@@ -191,6 +195,8 @@ impl FlowState {
             rank_sequence: 0,
             awaits_motd: false,
             login_complete: false,
+            at_barber: false,
+            motion_table_sequence: 0,
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
@@ -217,6 +223,8 @@ impl FlowState {
         self.allegiance_rank = 0;
         self.rank_sequence = 0;
         self.login_complete = false;
+        self.at_barber = false;
+        self.motion_table_sequence = 0;
         self.item_sequences.clear();
     }
 }

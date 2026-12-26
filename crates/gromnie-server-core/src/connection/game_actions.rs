@@ -28,13 +28,13 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
     GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
     GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
-    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_MERGE_STACKS,
-    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
-    GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
-    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE,
-    GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
-    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
-    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_FINISH_BARBER, GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION,
+    GAME_ACTION_MERGE_STACKS, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
+    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
+    GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
+    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE,
+    GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_SET_AFK_MESSAGE,
+    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_TRAIN_ATTRIBUTE,
     GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
     GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, OPCODE_COMMUNICATION_HEAR_EMOTE,
@@ -552,6 +552,14 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameBanned));
                 return;
             };
+            let Some(looks) = parsed.looks else {
+                self.log(&format!(
+                    "CHARGEN_REJECTED: {name:?} with heritage {} and gender {}",
+                    parsed.heritage_group, parsed.gender
+                ));
+                outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
+                return;
+            };
             let skills = match Skills::choose(&parsed.skills, parsed.heritage_group) {
                 Ok(skills) => skills,
                 Err(err) => {
@@ -565,7 +573,7 @@ impl Connection {
             let stats = CharacterStats {
                 skills,
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
-                looks: parsed.looks,
+                looks: Some(looks),
                 ..CharacterStats::new()
             };
             let now = (self.now_fn)();
@@ -719,6 +727,9 @@ impl Connection {
                 }
                 GAME_ACTION_SET_DISPLAY_TITLE => {
                     outputs.extend(self.handle_set_title(&action.action_data).await);
+                }
+                GAME_ACTION_FINISH_BARBER => {
+                    outputs.extend(self.handle_finish_barber(&action.action_data).await);
                 }
                 GAME_ACTION_SET_AFK_MODE => {
                     outputs.extend(self.handle_set_afk_mode(&action.action_data));

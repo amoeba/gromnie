@@ -36,6 +36,20 @@ its D1 and on-disk storage experimental, so back that directory up.
 
 If you don't need Cloudflare's runtime, the native `gromnie-server` is simpler.
 
+## What players look like
+
+Until you import what they can choose from, everyone has the plain body of their
+heritage and gender. It comes from your own game client, using the native
+server:
+
+```bash
+cargo run -p gromnie-server -- import-looks "path/to/client_portal.dat" --sql looks.sql
+wrangler d1 execute gromnie-world --remote --file looks.sql
+```
+
+Players look the way they chose the next time they enter the world. The file is
+made from the game's own, so don't publish it.
+
 ## Passwords
 
 Passwords are stored as Argon2id hashes. Each login makes one, which takes about
@@ -59,8 +73,9 @@ wrangler d1 execute gromnie-shard --remote --command \
 
 The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166) and
 Guide to Chat (29328), a book. A stack has at most 100 apples or loaves, or
-25,000 pyreals; sacks and books don't stack. The main pack has room for 7 packs and 102 other items. This command
-doesn't check any of that. For the native server, it's
+25,000 pyreals; sacks and books don't stack. The main pack has room for 7 packs
+and 102 other items. This command doesn't check any of that. For the native
+server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
 
 What kinds of items there are is in the `item_definitions` table of the
@@ -73,6 +88,14 @@ What books say is in `book_pages`, in the same database: a row for each page, wi
 the `class` of the book. Pages have at most 1000 characters. Once a book has a
 page of yours, with `temporary` = 0, the pages that came with the server are
 removed from it.
+
+## NPCs
+
+They're in the world database: `npc_definitions` has what they're like and say,
+and `npc_placements` where they stand. The server reads both once, when the first
+player enters, so changes need a restart. The two that are there are temporary: a
+restart puts them back, unless you set `temporary` to 0 on the rows you change.
+`crates/gromnie-server-core/src/npcs.rs` says what the columns mean.
 
 ## Moderators
 

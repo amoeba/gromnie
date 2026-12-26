@@ -18,12 +18,14 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
-use crate::appearance::CharacterSetup;
+use crate::appearance::Appearance;
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
+use crate::npcs::Npc;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
@@ -31,11 +33,13 @@ use crate::time_played::Clock;
 
 mod examine;
 mod friends;
+mod npcs;
 mod oaths;
 mod staff;
 
 pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
+pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
 
 /// How many events can wait for a client.
@@ -52,6 +56,9 @@ const ENTRIES: (u32, f64) = (5, 10.0);
 /// The same for deleting and restoring characters. It's enough to delete all of
 /// them at once.
 const DELETIONS: (u32, f64) = (15, 10.0);
+/// The same for going to the barber, whether or not anything changes there. That
+/// reads the store, and everyone near is told about a new look.
+const HAIRCUTS: (u32, f64) = (3, 20.0);
 /// The same for asking others whether one may swear allegiance to them.
 const OFFERS: (u32, f64) = (5, 10.0);
 /// The same for asking about the allegiance.
@@ -76,6 +83,7 @@ pub struct World {
     /// A panic can't leave a wrong value: it's false during changes, so the
     /// oaths would be loaded again.
     oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    npcs: npcs::Npcs,
 }
 
 /// What others see of a character.
@@ -83,7 +91,7 @@ pub struct World {
 pub(crate) struct Avatar {
     pub(crate) id: u32,
     pub(crate) name: String,
-    pub(crate) setup: CharacterSetup,
+    pub(crate) appearance: Appearance,
 }
 
 /// Something that happened to a player.
@@ -184,7 +192,10 @@ pub(crate) enum Sighting {
     /// The player's own character isn't hidden anymore.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
+    NpcAppeared(Arc<Npc>),
     Moved(u32, Changes),
+    /// Someone looks different. The number is that of the change.
+    Restyled(u32, Appearance, u16),
     /// Someone was teleported away. They're `Left` once the effect is over.
     Vanished(u32, Visibility),
     Left(u32),
@@ -211,6 +222,10 @@ struct State {
     orders: Throttle,
     /// By account.
     examinations: Throttle,
+    /// By account.
+    uses: Throttle,
+    /// By account.
+    haircuts: Throttle,
     /// By account.
     entries: Throttle,
     /// By account.
@@ -281,6 +296,8 @@ impl Default for World {
                 lookups: Throttle::new(LOOKUPS.0, LOOKUPS.1),
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
+                uses: Throttle::new(npcs::USES.0, npcs::USES.1),
+                haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
@@ -290,6 +307,7 @@ impl Default for World {
             }),
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            npcs: npcs::Npcs::default(),
         }
     }
 }
@@ -418,10 +436,12 @@ impl World {
         self: &Arc<Self>,
         now: f64,
         fellow: Fellow,
-        setup: CharacterSetup,
+        appearance: impl Into<Appearance>,
         account: String,
         stats: CharacterStats,
     ) -> Presence {
+        let appearance = appearance.into();
+        let setup = appearance.setup;
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let mut body = Body::enter(now);
         body.run_rate = stats.run_rate();
@@ -447,7 +467,7 @@ impl World {
                 avatar: Avatar {
                     id: character,
                     name: fellow.name.clone(),
-                    setup,
+                    appearance,
                 },
                 member: MemberRecord {
                     id: character,
@@ -493,6 +513,7 @@ impl World {
             token,
             mailbox,
             seen: BTreeMap::new(),
+            seen_npcs: BTreeSet::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -610,6 +631,8 @@ pub(crate) struct Presence {
     mailbox: mpsc::Receiver<News>,
     /// The characters that the client was told about.
     seen: BTreeMap<u32, Seen>,
+    /// The IDs of the NPCs that the client was told about.
+    seen_npcs: BTreeSet<u32>,
     attempts: examine::Attempts,
 }
 
@@ -903,6 +926,14 @@ impl Presence {
             let is_near = body.is_some_and(|body| here.can_see(&body.position, true));
             match (body, seen.gone_at) {
                 (Some(body), None) if is_near => {
+                    let number = body.sequences.look;
+                    if let Some(session) = session
+                        && number != seen.told.look
+                    {
+                        seen.told.look = number;
+                        let appearance = session.avatar.appearance.clone();
+                        sightings.push(Sighting::Restyled(*id, appearance, number));
+                    }
                     if let Some(changes) = Changes::since(&seen.told, seen.visibility, body) {
                         seen.told = changes.told();
                         seen.visibility = changes.visibility.unwrap_or(seen.visibility);
@@ -955,7 +986,29 @@ impl Presence {
             self.seen.insert(session.avatar.id, seen);
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
+        sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings
+    }
+
+    /// Whether the player may go to the barber, or did so too often lately. If they
+    /// may, this counts as once. `None` if another connection plays the character
+    /// now.
+    pub(crate) fn may_get_haircut(&self, now: f64) -> Option<bool> {
+        let mut state = self.world()?;
+        let state = &mut *state;
+        let session = state.sessions.get(&self.character)?;
+        Some(state.haircuts.allow(now, &session.account))
+    }
+
+    /// Show everyone near what the character looks like now. Returns the number of
+    /// the change, unless another connection plays the character now.
+    pub(crate) fn restyle(&self, now: f64, look: Arc<Look>) -> Option<u16> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        session.avatar.appearance.look = Some(look);
+        let number = session.body.change_look();
+        state.announce(self.character, now);
+        Some(number)
     }
 
     /// Let those who are near see that the character reached the maximum of
@@ -1027,6 +1080,7 @@ impl Drop for Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::CharacterSetup;
 
     fn fellow(id: u32) -> Fellow {
         Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
@@ -1068,7 +1122,9 @@ mod tests {
     fn names(sightings: &[Sighting]) -> Vec<String> {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
+            Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::Moved(id, _) => format!("{id}"),
+            Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),

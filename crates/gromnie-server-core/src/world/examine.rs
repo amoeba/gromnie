@@ -1,10 +1,12 @@
-//! Examining players: whom a player can see, and whether it sees through them.
+//! Examining players and NPCs: whom a player can see, and whether it sees through them.
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
+use std::sync::Arc;
 
 use super::{News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
+use crate::npcs::Npc;
 use crate::squelch;
 use crate::time_played::{MAX_STEP, format_birthday};
 
@@ -100,8 +102,8 @@ impl State {
         Sheet {
             success,
             level: target.member.level,
-            heritage: target.avatar.setup.heritage_group,
-            gender: target.avatar.setup.gender,
+            heritage: target.avatar.appearance.setup.heritage_group,
+            gender: target.avatar.appearance.setup.gender,
             traits: details.traits.clone(),
             fellowship: fellowship.map(str::to_string),
             allegiance: allegiance.flatten(),
@@ -121,6 +123,7 @@ pub(crate) enum Examined {
     /// are too far away, not in the world, or don't exist.
     Nothing,
     Player(Box<Sheet>),
+    Npc(Arc<Npc>),
 }
 
 impl Presence {
@@ -140,6 +143,9 @@ impl Presence {
             return Some(Examined::Player(Box::new(sheet)));
         }
         let here = examiner.body.position();
+        if let Some(npc) = self.npc_in_sight(here, target) {
+            return Some(Examined::Npc(npc));
+        }
         let known = self.seen.get(&target);
         let target = state.sessions.get(&target).filter(|session| {
             known.is_some_and(|seen| seen.token == session.token && seen.gone_at.is_none())
@@ -199,8 +205,6 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;

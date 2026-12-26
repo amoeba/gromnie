@@ -21,7 +21,7 @@ use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::items::{content_profile, total_burden, total_coins};
 use super::movement::write_position;
 use super::skills::write_skill_table;
-use crate::appearance::{CharacterSetup, body_for};
+use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::items::moves::Inventory;
 use crate::items::{MAX_PACK_ITEMS, MAX_SIDE_PACKS};
@@ -32,6 +32,7 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
 };
 use crate::skills;
+use crate::world::Avatar;
 
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
 pub(super) const EVENT_COMMUNICATION_WEENIE_ERROR: u32 = 0x028A;
@@ -231,19 +232,15 @@ pub(crate) fn encode_textbox_string(text: &str, chat_type: ChatFragmentType) -> 
 }
 
 /// ACE `GameMessageCreateObject` for a player, the client's own or another.
-pub(crate) fn encode_player_create_object(
-    character_id: u32,
-    name: &str,
-    setup: CharacterSetup,
-    state: &Snapshot,
-) -> Vec<u8> {
+pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> Vec<u8> {
+    let Appearance { setup, look } = &avatar.appearance;
+    let look = look.as_deref();
     let body = body_for(setup.heritage_group, setup.gender);
     let scale = body.scale();
     let mut out = Vec::new();
-    out.extend_from_slice(&character_id.to_le_bytes());
+    out.extend_from_slice(&avatar.id.to_le_bytes());
 
-    // ObjDesc: version 0x11 with empty palette/texture/model lists.
-    out.extend_from_slice(&[0x11, 0, 0, 0]);
+    out.extend(protocol::encode_message(&avatar.appearance.description()));
 
     // PhysicsDesc: CSetup|MTable|STable|PeTable|Position, and maybe ObjScale.
     const PHYSICS_FLAGS: u32 = 0x0001 | 0x0002 | 0x0800 | 0x1000 | 0x8000;
@@ -256,10 +253,12 @@ pub(crate) fn encode_player_create_object(
     write_u32s(
         &mut out,
         &[
-            body.motion_table_id,
+            look.and_then(|look| look.motion_table_id)
+                .unwrap_or(body.motion_table_id),
             body.sound_table_id,
             body.physics_table_id,
-            setup.setup_id,
+            look.and_then(|look| look.setup_id)
+                .unwrap_or(setup.setup_id),
         ],
     );
     if let Some(scale) = scale {
@@ -274,7 +273,7 @@ pub(crate) fn encode_player_create_object(
         sequences.teleport,
         sequences.server_control,
         sequences.force_position,
-        0, // Visual description
+        sequences.look,
         INSTANCE_SEQUENCE,
     ] {
         push_u16(&mut out, sequence);
@@ -285,7 +284,7 @@ pub(crate) fn encode_player_create_object(
     // UseRadius | RadarBehavior.
     const WEENIE_FLAGS: u32 = 0x0000_0002 | 0x0000_0004 | 0x0000_0010 | 0x0000_0020 | 0x0080_0000;
     write_u32s(&mut out, &[WEENIE_FLAGS]);
-    write_string16l(&mut out, name);
+    write_string16l(&mut out, &avatar.name);
     write_packed(&mut out, 1); // WeenieClassId
     write_packed(&mut out, 0); // Icon
     write_u32s(&mut out, &[0x10]); // ItemType::CREATURE
@@ -391,12 +390,10 @@ impl Connection {
 
     pub(crate) fn build_player_create_object(
         &mut self,
-        character_id: u32,
-        name: &str,
-        setup: CharacterSetup,
+        avatar: &Avatar,
         state: &Snapshot,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_player_create_object(character_id, name, setup, state);
+        let payload = encode_player_create_object(avatar, state);
         self.build_s2c_message_in_group(
             protocol::OPCODE_ITEM_CREATE_OBJECT,
             &payload,

@@ -1,10 +1,10 @@
-//! Using items, which so far only does something for books, and reading those.
+//! Opening books, and reading them.
 //!
 //! All of this is what retail servers sent in January 2017.
 
 use asheron_rs::enums::{GameEvent, WeenieError};
 use asheron_rs::gameactions::WritingBookPageData;
-use asheron_rs::gameevents::{ItemUseDone, WritingBookOpen, WritingBookPageDataResponse};
+use asheron_rs::gameevents::{WritingBookOpen, WritingBookPageDataResponse};
 use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
 
 use super::Connection;
@@ -36,44 +36,11 @@ fn page_data(page: Page, with_text: bool) -> PageData {
 }
 
 impl Connection {
-    /// Use something. So far, only books do anything. The client waits until
-    /// it's told that this is done, so there's always an answer.
-    pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
-        if !self.has_character() {
-            return Vec::new();
-        }
-        let target = protocol::parse_use(action_data);
-        if target.is_none() {
-            self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
-        }
+    /// Open a book. Returns `None` if it isn't one that the character has.
+    pub(super) async fn open_book(&mut self, id: u32) -> Result<Option<Vec<Vec<u8>>>, WeenieError> {
         let (character_id, _) = self.actor_identity();
-        let opened = match target {
-            Some(target) => self.open_book(character_id, target).await,
-            None => Ok(Vec::new()),
-        };
-        let (mut outputs, failure_type) = match opened {
-            Ok(outputs) => (outputs, WeenieError::None),
-            Err(reason) => (Vec::new(), reason),
-        };
-        outputs.extend(self.build_use_done(failure_type));
-        outputs
-    }
-
-    /// Tell the client that it can use something else now.
-    fn build_use_done(&mut self, failure_type: WeenieError) -> Vec<Vec<u8>> {
-        let (id, _) = self.actor_identity();
-        let payload = protocol::encode_message(&ItemUseDone { failure_type });
-        self.build_ordered_game_event(id, GameEvent::ItemUseDone as u32, &payload)
-    }
-
-    /// Returns nothing if it isn't a book that the character has.
-    async fn open_book(&mut self, character_id: u32, id: u32) -> Result<Vec<Vec<u8>>, WeenieError> {
-        if !self.flow.book_reads.allow((self.now_fn)(), "") {
-            return Err(WeenieError::YoureTooBusy);
-        }
-        let book = self.find_book(character_id, id).await?;
-        let Some((max_pages, pages)) = book else {
-            return Ok(Vec::new());
+        let Some((max_pages, pages)) = self.find_book(character_id, id).await? else {
+            return Ok(None);
         };
         let list: Vec<_> = pages.into_iter().map(|p| page_data(p, false)).collect();
         let open = protocol::encode_message(&WritingBookOpen {
@@ -92,7 +59,11 @@ impl Connection {
             scribe_name: String::new(),
         });
         let event = GameEvent::WritingBookOpen as u32;
-        Ok(self.build_ordered_game_event(character_id, event, &open))
+        Ok(Some(self.build_ordered_game_event(
+            character_id,
+            event,
+            &open,
+        )))
     }
 
     /// Send the text of a page. The client doesn't wait for it, and asks again

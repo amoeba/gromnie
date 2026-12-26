@@ -14,6 +14,7 @@ use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
 use common::*;
 use gromnie_server_core::items::{GiveItem, Stack};
+use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::Store;
 
@@ -201,10 +202,36 @@ async fn a_client_that_reads_too_fast_has_to_wait() {
         assert!(pages < 1000, "there's no limit");
     }
     assert!(pages >= 20, "a book can be leafed through: {pages}");
-    let busy = [Told::Done(WeenieError::YoureTooBusy)];
-    assert_eq!(told(&ari.send(use_item(book)).await), busy);
+    // Opening one isn't turning a page.
+    assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
 
     test.server.wait(5);
+    assert_eq!(told(&ari.send(ask_for_page(book, 0)).await).len(), 1);
+}
+
+/// Anything that's used counts once, for the same limit.
+#[tokio::test]
+async fn books_and_npcs_share_a_limit() {
+    let test = Test::new().await;
+    let book = test.give("Ari", GUIDE).await;
+    let mut ari = test.play().await;
+    let [npc, _] = temporary();
+    for id in [book, npc.id, book, npc.id, book] {
+        let received = ari.send(use_item(id)).await;
+        let events = received
+            .into_iter()
+            .filter(|(opcode, _)| *opcode == GAME_EVENT);
+        let answer = told(&events.collect::<Vec<_>>());
+        let done = answer.iter().filter(|told| **told == DONE[0]).count();
+        assert_eq!(done, 1, "{id:#x}: {answer:?}");
+        let opened = answer.iter().any(|told| matches!(told, Told::Open(_)));
+        assert_eq!(opened, id == book);
+    }
+    let busy = [Told::Done(WeenieError::YoureTooBusy)];
+    for id in [book, npc.id] {
+        assert_eq!(told(&ari.send(use_item(id)).await), busy);
+    }
+    test.server.wait(1);
     assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
 }
 
