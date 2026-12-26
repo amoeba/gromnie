@@ -7,6 +7,9 @@ use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, WorldInfo,
 };
 
+/// The ID of the first character in a new store.
+const FIRST_ID: u32 = 0x5000_0001;
+
 #[tokio::test]
 async fn accounts_are_created_once_and_remembered() {
     for store in [
@@ -44,13 +47,19 @@ async fn characters_are_listed_in_id_order() {
             .add_character("bob", "Hero-2", CharacterSetup::default(), 2.0)
             .await
             .unwrap();
-        assert_eq!((id1, id2), (AddCharacter::Added(1), AddCharacter::Added(2)));
+        assert_eq!(
+            (id1, id2),
+            (
+                AddCharacter::Added(FIRST_ID),
+                AddCharacter::Added(FIRST_ID + 1)
+            )
+        );
 
         let chars = store.list_characters("bob").await.unwrap();
         assert_eq!(chars.len(), 2);
         assert_eq!(chars[0].name, "Hero");
         assert_eq!(chars[1].name, "Hero-2");
-        assert_eq!(chars[1].id, 2);
+        assert_eq!(chars[1].id, FIRST_ID + 1);
 
         assert!(store.list_characters("nobody").await.unwrap().is_empty());
         // Characters cannot be added to an unknown account.
@@ -126,7 +135,7 @@ async fn character_setup_round_trips() {
             .add_character("setup", "Shade", custom, 2.0)
             .await
             .unwrap();
-        assert_eq!(id, AddCharacter::Added(2));
+        assert_eq!(id, AddCharacter::Added(FIRST_ID + 1));
 
         let chars = store.list_characters("setup").await.unwrap();
         assert_eq!(chars[0].setup_id, DEFAULT_SETUP_ID);
@@ -156,7 +165,10 @@ async fn character_ids_are_unique_across_accounts() {
             .unwrap();
         assert_eq!(
             (alice, bob),
-            (AddCharacter::Added(1), AddCharacter::Added(2))
+            (
+                AddCharacter::Added(FIRST_ID),
+                AddCharacter::Added(FIRST_ID + 1)
+            )
         );
     }
 }
@@ -173,7 +185,7 @@ async fn character_names_are_unique_across_accounts() {
             |account, name| store.add_character(account, name, CharacterSetup::default(), 1.0);
         assert_eq!(
             add("alice", "Mary-Ann").await.unwrap(),
-            AddCharacter::Added(1)
+            AddCharacter::Added(FIRST_ID)
         );
         for account in ["alice", "bob"] {
             let again = add(account, "MARY-ann").await.unwrap();
@@ -183,7 +195,7 @@ async fn character_names_are_unique_across_accounts() {
         assert!(store.list_characters("bob").await.unwrap().is_empty());
         assert_eq!(
             add("bob", "Mary Ann").await.unwrap(),
-            AddCharacter::Added(2)
+            AddCharacter::Added(FIRST_ID + 1)
         );
     }
 }
@@ -279,17 +291,17 @@ async fn an_older_database_gets_a_place_for_time_played() {
     store.create_account("one", "pw", 1.0).await.unwrap();
     let setup = CharacterSetup::default();
     let added = store.add_character("one", "Ari", setup, 1.0).await.unwrap();
-    assert_eq!(added, AddCharacter::Added(1));
+    assert_eq!(added, AddCharacter::Added(FIRST_ID));
     drop(store);
     let old = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
     old.execute_batch("DROP TABLE time_played").unwrap();
     drop(old);
 
     let store = SqliteStore::open_file(&dir).unwrap();
-    assert_eq!(store.add_time_played(1, 60).await.unwrap(), 60);
+    assert_eq!(store.add_time_played(FIRST_ID, 60).await.unwrap(), 60);
     drop(store);
     let store = SqliteStore::open_file(&dir).unwrap();
-    assert_eq!(store.add_time_played(1, 0).await.unwrap(), 60);
+    assert_eq!(store.add_time_played(FIRST_ID, 0).await.unwrap(), 60);
     assert_eq!(store.list_characters("one").await.unwrap().len(), 1);
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -397,14 +409,20 @@ async fn characters_are_created_together_with_their_stats() {
         let mut stats = CharacterStats::new();
         stats.gain_experience(5000);
         // Left over from a character that had this ID before
-        store.save_stats(1, &CharacterStats::new()).await.unwrap();
+        store
+            .save_stats(FIRST_ID, &CharacterStats::new())
+            .await
+            .unwrap();
 
         let setup = CharacterSetup::default();
         let create = || store.create_character("bob", "Hero", setup, 0.0, Some(&stats));
-        assert_eq!(create().await.unwrap(), AddCharacter::Added(1));
-        assert_eq!(store.get_stats(1).await.unwrap(), Some(stats.clone()));
+        assert_eq!(create().await.unwrap(), AddCharacter::Added(FIRST_ID));
+        assert_eq!(
+            store.get_stats(FIRST_ID).await.unwrap(),
+            Some(stats.clone())
+        );
         assert_eq!(create().await.unwrap(), AddCharacter::NameInUse);
-        assert_eq!(store.get_stats(2).await.unwrap(), None);
+        assert_eq!(store.get_stats(FIRST_ID + 1).await.unwrap(), None);
     }
 }
 

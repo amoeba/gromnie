@@ -9,7 +9,7 @@
 
 use std::io::{Cursor, Read, Write};
 use std::net::UdpSocket;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,9 @@ use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
 use gromnie_server_core::protocol::{build_c2s_fragment_packet, build_c2s_packet, parse_fragment};
+
+/// The ID of the first character on a new server.
+const FIRST_ID: u32 = 0x5000_0001;
 
 fn gate() -> bool {
     if std::env::var("GROMNIE_E2E_WORKER").is_err() {
@@ -160,6 +163,20 @@ database_id = "00000000-0000-0000-0000-000000000003"
         let mut body = String::new();
         let _ = stream.read_to_string(&mut body);
         Some(body)
+    }
+
+    /// What it says about its storage once it's up.
+    fn first_answer(&self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < deadline {
+            if let Some(answer) = self.health_check()
+                && answer.contains("\"storage\"")
+            {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the worker didn't answer");
     }
 
     fn wait_ready(&mut self, timeout: Duration) -> bool {
@@ -581,8 +598,8 @@ async fn worker_d1_stores_skills() {
         words(&[0; 4]),
     ];
     client.send(0xF656, &creation.concat());
-    client.wait_for(&words(&[0xF643, 1])); // Created
-    client.enter(1);
+    client.wait_for(&words(&[0xF643, 1, FIRST_ID])); // Created
+    client.enter(FIRST_ID);
     // 52 credits, and one for level 2. Healing was 6, and Cooking is 4.
     let train = words(&[0, 0x47, COOKING, 4]);
     client.send(0xF7B1, &train);
@@ -592,7 +609,7 @@ async fn worker_d1_stores_skills() {
     // Both are still there after a restart. Entering gave no level this time.
     let (worker, port) = start("second");
     let client = SkillClient::connect(port);
-    client.enter(1);
+    client.enter(FIRST_ID);
     client.send(0xF7B1, &train);
     client.wait_for(b"Failed to train Cooking! You now have 43 credits available.");
     drop(worker);
@@ -815,4 +832,62 @@ async fn held_back_movement_is_told_when_nobody_sends_anything() {
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
     assert_eq!(teleports, 100, "the last update should arrive");
+}
+
+/// The file in `dir` that has the shard database. It depends on the runtime.
+fn shard_file(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir).unwrap().find_map(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return shard_file(&path);
+        }
+        if path.extension()? != "sqlite" {
+            return None;
+        }
+        let database = rusqlite::Connection::open(&path).unwrap();
+        let has_characters = database.prepare("SELECT id FROM characters").is_ok();
+        has_characters.then_some(path)
+    })
+}
+
+/// Characters whose IDs are from before those were in retail's range.
+#[tokio::test]
+async fn worker_d1_refuses_old_character_ids() {
+    if !gate() {
+        return;
+    }
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-ids",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let worker = WorkerGuard::new("ids", udp, http, &persist, label);
+        (worker, udp)
+    };
+    let (mut worker, _) = start("new");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(worker);
+    let file = shard_file(&persist).expect("a shard database");
+    let old = "INSERT INTO characters (id, account, name, created_at) VALUES (1, 'old', 'Ari', 0)";
+    let database = || rusqlite::Connection::open(&file).unwrap();
+    database().execute_batch(old).unwrap();
+
+    let (worker, port) = start("refuses");
+    let answer = worker.first_answer();
+    assert!(answer.contains("\"migrated\":false"), "{answer}");
+    assert!(answer.contains("Delete that database"), "{answer}");
+    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let timeout = Some(Duration::from_secs(5));
+    socket.set_read_timeout(timeout).unwrap();
+    let login = login_request("old");
+    socket.send_to(&login, ("127.0.0.1", port)).unwrap();
+    assert!(socket.recv(&mut [0; 2048]).is_err(), "nobody can log in");
+    drop(worker);
+    let sql = "SELECT id FROM characters";
+    let kept: u32 = database().query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1);
+
+    let _ = std::fs::remove_dir_all(&persist);
 }

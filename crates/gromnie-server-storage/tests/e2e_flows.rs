@@ -79,6 +79,9 @@ fn ordered_game_action_payload(action_opcode: u32, action_data: Vec<u8>) -> Vec<
     v
 }
 
+/// The ID of the first character in a new store.
+const FIRST_ID: u32 = 0x5000_0001;
+
 fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&character_id.to_le_bytes());
@@ -196,7 +199,7 @@ fn make_store(tag: &str, file: bool) -> (TestStore, std::path::PathBuf) {
 
 async fn add_character(store: &TestStore, account: &str) {
     let added = store.add_character(account, "Hero", CharacterSetup::default(), 0.0);
-    assert_eq!(added.await.unwrap(), AddCharacter::Added(1));
+    assert_eq!(added.await.unwrap(), AddCharacter::Added(FIRST_ID));
 }
 
 // ---------- tests ----------
@@ -231,7 +234,10 @@ async fn full_flow_in_memory_and_file() {
         assert_eq!(t.codes(&replies), vec![0xF7DF], "LoginEnterGameServerReady");
 
         let replies = t
-            .handle(&c2s_fragment(0xF657, &enter_world_payload(1, &account)))
+            .handle(&c2s_fragment(
+                0xF657,
+                &enter_world_payload(FIRST_ID, &account),
+            ))
             .await;
         assert_eq!(
             t.codes(&replies),
@@ -362,11 +368,18 @@ async fn stats_persist_across_connections_and_restart() {
         t.handle(&connect_response_datagram(1)).await;
         t.handle(&c2s_fragment(0xF7E6, &[])).await;
         t.handle(&c2s_fragment(0xF7C8, &[])).await;
-        t.handle(&c2s_fragment(0xF657, &enter_world_payload(1, &account)))
-            .await;
+        t.handle(&c2s_fragment(
+            0xF657,
+            &enter_world_payload(FIRST_ID, &account),
+        ))
+        .await;
 
         // A new connection reads the stats back from the store.
-        let loaded = store.get_stats(1).await.unwrap().expect("stats stored");
+        let loaded = store
+            .get_stats(FIRST_ID)
+            .await
+            .unwrap()
+            .expect("stats stored");
         assert_eq!(loaded.total_experience, 1000);
         assert_eq!(loaded.available_experience, 1000);
         assert_eq!(loaded.level, 2);

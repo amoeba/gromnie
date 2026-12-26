@@ -26,6 +26,8 @@ const TRAIN_SKILL: u32 = 0x47;
 const TRAIN_VITAL: u32 = 0x44;
 const TRAIN_ATTRIBUTE: u32 = 0x45;
 
+/// The ID of the first character on a new server.
+const FIRST_ID: u32 = 0x5000_0001;
 const CREATED: u32 = 1;
 const CORRUPT: u32 = 5;
 const DATABASE_DOWN: u32 = 6;
@@ -149,7 +151,7 @@ struct TestStore {
 
 impl TestStore {
     async fn stats(&self) -> CharacterStats {
-        self.inner.get_stats(1).await.unwrap().unwrap()
+        self.inner.get_stats(FIRST_ID).await.unwrap().unwrap()
     }
 }
 
@@ -468,7 +470,7 @@ impl Player {
 
     async fn enter(&mut self) -> Vec<Seen> {
         self.send(message(0xF7C8, &[])).await;
-        let mut payload = words(&[1]);
+        let mut payload = words(&[FIRST_ID]);
         payload.extend(string_bytes("player"));
         self.send(message(0xF657, &payload)).await
     }
@@ -744,7 +746,7 @@ async fn skills_have_a_highest_rank() {
     let (mut player, _) = Player::with_skills(&[(LIFE_MAGIC, SPECIALIZED)]).await;
     let mut stats = player.store.stats().await;
     stats.available_experience = 10_000_000_000;
-    player.store.save_stats(1, &stats).await.unwrap();
+    player.store.save_stats(FIRST_ID, &stats).await.unwrap();
 
     for (id, most, ranks, already, name, level) in [
         // Quickness, and then (Focus + Self) / 4
@@ -942,7 +944,7 @@ async fn older_characters_get_the_free_skills_and_all_credits() {
     // SQLite store check that it does.
     let mut old = CharacterStats::new();
     old.gain_experience(15_000);
-    store.save_stats(1, &old).await.unwrap();
+    store.save_stats(FIRST_ID, &old).await.unwrap();
 
     let seen = player.enter().await;
     // The same as a new character that chose nothing and got this far
@@ -974,7 +976,7 @@ async fn characters_from_before_retail_costs_keep_their_ranks_and_experience() {
     old.attributes[0].experience_spent = 100;
     old.vitals[0].ranks = 3;
     old.vitals[0].experience_spent = 600;
-    player.store.save_stats(1, &old).await.unwrap();
+    player.store.save_stats(FIRST_ID, &old).await.unwrap();
 
     let mut again = Player::connect(&player.store, &Arc::default()).await;
     again.enter().await;
