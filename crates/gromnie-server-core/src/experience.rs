@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
+use crate::examine::Disclosure;
 use crate::looks::Looks;
 use crate::skills::{RaiseError, Skills};
 use crate::squelch::{Kinds, Squelches};
@@ -268,6 +269,9 @@ pub struct CharacterStats {
     /// What the player chose about allegiances.
     #[serde(default)]
     pub allegiance: allegiance::Options,
+    /// What the player chose about being examined.
+    #[serde(default)]
+    pub disclosure: Disclosure,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,

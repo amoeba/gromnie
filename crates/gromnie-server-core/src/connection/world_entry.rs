@@ -16,6 +16,7 @@ use asheron_rs::writers::{write_packed_dword, write_string};
 use super::Connection;
 use super::allegiance::to_client_options;
 use super::effects::physics_state;
+use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::movement::write_position;
 use super::skills::write_skill_table;
@@ -154,12 +155,13 @@ pub(crate) fn encode_login_player_description(
     // PlayerModule: option flags, CharacterOptions1, 8 empty spell lists,
     // SpellbookFilters, CharacterOptions2, inventory/equipped counts.
     let option_flags = 0x40 | 0x20 | 0x400; // CharacterOptions2 | SpellbookFilters | SpellLists8
-    let first_options = to_client_options(stats.allegiance).bits();
+    let (deceives, shown) = examine::to_client_options(stats.disclosure);
+    let first_options = (to_client_options(stats.allegiance) | deceives).bits();
     write_u32s(&mut out, &[option_flags, first_options]);
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
     }
-    let mut options = CharacterOptions2::empty();
+    let mut options = shown;
     for (channel, _) in OPEN_CHANNELS {
         options.set(
             listen_option(channel),

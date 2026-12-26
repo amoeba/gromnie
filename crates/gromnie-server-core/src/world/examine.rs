@@ -1,0 +1,368 @@
+//! Examining players: whom a player can see, and whether it sees through them.
+
+use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
+
+use super::{News, Presence, Session, State};
+use crate::examine::{Disclosure, Sheet, Traits, chance};
+use crate::squelch;
+use crate::time_played::{MAX_STEP, format_birthday};
+
+/// How long a failure to see through someone lasts, in seconds, as in ACE. The
+/// client can ask more often than that, and the other player is told once each
+/// time. In retail, they were told every time that the client asked.
+const FAILURE_LASTS: f64 = 5.0;
+
+/// What there is to know about a character, apart from what others always see
+/// and what's about its fellowship or allegiance.
+pub(super) struct Details {
+    traits: Traits,
+    disclosure: Disclosure,
+    /// When the character was created, in seconds.
+    created_at: Option<f64>,
+    /// How many seconds it had been played, and when that was.
+    age: Option<(u32, f64)>,
+}
+
+impl Details {
+    pub(super) fn new(traits: Traits, disclosure: Disclosure) -> Self {
+        Self {
+            traits,
+            disclosure,
+            created_at: None,
+            age: None,
+        }
+    }
+
+    fn age(&self, now: f64) -> Option<u32> {
+        let (seconds, at) = self.age?;
+        // As much as will count when it's stored, so that it never goes back. The
+        // time since then is negative if the clock was set back.
+        Some(seconds.saturating_add((now - at).clamp(0.0, MAX_STEP) as u32))
+    }
+}
+
+/// How a player did at seeing through others, by character. It only has those
+/// that it sees.
+#[derive(Default)]
+pub(super) struct Attempts(BTreeMap<u32, Attempt>);
+
+struct Attempt {
+    /// The target's session. Someone who comes back is a new object.
+    token: u64,
+    at: f64,
+    success: bool,
+}
+
+impl Attempts {
+    /// Whether the player sees through `target` now, and whether that was
+    /// decided just now. A success lasts as long as the player sees them.
+    fn try_on(&mut self, target: &Session, assess_person: u32, now: f64) -> (bool, bool) {
+        let last = self.0.get(&target.avatar.id);
+        let last = last.filter(|last| last.token == target.token);
+        // It's negative if the clock was set back.
+        let lasts =
+            |last: &Attempt| last.success || (0.0..FAILURE_LASTS).contains(&(now - last.at));
+        if let Some(last) = last.filter(|last| lasts(last)) {
+            return (last.success, false);
+        }
+        let success = roll() < chance(assess_person, target.details.traits.deception);
+        let attempt = Attempt {
+            token: target.token,
+            at: now,
+            success,
+        };
+        self.0.insert(target.avatar.id, attempt);
+        (success, true)
+    }
+
+    pub(super) fn forget(&mut self, character: u32) {
+        self.0.remove(&character);
+    }
+}
+
+/// A random number from 0 to 1, without 1.
+fn roll() -> f64 {
+    // This is the standard library's only source of randomness.
+    let bits = RandomState::new().hash_one(0) >> 11; // As many as an f64 can have
+    bits as f64 / (1u64 << 53) as f64
+}
+
+impl State {
+    fn sheet(&self, target: &Session, success: bool, now: f64) -> Sheet {
+        let id = target.avatar.id;
+        let details = &target.details;
+        let shows = details.disclosure;
+        let fellowship = self.fellowships.fellowship_name(id);
+        // While nobody knows, it's better not to say anything.
+        let allegiance = (!self.doubts_oaths).then(|| self.allegiances.bond(id));
+        let birth = details.created_at.filter(|_| shows.shows_birth);
+        Sheet {
+            success,
+            level: target.member.level,
+            heritage: target.avatar.setup.heritage_group,
+            gender: target.avatar.setup.gender,
+            traits: details.traits.clone(),
+            fellowship: fellowship.map(str::to_string),
+            allegiance: allegiance.flatten(),
+            age: details.age(now).filter(|_| shows.shows_age),
+            birth: birth.and_then(format_birthday),
+            titles: shows.shows_titles.then_some(details.traits.titles),
+        }
+    }
+}
+
+/// What came of examining something.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Examined {
+    /// The player asked too often.
+    TooOften,
+    /// The player sees nothing with that ID. This says the same about those who
+    /// are too far away, not in the world, or don't exist.
+    Nothing,
+    Player(Box<Sheet>),
+}
+
+impl Presence {
+    /// Look closely at another player whom the client was told about, or at this
+    /// character. Returns `None` if another connection plays it now.
+    pub(crate) fn examine(&mut self, now: f64, target: u32) -> Option<Examined> {
+        let mut state = self.world.lock();
+        let examiner = state.sessions.get(&self.character);
+        let examiner = examiner.filter(|session| session.token == self.token)?;
+        let account = examiner.account.clone();
+        if !state.examinations.allow(now, &account) {
+            return Some(Examined::TooOften);
+        }
+        let examiner = state.sessions.get(&self.character)?;
+        if target == self.character {
+            let sheet = state.sheet(examiner, true, now);
+            return Some(Examined::Player(Box::new(sheet)));
+        }
+        let here = examiner.body.position();
+        let known = self.seen.get(&target);
+        let target = state.sessions.get(&target).filter(|session| {
+            known.is_some_and(|seen| seen.token == session.token && seen.gone_at.is_none())
+                && here.can_see(session.body.position(), true)
+        });
+        let Some(target) = target else {
+            return Some(Examined::Nothing);
+        };
+        let mut success = true;
+        if target.details.disclosure.deceives {
+            let skill = examiner.details.traits.assess_person;
+            let (sees_through, is_new) = self.attempts.try_on(target, skill, now);
+            success = sees_through;
+            if !success && is_new && !target.blocks(examiner.person(), squelch::APPRAISAL) {
+                target.chat(News::Assessed(examiner.avatar.name.clone()));
+            }
+        } else {
+            self.attempts.forget(target.avatar.id);
+        }
+        let sheet = state.sheet(target, success, now);
+        Some(Examined::Player(Box::new(sheet)))
+    }
+
+    fn change_details(&self, change: impl FnOnce(&mut Details)) -> bool {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|s| s.sessions.get_mut(&self.character));
+        session
+            .map(|session| change(&mut session.details))
+            .is_some()
+    }
+
+    /// Change what others see when they examine this character.
+    pub(crate) fn set_traits(&self, traits: Traits) {
+        self.change_details(|details| details.traits = traits);
+    }
+
+    pub(crate) fn set_created_at(&self, created_at: f64) {
+        self.change_details(|details| details.created_at = Some(created_at));
+    }
+
+    /// Set how many seconds the character has been played until `now`.
+    pub(crate) fn set_age(&self, now: f64, seconds: u32) {
+        self.change_details(|details| details.age = Some((seconds, now)));
+    }
+
+    /// Change what the player chose about being examined. Returns the new choice,
+    /// if it's still theirs to change.
+    pub(crate) fn disclose(&self, change: impl FnOnce(&mut Disclosure)) -> Option<Disclosure> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        change(&mut session.details.disclosure);
+        Some(session.details.disclosure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::movement::Position;
+    use crate::world::World;
+
+    fn enter(world: &Arc<World>, id: u32) -> Presence {
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+        world.enter(
+            0.0,
+            fellow,
+            CharacterSetup::default(),
+            id.to_string(),
+            stats,
+        )
+    }
+
+    fn deceive(presence: &Presence, deception: u32) {
+        presence.disclose(|disclosure| disclosure.deceives = true);
+        presence.change_details(|details| details.traits.deception = deception);
+    }
+
+    /// Whether the examiner saw everything, or `None` for nobody.
+    fn success(presence: &mut Presence, now: f64, target: u32) -> Option<bool> {
+        match presence.examine(now, target) {
+            Some(Examined::Player(sheet)) => Some(sheet.success),
+            Some(Examined::Nothing) => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn walk(presence: &Presence, east: f32) {
+        let mut to = Position::SPAWN;
+        to.origin[0] += east;
+        let mut state = presence.world.lock();
+        let session = state.sessions.get_mut(&presence.character).unwrap();
+        session.body.teleport(0.0, to);
+    }
+
+    #[test]
+    fn only_those_in_sight_can_be_examined() {
+        let world = Arc::new(World::new());
+        let mut examiner = enter(&world, 1);
+        let target = enter(&world, 2);
+        assert_eq!(success(&mut examiner, 0.0, 2), None, "not told about yet");
+        examiner.look(0.0);
+        assert_eq!(success(&mut examiner, 0.0, 2), Some(true));
+        walk(&target, 80.0);
+        assert_eq!(success(&mut examiner, 0.0, 2), Some(true));
+        // The client hasn't been told that they left.
+        walk(&target, 300.0);
+        assert_eq!(success(&mut examiner, 0.0, 2), None);
+        examiner.look(0.0);
+        assert_eq!(success(&mut examiner, 0.0, 2), None);
+        // They come back, but aren't there for the client until it's told.
+        walk(&target, 0.0);
+        assert_eq!(success(&mut examiner, 0.0, 2), None);
+        examiner.look(0.0);
+        assert_eq!(success(&mut examiner, 0.0, 2), Some(true));
+    }
+
+    #[test]
+    fn someone_who_came_back_is_someone_else() {
+        let world = Arc::new(World::new());
+        let mut examiner = enter(&world, 1);
+        let _old = enter(&world, 2);
+        examiner.look(0.0);
+        let _new = enter(&world, 2);
+        assert_eq!(success(&mut examiner, 0.0, 2), None);
+    }
+
+    #[test]
+    fn a_failure_lasts_a_while_and_a_success_longer() {
+        let world = Arc::new(World::new());
+        let mut examiner = enter(&world, 1);
+        let target = enter(&world, 2);
+        examiner.look(0.0);
+        deceive(&target, 10_000);
+        assert_eq!(success(&mut examiner, 100.0, 2), Some(false));
+        deceive(&target, 0); // Now it's bound to work
+        assert_eq!(success(&mut examiner, 104.9, 2), Some(false));
+        assert_eq!(success(&mut examiner, 105.0, 2), Some(true));
+        deceive(&target, 10_000);
+        assert_eq!(success(&mut examiner, 1000.0, 2), Some(true));
+        // It's over once they're out of sight.
+        walk(&target, 300.0);
+        examiner.look(0.0);
+        assert!(examiner.attempts.0.is_empty());
+        walk(&target, 0.0);
+        examiner.look(0.0);
+        assert_eq!(success(&mut examiner, 1000.0, 2), Some(false));
+        // A clock that was set back doesn't make it last.
+        deceive(&target, 0);
+        assert_eq!(examiner.examine(10.0, 2), Some(Examined::TooOften));
+        assert_eq!(success(&mut examiner, 11.0, 2), Some(true));
+    }
+
+    #[test]
+    fn assess_person_beats_deception() {
+        let world = Arc::new(World::new());
+        let mut examiner = enter(&world, 1);
+        let target = enter(&world, 2);
+        examiner.look(0.0);
+        deceive(&target, 10_000);
+        assert_eq!(success(&mut examiner, 0.0, 2), Some(false));
+        examiner.change_details(|details| details.traits.assess_person = 20_000);
+        assert_eq!(success(&mut examiner, 5.0, 2), Some(true));
+    }
+
+    #[test]
+    fn a_failure_is_over_when_the_target_stops_deceiving() {
+        let world = Arc::new(World::new());
+        let mut examiner = enter(&world, 1);
+        let target = enter(&world, 2);
+        examiner.look(0.0);
+        deceive(&target, 10_000);
+        assert_eq!(success(&mut examiner, 0.0, 2), Some(false));
+        target.disclose(|disclosure| disclosure.deceives = false);
+        assert_eq!(success(&mut examiner, 1.0, 2), Some(true));
+        deceive(&target, 0); // Now it's bound to work
+        assert_eq!(success(&mut examiner, 2.0, 2), Some(true));
+    }
+
+    #[test]
+    fn the_target_is_told_once_for_each_failure() {
+        let world = Arc::new(World::new());
+        let mut examiner = enter(&world, 1);
+        let mut target = enter(&world, 2);
+        examiner.look(0.0);
+        deceive(&target, 10_000);
+        let mut told = |now| {
+            assert_eq!(success(&mut examiner, now, 2), Some(false));
+            std::iter::from_fn(|| target.try_next())
+                .filter(|news| matches!(news, News::Assessed(name) if name == "Player 1"))
+                .count()
+        };
+        for (now, times) in [(0.0, 1), (1.0, 0), (4.9, 0), (5.0, 1), (9.9, 0)] {
+            assert_eq!(told(now), times, "at {now}");
+        }
+    }
+
+    #[test]
+    fn rolls_are_spread_out() {
+        let rolls: Vec<f64> = (0..4000).map(|_| roll()).collect();
+        assert!(rolls.iter().all(|roll| (0.0..1.0).contains(roll)));
+        for tenth in 0..10 {
+            let share = rolls.iter().filter(|roll| (*roll * 10.0) as u32 == tenth);
+            assert!((250..550).contains(&share.count()));
+        }
+    }
+
+    #[test]
+    fn the_age_counts_no_more_than_the_clock_does() {
+        let mut details = Details::new(Traits::of(&CharacterStats::new()), Disclosure::default());
+        assert_eq!(details.age(5.0), None);
+        details.age = Some((100, 50.0));
+        assert_eq!(details.age(60.9), Some(110));
+        assert_eq!(details.age(0.0), Some(100));
+        assert_eq!(details.age(90_000.0), Some(400), "the server slept");
+        details.age = Some((u32::MAX, 50.0));
+        assert_eq!(details.age(60.0), Some(u32::MAX));
+    }
+}

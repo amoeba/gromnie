@@ -16,7 +16,7 @@ use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
-    GAME_ACTION_ADD_FRIEND, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_ADD_FRIEND, GAME_ACTION_APPRAISE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE,
     GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE, GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA,
     GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA, GAME_ACTION_CLEAR_FRIENDS,
@@ -313,8 +313,8 @@ impl Connection {
         self.update_stats(id, change).await.is_some()
     }
 
-    /// Change one option. Only those for chat channels, allegiances and
-    /// appearing offline do something. Returns what the client is told.
+    /// Change one option. Only those for chat channels, allegiances, being
+    /// examined and appearing offline do something. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -327,6 +327,9 @@ impl Connection {
         }
         if let Some(outputs) = self.handle_allegiance_option(action_data).await {
             return outputs;
+        }
+        if self.handle_disclosure_option(action_data).await {
+            return Vec::new();
         }
         let index = option.checked_sub(LISTEN_TO_GENERAL);
         let Some((channel, channel_name)) =
@@ -367,6 +370,7 @@ impl Connection {
             return Vec::new();
         };
         self.set_allegiance_options(first).await;
+        self.set_disclosure_options(first, options).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -706,6 +710,7 @@ impl Connection {
                     let answer = self.handle_character_query(opcode, &action.action_data);
                     outputs.extend(answer.await);
                 }
+                GAME_ACTION_APPRAISE => outputs.extend(self.handle_examine(&action.action_data)),
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }

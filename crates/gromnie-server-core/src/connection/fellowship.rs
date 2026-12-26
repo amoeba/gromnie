@@ -160,6 +160,7 @@ impl Connection {
                 }
             }
             News::Players => self.build_sightings(),
+            News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
         }
     }

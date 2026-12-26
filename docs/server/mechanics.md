@@ -36,6 +36,7 @@ A mechanic that isn't listed is **undecided**.
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | Choosing skills at creation, training them with credits and spending experience on them | |
 | Character info | `/age` and `/birth`, about the player's own character | |
+| Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
 
 ## Out
@@ -47,7 +48,7 @@ A mechanic that isn't listed is **undecided**.
 | Combat | Melee and missile attacks, damage, combat modes, health queries |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
 | Spellcasting | Casting, spellbooks, components, enchantments, dispels |
-| Items and inventory | Carrying, wielding, using, giving and appraising items; shortcuts |
+| Items and inventory | Carrying, wielding, using, giving and appraising items; shortcuts. Examining players is in |
 | Player trade | Trade windows between players |
 | Vendors | Buying and selling |
 | Crafting | Tinkering and salvage |
