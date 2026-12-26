@@ -10,11 +10,9 @@ use asheron_rs::gameevents::{
     FellowshipUpdateFellow,
 };
 use asheron_rs::messages::s2c::{MovementPositionAndMovementEvent, MovementPositionEvent};
-use asheron_rs::readers::{
-    ACDataType, ACReader, read_f32, read_packable_list, read_string, read_u16, read_u32,
-};
+use asheron_rs::readers::{ACDataType, ACReader, read_f32, read_string, read_u16, read_u32};
 use asheron_rs::types::{
-    Fellow, Fellowship, MovementData, ObjectId, Origin, PackableList, PositionPack, Vector3,
+    Fellow, Fellowship, MovementData, ObjectId, Origin, PositionPack, Vector3,
 };
 
 use crate::protocol_events::{FellowInfo, FellowshipInfo, GameEventMsg};
@@ -110,30 +108,6 @@ pub fn parse_movement_position_and_movement_event(
         object_id,
         position,
         movement_data,
-    })
-}
-
-/// Retail `Social_CharacterTitleTable` payload (after the event opcode):
-/// `version` (1), `display_title`, then a PackableList of titles. The pinned
-/// asheron-rs schema omits the version prefix, which shifts every field.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SocialCharacterTitleTable {
-    pub version: u32,
-    pub display_title: u32,
-    pub titles: PackableList<u32>,
-}
-
-pub fn parse_social_character_title_table(
-    payload: &[u8],
-) -> Result<SocialCharacterTitleTable, String> {
-    let mut cursor = Cursor::new(payload);
-    let version = read_u32(&mut cursor).map_err(parse_error)?;
-    let display_title = read_u32(&mut cursor).map_err(parse_error)?;
-    let titles = read_packable_list::<u32>(&mut cursor).map_err(parse_error)?;
-    Ok(SocialCharacterTitleTable {
-        version,
-        display_title,
-        titles,
     })
 }
 
@@ -319,32 +293,6 @@ mod tests {
             }
             other => panic!("expected Type0 movement, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn decodes_retail_versioned_character_title_table() {
-        // Exact payload from entergameworld.pcap: version 1, display title 14,
-        // one title (14).
-        let payload = [
-            1u32.to_le_bytes(),
-            14u32.to_le_bytes(),
-            1u32.to_le_bytes(),
-            14u32.to_le_bytes(),
-        ]
-        .concat();
-        let table = parse_social_character_title_table(&payload).expect("title table parses");
-        assert_eq!(table.version, 1);
-        assert_eq!(table.display_title, 14);
-        assert_eq!(table.titles.count, 1);
-        assert_eq!(table.titles.list, vec![14]);
-
-        // Current server payload: version 1, no display title, no titles.
-        let payload = [1u32.to_le_bytes(), 0u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
-        let table = parse_social_character_title_table(&payload).expect("empty title table parses");
-        assert_eq!(table.version, 1);
-        assert_eq!(table.display_title, 0);
-        assert_eq!(table.titles.count, 0);
-        assert!(table.titles.list.is_empty());
     }
 
     fn words(values: &[u32]) -> Vec<u8> {

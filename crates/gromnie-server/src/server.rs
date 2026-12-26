@@ -18,7 +18,7 @@ use gromnie_server_core::protocol::{
     MAX_C2S_PACKET_SIZE, parse_connect_response, parse_login_request,
 };
 use gromnie_server_core::store::Store;
-use gromnie_server_core::world::World;
+use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -32,9 +32,6 @@ const MAX_HALF_OPEN: usize = 1_000;
 /// The same for one IP address, whose oldest makes room then.
 const MAX_HALF_OPEN_PER_IP: usize = 64;
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
-/// How long movement that was held back can stay unseen if nobody does
-/// anything.
-const WORLD_INTERVAL: Duration = Duration::from_millis(500);
 /// How often to see if a client that seemed to say goodbye is really gone.
 const LEAVING_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -393,7 +390,7 @@ fn debug_inbound_datagram(datagram: &[u8], from_world: bool, peer: SocketAddr, l
 
 /// Do what's due in the world, even if no client sends anything.
 async fn keep_world_current(world: &World, now: &(dyn Fn() -> f64 + Send + Sync)) -> Infallible {
-    let mut interval = tokio::time::interval(WORLD_INTERVAL);
+    let mut interval = tokio::time::interval(UPKEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;

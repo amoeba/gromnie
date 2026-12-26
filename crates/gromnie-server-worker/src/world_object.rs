@@ -18,7 +18,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::handshake::Handshake;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
-use gromnie_server_core::world::World;
+use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use tokio::sync::OnceCell;
 use worker::wasm_bindgen; // `durable_object` needs it in scope
 use worker::wasm_bindgen_futures::spawn_local;
@@ -34,10 +34,6 @@ pub(crate) const BINDING: &str = "WORLD_OBJECT";
 
 /// There is one world, so there is one object.
 pub(crate) const NAME: &str = "world";
-
-/// How long movement that was held back can stay unseen if nobody does
-/// anything.
-const WORLD_INTERVAL: Duration = Duration::from_millis(500);
 
 /// How long a client can take to log in. Otherwise datagrams from someone else
 /// could keep us waiting forever.
@@ -174,7 +170,7 @@ async fn relay_datagrams(
 ) -> Result<()> {
     // Each connection does this for the whole world, so that no timer keeps the
     // object awake once everyone has left.
-    let mut upkeep = pin!(Delay::from(WORLD_INTERVAL));
+    let mut upkeep = pin!(Delay::from(UPKEEP_INTERVAL));
     loop {
         let datagrams = tokio::select! {
             event = events.next() => match event {
@@ -187,8 +183,8 @@ async fn relay_datagrams(
             },
             pushes = connection.next_push() => pushes,
             () = &mut upkeep => {
-                world.expire(now());
-                upkeep.set(Delay::from(WORLD_INTERVAL));
+                world.keep_current(now());
+                upkeep.set(Delay::from(UPKEEP_INTERVAL));
                 Vec::new()
             }
         };

@@ -569,8 +569,8 @@ mod tests {
                 "WeenieDescription": {
                     "Header": 0xDEAD,
                     "Name": "Magic Sword",
-                    "WeenieClassId": {},
-                    "Icon": {},
+                    "WeenieClassId": 1,
+                    "Icon": 0,
                     "Type": "ARMOR",
                     "Behavior": "PLAYER"
                 }

@@ -146,37 +146,6 @@ fn parse_game_event_message(
         return;
     }
 
-    let event_opcode = u32::from_le_bytes(message.data[12..16].try_into().expect("4 bytes"));
-    if event_opcode == GameEvent::SocialCharacterTitleTable as u32 {
-        match gromnie_events::wire::parse_social_character_title_table(&message.data[16..]) {
-            Ok(title_table) => {
-                let fields = serde_json::json!({
-                    "SocialCharacterTitleTable": {
-                        "Version": title_table.version,
-                        "DisplayTitle": title_table.display_title,
-                        "Titles": title_table.titles,
-                    }
-                });
-                client.emit_parsed(ParsedProtocolMessage {
-                    opcode: message.opcode,
-                    message_type: message.message_type.clone(),
-                    sequence: message.sequence,
-                    game_event: Some(ParsedGameEventContext {
-                        object_id,
-                        sequence,
-                    }),
-                    fields,
-                });
-            }
-            Err(e) => emit_parse_failure(
-                client,
-                message,
-                format!("Social_CharacterTitleTable parse error: {e}"),
-            ),
-        }
-        return;
-    }
-
     // The nested event opcode starts at byte 12; `GameEventMessage::read`
     // consumes it along with the payload.
     let mut cursor = Cursor::new(&message.data[12..]);
