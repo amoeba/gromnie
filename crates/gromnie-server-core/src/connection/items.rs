@@ -4,28 +4,32 @@ use std::io::Cursor;
 
 use asheron_rs::enums::{
     ContainerProperties, GameEvent, GameMessageGroup, ItemType, ObjectDescriptionFlag,
-    PhysicsState, PropertyInstanceId, S2CMessage, Usable, WeenieError,
+    PhysicsState, PropertyInstanceId, PropertyInt, S2CMessage, Usable, WeenieError,
 };
 use asheron_rs::gameactions::{
-    InventoryPutItemInContainer, InventoryStackableMerge, InventoryStackableSplitToContainer,
+    InventoryDropItem, InventoryPutItemInContainer, InventoryStackableMerge,
+    InventoryStackableSplitTo3D, InventoryStackableSplitToContainer,
 };
-use asheron_rs::gameevents::{ItemOnViewContents, ItemServerSaysContainId};
+use asheron_rs::gameevents::{ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem};
 use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, ItemCreateObject, ItemServerSaysRemove, ItemUpdateStackSize,
-    QualitiesUpdateInstanceId,
+    CharacterServerSaysAttemptFailed, InventoryPickupEvent, ItemCreateObject, ItemServerSaysRemove,
+    ItemUpdateStackSize, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
-    ContentProfile, DataId, ObjDesc, ObjectId, PackableList, PackedDWORD, PhysicsDesc,
-    PublicWeenieDesc,
+    ContentProfile, DataId, Frame, LandcellId, ObjDesc, ObjectId, PackableList, PackedDWORD,
+    PhysicsDesc, PublicWeenieDesc, Quaternion, Vector3,
 };
 
 use super::Connection;
+use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::store::Moved;
-use crate::items::{Item, Move, definitions};
-use crate::movement::INSTANCE_SEQUENCE;
+use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
+use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
+use crate::world::ground::{OutOfReach, Turn};
+use crate::world::{Presence, World};
 
 // Which fields a PhysicsDesc has. asheron-rs has no names for them. These are
 // from ACE's PhysicsDescriptionFlag.cs.
@@ -33,6 +37,7 @@ const SETUP: u32 = 0x1;
 const SCALE: u32 = 0x80;
 const SOUND_TABLE: u32 = 0x800;
 const EFFECT_TABLE: u32 = 0x1000;
+const POSITION: u32 = 0x8000;
 const ANIMATION_FRAME: u32 = 0x2_0000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
@@ -53,6 +58,14 @@ const ICON_UNDERLAY: u32 = 0x1;
 
 /// How an item that nobody holds lies: ACE's `Placement.Resting`.
 const RESTING: u32 = 101;
+
+/// A character can carry this many burden units for each point of strength. Up to
+/// here, it doesn't slow them down. From ACE's `EncumbranceSystem`.
+const BURDEN_PER_STRENGTH: u32 = 150;
+
+/// How many times that much they can carry at most, also as in ACE. Retail refused
+/// to let someone pick up too much, too (`WeenieError::YouAreTooEncumbered`).
+const MAX_LOAD: u32 = 3;
 
 fn container_type(item: &Item) -> ContainerProperties {
     match item.stack.capacity() {
@@ -101,26 +114,39 @@ pub(super) fn total_coins(items: &[Item]) -> i32 {
     total(coins.map(|item| item.stack.value()))
 }
 
-/// What the client needs to know about an item that `owner` has. The fields are
-/// those that retail servers sent. `contents` is the burden of what's in it.
+/// Where an item is, as the client is told.
+enum Place {
+    /// In this container.
+    In(u32),
+    /// On the ground, and the number of the message that says so.
+    At(movement::Position, u16),
+}
+
+/// What the client needs to know about an item. The fields are those that retail
+/// servers sent. `contents` is the burden of what's in it.
 /// The value of that doesn't count: retail's packs that weighed up to 13481
 /// still had a value of 65, the same as empty ones.
-fn describe(item: &Item, owner: u32, contents: u32) -> ItemCreateObject {
+fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateObject {
     let stack = &item.stack;
     let definition = &*stack.definition;
     // A pack can weigh more than the message has room for.
     let burden = u16::try_from(stack.burden().saturating_add(contents)).unwrap_or(u16::MAX);
     let burden = Some(burden).filter(|burden| *burden > 0);
     let is_stack = definition.max_stack > 1 || stack.amount > 1;
+    let (container, spot, sequence) = match place {
+        Place::In(container) => (Some(ObjectId(container)), None, 0),
+        Place::At(spot, sequence) => (None, Some(spot), sequence),
+    };
 
     let when = |there: bool, flag: u32| if there { flag } else { 0 };
     let physics_flags = SETUP
         | ANIMATION_FRAME
         | when(definition.sounds.is_some(), SOUND_TABLE)
         | when(definition.effects.is_some(), EFFECT_TABLE)
-        | when(definition.scale.is_some(), SCALE);
+        | when(definition.scale.is_some(), SCALE)
+        | when(spot.is_some(), POSITION);
     let header = VALUE
-        | CONTAINER
+        | when(container.is_some(), CONTAINER)
         | when(is_stack, STACK_SIZE | MAX_STACK_SIZE)
         | when(definition.items_capacity.is_some(), ITEMS_CAPACITY)
         | when(definition.plural.is_some(), PLURAL_NAME)
@@ -151,7 +177,7 @@ fn describe(item: &Item, owner: u32, contents: u32) -> ItemCreateObject {
             movement_buffer: None,
             autonomous: None,
             animation_frame: Some(RESTING),
-            position: None,
+            position: spot.map(position),
             motion_id: None,
             sound_id: definition.sounds.map(DataId),
             physics_script_id: definition.effects.map(DataId),
@@ -168,7 +194,7 @@ fn describe(item: &Item, owner: u32, contents: u32) -> ItemCreateObject {
             omega: None,
             default_script: None,
             default_script_intensity: None,
-            object_position_sequence: 0,
+            object_position_sequence: sequence,
             object_movement_sequence: 0,
             object_state_sequence: 0,
             object_vector_sequence: 0,
@@ -200,7 +226,7 @@ fn describe(item: &Item, owner: u32, contents: u32) -> ItemCreateObject {
             max_structure: None,
             stack_size: is_stack.then_some(stack.amount),
             max_stack_size: is_stack.then_some(definition.max_stack),
-            container_id: Some(ObjectId(container_id(item.container, owner))),
+            container_id: container,
             wielder_id: None,
             valid_slots: None,
             slot: None,
@@ -226,9 +252,28 @@ fn describe(item: &Item, owner: u32, contents: u32) -> ItemCreateObject {
     }
 }
 
+fn position(spot: movement::Position) -> asheron_rs::types::Position {
+    let [x, y, z] = spot.origin;
+    let [w, turn] = spot.heading;
+    asheron_rs::types::Position {
+        landcell: LandcellId(spot.cell),
+        frame: Frame {
+            origin: Vector3 { x, y, z },
+            orientation: Quaternion {
+                w,
+                x: 0.0,
+                y: 0.0,
+                z: turn,
+            },
+        },
+    }
+}
+
 /// What a client can ask for.
 #[derive(Debug)]
 enum Request {
+    Drop(InventoryDropItem),
+    SplitToGround(InventoryStackableSplitTo3D),
     Put(InventoryPutItemInContainer),
     Merge(InventoryStackableMerge),
     Split(InventoryStackableSplitToContainer),
@@ -238,10 +283,16 @@ impl Request {
     /// The item that the client waits for.
     fn item(&self) -> u32 {
         match self {
+            Self::Drop(drop) => drop.object_id.0,
+            Self::SplitToGround(split) => split.object_id.0,
             Self::Put(put) => put.object_id.0,
             Self::Merge(merge) => merge.object_id.0,
             Self::Split(split) => split.object_id.0,
         }
+    }
+
+    fn drops(&self) -> bool {
+        matches!(self, Self::Drop(_) | Self::SplitToGround(_))
     }
 }
 
@@ -259,7 +310,19 @@ fn reason(refusal: Refusal) -> WeenieError {
         Refusal::BadContainer => WeenieError::BadContain,
         Refusal::BadAmount => WeenieError::BadParam,
         Refusal::DifferentStacks => WeenieError::YouCannotMergeDifferentStacks,
+        Refusal::NotEmpty => WeenieError::TradeNonEmptyContainer,
     }
+}
+
+/// What the player has, without what's on the ground.
+fn carried(items: &[Item]) -> Vec<Item> {
+    let carried = items.iter().filter(|item| item.container != ON_GROUND);
+    carried.cloned().collect()
+}
+
+fn lying(items: &[Item]) -> Vec<Item> {
+    let lying = items.iter().filter(|item| item.container == ON_GROUND);
+    lying.cloned().collect()
 }
 
 /// Read what a client sent, if it's complete.
@@ -326,7 +389,8 @@ impl Connection {
             .iter()
             .map(|item| {
                 let contents = burdens(inventory.contents(item.id)).fold(0, u32::saturating_add);
-                protocol::encode_message(&describe(item, character_id, contents))
+                let place = Place::In(container_id(item.container, character_id));
+                protocol::encode_message(&describe(item, place, contents))
             })
             .collect();
         let messages: Vec<_> = payloads
@@ -340,7 +404,7 @@ impl Connection {
         self.build_s2c_messages(&messages)
     }
 
-    /// Put, merge or split items that the character has. Returns what the client
+    /// Put, merge, split, drop or pick up items. Returns what the client
     /// is told. It waits for an answer to each of these, so there has to be one
     /// even if nothing happens.
     pub(super) async fn handle_item_move(
@@ -349,6 +413,8 @@ impl Connection {
         action_data: &[u8],
     ) -> Vec<Vec<u8>> {
         let request = match opcode {
+            protocol::GAME_ACTION_DROP_ITEM => parse(action_data).map(Request::Drop),
+            protocol::GAME_ACTION_SPLIT_TO_GROUND => parse(action_data).map(Request::SplitToGround),
             protocol::GAME_ACTION_PUT_ITEM_IN_CONTAINER => parse(action_data).map(Request::Put),
             protocol::GAME_ACTION_MERGE_STACKS => parse(action_data).map(Request::Merge),
             _ => parse(action_data).map(Request::Split),
@@ -385,42 +451,114 @@ impl Connection {
         request: Request,
     ) -> Result<Vec<Vec<u8>>, WeenieError> {
         let inventory = self.load_items(character_id).await;
-        let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
-        // The main pack is 0 for the server, but not for the client.
+        let mut inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
+        let now = (self.now_fn)();
+        let world = self.world.clone();
+        let mut turn = None;
+        let mut max_burden = None;
+        if request.drops() {
+            turn = Some(self.ground(&world, now).await?);
+        } else if !inventory.has(request.item()) {
+            // Then it can only be on the ground.
+            max_burden = Some(self.max_burden(character_id).await?);
+            turn = Some(self.ground(&world, now).await?);
+            let presence = self.presence.as_ref();
+            let found = presence.map_or(Err(OutOfReach::Unknown), |presence| {
+                presence.reach_for(request.item())
+            });
+            let (item, spot) = found.map_err(|reason| match reason {
+                OutOfReach::Unknown => WeenieError::IllegalInventoryTransaction,
+                // TODO: In retail, the character went there first.
+                OutOfReach::TooFar => WeenieError::YouHaveMovedTooFar,
+            })?;
+            inventory.reach_for(item, spot);
+        }
+        let from_ground = max_burden.is_some();
+        // The main pack is 0 for the server, but not for the client. No item is in
+        // `ON_GROUND`, which only the server puts them in.
         let container = |ObjectId(id)| match id {
             id if id == character_id => 0,
-            0 => character_id,
+            0 | ON_GROUND => character_id,
             id => id,
         };
         match request {
+            Request::Drop(drop) => {
+                let ObjectId(id) = drop.object_id;
+                let position = self.footing()?;
+                let spot = Spot {
+                    position,
+                    since: now,
+                };
+                let planned = inventory.clone().drop(id, spot);
+                let (planned, item) = planned.map_err(reason)?;
+                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let (mut outputs, _) = changed.await?;
+                outputs.extend(self.build_item_container(id, 0));
+                let dropped = protocol::encode_message(&ItemServerSaysMoveItem {
+                    object_id: ObjectId(item.id),
+                });
+                let event = GameEvent::ItemServerSaysMoveItem as u32;
+                outputs.extend(self.build_ordered_game_event(character_id, event, &dropped));
+                outputs.extend(self.build_item_spot(id, &spot.position));
+                Ok(outputs)
+            }
+            Request::SplitToGround(split) => {
+                let position = self.footing()?;
+                let spot = Spot {
+                    position,
+                    since: now,
+                };
+                let planned =
+                    inventory
+                        .clone()
+                        .split_to_ground(split.object_id.0, split.amount, spot);
+                let (planned, left, mut new) = planned.map_err(reason)?;
+                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let (mut outputs, moved) = changed.await?;
+                new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
+                outputs.extend(self.build_stack_size(&left));
+                outputs.extend(self.build_ground_item(&new, spot.position));
+                Ok(outputs)
+            }
             Request::Put(put) => {
                 let ObjectId(id) = put.object_id;
                 let to = container(put.container_id);
                 let planned = inventory.put(id, to, put.slot_index);
                 let (planned, position) = planned.map_err(reason)?;
-                self.store_move(character_id, &planned).await?;
+                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let (mut outputs, _) = changed.await?;
                 let item = inventory.items().iter().find(|item| item.id == id);
                 let is_in = put.container_id.0;
-                let mut outputs = self.build_item_container(id, is_in);
                 let kind = item.map_or(ContainerProperties::None, container_type);
-                outputs.extend(self.build_item_position(id, is_in, position, kind));
+                // Retail had another order for each.
+                if from_ground {
+                    outputs.extend(self.build_item_position(id, is_in, position, kind));
+                    outputs.extend(self.build_item_taken(id));
+                    outputs.extend(self.build_item_container(id, is_in));
+                } else {
+                    outputs.extend(self.build_item_container(id, is_in));
+                    outputs.extend(self.build_item_position(id, is_in, position, kind));
+                }
                 Ok(outputs)
             }
             Request::Merge(merge) => {
                 let planned = inventory.merge(merge.object_id.0, merge.target_id.0, merge.amount);
                 let (planned, [from, to]) = planned.map_err(reason)?;
-                self.store_move(character_id, &planned).await?;
-                let mut outputs = self.build_stack_size(&to);
+                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let (mut outputs, _) = changed.await?;
+                outputs.extend(self.build_stack_size(&to));
                 if from.stack.amount > 0 {
                     outputs.extend(self.build_stack_size(&from));
-                    return Ok(outputs);
+                } else if from_ground {
+                    outputs.extend(self.build_ground_item_gone(from.id));
+                } else {
+                    self.flow.item_sequences.remove(&from.id);
+                    let gone = protocol::encode_message(&ItemServerSaysRemove {
+                        object_id: ObjectId(from.id),
+                    });
+                    let opcode = S2CMessage::ItemServerSaysRemove as u32;
+                    outputs.extend(self.build_ui_message(opcode, &gone));
                 }
-                self.flow.item_sequences.remove(&from.id);
-                let gone = protocol::encode_message(&ItemServerSaysRemove {
-                    object_id: ObjectId(from.id),
-                });
-                let opcode = S2CMessage::ItemServerSaysRemove as u32;
-                outputs.extend(self.build_ui_message(opcode, &gone));
                 Ok(outputs)
             }
             Request::Split(split) => {
@@ -428,16 +566,106 @@ impl Connection {
                 let ObjectId(id) = split.object_id;
                 let planned = inventory.split(id, to, split.slot_index, split.amount);
                 let (planned, left, mut new, position) = planned.map_err(reason)?;
-                let moved = self.store_move(character_id, &planned).await?;
+                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let (mut outputs, moved) = changed.await?;
                 new.id = moved.new_id.ok_or(WeenieError::ActionCancelled)?;
                 let is_in = split.container_id.0;
                 let kind = container_type(&new);
-                let mut outputs = self.build_stack_size(&left);
+                outputs.extend(self.build_stack_size(&left));
                 outputs.extend(self.build_item_position(new.id, is_in, position, kind));
                 outputs.extend(self.build_objects(character_id, &inventory, &[new]));
                 Ok(outputs)
             }
         }
+    }
+
+    fn footing(&self) -> Result<movement::Position, WeenieError> {
+        let footing = self.presence.as_ref().and_then(Presence::footing);
+        footing.ok_or(WeenieError::ActionCancelled)
+    }
+
+    /// Make sure that the world knows what's on the ground.
+    pub(super) async fn load_ground(&self) {
+        // It's logged if that fails, and the next one to need it tries again.
+        let _ = self.ground(&self.world, (self.now_fn)()).await;
+    }
+
+    /// Wait for the turn to change what's on the ground.
+    async fn ground<'a>(&self, world: &'a World, now: f64) -> Result<Turn<'a>, WeenieError> {
+        match world.ground(&*self.store, now).await {
+            Ok(turn) => {
+                for row in &turn.unreadable {
+                    self.log(&format!("UNKNOWN_ITEM on the ground: {row:?}"));
+                }
+                Ok(turn)
+            }
+            Err(err) => {
+                self.log(&format!("STORE_ERROR ground_items: {err}"));
+                Err(WeenieError::ActionCancelled)
+            }
+        }
+    }
+
+    /// The most that the character can carry, in burden units.
+    async fn max_burden(&self, character_id: u32) -> Result<i32, WeenieError> {
+        let stats = match self.store.get_stats(character_id).await {
+            Ok(stats) => stats.unwrap_or_else(CharacterStats::new),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
+                return Err(WeenieError::ActionCancelled);
+            }
+        };
+        let strength = stats.attributes[0].base();
+        let max = strength.saturating_mul(BURDEN_PER_STRENGTH * MAX_LOAD);
+        Ok(i32::try_from(max).unwrap_or(i32::MAX))
+    }
+
+    /// Store a move, and change the world if it's about the ground, which needs a
+    /// `turn`. Returns what the client is told about the character first.
+    /// `max_burden` is how much they can have then.
+    async fn change_items(
+        &mut self,
+        mut turn: Option<Turn<'_>>,
+        max_burden: Option<i32>,
+        inventory: &Inventory,
+        planned: &Move,
+    ) -> Result<(Vec<Vec<u8>>, Moved), WeenieError> {
+        let (character_id, _) = self.actor_identity();
+        let before = carried(inventory.items());
+        // The ID doesn't matter yet.
+        let after = carried(&inventory.after(planned, Some(0)));
+        let [old_burden, burden] = [&before, &after].map(|items| total_burden(items.iter()));
+        if max_burden.is_some_and(|max| burden > max) {
+            return Err(WeenieError::YouAreTooEncumbered);
+        }
+        let drops = max_burden.is_none();
+        if let (Some(turn), Some(spot)) = (&turn, &planned.spot)
+            && drops
+            && !turn.has_room(&spot.position)
+        {
+            return Err(WeenieError::BadDrop);
+        }
+        if let Some(turn) = &mut turn {
+            turn.start();
+        }
+        let moved = self.store_move(character_id, planned).await?;
+        if let (Some(turn), Some(spot)) = (turn, planned.spot) {
+            let gone: Vec<u32> = lying(inventory.items())
+                .iter()
+                .map(|item| item.id)
+                .collect();
+            let new = lying(&inventory.after(planned, moved.new_id));
+            turn.finish(&gone, new, spot, self.presence.as_mut());
+        }
+        let mut outputs = Vec::new();
+        if burden != old_burden {
+            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        }
+        let coins = total_coins(&after);
+        if coins != total_coins(&before) {
+            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        }
+        Ok((outputs, moved))
     }
 
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
@@ -467,6 +695,51 @@ impl Connection {
         // an event, and in ACE too.
         let event = S2CMessage::CharacterServerSaysAttemptFailed as u32;
         self.build_ordered_game_event(character_id, event, &payload)
+    }
+
+    /// Show the client an item on the ground.
+    pub(super) fn build_ground_item(
+        &mut self,
+        item: &Item,
+        spot: movement::Position,
+    ) -> Vec<Vec<u8>> {
+        let sequence = self.next_item_spot(item.id);
+        let payload = protocol::encode_message(&describe(item, Place::At(spot, sequence), 0));
+        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+    }
+
+    /// The client can't see it on the ground anymore.
+    pub(super) fn build_ground_item_gone(&mut self, id: u32) -> Vec<Vec<u8>> {
+        self.flow.item_sequences.remove(&id);
+        self.build_player_delete_object(id)
+    }
+
+    /// The player has an item now that the client saw on the ground.
+    fn build_item_taken(&mut self, id: u32) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&InventoryPickupEvent {
+            object_id: ObjectId(id),
+            object_instance_sequence: INSTANCE_SEQUENCE,
+            object_position_sequence: self.next_item_spot(id),
+        });
+        self.build_object_message(S2CMessage::InventoryPickupEvent as u32, &payload)
+    }
+
+    /// The number of the next message about where an item is in the world.
+    pub(super) fn next_item_spot(&mut self, id: u32) -> u16 {
+        let sequence = &mut self.flow.item_sequences.entry(id).or_default().position;
+        *sequence = sequence.wrapping_add(1);
+        *sequence
+    }
+
+    fn build_item_total(&mut self, key: PropertyInt, value: i32) -> Vec<Vec<u8>> {
+        let sequence = self.flow.item_totals.entry(key.clone() as u32).or_default();
+        *sequence = sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&QualitiesPrivateUpdateInt {
+            sequence: *sequence,
+            key,
+            value,
+        });
+        self.build_ui_message(protocol::OPCODE_QUALITIES_PRIVATE_UPDATE_INT, &payload)
     }
 
     /// Tell the client which pack an item is in.
@@ -545,7 +818,7 @@ mod tests {
             container: 0,
             place: 0,
         };
-        let sent = protocol::encode_message(&describe(&item, 7, 50));
+        let sent = protocol::encode_message(&describe(&item, Place::In(7), 50));
         let mut reader = Cursor::new(&sent);
         let read = ItemCreateObject::read(&mut reader).unwrap();
         assert_eq!(reader.position(), sent.len() as u64);

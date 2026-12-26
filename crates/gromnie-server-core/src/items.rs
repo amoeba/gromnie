@@ -5,7 +5,7 @@
 //!
 //! New characters start with a few. Apart from that, nothing that a client sends
 //! can create an item out of nothing: a `Move` only puts what's already there
-//! somewhere else. Only the operator can, outside of the game.
+//! somewhere else, such as on the ground. Only the operator can, outside of the game.
 
 pub mod books;
 pub mod definitions;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 pub use definitions::Definition;
 pub use moves::Move;
+
+pub use crate::movement::Position;
 
 /// The IDs that items can have, which is ACE's range for everything that isn't
 /// a player or part of the landscape (`ObjectGuid.cs`, `DynamicMin` and
@@ -30,6 +32,14 @@ pub const MAX_PACK_ITEMS: u8 = 102;
 
 /// How many packs fit in it. The client is told this too.
 pub const MAX_SIDE_PACKS: u8 = 7;
+
+/// As an item's owner: it lies on the ground. No character has this ID, nor 0,
+/// which is nobody.
+pub(crate) const GROUND: u32 = 1;
+
+/// As an item's container: it lies on the ground. That can't be the ID of an
+/// item.
+pub(crate) const ON_GROUND: u32 = u32::MAX;
 
 /// An item to create, by its class.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,7 +121,7 @@ pub struct ItemRecord {
     pub id: u32,
     pub class: u32,
     pub amount: u32,
-    /// The pack that it's in, or 0 for the main one.
+    /// The pack that it's in, or 0 for the main one, or `ON_GROUND`.
     pub container: u32,
     /// Items in a pack are in the order of these, and then of their IDs.
     pub place: u32,
@@ -132,6 +142,46 @@ impl ItemRecord {
             container: self.container,
             place: self.place,
         })
+    }
+}
+
+/// An item on the ground, as it's stored.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct GroundRow {
+    pub id: u32,
+    pub class: u32,
+    pub amount: u32,
+    /// From `Position::to_text`.
+    pub location: String,
+    /// `Spot::since`
+    pub dropped_at: f64,
+}
+
+/// Where an item lies on the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub position: Position,
+    /// When it was dropped, in seconds since 1970. This stays the same if someone
+    /// takes a part of it.
+    pub since: f64,
+}
+
+impl GroundRow {
+    /// `None` if it makes no sense, as with `ItemRecord::item`.
+    pub fn item(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<(Item, Spot)> {
+        let record = ItemRecord {
+            id: self.id,
+            class: self.class,
+            amount: self.amount,
+            container: ON_GROUND,
+            place: 0,
+        };
+        let position = Position::from_text(&self.location)?;
+        let spot = Spot {
+            position,
+            since: self.dropped_at,
+        };
+        Some((record.item(definitions)?, spot))
     }
 }
 

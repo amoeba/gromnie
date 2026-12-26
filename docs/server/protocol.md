@@ -18,8 +18,9 @@ asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
 ## Supported
 
 The server handles or sends these today, as far as the mechanic needs them.
-Carrying items also uses `LoginPlayerDescription` and `ItemCreateObject`, which
-are listed under World entry and Seeing players. NPCs
+Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
+`QualitiesPrivateUpdateInt`, `ItemCreateObject` and `ItemDeleteObject`, which are
+listed under World entry and Seeing players. NPCs
 also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
 from Tells, and the messages of Examining players.
 Books are opened with `InventoryUseEvent` and `ItemUseDone` too, which are listed
@@ -39,9 +40,9 @@ under NPCs.
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
 | World entry | Event | `LoginPlayerDescription` |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject`, `ItemObjDescEvent` |
-| Carrying items | Action | `InventoryPutItemInContainer`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer` |
-| Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId` |
-| Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents` |
+| Carrying items | Action | `InventoryPutItemInContainer`, `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D` |
+| Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
+| Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
 | Books and inscriptions | Action | `WritingBookPageData` |
 | Books and inscriptions | Event | `WritingBookOpen`, `WritingBookPageDataResponse` |
 | Local chat | Action | `CommunicationTalk`, `CommunicationEmote`, `CommunicationSoulEmote` |
@@ -135,9 +136,9 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Crafting | Event | `InventorySalvageOperationsResultData` |
 | Death and PvP | Action | `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterSuicide`, `CharacterEnterPKLite` |
 | Death and PvP | S2C | `CombatHandlePlayerDeathEvent` |
-| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryDropItem`, `InventoryUseWithTargetEvent`, `InventoryStackableSplitTo3D`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
-| Items and inventory | S2C | `ItemParentEvent`, `InventoryPickupEvent` |
-| Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemServerSaysMoveItem`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Action | `InventoryGetAndWieldItem`, `InventoryUseWithTargetEvent`, `InventoryGiveObjectRequest`, `InventoryNoLongerViewingContents`, `InventoryStackableSplitToWield`, `CharacterAddShortCut`, `CharacterRemoveShortCut`, `ItemQueryItemMana` |
+| Items and inventory | S2C | `ItemParentEvent` |
+| Items and inventory | Event | `ItemWearItem`, `ItemStopViewingObjectContents`, `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeOpenTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeRemoveFromTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |

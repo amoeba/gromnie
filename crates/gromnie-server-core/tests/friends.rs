@@ -18,7 +18,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::Page;
 use gromnie_server_core::items::store::Moved;
-use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem};
+use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
@@ -158,6 +158,14 @@ impl Store for TestStore {
 
     fn book_pages(&self, class: u32) -> StoreFuture<'_, Vec<Page>> {
         self.inner.book_pages(class)
+    }
+
+    fn ground_items(&self) -> StoreFuture<'_, Vec<GroundRow>> {
+        self.inner.ground_items()
+    }
+
+    fn remove_ground_items<'a>(&'a self, ids: &'a [u32]) -> StoreFuture<'a, ()> {
+        self.inner.remove_ground_items(ids)
     }
 
     fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {

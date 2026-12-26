@@ -5,7 +5,8 @@
 //! relays its client's datagrams over a WebSocket, one per binary message.
 //! Unlike a call per datagram, that lets the server send first.
 //!
-//! The world is only in memory. When the object restarts, the WebSockets
+//! The world is only in memory, but for what characters are and have, and what
+//! lies on the ground. When the object restarts, the WebSockets
 //! close, and the clients have to log in again.
 
 use std::panic::AssertUnwindSafe;
@@ -121,6 +122,7 @@ async fn serve(
 ) -> Result<()> {
     let mut events = socket.events()?;
     let connect = {
+        let store = store.clone();
         let world = world.clone();
         move || {
             Connection::new(now, |msg| console_log!("{}", msg), store.clone())
@@ -139,7 +141,7 @@ async fn serve(
     let Some(mut connection) = connection else {
         return Ok(());
     };
-    let result = relay_datagrams(socket, &mut events, &mut connection, &world).await;
+    let result = relay_datagrams(socket, &mut events, &mut connection, &world, &*store).await;
     connection.close().await;
     result
 }
@@ -172,6 +174,7 @@ async fn relay_datagrams(
     events: &mut EventStream<'_>,
     connection: &mut Connection,
     world: &World,
+    store: &dyn Store,
 ) -> Result<()> {
     // Each connection does this for the whole world, so that no timer keeps the
     // object awake once everyone has left.
@@ -188,7 +191,11 @@ async fn relay_datagrams(
             },
             pushes = connection.next_push() => pushes,
             () = &mut upkeep => {
-                world.keep_current(now());
+                if world.keep_current(now())
+                    && let Err(err) = world.clear_ground(store, now()).await
+                {
+                    console_log!("gromnie-server: couldn't clear the ground: {err}");
+                }
                 upkeep.set(Delay::from(UPKEEP_INTERVAL));
                 Vec::new()
             }

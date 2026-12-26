@@ -43,7 +43,9 @@ pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
 use crate::items::books::{self, Page};
 use crate::items::store::{Items, Moved};
-use crate::items::{Definition, GiveItem, ItemRecord, Move, NewItem, Stack, definitions};
+use crate::items::{
+    Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
+};
 use crate::looks::clothing::ClothingTables;
 use crate::looks::tables::{LookTable, Tables as ImportedLooks};
 use crate::moderation::store::{self as moderation_store, Tables};
@@ -314,10 +316,22 @@ pub trait Store: Send + Sync + 'static {
         class: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>>;
 
-    /// Move, merge or split items that a character has, completely or not at
-    /// all. Returns `None` without doing anything if what they have isn't
-    /// exactly what the move was planned with. This has to be atomic, so that no
-    /// two connections can lose or double an item.
+    /// List what lies on the ground, in the order of the IDs.
+    fn ground_items(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<GroundRow>, StoreError>> + Send + '_>>;
+
+    /// Remove these items for good, except for those that aren't on the ground
+    /// anymore.
+    fn remove_ground_items<'a>(
+        &'a self,
+        ids: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// Move, merge, split, drop or pick up items, completely or not at all.
+    /// Returns `None` without doing anything if what the character has, or the
+    /// item on the ground, isn't exactly what the move was planned with. This has
+    /// to be atomic, so that no two connections can lose or double an item.
     fn move_items<'a>(
         &'a self,
         character_id: u32,
@@ -848,6 +862,22 @@ impl Store for MemoryStore {
         class: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
         Box::pin(std::future::ready(Ok(books::temporary(class))))
+    }
+
+    fn ground_items(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<GroundRow>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.items)?.on_ground()) })
+    }
+
+    fn remove_ground_items<'a>(
+        &'a self,
+        ids: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            lock(&self.items)?.remove_from_ground(ids);
+            Ok(())
+        })
     }
 
     fn move_items<'a>(

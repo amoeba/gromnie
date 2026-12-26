@@ -3,55 +3,22 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::io::Cursor;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, WeenieError};
 use asheron_rs::gameactions::{InventoryUseEvent, WritingBookPageData};
 use asheron_rs::gameevents::{ItemUseDone, WritingBookOpen, WritingBookPageDataResponse};
-use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
+use common::items::{APPLE, Test, drop_item, put, read};
 use common::*;
-use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::encode_message;
-use gromnie_server_core::store::Store;
 
-// Class IDs
-const APPLE: u32 = 258;
+/// The class ID of Guide to Chat.
 const GUIDE: u32 = 29328;
 
 /// What the client gets as the ID of an author who isn't a player.
 const NOBODY: ObjectId = ObjectId(u32::MAX);
-
-struct Test {
-    server: Server,
-    store: Arc<FlakyStore>,
-    ari: u32,
-}
-
-impl Test {
-    async fn new() -> Self {
-        let store = Arc::new(FlakyStore::default());
-        let server = Server::with_store(store.clone());
-        let ari = server.add("alice", "Ari").await;
-        Self { server, store, ari }
-    }
-
-    async fn give(&self, name: &str, class: u32) -> u32 {
-        let mut found = self.store.inner.item_definitions(&[class]).await.unwrap();
-        let item = Stack::new(found.remove(0), 1).unwrap();
-        match self.store.inner.give_item(name, item).unwrap() {
-            GiveItem::Given(id) => id,
-            other => panic!("couldn't give it: {other:?}"),
-        }
-    }
-
-    async fn play(&self) -> Player {
-        self.server.enter("alice", self.ari).await
-    }
-}
 
 fn use_item(id: u32) -> Vec<u8> {
     let event = InventoryUseEvent {
@@ -82,12 +49,6 @@ enum Told {
 }
 
 fn told(received: &[Received]) -> Vec<Told> {
-    fn read<T: ACDataType>(payload: &[u8]) -> T {
-        let mut reader = Cursor::new(payload);
-        let value = T::read(&mut reader).unwrap();
-        assert_eq!(reader.position(), payload.len() as u64);
-        value
-    }
     let one = |(opcode, payload): &Received| {
         assert_eq!(*opcode, GAME_EVENT);
         let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
@@ -109,7 +70,7 @@ const DONE: [Told; 1] = [Told::Done(WeenieError::None)];
 #[tokio::test]
 async fn a_player_opens_a_book_and_reads_its_pages() {
     let test = Test::new().await;
-    let book = test.give("Ari", GUIDE).await;
+    let book = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
 
     let answer = told(&ari.send(use_item(book)).await);
@@ -152,11 +113,27 @@ async fn a_player_opens_a_book_and_reads_its_pages() {
     }
 }
 
+#[tokio::test]
+async fn a_dropped_book_can_be_read_again_once_it_is_picked_up() {
+    let test = Test::new().await;
+    let book = test.give(GUIDE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(drop_item(book)).await;
+    assert_eq!(test.has().await, []);
+    assert_eq!(told(&ari.send(use_item(book)).await), DONE);
+    assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
+
+    ari.send(put(book, test.ari, 0)).await;
+    assert_eq!(test.has().await, [(book, 1, 0)]);
+    assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
+    assert_eq!(told(&ari.send(ask_for_page(book, 0)).await).len(), 1);
+}
+
 /// The client waits for this after using anything.
 #[tokio::test]
 async fn using_something_else_only_ends_the_wait() {
     let test = Test::new().await;
-    let apple = test.give("Ari", APPLE).await;
+    let apple = test.give(APPLE, 1).await;
     let mut ari = test.play().await;
     for id in [apple, test.ari, 0, u32::MAX] {
         assert_eq!(told(&ari.send(use_item(id)).await), DONE, "{id:#x}");
@@ -170,7 +147,7 @@ async fn using_something_else_only_ends_the_wait() {
 async fn only_those_who_carry_a_book_can_read_it() {
     let test = Test::new().await;
     test.server.add("bob", "Bo").await;
-    let book = test.give("Bo", GUIDE).await;
+    let book = test.give_to("Bo", GUIDE, 1).await;
     let mut ari = test.play().await;
     assert_eq!(told(&ari.send(use_item(book)).await), DONE);
     assert_eq!(ari.send(ask_for_page(book, 0)).await, []);
@@ -179,8 +156,8 @@ async fn only_those_who_carry_a_book_can_read_it() {
 #[tokio::test]
 async fn pages_that_do_not_exist_get_no_answer() {
     let test = Test::new().await;
-    let book = test.give("Ari", GUIDE).await;
-    let apple = test.give("Ari", APPLE).await;
+    let book = test.give(GUIDE, 1).await;
+    let apple = test.give(APPLE, 1).await;
     let mut ari = test.play().await;
     for (id, page) in [(book, -1), (book, 255), (book, i32::MAX), (apple, 0)] {
         assert_eq!(ari.send(ask_for_page(id, page)).await, [], "{id:#x} {page}");
@@ -194,7 +171,7 @@ async fn pages_that_do_not_exist_get_no_answer() {
 #[tokio::test]
 async fn a_client_that_reads_too_fast_has_to_wait() {
     let test = Test::new().await;
-    let book = test.give("Ari", GUIDE).await;
+    let book = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
     let mut pages = 0;
     while !ari.send(ask_for_page(book, 0)).await.is_empty() {
@@ -213,7 +190,7 @@ async fn a_client_that_reads_too_fast_has_to_wait() {
 #[tokio::test]
 async fn books_and_npcs_share_a_limit() {
     let test = Test::new().await;
-    let book = test.give("Ari", GUIDE).await;
+    let book = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
     let [npc, _] = temporary();
     for id in [book, npc.id, book, npc.id, book] {
@@ -238,7 +215,7 @@ async fn books_and_npcs_share_a_limit() {
 #[tokio::test]
 async fn a_book_stays_closed_while_the_database_fails() {
     let test = Test::new().await;
-    let book = test.give("Ari", GUIDE).await;
+    let book = test.give(GUIDE, 1).await;
     let mut ari = test.play().await;
     for failing in [&test.store.failing_items, &test.store.failing_books] {
         failing.store(true, Ordering::Relaxed);

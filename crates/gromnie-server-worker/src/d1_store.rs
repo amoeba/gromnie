@@ -14,7 +14,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{self, Page};
 use gromnie_server_core::items::store::{self as item_store, Moved};
-use gromnie_server_core::items::{Definition, ItemRecord, Move, NewItem, definitions};
+use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::LookTable;
@@ -659,6 +659,27 @@ impl Store for D1Store {
             rows.iter()
                 .map(|row| serde_json::from_str(&row.page).map_err(err))
                 .collect()
+        })
+    }
+
+    fn ground_items(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<GroundRow>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(item_store::ground_items(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            result.results().map_err(err)
+        })
+    }
+
+    fn remove_ground_items<'a>(
+        &'a self,
+        ids: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let ids = serde_json::to_string(ids).map_err(err)?;
+            let sql = item_store::remove_ground_items(None);
+            SendFuture::new(self.run_on_shard(&sql, &[ids.into()])).await
         })
     }
 

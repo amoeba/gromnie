@@ -1,5 +1,6 @@
 //! What a player can do with the items that they carry: put them elsewhere,
-//! merge stacks and split them.
+//! merge stacks, split them and drop them. An item on the ground can take part
+//! too.
 //!
 //! This only plans a move. The store applies it completely or not at all, and
 //! only if the character still has exactly what it was planned with. So whatever
@@ -8,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack};
+use super::{Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack};
 
 /// How far apart items at the end of a pack are, in `ItemRecord::place`. The
 /// room between them is for others, so that a move rarely changes more than one
@@ -26,6 +27,8 @@ pub enum Refusal {
     /// There aren't that many, or they don't fit in the other stack.
     BadAmount,
     DifferentStacks,
+    /// There's something in that pack.
+    NotEmpty,
 }
 
 /// How one item changes. Where it's new, it has no ID yet.
@@ -40,11 +43,14 @@ pub struct ChangedItem {
 }
 
 /// A planned move. Only `Inventory` makes these, and they never change how many
-/// of each item a character has.
+/// of each item there are.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
-    /// Everything that the character has, before the move.
+    /// Everything that the character has before the move, and the item on the
+    /// ground that takes part.
     pub(crate) before: Vec<ItemRecord>,
+    /// Where on the ground everything is that's `ON_GROUND`, now or then.
+    pub(crate) spot: Option<Spot>,
     pub(crate) changed: Vec<ChangedItem>,
 }
 
@@ -58,6 +64,8 @@ pub struct Inventory {
     records: Vec<ItemRecord>,
     /// The records that make sense, by place.
     items: Vec<Item>,
+    /// Where on the ground something can come from or go to.
+    spot: Option<Spot>,
 }
 
 impl Inventory {
@@ -88,7 +96,55 @@ impl Inventory {
             }
         }
         items.sort_by_key(|item| (item.place, item.id));
-        (Self { records, items }, wrong)
+        let inventory = Self {
+            records,
+            items,
+            spot: None,
+        };
+        (inventory, wrong)
+    }
+
+    /// Also use this item, which lies on the ground at `spot`.
+    pub fn reach_for(&mut self, item: Item, spot: Spot) {
+        self.records.push(ItemRecord {
+            id: item.id,
+            class: item.stack.class(),
+            amount: item.stack.amount.into(),
+            container: ON_GROUND,
+            place: item.place,
+        });
+        self.items.push(Item {
+            container: ON_GROUND,
+            ..item
+        });
+        self.spot = Some(spot);
+    }
+
+    /// Whether the character has this item.
+    pub(crate) fn has(&self, id: u32) -> bool {
+        self.carried(id).is_ok()
+    }
+
+    /// Everything there is after a move, also on the ground. `new_id` is the ID
+    /// of the item that's new.
+    pub(crate) fn after(&self, planned: &Move, new_id: Option<u32>) -> Vec<Item> {
+        let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
+        let mut items: Vec<Item> = self.items.iter().filter(is_same).cloned().collect();
+        let changed = planned.changed.iter().filter(|new| new.amount > 0);
+        items.extend(changed.filter_map(|new| {
+            let mut same_class = self.items.iter();
+            let same_class = same_class.find(|item| item.stack.class() == new.class)?;
+            Some(Item {
+                id: new.id.or(new_id)?,
+                stack: Stack {
+                    definition: same_class.stack.definition.clone(),
+                    amount: u16::try_from(new.amount).ok()?,
+                },
+                container: new.container,
+                place: new.place,
+            })
+        }));
+        items
     }
 
     pub fn items(&self) -> &[Item] {
@@ -107,9 +163,17 @@ impl Inventory {
         items.find(|item| item.id == id).ok_or(Refusal::NotCarried)
     }
 
+    /// The same, but not if it's on the ground.
+    fn carried(&self, id: u32) -> Result<&Item, Refusal> {
+        let item = self.get(id)?;
+        let is_carried = item.container != ON_GROUND;
+        is_carried.then_some(item).ok_or(Refusal::NotCarried)
+    }
+
     fn plan(&self, changed: Vec<ChangedItem>) -> Move {
         Move {
             before: self.records.clone(),
+            spot: self.spot,
             changed,
         }
     }
@@ -133,6 +197,9 @@ impl Inventory {
     /// Move some of a stack to another one. Returns how many both have then.
     pub fn merge(&self, from: u32, to: u32, amount: u32) -> Result<(Move, [Item; 2]), Refusal> {
         let [mut from, mut to] = [self.get(from)?.clone(), self.get(to)?.clone()];
+        if from.id != to.id {
+            self.carried(to.id)?;
+        }
         let max = to.stack.definition.max_stack;
         if from.stack.class() != to.stack.class() || max == 1 || to.stack.capacity().is_some() {
             return Err(Refusal::DifferentStacks);
@@ -160,21 +227,8 @@ impl Inventory {
         position: u32,
         amount: u32,
     ) -> Result<(Move, Item, Item, Position), Refusal> {
-        let mut item = self.get(id)?.clone();
-        let amount = u16::try_from(amount).map_err(|_| Refusal::BadAmount)?;
-        let max = match item.stack.capacity() {
-            Some(_) => 0, // Nobody could tell which one has what's in it.
-            None => item.stack.definition.max_stack,
-        };
-        if amount == 0 || amount >= item.stack.amount || amount > max {
-            return Err(Refusal::BadAmount);
-        }
-        let stack = Stack {
-            amount,
-            ..item.stack.clone()
-        };
+        let (mut item, stack) = self.take(id, amount)?;
         let (place, position, mut changed) = self.make_room(None, &stack, container, position)?;
-        item.stack.amount -= amount;
         // It could be one of those that made room.
         if let Some(moved) = changed.iter_mut().find(|other| other.id == Some(id)) {
             item.place = moved.place;
@@ -195,6 +249,68 @@ impl Inventory {
         Ok((self.plan(changed), item, new, position))
     }
 
+    /// What's left of a stack if this many are taken, but not all, and those.
+    fn take(&self, id: u32, amount: u32) -> Result<(Item, Stack), Refusal> {
+        let mut item = self.get(id)?.clone();
+        let amount = u16::try_from(amount).map_err(|_| Refusal::BadAmount)?;
+        let max = match item.stack.capacity() {
+            Some(_) => 0, // Nobody could tell which one has what's in it.
+            None => item.stack.definition.max_stack,
+        };
+        if amount == 0 || amount >= item.stack.amount || amount > max {
+            return Err(Refusal::BadAmount);
+        }
+        let stack = Stack {
+            amount,
+            ..item.stack.clone()
+        };
+        item.stack.amount -= amount;
+        Ok((item, stack))
+    }
+
+    /// Put an item on the ground.
+    ///
+    /// TODO: undecided: a pack has to be empty. In retail, it could have
+    /// something in it, but then others have to be able to look into it.
+    pub fn drop(mut self, id: u32, spot: Spot) -> Result<(Move, Item), Refusal> {
+        let mut item = self.carried(id)?.clone();
+        // Also what nobody sees now
+        if self.records.iter().any(|record| record.container == id) {
+            return Err(Refusal::NotEmpty);
+        }
+        self.spot = Some(spot);
+        item.container = ON_GROUND;
+        item.place = 0;
+        Ok((self.plan(vec![(&item).into()]), item))
+    }
+
+    /// Put some of a stack on the ground, but not all. Returns the same as
+    /// `split`.
+    pub fn split_to_ground(
+        mut self,
+        id: u32,
+        amount: u32,
+        spot: Spot,
+    ) -> Result<(Move, Item, Item), Refusal> {
+        self.carried(id)?;
+        let (item, stack) = self.take(id, amount)?;
+        self.spot = Some(spot);
+        let new = Item {
+            id: 0,
+            stack,
+            container: ON_GROUND,
+            place: 0,
+        };
+        let changed = vec![
+            (&item).into(),
+            ChangedItem {
+                id: None,
+                ..(&new).into()
+            },
+        ];
+        Ok((self.plan(changed), item, new))
+    }
+
     /// Find a place for `stack` in a pack, in front of what's at `position`.
     /// `moving` is the item that goes there, if it isn't new. Returns the place,
     /// the position that it has then, and how others move to make room.
@@ -210,7 +326,7 @@ impl Inventory {
             0 if is_pack => MAX_SIDE_PACKS,
             0 => MAX_PACK_ITEMS,
             _ => {
-                let pack = self.get(container).map_err(|_| Refusal::BadContainer)?;
+                let pack = self.carried(container).map_err(|_| Refusal::BadContainer)?;
                 let capacity = pack.stack.capacity().filter(|_| !is_pack);
                 capacity.ok_or(Refusal::BadContainer)?
             }
@@ -282,7 +398,7 @@ mod tests {
     use crate::items::definitions::{by_class, temporary};
     use crate::items::store::Items;
 
-    const OWNER: u32 = 1;
+    const OWNER: u32 = 7;
     const SACK: u32 = 166;
     const APPLE: u32 = 258;
     const BREAD: u32 = 259;
@@ -371,6 +487,53 @@ mod tests {
             }
         }
         assert!(done.iter().all(|done| *done > 50), "{done:?}");
+    }
+
+    #[test]
+    fn what_there_is_after_a_move_is_what_the_store_has() {
+        let mut items = Items::default();
+        items.give(OWNER, stack(APPLE, 9)).unwrap();
+        items.give(OWNER, stack(BREAD, 3)).unwrap();
+        let spot = Spot {
+            position: crate::movement::Position::SPAWN,
+            since: 1.0,
+        };
+        for step in 0..3 {
+            let mut inventory = has(&items);
+            for row in items.on_ground() {
+                let (item, spot) = row.item(&by_class(temporary().into())).unwrap();
+                inventory.reach_for(item, spot);
+            }
+            let apples = inventory.items()[0].id;
+            let on_ground = items.on_ground().first().map(|row| row.id);
+            let planned = match step {
+                0 => {
+                    inventory
+                        .clone()
+                        .split_to_ground(apples, 4, spot)
+                        .unwrap()
+                        .0
+                }
+                1 => inventory.merge(on_ground.unwrap(), apples, 3).unwrap().0,
+                _ => inventory.merge(on_ground.unwrap(), apples, 1).unwrap().0,
+            };
+            let moved = items.change(OWNER, &planned).unwrap().unwrap();
+            let after = inventory.after(&planned, moved.new_id);
+            let mut after: Vec<_> = after
+                .iter()
+                .map(|item| (item.id, u32::from(item.stack.amount), item.container))
+                .collect();
+            after.sort();
+            let carried = items.list(OWNER).into_iter();
+            let mut stored: Vec<_> = carried
+                .map(|item| (item.id, item.amount, item.container))
+                .collect();
+            let lying = items.on_ground().into_iter();
+            stored.extend(lying.map(|row| (row.id, row.amount, ON_GROUND)));
+            stored.sort();
+            assert_eq!(after, stored, "{step}");
+        }
+        assert_eq!(items.on_ground(), []);
     }
 
     #[test]
