@@ -390,6 +390,21 @@ async fn the_same_clothes_can_be_worn_in_two_places() {
 }
 
 #[tokio::test]
+async fn clothes_that_dont_fit_arent_shown() {
+    let (server, store) = server();
+    let mut tables = tables();
+    let hat = garment(0x0200_0001, HEAD, 0x0100_0801, (72, 8));
+    tables.clothing.insert(HAT, hat);
+    store.inner.set_look_tables(tables).unwrap();
+    let (look, _) = own_look(&server, "Bones", DRESSED).await;
+    let (parts, palettes, textures) = shown(&look);
+    // The hair instead of the hat, and the other clothes
+    assert_eq!(parts, [(HEAD, 0x401), (CHEST, 0x802), (LEG, 0x804)]);
+    assert!(palettes.iter().all(|(_, offset, _)| *offset != 72));
+    assert!(textures.iter().all(|(.., new)| *new != 0x801));
+}
+
+#[tokio::test]
 async fn a_body_can_have_other_parts_than_its_setup() {
     let (server, store) = server();
     let body = Changes {
