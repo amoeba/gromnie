@@ -611,6 +611,17 @@ async fn relatives_can_talk_among_themselves() {
         assert_eq!(texts(&told), ["You can't talk in that channel."]);
         assert!(broadcasts(&told).is_empty());
     }
+    // The exact bytes, padding included
+    let echo = players[0].broadcast(PATRON, "Hey").await;
+    let payload = |name: &[u8]| [&words(&[PATRON])[..], name, b"\x03\0Hey\0\0\0"].concat();
+    assert_eq!(
+        events(&echo, CHANNEL_BROADCAST),
+        [payload(b"\0\0\0\0")],
+        "to the speaker"
+    );
+    let heard = events(&players[2].pushed(), CHANNEL_BROADCAST);
+    assert_eq!(heard, [payload(b"\x06\0Char a")]);
+
     players[2].squelch("Char a", 18).await;
     players[0].broadcast(PATRON, "Hi").await;
     assert!(players[2].pushed().is_empty());

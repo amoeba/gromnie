@@ -434,6 +434,7 @@ const BOOTED_FROM_CHAT: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{MemberRecord, Oath};
 
     #[test]
     fn options_survive_a_client() {
@@ -457,6 +458,63 @@ mod tests {
         assert_eq!(payload.len(), 100);
         let nonzero: Vec<usize> = (0..100).filter(|at| payload[*at] != 0).collect();
         assert_eq!(nonzero, [14, 19, 70, 71], "version, buckets and rotation");
+    }
+
+    #[test]
+    fn an_update_has_everyone_in_order() {
+        let listed = |id, name: &str, sworn_at: Option<f64>, parent, rank, online| Listed {
+            record: MemberRecord {
+                id,
+                account: String::new(),
+                name: name.to_string(),
+                heritage_group: 2,
+                gender: 2,
+                level: id + 100,
+                oath: sworn_at.map(|sworn_at| Oath {
+                    patron: parent,
+                    sworn_at,
+                }),
+            },
+            parent,
+            rank,
+            online,
+        };
+        let profile = Profile {
+            rank: 1,
+            members: 3,
+            followers: 2,
+            room: 0x1001,
+            name: "Caf\u{e9}".to_string(),
+            named_at: 77.5,
+            listed: vec![
+                listed(1, "Mo", None, 0, 2, true),
+                // An oath can't be from the future, but clocks can change.
+                listed(3, "Vassal", Some(1001.0), 1, 1, false),
+                listed(2, "Bo", Some(900.0), 1, 0, true),
+            ],
+        };
+        let words = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let expected: [Vec<u8>; 13] = [
+            words(&[1, 3, 2, 3 | 0xB << 16, 256 << 16, 0, 0, 0, 0, 0, 0, 0]),
+            words(&[0x1001, 0, 0, 0, 0, 1f32.to_bits(), 0, 0, 0]),
+            b"\x04\0Caf\xE9\0\0".to_vec(),
+            words(&[77, 0, 0]),
+            words(&[1, 0, 0, 0xD]),
+            b"\x02\x02\x02\0".to_vec(),
+            words(&[101, 0, 0, 0]),
+            b"\x02\0Mo".to_vec(),
+            [
+                words(&[1, 3, 0, 0, 0xC]),
+                b"\x02\x02\x01\0".to_vec(),
+                words(&[103, 0, 0, 0]),
+            ]
+            .concat(),
+            b"\x06\0Vassal".to_vec(),
+            words(&[1, 2, 0, 0, 0xD]),
+            b"\x02\x02\0\0".to_vec(),
+            [words(&[102, 0, 0, 100]), b"\x02\0Bo".to_vec()].concat(),
+        ];
+        assert_eq!(encode_update(Some(&profile), 1000.0), expected.concat());
     }
 
     #[test]
