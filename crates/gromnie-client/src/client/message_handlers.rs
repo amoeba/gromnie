@@ -170,7 +170,7 @@ impl Client {
 
         // Surface the failure with the server's reason so UIs return to the
         // server-select screen instead of staying stuck on "Connecting…".
-        self.raw_event_tx.send(ClientEvent::System(
+        self.emit(ClientEvent::System(
             ClientSystemEvent::AuthenticationFailed { reason },
         ));
     }

@@ -4,8 +4,8 @@
 //! would have to drop events, and servers send thousands of messages in a burst. A
 //! reader that has stopped shows up as a warning about the queue's length instead.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -24,6 +24,7 @@ pub fn event_queue() -> (EventSender, EventReceiver) {
         EventSender {
             tx,
             length: Arc::clone(&length),
+            held: Arc::default(),
         },
         EventReceiver { rx, length },
     )
@@ -33,11 +34,35 @@ pub fn event_queue() -> (EventSender, EventReceiver) {
 pub struct EventSender {
     tx: mpsc::UnboundedSender<ClientEvent>,
     length: Arc<Length>,
+    /// The events that wait for `release`, if `hold` was called
+    held: Arc<Mutex<Option<Vec<ClientEvent>>>>,
 }
 
 impl EventSender {
     /// Queue an event. It's only lost if the receiver is gone.
     pub fn send(&self, event: ClientEvent) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut *held {
+            Some(held) => held.push(event),
+            None => self.queue(event),
+        }
+    }
+
+    /// Keep back events from all clones of this sender until `release`.
+    pub(crate) fn hold(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get_or_insert_default();
+    }
+
+    /// Queue the events that were kept back, in order.
+    pub(crate) fn release(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        for event in held.take().into_iter().flatten() {
+            self.queue(event);
+        }
+    }
+
+    fn queue(&self, event: ClientEvent) {
         // Count it first, so that the receiver can't take it before it's counted.
         let warning = self.length.add();
         if self.tx.send(event).is_err() {
@@ -169,6 +194,31 @@ mod tests {
             assert_eq!(warnings, 1);
             (0..FIRST_WARNING).for_each(|_| length.remove());
         }
+    }
+
+    #[test]
+    fn held_events_arrive_in_order_once_released() {
+        let (tx, mut rx) = event_queue();
+        let states = [
+            ClientStateEvent::Connecting,
+            ClientStateEvent::Connected,
+            ClientStateEvent::InWorld,
+        ];
+        tx.hold();
+        for state in &states[..2] {
+            tx.clone().send(ClientEvent::State(state.clone()));
+        }
+        assert!(rx.try_recv().is_err());
+        tx.release();
+        tx.send(ClientEvent::State(states[2].clone()));
+        for state in states {
+            let received = rx.try_recv().unwrap();
+            assert_eq!(
+                format!("{received:?}"),
+                format!("{:?}", ClientEvent::State(state))
+            );
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
