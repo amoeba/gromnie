@@ -430,6 +430,50 @@ async fn a_look_that_failed_to_load_at_login_comes_later() {
     assert_eq!(looks(&player.pushed()), 0);
 }
 
+/// Hosts often stop waiting for a push, to do something else and wait again.
+#[tokio::test]
+async fn a_slow_store_only_delays_a_late_look() {
+    let mut test = Dressing::new(DRESSED).await;
+    let cap = test.give(CAP).await;
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    let agree = test.offer(cap).await;
+    test.keep(agree).await;
+    // The other news doesn't wait for it.
+    test.store.stick_after(Some(0));
+    assert!(test.player.pushed().is_empty());
+    test.watcher.send(talk("hello")).await;
+    assert_eq!(test.player.pushed().len(), 1);
+    // Each time, the store only gets one thing done.
+    let mut received = Vec::new();
+    for _ in 0..5 {
+        test.store.stick_after(Some(1));
+        received.extend(test.player.pushed());
+    }
+    test.store.stick_after(None);
+    assert_eq!(looks(&received), 1);
+    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+    assert_eq!(shown(&changed(&received).1).0, chosen);
+    assert_eq!(looks(&test.watcher.pushed()), 1);
+}
+
+/// What the player puts on while a look loads is on in what everyone sees.
+#[tokio::test]
+async fn a_late_look_has_the_latest_clothes() {
+    let mut test = Dressing::new(CHOICE).await;
+    let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    let agree = test.offer(cap).await;
+    test.keep(agree).await;
+    test.store.stick_after(Some(1));
+    assert_eq!(looks(&test.player.pushed()), 0);
+    test.store.stick_after(None);
+    let (parts, _) = test.change(wear(shirt_id, shirt())).await;
+    assert_eq!(parts, [HAIR, (CHEST, SHIRT_MODEL)]);
+    test.server.wait(10);
+    let received = [test.player.pushed(), test.watcher.pushed()].concat();
+    assert_eq!(looks(&received), 0);
+}
+
 /// Whatever the client sends meanwhile, the store isn't asked again and again.
 #[tokio::test]
 async fn a_failing_store_is_not_asked_for_a_look_all_the_time() {

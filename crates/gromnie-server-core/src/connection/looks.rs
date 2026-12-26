@@ -1,13 +1,16 @@
 //! What a character looks like.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::Connection;
+use super::{Connection, log_line};
 use crate::appearance::{Appearance, CharacterSetup};
 use crate::items::Item;
 use crate::looks::Looks;
 use crate::looks::clothing::{self, Clothing, Worn};
 use crate::looks::tables::{Look, LookTable};
+use crate::store::Store;
 
 /// How long to wait before trying to show a look again, in seconds.
 const RETRY_DELAY: f64 = 10.0;
@@ -28,45 +31,34 @@ impl Connection {
     /// Show everyone near the clothes that the character has on. If the store fails,
     /// they keep seeing the old look, and a push tries again.
     async fn show_clothes(&mut self) -> Vec<Vec<u8>> {
-        let outputs = self.try_to_show_clothes().await;
-        if self.flow.look_is_outdated {
-            self.show_look_later();
-        }
-        outputs
+        self.late_look = None;
+        let look = self.wardrobe().load().await;
+        self.show_loaded(look)
     }
 
-    async fn try_to_show_clothes(&mut self) -> Vec<Vec<u8>> {
-        let (id, _) = self.actor_identity();
-        let looks = match self.store.get_stats(id).await {
-            Ok(stats) => stats.and_then(|stats| stats.looks),
-            Err(err) => {
-                self.log(&format!("STORE_ERROR get_stats({id}): {err}"));
+    /// Show everyone near the look that was just loaded. Don't wait for anything
+    /// between that and this.
+    fn show_loaded(&mut self, look: Loaded) -> Vec<Vec<u8>> {
+        let look = match look {
+            Ok(Some(look)) => look,
+            Ok(None) => {
+                self.flow.look_is_outdated = false;
+                return Vec::new();
+            }
+            Err(()) => {
+                self.show_look_later();
                 return Vec::new();
             }
         };
-        let setup = self.flow.character_setup;
-        let Ok(table) = self.load_look_table(setup).await else {
-            return Vec::new();
-        };
-        let look = match (table, looks) {
-            (Some(table), Some(looks)) => self.look_from(&table, setup, &looks).await,
-            _ => {
-                self.flow.look_is_outdated = false;
-                None
-            }
-        };
-        let Some(look) = look else {
-            return Vec::new();
-        };
-        if self.flow.look_is_outdated {
-            return Vec::new();
-        }
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let Some(number) = presence.and_then(|p| p.restyle(now, look.clone())) else {
-            self.flow.look_is_outdated = true;
+            self.show_look_later();
             return Vec::new();
         };
+        self.flow.look_is_outdated = false;
+        let (id, _) = self.actor_identity();
+        let setup = self.flow.character_setup;
         let look = Some(look);
         let appearance = Appearance { setup, look };
         let mut outputs = Vec::new();
@@ -86,18 +78,29 @@ impl Connection {
             clothes.remove(index);
             self.flow.look_is_outdated = true;
             self.flow.next_look_at = 0.0;
+            self.late_look = None;
         }
     }
 
-    /// Show the look if others still see an outdated one, after a swap or because the
-    /// store failed. If this is cancelled, the next call starts again. If the store
-    /// fails, a later call does: there's one after anything that the client sends.
-    pub(super) async fn show_late_clothes(&mut self) -> Vec<Vec<u8>> {
+    /// Load the look for a push if others still see an outdated one, after a swap or
+    /// because the store failed. If the store fails again, a later push does this: there's
+    /// one after anything that the client sends.
+    pub(super) fn prepare_late_look(&mut self) {
         let is_due = (self.now_fn)() >= self.flow.next_look_at;
-        if !(self.flow.look_is_outdated && is_due && self.is_in_world()) {
-            return Vec::new();
+        if self.late_look.is_none() && self.flow.look_is_outdated && is_due && self.is_in_world() {
+            let wardrobe = self.wardrobe();
+            let work = async move { wardrobe.load().await };
+            self.late_look = Some(LateLook(Mutex::new(Box::pin(work))));
         }
-        self.show_clothes().await
+    }
+
+    /// Show the look that a push loaded.
+    pub(super) fn show_late_look(&mut self, look: Loaded) -> Vec<Vec<u8>> {
+        self.late_look = None;
+        match self.is_in_world() {
+            true => self.show_loaded(look),
+            false => Vec::new(),
+        }
     }
 
     /// The look couldn't be shown now, so a push shows it later.
@@ -125,20 +128,22 @@ impl Connection {
         self.look_from(&table, setup, looks).await
     }
 
-    /// The same, with what players can choose from already loaded.
+    /// The same, with what players can choose from already loaded. If the store fails
+    /// to load the clothes, the look goes without them, and it's outdated.
     pub(super) async fn look_from(
         &mut self,
         table: &LookTable,
         setup: CharacterSetup,
         looks: &Looks,
     ) -> Option<Arc<Look>> {
-        let clothes = self.load_clothes(table, looks).await;
-        let look = table.look(looks, setup, &clothes);
-        if look.is_none() {
-            let (id, _) = self.actor_identity();
-            self.log(&format!("character {id} has a look that nobody can choose"));
-        }
-        look.map(Arc::new)
+        self.late_look = None;
+        let wardrobe = Wardrobe {
+            setup,
+            ..self.wardrobe()
+        };
+        let clothes = wardrobe.load_clothes(table, looks).await;
+        self.flow.look_is_outdated = clothes.is_err();
+        wardrobe.combine(table, looks, &clothes.unwrap_or_default())
     }
 
     /// What someone with this heritage and gender can choose from. `None` if the
@@ -147,36 +152,113 @@ impl Connection {
         &self,
         setup: CharacterSetup,
     ) -> Result<Option<LookTable>, ()> {
-        let (heritage, gender) = (setup.heritage_group, setup.gender);
+        let wardrobe = Wardrobe {
+            setup,
+            ..self.wardrobe()
+        };
+        wardrobe.load_table().await
+    }
+
+    fn wardrobe(&self) -> Wardrobe {
+        let (id, _) = self.actor_identity();
+        Wardrobe {
+            store: self.store.clone(),
+            log: self.log_fn.clone(),
+            id,
+            setup: self.flow.character_setup,
+            clothes: self.flow.clothes.clone(),
+        }
+    }
+}
+
+/// A look, `None` if the character has none that can be shown, or an error if the
+/// store failed.
+pub(super) type Loaded = Result<Option<Arc<Look>>, ()>;
+
+/// Loads a look for a push. Hosts often stop waiting for a push and start again,
+/// which mustn't start this again: a slow store would never get it done. Whatever
+/// changes the look or the clothes has to drop this.
+pub(super) struct LateLook(
+    /// The mutex is only there because connections have to be `Sync`.
+    Mutex<Pin<Box<dyn Future<Output = Loaded> + Send>>>,
+);
+
+impl LateLook {
+    /// It's safe to cancel this and call it again, until it finishes.
+    pub(super) async fn load(&mut self) -> Loaded {
+        let work = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        work.await
+    }
+}
+
+/// What it takes to load the look of a character. This doesn't borrow the connection.
+struct Wardrobe {
+    store: Arc<dyn Store>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+    id: u32,
+    setup: CharacterSetup,
+    clothes: Vec<Worn>,
+}
+
+impl Wardrobe {
+    /// The look that's stored, with the clothes.
+    async fn load(&self) -> Loaded {
+        let id = self.id;
+        let stats = self.store.get_stats(id).await.map_err(|err| {
+            log_line(&*self.log, &format!("STORE_ERROR get_stats({id}): {err}"));
+        })?;
+        let table = self.load_table().await?;
+        let looks = stats.and_then(|stats| stats.looks);
+        let (Some(table), Some(looks)) = (table, looks) else {
+            return Ok(None);
+        };
+        let clothes = self.load_clothes(&table, &looks).await?;
+        Ok(self.combine(&table, &looks, &clothes))
+    }
+
+    async fn load_table(&self) -> Result<Option<LookTable>, ()> {
+        let (heritage, gender) = (self.setup.heritage_group, self.setup.gender);
         let table = self.store.look_table(heritage, gender).await;
         table.map_err(|err| {
-            self.log(&format!(
-                "STORE_ERROR look_table({heritage}, {gender}): {err}"
-            ));
+            let line = format!("STORE_ERROR look_table({heritage}, {gender}): {err}");
+            log_line(&*self.log, &line);
         })
     }
 
-    /// What the character wears, in the order that it's put on. It goes without
-    /// what can't be loaded. If the store failed, the look stays outdated then, but
-    /// not if the operator's import doesn't have the clothes: trying again would
-    /// show everyone the same look whenever the player moves an item. Don't wait
-    /// for anything between this and showing the look.
-    async fn load_clothes(&mut self, table: &LookTable, looks: &Looks) -> Vec<(Worn, Clothing)> {
-        let worn = clothing::dress(table.outfit(looks), &self.flow.clothes);
+    /// What the character wears, in the order that it's put on, or an error if the
+    /// store failed. It goes without what the operator's import doesn't have: that's
+    /// no error, as trying again would show everyone the same look whenever the
+    /// player moves an item.
+    async fn load_clothes(
+        &self,
+        table: &LookTable,
+        looks: &Looks,
+    ) -> Result<Vec<(Worn, Clothing)>, ()> {
+        let worn = clothing::dress(table.outfit(looks), &self.clothes);
         if worn.is_empty() {
-            self.flow.look_is_outdated = false;
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let ids = worn.iter().map(|worn| worn.clothing_id).collect();
-        let clothing = self.store.clothing(ids).await;
-        self.flow.look_is_outdated = clothing.is_err();
-        let clothing = clothing.unwrap_or_else(|err| {
-            self.log(&format!("STORE_ERROR clothing: {err}"));
-            Default::default()
-        });
+        let clothing = self.store.clothing(ids).await.map_err(|err| {
+            log_line(&*self.log, &format!("STORE_ERROR clothing: {err}"));
+        })?;
         let clothes = worn.into_iter();
-        clothes
+        Ok(clothes
             .filter_map(|worn| Some((worn, clothing.get(&worn.clothing_id)?.clone())))
-            .collect()
+            .collect())
+    }
+
+    fn combine(
+        &self,
+        table: &LookTable,
+        looks: &Looks,
+        clothes: &[(Worn, Clothing)],
+    ) -> Option<Arc<Look>> {
+        let look = table.look(looks, self.setup, clothes);
+        if look.is_none() {
+            let line = format!("character {} has a look that nobody can choose", self.id);
+            log_line(&*self.log, &line);
+        }
+        look.map(Arc::new)
     }
 }

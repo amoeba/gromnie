@@ -95,10 +95,21 @@ pub struct Connection {
     presence: Option<Presence>,
     /// While the character logs off.
     logging_off: Option<log_off::LoggingOff>,
+    /// While a push loads what the character looks like now.
+    late_look: Option<looks::LateLook>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
     trusts_sender: bool,
+}
+
+/// Log one line. Some of it is from clients, so it mustn't look like other lines.
+fn log_line(log: &(dyn Fn(&str) + Send + Sync), message: &str) {
+    if message.contains(is_break) {
+        log(&message.replace(is_break, "\u{FFFD}"));
+    } else {
+        log(message);
+    }
 }
 
 impl Connection {
@@ -120,6 +131,7 @@ impl Connection {
             passwords: Arc::new(Passwords::inline()),
             presence: None,
             logging_off: None,
+            late_look: None,
             login: None,
             trusts_sender: false,
         }
@@ -159,10 +171,7 @@ impl Connection {
     /// It's safe to cancel this. Outside of the world, it only finishes if a
     /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
-        let look = self.show_late_clothes().await;
-        if !look.is_empty() {
-            return look;
-        }
+        self.prepare_late_look();
         let Some(login) = &self.login else {
             return std::future::pending().await;
         };
@@ -184,10 +193,17 @@ impl Connection {
                 None => std::future::pending().await,
             }
         };
+        let look = async {
+            match &mut self.late_look {
+                Some(late_look) => late_look.load().await,
+                None => std::future::pending().await,
+            }
+        };
         let event = tokio::select! {
             () = login.wait() => return self.follow_order(),
             event = news => event,
             () = stored => None,
+            look = look => return self.show_late_look(look),
         };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
@@ -243,12 +259,7 @@ impl Connection {
     }
 
     pub(crate) fn log(&self, message: &str) {
-        // Some of it is from clients. It mustn't look like other lines.
-        if message.contains(is_break) {
-            (self.log_fn)(&message.replace(is_break, "\u{FFFD}"));
-        } else {
-            (self.log_fn)(message);
-        }
+        log_line(&*self.log_fn, message);
     }
 
     /// Handle one inbound datagram; returns the outbound datagrams to send

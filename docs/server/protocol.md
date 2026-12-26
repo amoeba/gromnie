@@ -34,7 +34,9 @@ items and Examining players. Simple quests have no messages of their own: they u
 those of Carrying items, `CommunicationHearDirectSpeech` from Tells, and
 `QualitiesPrivateUpdateInt64` from Attribute training. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
-`ItemObjDescEvent`, and the messages of Carrying items. Items also use `ItemAppraise`
+`ItemObjDescEvent`, and the messages of Carrying items. A look that the store only
+loads after the character entered also uses `QualitiesPrivateUpdateDataId`, which is
+listed under Barber. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players.
 
 | Mechanic | Kind | Messages |

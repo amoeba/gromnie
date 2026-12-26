@@ -80,6 +80,7 @@ impl Connection {
 
     fn forget_character(&mut self) {
         self.logging_off = None;
+        self.late_look = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
