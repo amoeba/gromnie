@@ -69,8 +69,8 @@ impl Connection {
                 let payload = encode_weenie_error_with_string(error as u32, &name);
                 let event = EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING;
                 let mut outputs = self.build_ordered_game_event(character_id, event, &payload);
-                // Like ACE. Retail repeated the error's number, but asheron-rs has
-                // no `WeenieError` for that.
+                // TODO: Retail repeated the error's number, but asheron-rs has no
+                // `WeenieError` for that. ACE sends `None` too.
                 outputs.extend(self.build_item_refusal(id, WeenieError::None));
                 outputs
             }
