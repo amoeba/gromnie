@@ -1,13 +1,54 @@
 //! Logging off to character select, without ending the session.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
+
 use asheron_rs::enums::{CharacterErrorType, GameMessageGroup};
 use asheron_rs::messages::s2c::LoginLogOffCharacter;
 
 use super::Connection;
 use super::state::Phase;
 use crate::fragments::FragmentAssembler;
-use crate::protocol::{OPCODE_LOGIN_LOG_OFF_CHARACTER, encode_message};
-use crate::world::Presence;
+use crate::moderation::Command;
+use crate::protocol::{
+    GAME_ACTION_COMMUNICATION_TALK, OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_ORDERED_GAME_ACTION,
+    ParsedOrderedGameAction, encode_message, parse_communication_talk,
+};
+use crate::world::{Presence, SpeechKind};
+
+/// The payloads of the character list and the world info, unless the store
+/// failed.
+type Payloads = Result<[Vec<u8>; 2], ()>;
+
+/// What the client gets once its character is gone.
+pub(super) struct Roster {
+    payloads: Payloads,
+    /// The same as `FlowState::roster`.
+    listed: Vec<(u32, String)>,
+}
+
+/// What a connection does while its character logs off. The animation doesn't
+/// wait for the store.
+pub(super) struct LoggingOff {
+    /// Stores how long the character was played, and gets the roster. The mutex
+    /// is only there because connections have to be `Sync`.
+    work: Option<Mutex<Pin<Box<dyn Future<Output = Roster> + Send>>>>,
+    pub(super) roster: Option<Roster>,
+}
+
+impl LoggingOff {
+    /// Finish once the store is done with this, but only once. It's safe to
+    /// cancel this and call it again.
+    pub(super) async fn store(&mut self) {
+        let Some(work) = &mut self.work else {
+            return std::future::pending().await;
+        };
+        let work = work.get_mut().unwrap_or_else(PoisonError::into_inner);
+        self.roster = Some(work.await);
+        self.work = None;
+    }
+}
 
 impl Connection {
     /// Whether this connection plays a character that's in the world. If not,
@@ -16,50 +57,129 @@ impl Connection {
         self.presence.as_ref().is_some_and(Presence::is_current)
     }
 
-    /// Take the character out of the world, and store how long it was played.
-    /// This connection can't act for it anymore, not even with a message that
-    /// had only arrived in part.
+    /// Log the character off without waiting for it, and store how long it was
+    /// played. Others still see it for a moment. This connection can't act for
+    /// it anymore, not even with a message that had only arrived in part.
     pub(super) async fn leave_world(&mut self) {
+        let now = (self.now_fn)();
         self.count_time();
         let played = self.take_time_played();
         let (id, _) = self.actor_identity();
-        // This comes before saving, since others shouldn't see the character
-        // any longer if the store is slow.
-        if self.presence.take().is_some() {
-            self.world.expire((self.now_fn)()); // Tells friends
+        // This comes before saving, since others should see it at once even if
+        // the store is slow.
+        if let Some(presence) = self.presence.take() {
+            presence.log_off(now);
         }
+        let logging_off = self.logging_off.take();
+        self.forget_character();
+        self.save_time_played(id, played).await;
+        if let Some(mut logging_off) = logging_off.filter(|it| it.work.is_some()) {
+            logging_off.store().await;
+        }
+    }
+
+    fn forget_character(&mut self) {
+        self.logging_off = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
             self.flow.phase = Phase::AwaitEnterWorldRequest;
         }
-        self.save_time_played(id, played).await;
     }
 
-    /// Go back to character select. Returns what the client is told.
+    /// Start to go back to character select. Returns what the client is told.
+    /// The rest follows once the character is gone.
     pub(super) async fn handle_log_off(&mut self) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         self.log(&format!("LOG_OFF {name} ({id})"));
-        self.leave_world().await;
+        self.count_time();
+        let played = self.take_time_played();
+        let now = (self.now_fn)();
+        let started = self.presence.as_ref().and_then(|it| it.log_off(now));
+        let work = self.store_log_off(id, played);
+        let Some((shown, state)) = started else {
+            // Another connection plays the character now.
+            let roster = work.await;
+            return self.finish_log_off(roster);
+        };
+        self.logging_off = Some(LoggingOff {
+            work: Some(Mutex::new(Box::pin(work))),
+            roster: None,
+        });
+        let mut outputs = Vec::new();
+        if let Some(shown) = shown {
+            outputs.extend(self.build_visibility(id, shown));
+        }
+        outputs.extend(self.build_own_log_out(id, &state));
+        outputs
+    }
 
+    /// Store how long the character `id` was played, and get the roster. This
+    /// doesn't borrow the connection, which can go on in the meantime.
+    fn store_log_off(
+        &self,
+        id: u32,
+        played: Option<u32>,
+    ) -> impl Future<Output = Roster> + Send + 'static {
+        let (now, log) = (self.now_fn.clone(), self.log_fn.clone());
+        let mut helper = Self::new(move || now(), move |line| log(line), self.store.clone())
+            .with_world(self.world.clone());
+        let account = self.flow.account.clone().unwrap_or_default();
+        async move {
+            helper.save_time_played(id, played).await;
+            let payloads = helper.encode_roster(&account).await.map_err(|err| {
+                helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
+            });
+            let listed = std::mem::take(&mut helper.flow.roster);
+            Roster { payloads, listed }
+        }
+    }
+
+    /// Handle a message from someone whose character is logging off. In the
+    /// captures, others still heard what they said. Everything else is ignored.
+    ///
+    /// TODO: find out if retail servers allowed anything else, such as emotes
+    /// and tells. The captures don't show it.
+    pub(super) fn handle_while_logging_off(
+        &mut self,
+        message: Option<(u32, u32, Vec<u8>)>,
+    ) -> Vec<Vec<u8>> {
+        let said = match message {
+            Some((_, OPCODE_ORDERED_GAME_ACTION, payload)) => {
+                ParsedOrderedGameAction::parse(&payload)
+                    .filter(|it| it.action_opcode == GAME_ACTION_COMMUNICATION_TALK)
+                    .and_then(|it| parse_communication_talk(&it.action_data))
+                    .filter(|text| Command::find(text).is_none())
+            }
+            _ => None,
+        };
+        let mut outputs = Vec::new();
+        if let Some(text) = said.filter(|_| self.is_in_world()) {
+            outputs.extend(self.say(SpeechKind::Talk, text));
+        }
+        outputs.extend(self.drain_mailbox());
+        outputs
+    }
+
+    /// Go back to character select, now that the character is gone. Returns
+    /// what the client is told.
+    pub(super) fn finish_log_off(&mut self, roster: Roster) -> Vec<Vec<u8>> {
+        self.presence = None;
+        self.forget_character();
         let payload = encode_message(&LoginLogOffCharacter {});
         let mut outputs = self.build_s2c_message_in_group(
             OPCODE_LOGIN_LOG_OFF_CHARACTER,
             &payload,
             GameMessageGroup::UIQueue,
         );
-        let account = self.flow.account.clone().unwrap_or_default();
-        match self
-            .build_login_character_set_and_world_info(&account)
-            .await
-        {
-            Ok(roster) => {
-                outputs.extend(roster);
+        match roster.payloads {
+            Ok(payloads) => {
+                self.flow.roster = roster.listed;
+                outputs.extend(self.build_roster(&payloads));
                 self.flow.world_info_sent = true;
             }
-            Err(err) => {
-                // The client still has the list from before.
-                self.log(&format!("STORE_ERROR list_characters({account}): {err}"));
+            // The client still has the list from before.
+            Err(()) => {
                 outputs.extend(self.build_character_error(CharacterErrorType::AccountLogin));
             }
         }

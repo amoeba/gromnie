@@ -9,6 +9,7 @@ use gromnie_server_core::client_packets::PacketSealer;
 const DISCONNECT: u32 = 0x8000;
 const NET_ERROR_DISCONNECT: u32 = 0x0020_0000;
 const ENCRYPTED: u32 = 2;
+const LOGIN_COMPLETE: u32 = 0xA1;
 
 /// Someone who can send from the player's address, but doesn't have the seed.
 /// They can work out plain checksums.
@@ -222,6 +223,14 @@ async fn every_connection_has_its_own_seeds() {
     assert_eq!(seeds.len(), 8);
 }
 
+/// Whether someone who watches a character sees it log off, and then vanish.
+fn starts_to_leave(server: &Server, watcher: &mut Player) -> bool {
+    let seen = opcodes(&watcher.pushed());
+    server.wait(5);
+    server.world.expire(server.now());
+    seen.last() == Some(&MOTION) && opcodes(&watcher.pushed()) == [DELETE_OBJECT]
+}
+
 #[tokio::test]
 async fn an_encrypted_goodbye_counts_right_away() {
     let server = Server::new();
@@ -233,7 +242,7 @@ async fn an_encrypted_goodbye_counts_right_away() {
         watcher.pushed();
         player.send(packet(flags, body)).await;
         assert!(player.conn.is_over());
-        assert_eq!(opcodes(&watcher.pushed()), [DELETE_OBJECT]);
+        assert!(starts_to_leave(&server, &mut watcher));
     }
 }
 
@@ -260,6 +269,27 @@ async fn a_plain_goodbye_counts_unless_the_player_is_still_there() {
     // Even if the host only looks after the next packet
     assert!(!player.talks().await);
     assert!(player.conn.is_over());
+}
+
+/// Or anyone could make others see someone log off who didn't.
+#[tokio::test]
+async fn nobody_sees_a_plain_goodbye_until_it_counts() {
+    let server = Server::new();
+    let bo = server.add("two", "Bo").await;
+    let mut watcher = server.enter("two", bo).await;
+    let mut player = player(&server).await;
+    for loaded in [&mut watcher, &mut player] {
+        loaded.send(game_action(LOGIN_COMPLETE, &[])).await;
+    }
+    watcher.pushed();
+    player.deliver(&forge(&packet(DISCONNECT, &[]))).await;
+    server.wait(29);
+    server.world.expire(server.now());
+    assert_eq!(watcher.pushed(), []);
+    server.wait(1);
+    assert!(player.conn.is_over());
+    player.conn.close().await;
+    assert!(starts_to_leave(&server, &mut watcher));
 }
 
 /// A client that crashed or lost its network can come back from the same port,
@@ -289,7 +319,7 @@ async fn a_player_who_went_silent_can_log_in_again() {
     player.sealer.receive(&replies[0]);
     player.start().await;
     assert!(player.conn.trusts_sender());
-    assert_eq!(opcodes(&watcher.pushed()), [DELETE_OBJECT]);
+    assert!(starts_to_leave(&server, &mut watcher));
     let ari = server.store.list_characters("one").await.unwrap()[0].id;
     assert!(entered(&player.enter(ari).await));
     assert!(player.talks().await);

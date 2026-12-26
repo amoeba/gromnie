@@ -27,8 +27,10 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::store as item_store;
-use gromnie_server_core::items::{Definition, GiveItem, ItemRecord, NewItem, Stack, definitions};
+use gromnie_server_core::items::store::{self as item_store, Moved};
+use gromnie_server_core::items::{
+    Definition, GiveItem, ItemRecord, Move, NewItem, Stack, definitions,
+};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::{LookTable, Tables as ImportedLooks};
@@ -143,7 +145,7 @@ impl SqliteStore {
 
     /// Apply the canonical schema to all three databases. Idempotent. Fails
     /// before it changes anything if the accounts are from a version that didn't
-    /// hash passwords. Also fails if the characters have IDs from an older
+    /// hash passwords. Also fails if the characters or items are from an older
     /// version.
     pub fn migrate(&self) -> Result<(), StoreError> {
         let conn = self.lock()?;
@@ -156,6 +158,8 @@ impl SqliteStore {
                 path.display()
             )));
         }
+        let old = conn.query_row(&definitions::count_old_tables(WORLD), [], |row| row.get(0));
+        definitions::check_old_tables(old.map_err(err)?)?;
         conn.execute_batch(&auth_schema(Some("auth")))
             .map_err(err)?;
         conn.execute_batch(&shard_schema(Some("shard")))
@@ -195,7 +199,9 @@ impl SqliteStore {
             }
         }
         let wrong = conn.query_row(&shard_sql::count_wrong_ids(SHARD), [], |row| row.get(0));
-        shard_sql::check_ids(wrong.map_err(err)?)
+        shard_sql::check_ids(wrong.map_err(err)?)?;
+        let tables = conn.query_row(&item_store::count_tables(SHARD), [], |row| row.get(0));
+        item_store::check_table(tables.map_err(err)?)
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an
@@ -237,9 +243,12 @@ impl SqliteStore {
     pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        let params = (name, stack.class(), stack.amount());
+        let is_pack = stack.capacity().is_some();
+        let params = (name, stack.class(), stack.amount(), is_pack);
         let given = transaction
-            .query_row(&item_store::give_item(SHARD), params, |row| row.get(0))
+            .query_row(&item_store::give_item("shard", "world"), params, |row| {
+                row.get(0)
+            })
             .optional()
             .map_err(err)?;
         let exists: bool = transaction
@@ -612,6 +621,8 @@ impl Store for SqliteStore {
                     id: row.get(0)?,
                     class: row.get(1)?,
                     amount: row.get(2)?,
+                    container: row.get(3)?,
+                    place: row.get(4)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -633,6 +644,28 @@ impl Store for SqliteStore {
             Ok(found
                 .filter_map(|definition| serde_json::from_str(&definition).ok())
                 .collect())
+        })
+    }
+
+    fn move_items<'a>(
+        &'a self,
+        character_id: u32,
+        planned: &'a Move,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let [before, changed] = item_store::move_parameters(planned);
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let [change, clean_up] = item_store::move_items(SHARD);
+            let ids: Vec<u32> = {
+                let mut stmt = transaction.prepare(&change).map_err(err)?;
+                let params = (character_id, before, changed);
+                let ids = stmt.query_map(params, |row| row.get(0)).map_err(err)?;
+                ids.collect::<Result<_, _>>().map_err(err)?
+            };
+            transaction.execute(&clean_up, []).map_err(err)?;
+            transaction.commit().map_err(err)?;
+            Ok(item_store::moved(planned, &ids))
         })
     }
 

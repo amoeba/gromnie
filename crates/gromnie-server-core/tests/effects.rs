@@ -322,7 +322,7 @@ async fn a_player_who_leaves_after_vanishing_is_gone_at_once() {
         watcher.pushed();
         act(&mut player, RECALL, &[]).await;
         assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
-        player.log_off().await;
+        drop(player); // Without the time that it takes to log off
         assert_eq!(effects(&watcher.pushed()), [Gone(id)], "{meters} m");
         wait(&server, 10);
         assert_eq!(watcher.pushed(), []);
@@ -390,6 +390,8 @@ async fn a_player_who_leaves_while_hidden_is_gone() {
         assert_eq!(effects(&watcher.pushed()), [State(id, HIDDEN)]);
         if disconnects {
             player.send(packet(DISCONNECT, &[])).await;
+            assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
+            wait(&server, 5);
         } else {
             player.log_off().await;
         }
@@ -593,7 +595,7 @@ async fn a_replaced_session_has_no_effect() {
 }
 
 #[tokio::test]
-async fn logging_off_has_no_effect_of_its_own() {
+async fn logging_off_is_only_an_animation() {
     let server = Server::new();
     let (mut player, id, mut watcher) = two(&server).await;
     let received = player.log_off().await;
