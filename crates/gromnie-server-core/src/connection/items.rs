@@ -662,6 +662,10 @@ impl Connection {
             turn.start();
         }
         let moved = self.store_move(character_id, planned).await?;
+        // What others gave the player until now is part of the totals already. The
+        // move may put a gift on the ground, so this comes first.
+        let received = self.presence.as_mut().map(Presence::take_gifts);
+        let received = received.unwrap_or_default();
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())
                 .iter()
@@ -670,10 +674,11 @@ impl Connection {
             let new = lying(&inventory.after(planned, moved.new_id));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
-        // What others gave the player until now is part of the totals already.
-        let gifts = self.presence.as_ref().map(Presence::take_gifts);
         let mut outputs = Vec::new();
-        for gift in gifts.unwrap_or_default() {
+        for id in received.left_ground {
+            outputs.extend(self.build_ground_item_gone(id));
+        }
+        for gift in received.gifts {
             outputs.extend(self.build_gift(gift));
         }
         if burden != old_burden {

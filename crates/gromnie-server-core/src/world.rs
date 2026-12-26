@@ -944,7 +944,6 @@ impl Presence {
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         let gifts = std::mem::take(&mut session.gifts);
-        sightings.extend(gifts.into_iter().map(Sighting::Received));
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -1017,6 +1016,8 @@ impl Presence {
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
+        // A gift may have been on the ground, and has to leave that first.
+        sightings.extend(gifts.into_iter().map(Sighting::Received));
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings
     }

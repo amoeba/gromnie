@@ -375,6 +375,72 @@ async fn totals_are_right_after_a_gift_and_a_move() {
     assert_eq!(burdens, [&Told::Burden(250 + 4 * 35), &Told::Burden(250)]);
 }
 
+/// Bo sees apples on the ground, and gets them from Ari before the server told
+/// them that Ari took those.
+async fn taken_and_given() -> (Test, Player, u32, Player, u32) {
+    let (test, mut alice, bo, mut bob) = two().await;
+    let apples = test.give(APPLE, 5).await;
+    tell(&mut alice, drop_item(apples)).await;
+    assert_eq!(hears(&mut bob), [Told::Appears(apples, 5, SPAWN)]);
+    tell(&mut alice, put(apples, test.ari, 0)).await;
+    tell(&mut alice, give(bo, apples, 5)).await;
+    (test, alice, bo, bob, apples)
+}
+
+/// Otherwise the client would delete what Bo just got.
+#[tokio::test]
+async fn an_item_leaves_the_ground_before_it_is_given() {
+    let (_test, _alice, bo, mut bob, apples) = taken_and_given().await;
+    assert_eq!(
+        hears(&mut bob),
+        [
+            Told::Vanishes(apples),
+            Told::Burden(250),
+            text("Ari gives you 5 Apples."),
+            Told::New(apples, bo, 5),
+        ]
+    );
+    assert_eq!(hears(&mut bob), []);
+}
+
+#[tokio::test]
+async fn an_item_leaves_the_ground_before_it_is_given_during_a_move() {
+    let (test, _alice, bo, mut bob, apples) = taken_and_given().await;
+    let bread = test.give_to("Bo", BREAD, 4).await;
+    let told = tell(&mut bob, drop_item(bread)).await;
+    assert_eq!(
+        told[..4],
+        [
+            Told::Vanishes(apples),
+            Told::Burden(250),
+            text("Ari gives you 5 Apples."),
+            Told::New(apples, bo, 5),
+        ]
+    );
+    assert_eq!(hears(&mut bob), []);
+}
+
+/// Bo drops the gift itself before they were told about it.
+#[tokio::test]
+async fn a_gift_can_be_dropped_at_once() {
+    let (_test, mut alice, bo, mut bob, apples) = taken_and_given().await;
+    assert_eq!(
+        tell(&mut bob, drop_item(apples)).await,
+        [
+            Told::Vanishes(apples),
+            Told::Burden(250),
+            text("Ari gives you 5 Apples."),
+            Told::New(apples, bo, 5),
+            Told::Burden(0),
+            Told::ContainerIs(apples, 0),
+            Told::Dropped(apples),
+            Told::Lies(apples, SPAWN),
+        ]
+    );
+    assert_eq!(hears(&mut bob), []);
+    assert_eq!(hears(&mut alice), [Told::Appears(apples, 5, SPAWN)]);
+}
+
 #[tokio::test]
 async fn nobody_gives_or_gets_anything_while_logging_off() {
     let (test, mut alice, bo, mut bob) = two().await;
