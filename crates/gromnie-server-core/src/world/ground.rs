@@ -12,7 +12,7 @@ use std::collections::btree_map::Entry;
 use tokio::sync::MutexGuard;
 
 use super::{Presence, State, World};
-use crate::items::{GroundRow, Item, Spot, definitions};
+use crate::items::{GroundRow, Item, Spot, Stack, definitions};
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
 
@@ -92,6 +92,19 @@ impl Ground {
             .failed_at
             .is_some_and(|at| (0.0..RETRY_DELAY).contains(&(now - at)));
         !waits && self.items.values().any(|lying| lying.is_old(now))
+    }
+
+    /// The item with this ID, if it's among those `seen` before and someone who's
+    /// `here` still sees it.
+    pub(super) fn in_sight(
+        &self,
+        here: &Position,
+        seen: &BTreeMap<u32, u64>,
+        id: u32,
+    ) -> Option<Stack> {
+        let lying = self.items.get(&id)?;
+        let sees = seen.get(&id) == Some(&lying.token) && here.can_see(&lying.spot.position, true);
+        sees.then(|| lying.item.stack.clone())
     }
 
     /// The items that someone who's `here` sees changed. `seen` has the tokens

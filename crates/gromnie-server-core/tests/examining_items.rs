@@ -1,0 +1,161 @@
+//! Integration tests for examining items that a player sees, but doesn't carry.
+//! In the captures, retail servers told every player who asked about these.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use asheron_rs::enums::{GameAction, PropertyInt, PropertyString};
+use asheron_rs::gameactions::WritingSetInscription;
+use asheron_rs::types::ObjectId;
+use common::examining::*;
+use common::items::*;
+use common::vendors::{customer, vendor};
+use common::*;
+use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::protocol::encode_message;
+
+/// The class ID of Guide to Chat.
+const GUIDE: u32 = 29328;
+
+/// The first of the IDs that the vendors' goods get, in the order of the
+/// vendors.
+const GOODS: u32 = 0x7F00_0000;
+
+fn seen(value: i32, burden: i32) -> Seen {
+    Seen::new(&[(VALUE, value), (BURDEN, burden)], &[])
+}
+
+/// What clients are told about an ID that nothing has.
+fn nothing() -> Seen {
+    Seen::default()
+}
+
+fn inscribe(item: u32, text: &str) -> Vec<u8> {
+    let set = WritingSetInscription {
+        object_id: ObjectId(item),
+        inscription: text.into(),
+    };
+    game_action(
+        GameAction::WritingSetInscription as u32,
+        &encode_message(&set),
+    )
+}
+
+/// Go this far east of the spawn point, in steps that the server allows.
+/// `number` counts the steps.
+async fn walk(
+    test: &Test,
+    player: &mut Player,
+    number: &mut u32,
+    to: impl IntoIterator<Item = f32>,
+) {
+    let [_, y, z] = SPAWN;
+    for x in to {
+        *number += 1;
+        test.server.wait(10);
+        player.send(stand_at(*number, [x, y, z])).await;
+        player.pushed();
+    }
+}
+
+const AWAY: [f32; 4] = [48.0, -12.0, -72.0, -109.0];
+const BACK: [f32; 1] = [-83.0];
+
+#[tokio::test]
+async fn everyone_in_sight_examines_what_lies_on_the_ground() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    let sack = test.give(SACK, 1).await;
+    let guide = test.give(GUIDE, 1).await;
+    let mut alice = test.play().await;
+    alice.send(inscribe(sack, "Ari's")).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    for item in [apples, sack, guide] {
+        assert_eq!(examine(&mut bob, item).await, nothing(), "Ari has it");
+        tell(&mut alice, drop_item(item)).await;
+    }
+    bob.pushed();
+
+    let pages = [
+        (VALUE, 0),
+        (BURDEN, 5),
+        (PropertyInt::AppraisalPages, 3),
+        (PropertyInt::AppraisalMaxPages, 3),
+    ];
+    let inscription = [
+        (PropertyString::Inscription, "Ari's"),
+        (PropertyString::ScribeName, "Ari"),
+    ];
+    let inscribed = Seen::new(&[(VALUE, 65), (BURDEN, 15)], &inscription);
+    // Seeing it doesn't make it anyone's to write on.
+    bob.send(inscribe(sack, "Bo's")).await;
+    for player in [&mut alice, &mut bob] {
+        assert_eq!(examine(player, apples).await, seen(35, 250));
+        assert_eq!(examine(player, sack).await, inscribed);
+        assert_eq!(examine(player, guide).await, Seen::new(&pages, &[]));
+    }
+
+    // Whoever takes it is the only one who can still examine it.
+    tell(&mut bob, put(apples, bo, 0)).await;
+    assert_eq!(examine(&mut bob, apples).await, seen(35, 250));
+    assert_eq!(examine(&mut alice, apples).await, nothing());
+    alice.pushed();
+    assert_eq!(examine(&mut alice, apples).await, nothing());
+}
+
+#[tokio::test]
+async fn items_that_lie_out_of_sight_stay_unknown() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    let bread = test.give(BREAD, 4).await;
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(apples)).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let mut steps = 0;
+    walk(&test, &mut bob, &mut steps, AWAY).await;
+    // He never saw this one.
+    tell(&mut alice, drop_item(bread)).await;
+    for item in [apples, bread, bread + 1] {
+        assert_eq!(examine(&mut bob, item).await, nothing());
+    }
+    walk(&test, &mut bob, &mut steps, BACK).await;
+    assert_eq!(examine(&mut bob, apples).await, seen(35, 250));
+}
+
+fn sells(vendor: NpcRecord, goods: &[u32]) -> NpcRecord {
+    let mut vendor = vendor;
+    vendor.shop.as_mut().unwrap().goods = goods.to_vec();
+    vendor
+}
+
+#[tokio::test]
+async fn players_examine_what_vendors_in_sight_sell() {
+    let near = sells(vendor(), &[APPLE, SACK, GUIDE]);
+    let far = NpcRecord {
+        id: near.id + 1,
+        cell: 0x0101_0001,
+        ..sells(vendor(), &[BREAD])
+    };
+    let test = customer(vec![near, far]).await;
+    let mut ari = test.play().await;
+    ari.pushed();
+    // One of each, as the window shows it
+    assert_eq!(examine(&mut ari, GOODS).await, seen(7, 50));
+    assert_eq!(examine(&mut ari, GOODS + 1).await, seen(65, 15));
+    let guide = examine(&mut ari, GOODS + 2).await;
+    assert_eq!(
+        guide.ints.get(&(PropertyInt::AppraisalPages as u32)),
+        Some(&3)
+    );
+    // The other vendor's, and one that nobody has
+    for id in [GOODS + 3, GOODS + 4, 0x7FFF_FFFF] {
+        assert_eq!(examine(&mut ari, id).await, nothing(), "{id:#x}");
+    }
+
+    let mut steps = 0;
+    walk(&test, &mut ari, &mut steps, AWAY).await;
+    walk(&test, &mut ari, &mut steps, [-160.0]).await;
+    assert_eq!(examine(&mut ari, GOODS).await, nothing());
+}
