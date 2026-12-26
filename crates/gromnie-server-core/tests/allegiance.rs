@@ -611,6 +611,17 @@ async fn relatives_can_talk_among_themselves() {
         assert_eq!(texts(&told), ["You can't talk in that channel."]);
         assert!(broadcasts(&told).is_empty());
     }
+    // The exact bytes, padding included
+    let echo = players[0].broadcast(PATRON, "Hey").await;
+    let payload = |name: &[u8]| [&words(&[PATRON])[..], name, b"\x03\0Hey\0\0\0"].concat();
+    assert_eq!(
+        events(&echo, CHANNEL_BROADCAST),
+        [payload(b"\0\0\0\0")],
+        "to the speaker"
+    );
+    let heard = events(&players[2].pushed(), CHANNEL_BROADCAST);
+    assert_eq!(heard, [payload(b"\x06\0Char a")]);
+
     players[2].squelch("Char a", 18).await;
     players[0].broadcast(PATRON, "Hi").await;
     assert!(players[2].pushed().is_empty());
@@ -708,9 +719,8 @@ async fn only_leaders_can_look_up_members() {
     sworn(d, e, ids[4]).await;
     a.log_off().await;
     c.pushed();
-    let info = events(&c.info("char A").await, INFO).remove(0);
-    assert_eq!(word(&info, 0), ids[0]);
-    let found = members_from(0, &info[4..]);
+    let (about, found) = info(&events(&c.info("char A").await, INFO)[0]);
+    assert_eq!(about, ids[0]);
     assert_eq!(found.names(), ["Char c", "Char b", "Char a"]);
     assert_eq!((found.members, found.followers), (3, 0));
 

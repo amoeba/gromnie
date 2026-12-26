@@ -556,8 +556,8 @@ fn trade_trade_failure_game_handler(
     );
 }
 
-/// Decode a game event with gromnie's own decoder, because asheron-rs rejects
-/// payloads that real servers send, and emit it as a typed event.
+/// Decode a game event with `gromnie_events::wire`, because asheron-rs rejects
+/// types and codes that it doesn't know, and emit it as a typed event.
 fn wire_decoded_game_handler(
     client: &mut Client,
     message: &RawMessage,

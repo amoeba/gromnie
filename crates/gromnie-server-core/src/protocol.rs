@@ -9,7 +9,7 @@ use asheron_rs::enums::{
     C2SMessage, Channel, CharacterOptions1, CharacterOptions2, ConfirmationType, GameAction,
     GameMessageGroup, PacketHeaderFlags, S2CMessage,
 };
-use asheron_rs::gameactions::CommunicationTalkDirect;
+use asheron_rs::gameactions::{CommunicationChannelBroadcast, CommunicationTalkDirect};
 use asheron_rs::network::crypto::checksum;
 use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::{c2s_packet::C2SPacket, s2c_packet::S2CPacket};
@@ -27,10 +27,8 @@ pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
-/// Parse untrusted input without panicking. asheron-rs's generated readers
-/// trust length prefixes on the wire; a malformed or hostile payload could
-/// otherwise ask the allocation layer for gigabytes. Any failure — including
-/// a panic inside a generated reader — is reported as `None`.
+/// Parse untrusted input without panicking. Any failure — including a panic
+/// inside one of asheron-rs's generated readers — is reported as `None`.
 fn safe_parse<T, F>(f: F) -> Option<T>
 where
     F: FnOnce() -> Option<T>,
@@ -158,7 +156,6 @@ pub const GAME_ACTION_ALLEGIANCE_INFO_REQUEST: u32 =
 
 pub const GAME_ACTION_CHANNEL_BROADCAST: u32 = action_opcode!(CommunicationChannelBroadcast);
 
-pub(crate) const CHANNEL_FELLOW: u32 = Channel::FELLOW.bits();
 pub(crate) const CONFIRMATION_TYPE_FELLOWSHIP: u32 = ConfirmationType::Fellowship as u32;
 
 pub fn name_of_c2s_opcode(opcode: u32) -> String {
@@ -892,7 +889,7 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
 /// Extract (message, target's ID) from a Communication_TalkDirect payload.
 pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(String, u32)> {
     safe_parse(|| {
-        // asheron-rs would trust any length, so check it first.
+        // asheron-rs also reads strings with a 32-bit length, so check it first.
         read_short_string(&mut Cursor::new(action_data))?;
         let tell = CommunicationTalkDirect::read(&mut Cursor::new(action_data)).ok()?;
         Some((tell.message, tell.target_id.0))
@@ -900,7 +897,7 @@ pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(Str
 }
 
 /// Both sets of options in Character_CharacterOptionsEvent. That's enough
-/// for now, and asheron-rs would trust the lengths of the lists before it.
+/// for now, and the lists before it are skipped without reading them.
 pub(crate) fn parse_character_options(
     action_data: &[u8],
 ) -> Option<(CharacterOptions1, CharacterOptions2)> {
@@ -1224,15 +1221,16 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
                 accept: read_bool(&mut cursor).ok()?,
             }
         }
-        GAME_ACTION_CHANNEL_BROADCAST if read_u32(&mut cursor).ok()? == CHANNEL_FELLOW => {
-            Action::Say(read_short_string(&mut cursor)?)
+        GAME_ACTION_CHANNEL_BROADCAST => {
+            let chat = CommunicationChannelBroadcast::read(&mut cursor).ok()?;
+            (chat.channel == Channel::FELLOW).then_some(Action::Say(chat.message))?
         }
         _ => return None,
     })
 }
 
-/// `read_string`, but safe for untrusted input: it trusts the string's length,
-/// which can be 32-bit and negative, when it allocates.
+/// `read_string`, but only for strings with a 16-bit length. Nothing that a
+/// client sends has to be longer.
 pub(crate) fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
     let rest = cursor.get_ref().get(cursor.position() as usize..)?;
     let (length, text) = rest.split_first_chunk()?;
