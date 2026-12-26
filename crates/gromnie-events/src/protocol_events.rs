@@ -282,7 +282,7 @@ pub enum GameEventMsg {
     TradeRegistered {
         initiator_id: u32,
         partner_id: u32,
-        stamp: i64,
+        stamp: f64,
     },
     /// Trade window was opened on this character's side
     TradeOpened {

@@ -936,7 +936,9 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
         } => WitGameEventMsg::TradeRegistered(TradeRegisteredMsg {
             initiator_id: *initiator_id,
             partner_id: *partner_id,
-            stamp: *stamp,
+            // Scripts have always got its bits. A new type would break those that
+            // are built already.
+            stamp: stamp.to_bits() as i64,
         }),
         GameEventMsg::TradeOpened { object_id } => WitGameEventMsg::TradeOpened(TradeOpenedMsg {
             object_id: *object_id,
@@ -1190,7 +1192,8 @@ mod tests {
                 "Type": "ARMOR",
                 "Behavior": "PLAYER",
                 "Header2": 7,
-                "PluralName": "Magic Swords"
+                "PluralName": "Magic Swords",
+                "CombatUse": "TwoHanded"
             }))
             .expect("fixture should parse");
 
@@ -1234,6 +1237,7 @@ mod tests {
                 assert_eq!(weenie_desc.behavior, "PLAYER");
                 assert_eq!(weenie_desc.header2, Some(7));
                 assert_eq!(weenie_desc.plural_name, Some("Magic Swords".to_string()));
+                assert_eq!(weenie_desc.combat_use, Some("TwoHanded".to_string()));
             }
             other => panic!("expected ItemCreateObject, got {:?}", other),
         }
@@ -1319,6 +1323,31 @@ mod tests {
                 }
             }
             other => panic!("expected a game event, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn scripts_get_the_bits_of_a_trades_stamp() {
+        let stamp = 42.5_f64;
+        let event = ClientEvent::Protocol(ProtocolEvent::GameEvent(OrderedGameEvent {
+            object_id: 0x5000_0001,
+            sequence: 1,
+            message_sequence: 1,
+            event: GameEventMsg::TradeRegistered {
+                initiator_id: 0x5000_0001,
+                partner_id: 0x5000_0002,
+                stamp,
+            },
+        }));
+
+        match client_event_to_wasm(&event).expect("expected a script event") {
+            WitScriptEvent::Protocol(WitProtocolEvent::GameEvent(game)) => match game.event {
+                WitGameEventMsg::TradeRegistered(msg) => {
+                    assert_eq!(msg.stamp, 0x4045_4000_0000_0000);
+                }
+                other => panic!("expected TradeRegistered, got {:?}", other),
+            },
+            other => panic!("expected GameEvent, got {:?}", other),
         }
     }
 
