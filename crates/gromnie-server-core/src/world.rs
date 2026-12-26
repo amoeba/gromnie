@@ -1306,6 +1306,23 @@ mod tests {
     }
 
     #[test]
+    fn a_full_mailbox_does_not_lose_the_page_that_a_player_waits_for() {
+        let world = Arc::new(World::new());
+        let mut reader = enter(&world, fellow(1), 0);
+        for _ in 0..MAILBOX_SIZE {
+            reader.act(0.0, Action::SetOpen(true)); // An error, without a fellowship
+        }
+        reader.wait_for_page();
+        world.expire(0.0);
+        let mut news = std::iter::from_fn(|| reader.try_next());
+        assert!(news.all(|news| news != News::PageDue), "there was no room");
+        world.expire(1.0);
+        assert_eq!(reader.try_next(), Some(News::PageDue));
+        world.expire(2.0);
+        assert_eq!(reader.try_next(), None, "once is enough");
+    }
+
+    #[test]
     fn a_tell_that_does_not_arrive_is_reported() {
         let world = Arc::new(World::new());
         let mut listener = enter(&world, fellow(1), 0);
