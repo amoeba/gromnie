@@ -386,13 +386,13 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<WorldInfo, StoreError>> + Send + '_>>;
 
-    /// What an account may do. There's no way to change this here, as only the
-    /// operator can, outside of the game. A role that the store doesn't know is
-    /// an error.
     /// All NPCs, in the order of their IDs.
     fn npcs(&self)
     -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
 
+    /// What an account may do. There's no way to change this here, as only the
+    /// operator can, outside of the game. A role that the store doesn't know is
+    /// an error.
     fn get_role<'a>(
         &'a self,
         account: &'a str,
@@ -521,7 +521,8 @@ impl MemoryStore {
     }
 
     /// Have these NPCs. Without this, there are none.
-    pub fn with_npcs(mut self, npcs: Vec<NpcRecord>) -> Self {
+    pub fn with_npcs(mut self, mut npcs: Vec<NpcRecord>) -> Self {
+        npcs.sort_by_key(|npc| npc.id);
         self.npcs = Arc::new(npcs);
         self
     }

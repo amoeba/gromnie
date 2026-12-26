@@ -40,7 +40,8 @@ async fn npcs(store: &dyn Store) -> Vec<NpcRecord> {
 #[tokio::test]
 async fn every_store_has_the_temporary_npcs() {
     let expected = temporary();
-    let memory = MemoryStore::new().with_npcs(expected.to_vec());
+    let reversed = expected.iter().rev().cloned().collect();
+    let memory = MemoryStore::new().with_npcs(reversed);
     assert_eq!(npcs(&memory).await, expected);
     assert_eq!(npcs(&SqliteStore::in_memory().unwrap()).await, expected);
 }
