@@ -29,7 +29,8 @@ A mechanic that isn't listed is **undecided**.
 | Attribute training | Spend experience on attributes and vitals | |
 | Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. It tells clients which of their positions it accepted, up to 5 times a second, or they'd hold their character back after 50 m. Others see everyone run as fast as their Run skill allows | |
 | Recall commands | All of them go to the spawn point | |
-| Teleport and training effects | Only these, chosen by the server. Characters are hidden, with the effect for that, from entering the world or recalling until their client has loaded; those left behind see them vanish. Raising an attribute, vital or skill makes a sound for the player, and at the maximum, fireworks that others who are near see too. Logging off has none, as retail only had an animation for it | |
+| Teleport and training effects | Only these, chosen by the server. Characters are hidden, with the effect for that, from entering the world or recalling until their client has loaded; those left behind see them vanish. Raising an attribute, vital or skill makes a sound for the player, and at the maximum, fireworks that others who are near see too. Logging off has none, as retail only had an animation for it: see Logout animation | |
+| Logout animation | A character that logs off, or whose player loses the connection, plays the animation for that and leaves the world after 5 seconds. After closing the client, it first stands still for up to 30 seconds, as anyone could have sent that goodbye. Until then, the player can only talk in local chat. Boots, bans and logging in again with the character end it at once | Find out if retail allowed anything besides local chat, such as emotes and tells |
 | System messages | Text and error messages from the server | Pop-ups |
 | Friends list | Adding by name, also offline characters; removing, clearing; who comes online or leaves; appearing offline | |
 | Titles | One title, from the template chosen at creation; choosing which one to show | |
@@ -39,7 +40,7 @@ A mechanic that isn't listed is **undecided**.
 | Character info | `/age` and `/birth`, about the player's own character | |
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
-| Carrying items | Players see the items in their main pack, and how much they weigh. New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart from that, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread and Pyreal so far | Data for more kinds of items, as those three are temporary; the starting items that retail gave each profession |
+| Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart from that, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal and Sack so far | Data for more kinds of items, as those are temporary; the starting items that retail gave each profession; how fast players may move items (undecided: 30 at once, then 1 a second) |
 | Barber | `@barber` opens the client's barber, where players change their hair, face and colors, if the operator [imported the looks](#looks). Umbraen and Penumbraen can also turn off their crown, Undead their flames, and Empyreans can walk instead of floating. The server only accepts what the client offers for the heritage and gender. Everyone near sees the new look. Each visit is for one change. Three visits at once, then one every 20 seconds | A barber who stands somewhere, once there are NPCs |
 
 ### Looks
@@ -62,12 +63,12 @@ Cloudflare, see
 
 | Mechanic | Includes |
 | --- | --- |
-| Animations | Motions and stances other than walking, running, jumping and chat emotes |
+| Animations | Motions and stances other than walking, running, jumping, chat emotes and logging off |
 | Physics | Collision, gravity, line of sight, projectiles, simulating objects |
 | Combat | Melee and missile attacks, damage, combat modes, health queries |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
 | Spellcasting | Casting, spellbooks, components, enchantments, dispels |
-| Items and inventory | Moving, stacking, wielding, dropping, using, giving and appraising items; packs in the main pack; shortcuts. Carrying items and examining players are in |
+| Items and inventory | Wielding, dropping, using, giving and appraising items; shortcuts. Carrying items and examining players are in |
 | Player trade | Trade windows between players |
 | Vendors | Buying and selling |
 | Crafting | Tinkering and salvage |

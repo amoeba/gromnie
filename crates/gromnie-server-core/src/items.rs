@@ -4,16 +4,18 @@
 //! items themselves, one row each, so an item can only be in one place.
 //!
 //! New characters start with a few. Apart from that, nothing that a client sends
-//! can create an item: `Store` has no way to do it. Only the operator can,
-//! outside of the game.
+//! can create an item out of nothing: a `Move` only puts what's already there
+//! somewhere else. Only the operator can, outside of the game.
 
 pub mod definitions;
+pub mod moves;
 pub mod store;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use definitions::Definition;
+pub use moves::Move;
 
 /// The IDs that items can have, which is ACE's range for everything that isn't
 /// a player or part of the landscape (`ObjectGuid.cs`, `DynamicMin` and
@@ -21,9 +23,12 @@ pub use definitions::Definition;
 pub const FIRST_ITEM_ID: u32 = 0x8000_0000;
 pub const LAST_ITEM_ID: u32 = 0xFFFF_FFFE;
 
-/// How many items fit in a character's main pack. The client is told this about
-/// every player.
+/// How many items fit in a character's main pack, besides packs. The client is
+/// told this about every player.
 pub const MAX_PACK_ITEMS: u8 = 102;
+
+/// How many packs fit in it. The client is told this too.
+pub const MAX_SIDE_PACKS: u8 = 7;
 
 /// An item to create, by its class.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,8 +84,14 @@ impl Stack {
         self.definition.value.saturating_mul(self.amount.into())
     }
 
+    /// Without what's in it, if it's a pack.
     pub(crate) fn burden(&self) -> u32 {
         self.definition.burden.saturating_mul(self.amount.into())
+    }
+
+    /// How many items fit in it, if it's a pack.
+    pub fn capacity(&self) -> Option<u8> {
+        self.definition.items_capacity
     }
 }
 
@@ -89,6 +100,8 @@ impl Stack {
 pub struct Item {
     pub id: u32,
     pub stack: Stack,
+    pub(crate) container: u32,
+    pub(crate) place: u32,
 }
 
 /// An item as it's stored. There may be no definition of it.
@@ -97,6 +110,10 @@ pub struct ItemRecord {
     pub id: u32,
     pub class: u32,
     pub amount: u32,
+    /// The pack that it's in, or 0 for the main one.
+    pub container: u32,
+    /// Items in a pack are in the order of these, and then of their IDs.
+    pub place: u32,
 }
 
 impl ItemRecord {
@@ -108,7 +125,12 @@ impl ItemRecord {
             definition: definitions.get(&self.class)?.clone(),
             amount: u16::try_from(self.amount).ok()?,
         };
-        Some(Item { id: self.id, stack })
+        Some(Item {
+            id: self.id,
+            stack,
+            container: self.container,
+            place: self.place,
+        })
     }
 }
 
@@ -118,7 +140,7 @@ pub enum GiveItem {
     /// The new item has this ID.
     Given(u32),
     NoCharacter,
-    /// They have `MAX_PACK_ITEMS`.
+    /// Their main pack has `MAX_PACK_ITEMS`, or `MAX_SIDE_PACKS` for a pack.
     PackFull,
 }
 
@@ -129,7 +151,7 @@ mod tests {
 
     #[test]
     fn stacks_have_at_least_one_and_at_most_as_many_as_fit() {
-        let [apple, _, pyreal] = temporary();
+        let [apple, _, pyreal, _] = temporary();
         for (definition, amount, valid) in [
             (&apple, 0, false),
             (&apple, 1, true),

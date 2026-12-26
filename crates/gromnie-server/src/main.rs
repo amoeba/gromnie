@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, Stack};
+use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack};
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql};
@@ -153,13 +153,19 @@ fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String>
     let (name, max) = (definition.name.clone(), definition.max_stack);
     let stack = Stack::new(definition, amount)
         .ok_or_else(|| format!("a stack of {name} has 1 to {max}"))?;
+    let is_pack = stack.capacity().is_some();
     let given = store.give_item(character, stack);
     match given.map_err(failed)? {
         GiveItem::Given(id) => Ok(format!(
             "{character:?} has a new item 0x{id:08X}: {name}, {amount}"
         )),
         GiveItem::NoCharacter => Err(format!("there's no character {character:?}")),
-        GiveItem::PackFull => Err(format!("{character:?} already has {MAX_PACK_ITEMS} items")),
+        GiveItem::PackFull if is_pack => {
+            Err(format!("{character:?} already has {MAX_SIDE_PACKS} packs"))
+        }
+        GiveItem::PackFull => Err(format!(
+            "{character:?} already has {MAX_PACK_ITEMS} items in their main pack"
+        )),
     }
 }
 

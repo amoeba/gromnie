@@ -2,7 +2,7 @@
 //! or raises something. Clients can't choose any: there are only these, and
 //! only the server decides when to show them.
 //!
-//! Logging off has none of these. In retail, that was an animation.
+//! Logging off has none of these. It's an animation: see `Body::log_out`.
 
 use asheron_rs::enums::{PhysicsState, Sound};
 use asheron_rs::messages::s2c::{EffectsPlayScriptType, EffectsSoundEvent, ItemSetState};

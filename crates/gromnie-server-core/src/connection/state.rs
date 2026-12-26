@@ -1,6 +1,8 @@
 //! The connection's internal state: the phase state machine, and the
 //! scratch space that carries sequence numbers and identity across datagrams.
 
+use std::collections::HashMap;
+
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
 use crate::moderation::Role;
@@ -14,6 +16,20 @@ const QUERIES: (u32, f64) = (5, 5.0);
 /// How often a client can choose a title, in the same way. Each one uses the
 /// store.
 const TITLE_CHANGES: (u32, f64) = (5, 5.0);
+
+/// The same for moving items. Each one is written to the database.
+///
+/// TODO: undecided. This lets someone sort a pack by hand.
+const ITEM_MOVES: (u32, f64) = (30, 1.0);
+
+/// Update sequence numbers of an item.
+#[derive(Default)]
+pub(crate) struct ItemSequences {
+    /// Of which pack it's in.
+    pub(crate) container: u8,
+    /// Of how many there are.
+    pub(crate) amount: u8,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
@@ -130,6 +146,10 @@ pub(crate) struct FlowState {
     pub(crate) created_at: f64,
     /// How often the player can ask about their character.
     pub(crate) queries: Throttle,
+    /// How often the player can move, merge or split items.
+    pub(crate) item_moves: Throttle,
+    /// What the client was told about each item that changed.
+    pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// The IDs and names in the character list that the client has, in order.
     pub(crate) roster: Vec<(u32, String)>,
 }
@@ -175,6 +195,8 @@ impl FlowState {
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
+            item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
+            item_sequences: HashMap::new(),
             roster: Vec::new(),
         }
     }
@@ -197,5 +219,6 @@ impl FlowState {
         self.login_complete = false;
         self.at_barber = false;
         self.motion_table_sequence = 0;
+        self.item_sequences.clear();
     }
 }
