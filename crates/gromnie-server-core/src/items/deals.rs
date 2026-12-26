@@ -47,7 +47,6 @@ pub struct Purchase {
 
 impl Purchase {
     /// Everything there is after it. `new_ids` are the IDs of what was bought.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the next commit uses it"))]
     pub(crate) fn after(&self, inventory: &Inventory, new_ids: &[u32]) -> Vec<Item> {
         inventory.after_with(self.deal.change(), new_ids, &self.bought)
     }

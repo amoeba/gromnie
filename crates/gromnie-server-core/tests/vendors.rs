@@ -22,7 +22,6 @@ const EXAMINE: u32 = GameAction::ItemAppraise as u32;
 const USED: u32 = GameEvent::ItemUseDone as u32;
 const TOLD: u32 = GameEvent::CommunicationHearDirectSpeech as u32;
 const EXAMINED: u32 = GameEvent::ItemSetAppraiseInfo as u32;
-const BUY: u32 = GameAction::VendorBuy as u32;
 const SELL: u32 = GameAction::VendorSell as u32;
 const REASON: u32 = GameEvent::CommunicationTransientString as u32;
 const FAILED: u32 = S2CMessage::CharacterServerSaysAttemptFailed as u32;
@@ -192,14 +191,14 @@ async fn a_shop_that_is_too_far_away_does_not_open() {
 /// The client can't use anything until it's told that this is over. The answer is
 /// what retail servers sent when they refused a sale.
 #[tokio::test]
-async fn buying_and_selling_is_refused_with_an_answer() {
+async fn selling_is_refused_with_an_answer() {
     let vendor = vendor();
     let (server, mut ari) = enter(vec![vendor.clone()]).await;
     let me = server.store.list_characters("Ari").await.unwrap()[0].id;
     let before = server.store.list_items(me).await.unwrap();
-    let request = words(&[vendor.id, 1, 1, 0x7F00_0000, 0]);
-    for (action, data) in [(BUY, &request[..]), (SELL, &request[..16]), (BUY, &[1])] {
-        let received = ari.send(game_action(action, data)).await;
+    let request = words(&[vendor.id, 1, 1, 0x8000_0000]);
+    for data in [&request[..], &[1]] {
+        let received = ari.send(game_action(SELL, data)).await;
         let kinds: Vec<[u8; 4]> = received
             .iter()
             .map(|(_, payload)| payload[8..12].try_into().unwrap())

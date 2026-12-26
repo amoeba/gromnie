@@ -1260,8 +1260,9 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
             become_stacks(&[(new, 4), (newest, 2)]).await;
         }
         set(3);
-        let both = [new, newest].map(|id| serde_json::json!({ "id": id }));
-        assert_eq!(run_on_d1(&persist, &merge), both);
+        let changed = run_on_d1(&persist, &merge);
+        let ids: Vec<_> = changed.iter().map(|row| row["id"].as_u64()).collect();
+        assert_eq!(ids, [new, newest].map(|id| Some(id.into())));
         become_stacks(&[(new, 5)]).await;
         assert!(
             run_on_d1(&persist, &merge).is_empty(),
@@ -1390,6 +1391,56 @@ async fn worker_d1_shows_the_npcs() {
     let seen = tokio::time::timeout(Duration::from_secs(20), npcs).await;
     assert!(seen.is_ok(), "never saw {expected:?}");
     drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// A purchase changes and adds several items in one transaction.
+#[tokio::test]
+async fn worker_d1_sells_what_vendors_have() {
+    if !gate() {
+        return;
+    }
+
+    let (udp, http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-vendors",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("vendors", udp, http, &persist, "vendors");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(udp, "ari", "Ari").await);
+    let file = shard_file(&persist).expect("a shard database");
+    let shard = || rusqlite::Connection::open(&file).unwrap();
+    let owner: u32 = shard()
+        .query_row("SELECT DISTINCT owner FROM items", [], |row| row.get(0))
+        .unwrap();
+    let client = SkillClient::connect_as(udp, "ari");
+    client.enter_as("ari", owner);
+    let [vendor, _] = temporary();
+    let buy = GameAction::VendorBuy as u32;
+    // 5 apples for 7 each, and a sack for 65. That's all of the first 100 pyreals.
+    let wanted = [5, 0x7F00_0000, 1, 0x7F00_0002];
+    let request = [&[0, buy, vendor.id, 2], &wanted[..], &[0]].concat();
+    client.send(0xF7B1, &words(&request));
+    client.send(0xF7B1, &words(&request));
+
+    let classes = || {
+        let shard = shard();
+        let sql = "SELECT class, amount FROM items ORDER BY id";
+        let mut stmt = shard.prepare(sql).ok()?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
+    };
+    let expected = [(258, 5), (259, 5), (258, 5), (166, 1)];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while classes().as_deref() != Some(&expected) {
+        assert!(Instant::now() < deadline, "{:?}", classes());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // There was no money left for the second time.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(classes().as_deref(), Some(&expected[..]));
+    drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
 

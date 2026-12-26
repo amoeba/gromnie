@@ -428,7 +428,7 @@ impl Connection {
         self.build_ordered_game_event(character_id, event, &list)
     }
 
-    fn build_objects(
+    pub(super) fn build_objects(
         &mut self,
         character_id: u32,
         inventory: &Inventory,
@@ -605,12 +605,7 @@ impl Connection {
                 } else if from_ground {
                     outputs.extend(self.build_ground_item_gone(from.id));
                 } else {
-                    self.flow.item_sequences.remove(&from.id);
-                    let gone = protocol::encode_message(&ItemServerSaysRemove {
-                        object_id: ObjectId(from.id),
-                    });
-                    let opcode = S2CMessage::ItemServerSaysRemove as u32;
-                    outputs.extend(self.build_ui_message(opcode, &gone));
+                    outputs.extend(self.build_item_gone(from.id));
                 }
                 Ok(outputs)
             }
@@ -848,6 +843,15 @@ impl Connection {
         });
         let event = GameEvent::ItemServerSaysContainId as u32;
         self.build_ordered_game_event(character_id, event, &payload)
+    }
+
+    /// The player doesn't have this item anymore.
+    pub(super) fn build_item_gone(&mut self, id: u32) -> Vec<Vec<u8>> {
+        self.flow.item_sequences.remove(&id);
+        let payload = protocol::encode_message(&ItemServerSaysRemove {
+            object_id: ObjectId(id),
+        });
+        self.build_ui_message(S2CMessage::ItemServerSaysRemove as u32, &payload)
     }
 
     pub(super) fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {

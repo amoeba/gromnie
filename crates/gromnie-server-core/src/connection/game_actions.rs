@@ -752,7 +752,8 @@ impl Connection {
                     outputs.extend(answer.await);
                 }
                 GAME_ACTION_APPRAISE => outputs.extend(self.handle_examine(&action.action_data)),
-                GAME_ACTION_BUY | GAME_ACTION_SELL => outputs.extend(self.refuse_trade()),
+                GAME_ACTION_BUY => outputs.extend(self.handle_buy(&action.action_data).await),
+                GAME_ACTION_SELL => outputs.extend(self.refuse_sale()),
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }

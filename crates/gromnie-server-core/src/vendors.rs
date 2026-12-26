@@ -4,7 +4,9 @@
 //! has what it sells. Both are in the world database, and the server reads them
 //! with the NPCs, once. Vendors never run out of anything.
 //!
-//! TODO: Players can only look so far. Buying and selling come next.
+//! What players pay is in `items::deals`.
+//!
+//! TODO: Players can only buy so far. Selling comes next.
 
 use std::collections::HashMap;
 use std::sync::Arc;
