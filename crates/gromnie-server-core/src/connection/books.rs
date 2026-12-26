@@ -43,6 +43,11 @@ impl Connection {
             return Ok(None);
         };
         let list: Vec<_> = pages.into_iter().map(|p| page_data(p, false)).collect();
+        let inscription = self.load_inscription(id).await;
+        let (scribe_id, scribe_name, inscription) = match inscription {
+            Some(it) => (it.scribe_id, it.scribe, it.text),
+            None => Default::default(),
+        };
         let open = protocol::encode_message(&WritingBookOpen {
             book_id: ObjectId(id),
             max_num_pages: max_pages,
@@ -54,9 +59,9 @@ impl Connection {
                     list,
                 },
             },
-            inscription: String::new(),
-            scribe_id: ObjectId(0),
-            scribe_name: String::new(),
+            inscription,
+            scribe_id: ObjectId(scribe_id),
+            scribe_name,
         });
         let event = GameEvent::WritingBookOpen as u32;
         Ok(Some(self.build_ordered_game_event(
@@ -103,7 +108,7 @@ impl Connection {
     ///
     /// A book that comes with text is full, as retail's guide was. Otherwise the
     /// client would turn to a blank page after the last one, and try to add it.
-    async fn find_book(
+    pub(super) async fn find_book(
         &self,
         character_id: u32,
         id: u32,

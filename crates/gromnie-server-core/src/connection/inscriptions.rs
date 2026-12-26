@@ -1,0 +1,150 @@
+//! Inscribing items, and what an item that a player carries looks like up close.
+
+use asheron_rs::enums::{ObjectDescriptionFlag, PropertyInt, PropertyString};
+use asheron_rs::gameactions::WritingSetInscription;
+use asheron_rs::gameevents::ItemSetAppraiseInfo;
+
+use super::Connection;
+use super::examine::{int, properties};
+use super::items::parse;
+use crate::items::Definition;
+use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
+use crate::protocol;
+
+/// What there is to know about an item.
+pub(super) struct ItemSheet {
+    pub(super) value: u32,
+    /// With everything that's in it.
+    pub(super) burden: u32,
+    /// How many pages a book has, and can have.
+    pub(super) pages: Option<(u32, u32)>,
+    pub(super) inscription: Option<Inscription>,
+}
+
+/// Whether players can inscribe this. The client only offers it for items with
+/// the flag.
+fn is_inscribable(definition: &Definition) -> bool {
+    let behavior = ObjectDescriptionFlag::from_bits_retain(definition.behavior);
+    // What's on a stack would be lost when it's merged with another.
+    behavior.contains(ObjectDescriptionFlag::INSCRIBABLE) && definition.max_stack == 1
+}
+
+/// Line breaks are the only control characters that belong in an inscription.
+/// Clients can't show all others.
+fn is_inscription(text: &str) -> bool {
+    text.chars().count() <= MAX_INSCRIPTION_LENGTH as usize
+        && !text.contains(|c: char| c.is_control() && c != '\n')
+        && protocol::is_encodable(text)
+}
+
+/// What retail sent about items of the kinds that there are.
+///
+/// TODO: It also sent how to use them, what eating them does and whether a pack
+/// is open. Item definitions don't have those yet.
+pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
+    let mut ints = vec![
+        (PropertyInt::EncumbranceVal, int(sheet.burden)),
+        (PropertyInt::Value, int(sheet.value)),
+    ];
+    if let Some((pages, max_pages)) = sheet.pages {
+        ints.push((PropertyInt::AppraisalPages, int(pages)));
+        ints.push((PropertyInt::AppraisalMaxPages, int(max_pages)));
+    }
+    let strings = sheet.inscription.map(|inscription| {
+        [
+            (PropertyString::Inscription, inscription.text),
+            (PropertyString::ScribeName, inscription.scribe),
+        ]
+    });
+    properties(target, ints, strings.into_iter().flatten().collect())
+}
+
+impl Connection {
+    /// Look closely at an item. `None` if the player doesn't carry it.
+    ///
+    /// TODO: Retail also showed items that lie on the ground.
+    pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
+        let (character_id, _) = self.actor_identity();
+        let inventory = self.load_items(character_id).await?;
+        let item = inventory.items().iter().find(|item| item.id == id)?;
+        let contents = inventory.contents(id).map(|item| item.stack.burden());
+        let burden = contents.fold(item.stack.burden(), u32::saturating_add);
+        let book = if item.stack.definition.max_pages.is_some() {
+            self.find_book(character_id, id).await.ok().flatten()
+        } else {
+            None
+        };
+        Some(ItemSheet {
+            value: item.stack.value(),
+            burden,
+            pages: book.map(|(max_pages, pages)| (pages.len() as u32, max_pages)),
+            inscription: self.load_inscription(id).await,
+        })
+    }
+
+    /// Items can be used without their inscription, so a failure only leaves it
+    /// out.
+    pub(super) async fn load_inscription(&self, item: u32) -> Option<Inscription> {
+        match self.store.inscription(item).await {
+            Ok(inscription) => inscription,
+            Err(err) => {
+                self.log(&format!("STORE_ERROR inscription({item}): {err}"));
+                None
+            }
+        }
+    }
+
+    /// Write on an item that the player carries, or remove what they wrote. As in
+    /// retail, there's no answer: the client shows what the player typed, and
+    /// asks about the item when they examine it again.
+    ///
+    /// TODO: Players who are gagged can still inscribe.
+    pub(super) async fn handle_inscribe(&mut self, action_data: &[u8]) {
+        let Some(set) = parse::<WritingSetInscription>(action_data) else {
+            self.log(&format!(
+                "UNPARSEABLE_INSCRIPTION size={}",
+                action_data.len()
+            ));
+            return;
+        };
+        if !self.has_character()
+            || !is_inscription(&set.inscription)
+            || !self.flow.inscriptions.allow((self.now_fn)(), "")
+        {
+            return;
+        }
+        let (character_id, name) = self.actor_identity();
+        let id = set.object_id.0;
+        let Some(inventory) = self.load_items(character_id).await else {
+            return;
+        };
+        let mut items = inventory.items().iter();
+        if !items.any(|item| item.id == id && is_inscribable(&item.stack.definition)) {
+            return;
+        }
+        let inscription = Inscription {
+            scribe_id: character_id,
+            scribe: name,
+            text: set.inscription,
+        };
+        if let Err(err) = self.store.inscribe(id, &inscription).await {
+            self.log(&format!("STORE_ERROR inscribe({id}): {err}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::definitions::temporary;
+
+    #[test]
+    fn stacks_cannot_be_inscribed_even_if_they_have_the_flag() {
+        let all = temporary().into_iter();
+        let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
+        let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
+        assert_eq!(names, ["Sack"]);
+        inscribable[0].max_stack = 2;
+        assert!(!is_inscribable(&inscribable[0]));
+    }
+}

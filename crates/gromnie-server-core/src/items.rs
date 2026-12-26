@@ -9,6 +9,7 @@
 
 pub mod books;
 pub mod definitions;
+pub mod inscriptions;
 pub mod moves;
 pub mod store;
 

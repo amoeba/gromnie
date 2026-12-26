@@ -28,6 +28,7 @@ use std::sync::MutexGuard;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{self, Page};
+use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::store::{self as item_store, Moved};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -693,6 +694,33 @@ impl Store for SqliteStore {
             let sql = item_store::remove_ground_items(SHARD);
             self.lock()?.execute(&sql, [ids]).map_err(err)?;
             Ok(())
+        })
+    }
+
+    fn inscription(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Inscription>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = inscriptions::get(SHARD);
+            let found = conn.query_row(&sql, [item], |row| row.get::<_, String>(0));
+            let found = found.optional().map_err(err)?;
+            found
+                .map(|inscription| serde_json::from_str(&inscription).map_err(err))
+                .transpose()
+        })
+    }
+
+    fn inscribe<'a>(
+        &'a self,
+        item: u32,
+        inscription: &'a Inscription,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (sql, values) = inscriptions::set(SHARD, item, inscription);
+            let values = values.into_iter().map(parameter);
+            self.change_character(&sql, params_from_iter(values))
         })
     }
 

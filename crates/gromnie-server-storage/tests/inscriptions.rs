@@ -1,0 +1,146 @@
+//! What players inscribe on items has to be kept the same way in every store.
+
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::inscriptions::Inscription;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::{FIRST_ITEM_ID, NewItem, Position, Spot};
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
+use gromnie_server_storage::SqliteStore;
+
+const SACK: u32 = 166;
+const FIRST: u32 = FIRST_ITEM_ID;
+const SECOND: u32 = FIRST_ITEM_ID + 1;
+
+fn stores() -> [Box<dyn Store>; 2] {
+    let sqlite = SqliteStore::in_memory().unwrap();
+    [Box::new(MemoryStore::new()), Box::new(sqlite)]
+}
+
+/// A new character with this many sacks.
+async fn add(store: &dyn Store, name: &str, sacks: usize) -> u32 {
+    store.create_account(name, "pw", 0.0).await.unwrap();
+    let sack = NewItem {
+        class: SACK,
+        amount: 1,
+    };
+    let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
+    let sacks = vec![sack; sacks];
+    let created = store.create_character(name, name, setup, 0.0, Some(&stats), &sacks);
+    match created.await.unwrap() {
+        AddCharacter::Added(id) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn inscribe(store: &dyn Store, who: u32, name: &str, item: u32, text: &str) -> bool {
+    let inscription = Inscription {
+        scribe_id: who,
+        scribe: name.into(),
+        text: text.into(),
+    };
+    store.inscribe(item, &inscription).await.unwrap()
+}
+
+async fn text(store: &dyn Store, item: u32) -> Option<String> {
+    let inscription = store.inscription(item).await.unwrap();
+    inscription.map(|inscription| inscription.text)
+}
+
+fn spot() -> Spot {
+    Spot {
+        position: Position::from_text("3991797797 108 108 0.005 1 0").unwrap(),
+        since: 0.0,
+    }
+}
+
+/// Drop an item and have someone else take it.
+async fn hand_over(store: &dyn Store, from: u32, to: u32, item: u32) {
+    let definitions = by_class(store.item_definitions(&[SACK]).await.unwrap());
+    let has = async |owner| {
+        let records = store.list_items(owner).await.unwrap();
+        Inventory::new(records, &definitions).0
+    };
+    let spot = spot();
+    let dropped = has(from).await.drop(item, spot).unwrap().0;
+    store.move_items(from, &dropped).await.unwrap().unwrap();
+    let on_ground = store.ground_items().await.unwrap();
+    let (lying, spot) = on_ground[0].item(&definitions).unwrap();
+    let mut others = has(to).await;
+    others.reach_for(lying, spot);
+    let taken = others.put(item, 0, 0).unwrap().0;
+    store.move_items(to, &taken).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn inscriptions_can_be_written_changed_and_removed() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari", 2).await;
+        assert_eq!(store.inscription(FIRST).await.unwrap(), None);
+        for words in ["Ari's", "It's\nmine, é"] {
+            assert!(inscribe(store, ari, "Ari", FIRST, words).await);
+            let expected = Inscription {
+                scribe_id: ari,
+                scribe: "Ari".into(),
+                text: words.into(),
+            };
+            assert_eq!(store.inscription(FIRST).await.unwrap(), Some(expected));
+        }
+        assert_eq!(text(store, SECOND).await, None);
+        assert!(inscribe(store, ari, "Ari", FIRST, "").await);
+        assert_eq!(text(store, FIRST).await, None);
+    }
+}
+
+#[tokio::test]
+async fn only_the_scribe_can_change_an_inscription_and_only_while_they_have_it() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari", 2).await;
+        let bo = add(store, "Bo", 0).await;
+        assert!(inscribe(store, ari, "Ari", FIRST, "Ari's").await);
+        assert!(!inscribe(store, bo, "Bo", FIRST, "Bo's").await);
+        assert!(!inscribe(store, bo, "Bo", SECOND, "Bo's").await);
+        assert!(!inscribe(store, ari, "Ari", FIRST + 9, "Nobody's").await);
+
+        hand_over(store, ari, bo, FIRST).await;
+        for words in ["Mine", ""] {
+            assert!(!inscribe(store, bo, "Bo", FIRST, words).await);
+            assert!(!inscribe(store, ari, "Ari", FIRST, words).await);
+        }
+        assert_eq!(text(store, FIRST).await.as_deref(), Some("Ari's"));
+
+        // Once Ari has removed it, anyone who has the item can write.
+        hand_over(store, bo, ari, FIRST).await;
+        assert!(inscribe(store, ari, "Ari", FIRST, "").await);
+        hand_over(store, ari, bo, FIRST).await;
+        assert!(inscribe(store, bo, "Bo", FIRST, "Bo's").await);
+        assert_eq!(text(store, SECOND).await, None);
+    }
+}
+
+#[tokio::test]
+async fn inscriptions_go_with_their_item() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari", 2).await;
+        for item in [FIRST, SECOND] {
+            assert!(inscribe(store, ari, "Ari", item, "Ari's").await);
+        }
+        let definitions = by_class(store.item_definitions(&[SACK]).await.unwrap());
+        let records = store.list_items(ari).await.unwrap();
+        let has = Inventory::new(records, &definitions).0;
+        let dropped = has.drop(FIRST, spot()).unwrap().0;
+        store.move_items(ari, &dropped).await.unwrap().unwrap();
+        assert!(text(store, FIRST).await.is_some());
+        store.remove_ground_items(&[FIRST]).await.unwrap();
+        assert_eq!(text(store, FIRST).await, None);
+
+        assert!(text(store, SECOND).await.is_some());
+        store.delete_character("Ari", ari, 5.0).await.unwrap();
+        store.remove_deleted(10.0).await.unwrap();
+        assert_eq!(text(store, SECOND).await, None);
+    }
+}

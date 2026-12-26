@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use super::inscriptions::Inscription;
 use super::moves::ChangedItem;
 use super::{
     FIRST_ITEM_ID, GROUND, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
@@ -194,6 +195,7 @@ pub(crate) struct Items {
     locations: BTreeMap<u32, (String, f64)>,
     /// How many there ever were.
     created: u32,
+    inscriptions: BTreeMap<u32, Inscription>,
 }
 
 impl Items {
@@ -227,6 +229,7 @@ impl Items {
                 self.locations.remove(id);
             }
         }
+        self.remove_lost_texts();
     }
 
     pub(crate) fn give(&mut self, owner: u32, stack: Stack) -> Result<GiveItem, StoreError> {
@@ -340,10 +343,39 @@ impl Items {
             };
             self.items.insert(id, (owner, item));
         }
+        self.remove_lost_texts();
         Ok(Some(Moved { new_id }))
     }
 
     pub(crate) fn remove_owners(&mut self, owners: &[u32]) {
         self.items.retain(|_, (owner, _)| !owners.contains(owner));
+        self.remove_lost_texts();
+    }
+
+    /// What's written on an item goes with it.
+    fn remove_lost_texts(&mut self) {
+        self.inscriptions
+            .retain(|id, _| self.items.contains_key(id));
+    }
+
+    pub(crate) fn inscription(&self, item: u32) -> Option<Inscription> {
+        self.inscriptions.get(&item).cloned()
+    }
+
+    pub(crate) fn inscribe(&mut self, item: u32, inscription: &Inscription) -> bool {
+        let scribe = inscription.scribe_id;
+        let before = self.inscriptions.get(&item);
+        let has = self
+            .items
+            .get(&item)
+            .is_some_and(|(owner, _)| *owner == scribe);
+        if !has || before.is_some_and(|before| before.scribe_id != scribe) {
+            return false;
+        }
+        if inscription.text.is_empty() {
+            return self.inscriptions.remove(&item).is_some();
+        }
+        self.inscriptions.insert(item, inscription.clone());
+        true
     }
 }
