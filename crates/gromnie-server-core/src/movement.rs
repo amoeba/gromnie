@@ -995,6 +995,18 @@ impl Body {
         self.has_news |= std::mem::take(&mut self.state.hidden);
     }
 
+    /// Stop, and start the animation for logging off. Someone who was hidden
+    /// shows.
+    pub(crate) fn log_out(&mut self) {
+        if self.loading {
+            self.show();
+        }
+        self.stop();
+        self.state.gestures.log_out();
+        self.state.sequences.gestures = self.state.gestures.count();
+        bump(&mut self.state.sequences.server_control);
+    }
+
     /// Whether the client has to be told that its character isn't hidden
     /// anymore.
     pub(crate) fn owes_visibility(&self) -> bool {

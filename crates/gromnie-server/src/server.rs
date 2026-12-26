@@ -657,6 +657,7 @@ mod tests {
         friend.receive(0x28B).await;
         assert!(friend.handle.tx.is_closed(), "pushes kept it connected");
         assert!(!leader.handle.tx.is_closed());
+        ctx.world.expire(5.0); // The friend has logged off by then.
         assert_eq!(leader.receive(0xA3).await, friend.id.to_le_bytes());
     }
 
@@ -696,6 +697,9 @@ mod tests {
 
         let Client { handle, id, .. } = friend;
         drop(handle);
+        let motion = leader.receive(0xF74C).await; // The friend logs off
+        assert_eq!(motion[..4], id.to_le_bytes());
+        ctx.world.expire(5.0);
         assert_eq!(leader.receive(0xA3).await, id.to_le_bytes());
     }
 

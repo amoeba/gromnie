@@ -9,6 +9,7 @@ use asheron_rs::types::{
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::appearance::CharacterSetup;
+use crate::emotes::{BY_PLAYER, log_out_command};
 use crate::movement::{
     Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
     Snapshot,
@@ -80,6 +81,9 @@ fn encode_motion(
     });
     let turn = motion.turn.map(|speed| (Command::TurnRight, speed));
     let mut flags = (gestures.len() as u32) << 7;
+    let is_players_doing = gestures
+        .iter()
+        .all(|it| it.packed_sequence & BY_PLAYER != 0);
     // Each has a flag for its command, and the next one for its speed.
     for (flag, part) in [(0x2, &forward), (0x8, &sidestep), (0x20, &turn)] {
         if part.is_some() {
@@ -95,7 +99,7 @@ fn encode_motion(
         movement_data: MovementData::Type0(MovementDataType0 {
             object_movement_sequence: movement,
             object_server_control_sequence: state.sequences.server_control,
-            autonomous: 1, // The player's doing
+            autonomous: is_players_doing.into(),
             option_flags: match motion.charging_jump {
                 true => MovementOption::StandingLongJump,
                 false => MovementOption::None,
@@ -233,6 +237,12 @@ impl Connection {
     ) -> Vec<Vec<u8>> {
         let payload = encode_motion(id, motion, gestures, movement, state);
         self.build_object_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
+    }
+
+    /// Show the client that its own character logs off. It has never been told
+    /// how that moves, so the numbers start at 1.
+    pub(super) fn build_own_log_out(&mut self, id: u32, state: &Snapshot) -> Vec<Vec<u8>> {
+        self.build_motion(id, &Motion::default(), vec![log_out_command(1)], 1, state)
     }
 
     /// Show the client a character that it doesn't know yet.
