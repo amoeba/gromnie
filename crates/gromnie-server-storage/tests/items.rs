@@ -454,6 +454,26 @@ async fn stores_agree_about_moves() {
     assert!(done > 300, "{done}");
 }
 
+/// Packs and other items have places of their own, which can be the same. Here,
+/// nothing else is left that could be in front.
+#[tokio::test]
+async fn a_pack_and_something_else_can_cost_all_that_there_is() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        store.give("Ari", stack(PYREAL, 100).await).unwrap();
+        let has = inventory(&*store, ari).await;
+        let found = by_class(store.item_definitions(&ALL).await.unwrap());
+        let wanted = [(found[&SACK].clone(), 1), (found[&APPLE].clone(), 5)];
+        let deal = has.buy(1.0, &wanted).unwrap().deal;
+        let moved = store.make_deal(ari, &deal).await.unwrap().unwrap();
+        let items = store.list_items(ari).await.unwrap();
+        let class = |id: &u32| items.iter().find(|item| item.id == *id).unwrap().class;
+        let classes: Vec<u32> = moved.new_ids.iter().map(class).collect();
+        assert_eq!(classes, [SACK, APPLE]);
+        assert_eq!(items.len(), 2);
+    }
+}
+
 /// Whatever someone buys and moves in between, the stores agree, and nobody ever
 /// has more value than before.
 #[tokio::test]

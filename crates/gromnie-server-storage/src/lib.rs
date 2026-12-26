@@ -348,6 +348,7 @@ impl SqliteStore {
             let rows = stmt.query_map(params, |row| {
                 Ok(MovedRow {
                     id: row.get("id")?,
+                    class: row.get("class")?,
                     container: row.get("container")?,
                     place: row.get("place")?,
                 })

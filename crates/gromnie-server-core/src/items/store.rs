@@ -24,6 +24,7 @@ pub struct Moved {
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub struct MovedRow {
     pub id: u32,
+    pub class: u32,
     pub container: u32,
     pub place: u32,
 }
@@ -141,7 +142,7 @@ pub fn move_items(prefix: Option<&str>) -> [String; 2] {
         [0, 1, 2, 3, 4, 5, 6, 7].map(field);
     [
         format!(
-            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id, container, place"
+            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id, class, container, place"
         ),
         format!("DELETE FROM {items} WHERE owner = 0"),
     ]
@@ -221,10 +222,11 @@ pub fn moved(planned: &Move, rows: &[MovedRow]) -> Result<Option<Moved>, StoreEr
     let rows: Vec<&MovedRow> = rows.iter().filter(is_new).collect();
     let new = planned.changed.iter().filter(|item| item.id.is_none());
     let new_ids = new.map(|new| {
-        // No two new items are in the same place.
-        let mut same = rows
-            .iter()
-            .filter(|row| (row.container, row.place) == (new.container, new.place));
+        // No two new items are in the same place, except for a pack and something
+        // else, as those have an order of their own.
+        let mut same = rows.iter().filter(|row| {
+            (row.class, row.container, row.place) == (new.class, new.container, new.place)
+        });
         match (same.next(), same.next()) {
             (Some(row), None) => Ok(row.id),
             _ => Err(wrong()),
