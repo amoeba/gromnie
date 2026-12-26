@@ -370,15 +370,22 @@ impl Connection {
         let mut outputs = self.build_objects(character_id, inventory, &main);
         for pack in main.iter().filter(|item| item.stack.capacity().is_some()) {
             let contents: Vec<Item> = inventory.contents(pack.id).cloned().collect();
-            let list = protocol::encode_message(&ItemOnViewContents {
-                container_id: ObjectId(pack.id),
-                items: content_profile(contents.iter()),
-            });
-            let event = GameEvent::ItemOnViewContents as u32;
-            outputs.extend(self.build_ordered_game_event(character_id, event, &list));
+            outputs.extend(self.build_contents(pack.id, &contents));
             outputs.extend(self.build_objects(character_id, inventory, &contents));
         }
         outputs
+    }
+
+    /// What's in a pack. The client can't put anything in a pack that it got
+    /// without this.
+    pub(super) fn build_contents(&mut self, pack: u32, contents: &[Item]) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let list = protocol::encode_message(&ItemOnViewContents {
+            container_id: ObjectId(pack),
+            items: content_profile(contents.iter()),
+        });
+        let event = GameEvent::ItemOnViewContents as u32;
+        self.build_ordered_game_event(character_id, event, &list)
     }
 
     fn build_objects(
@@ -534,6 +541,10 @@ impl Connection {
                 let kind = item.map_or(ContainerProperties::None, container_type);
                 // Retail had another order for each.
                 if from_ground {
+                    if kind == ContainerProperties::Container {
+                        // Only empty ones can be on the ground.
+                        outputs.extend(self.build_contents(id, &[]));
+                    }
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));

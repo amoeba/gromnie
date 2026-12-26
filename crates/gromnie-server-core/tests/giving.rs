@@ -164,8 +164,13 @@ async fn a_gift_can_be_used_and_stays() {
     let sack = test.give(SACK, 1).await;
     let apples = test.give(APPLE, 5).await;
     tell(&mut alice, give(bo, sack, 1)).await;
+    let given = hears(&mut bob);
+    assert_eq!(
+        given[2..],
+        [Told::New(sack, bo, 1), Told::Holds(sack, vec![])]
+    );
     tell(&mut alice, give(bo, apples, 5)).await;
-    assert_eq!(hears(&mut bob).len(), 6);
+    assert_eq!(hears(&mut bob).len(), 3);
     let told = tell(&mut bob, put(apples, sack, 0)).await;
     assert_eq!(told[1], Told::Contains(apples, sack, 0));
     drop(bob);

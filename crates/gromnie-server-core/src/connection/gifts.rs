@@ -171,6 +171,10 @@ impl Connection {
         outputs.extend(self.build_textbox_string(&text));
         let container = container_id(item.container, character_id);
         outputs.extend(self.build_new_item(&item, container));
+        if item.stack.capacity().is_some() {
+            // Only empty ones can be given.
+            outputs.extend(self.build_contents(item.id, &[]));
+        }
         outputs
     }
 
