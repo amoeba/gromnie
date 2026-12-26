@@ -55,15 +55,25 @@ fn spot() -> Spot {
     }
 }
 
-/// Drop an item and have someone else take it.
-async fn hand_over(store: &dyn Store, from: u32, to: u32, item: u32) {
+/// How an item gets from one character to another.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Gift,
+    Ground,
+}
+
+async fn hand_over(store: &dyn Store, way: Way, from: u32, to: u32, item: u32) {
     let definitions = by_class(store.item_definitions(&[SACK]).await.unwrap());
     let has = async |owner| {
         let records = store.list_items(owner).await.unwrap();
         Inventory::new(records, &definitions).0
     };
-    let spot = spot();
-    let dropped = has(from).await.drop(item, spot).unwrap().0;
+    if let Way::Gift = way {
+        let given = has(from).await.give(item, 1, to, &has(to).await).unwrap().0;
+        store.move_items(from, &given).await.unwrap().unwrap();
+        return;
+    }
+    let dropped = has(from).await.drop(item, spot()).unwrap().0;
     store.move_items(from, &dropped).await.unwrap().unwrap();
     let on_ground = store.ground_items().await.unwrap();
     let (lying, spot) = on_ground[0].item(&definitions).unwrap();
@@ -96,7 +106,8 @@ async fn inscriptions_can_be_written_changed_and_removed() {
 
 #[tokio::test]
 async fn only_the_scribe_can_change_an_inscription_and_only_while_they_have_it() {
-    for store in stores() {
+    let ways = [Way::Gift, Way::Ground].into_iter();
+    for (way, store) in ways.flat_map(|way| stores().map(|store| (way, store))) {
         let store = &*store;
         let ari = add(store, "Ari", 2).await;
         let bo = add(store, "Bo", 0).await;
@@ -105,17 +116,21 @@ async fn only_the_scribe_can_change_an_inscription_and_only_while_they_have_it()
         assert!(!inscribe(store, bo, "Bo", SECOND, "Bo's").await);
         assert!(!inscribe(store, ari, "Ari", FIRST + 9, "Nobody's").await);
 
-        hand_over(store, ari, bo, FIRST).await;
+        hand_over(store, way, ari, bo, FIRST).await;
         for words in ["Mine", ""] {
             assert!(!inscribe(store, bo, "Bo", FIRST, words).await);
             assert!(!inscribe(store, ari, "Ari", FIRST, words).await);
         }
-        assert_eq!(text(store, FIRST).await.as_deref(), Some("Ari's"));
+        assert_eq!(
+            text(store, FIRST).await.as_deref(),
+            Some("Ari's"),
+            "{way:?}"
+        );
 
         // Once Ari has removed it, anyone who has the item can write.
-        hand_over(store, bo, ari, FIRST).await;
+        hand_over(store, way, bo, ari, FIRST).await;
         assert!(inscribe(store, ari, "Ari", FIRST, "").await);
-        hand_over(store, ari, bo, FIRST).await;
+        hand_over(store, way, ari, bo, FIRST).await;
         assert!(inscribe(store, bo, "Bo", FIRST, "Bo's").await);
         assert_eq!(text(store, SECOND).await, None);
     }

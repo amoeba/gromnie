@@ -11,7 +11,7 @@ use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString};
 use asheron_rs::gameactions::{InventoryUseEvent, ItemAppraise, WritingSetInscription};
 use asheron_rs::gameevents::{ItemSetAppraiseInfo, WritingBookOpen};
 use asheron_rs::types::ObjectId;
-use common::items::{APPLE, SACK, Test, read};
+use common::items::{APPLE, SACK, Test, Told, drop_item, give, put, read, tell};
 use common::*;
 use gromnie_server_core::items::FIRST_ITEM_ID;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -122,15 +122,7 @@ async fn a_player_examines_what_they_carry() {
     // A pack weighs as much as it does with everything in it.
     let expected = Seen::new(&[(VALUE, 65), (BURDEN, 15)], &[]);
     assert_eq!(examine(&mut ari, sack).await, expected);
-    let put = [
-        0,
-        GameAction::InventoryPutItemInContainer as u32,
-        apples,
-        sack,
-        0,
-    ];
-    let put: Vec<u8> = put.iter().flat_map(|word| word.to_le_bytes()).collect();
-    ari.send(message(0xF7B1, &put)).await;
+    ari.send(put(apples, sack, 0)).await;
     let expected = Seen::new(&[(VALUE, 65), (BURDEN, 165)], &[]);
     assert_eq!(examine(&mut ari, sack).await, expected);
 }
@@ -166,6 +158,75 @@ async fn a_player_inscribes_what_they_carry() {
     }
     ari.send(inscribe(sack, "")).await;
     assert_eq!(examine(&mut ari, sack).await, Seen::new(&plain, &[]));
+}
+
+/// It stays the same however the item gets to someone else, and nobody but the
+/// writer can change it, who has to have the item for that.
+#[tokio::test]
+async fn an_inscription_stays_with_an_item_that_changes_hands() {
+    let test = Test::new().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let sack = test.give(SACK, 1).await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    // Both have been told that the other one is there.
+    ari.pushed();
+    bob.pushed();
+    let plain = [(VALUE, 65), (BURDEN, 15)];
+    let strings = [
+        (PropertyString::Inscription, "Ari's"),
+        (PropertyString::ScribeName, "Ari"),
+    ];
+    let inscribed = Seen::new(&plain, &strings);
+    ari.send(inscribe(sack, "Ari's")).await;
+
+    for by_hand in [true, false] {
+        if by_hand {
+            ari.send(give(bo, sack, 1)).await;
+        } else {
+            ari.send(drop_item(sack)).await;
+            bob.pushed();
+            // Nobody has it now, not even the writer.
+            for player in [&mut ari, &mut bob] {
+                player.send(inscribe(sack, "Lying")).await;
+                player.send(inscribe(sack, "")).await;
+            }
+            assert_eq!(test.text(sack).await.as_deref(), Some("Ari's"));
+            let taken = tell(&mut bob, put(sack, bo, 0)).await;
+            assert!(
+                taken.contains(&Told::ContainsPack(sack, bo, 0)),
+                "{taken:?}"
+            );
+        }
+        assert_eq!(test.has().await, [], "by hand: {by_hand}");
+        bob.pushed();
+        assert_eq!(examine(&mut bob, sack).await, inscribed);
+        for player in [&mut ari, &mut bob] {
+            for text in ["Mine", ""] {
+                assert_eq!(player.send(inscribe(sack, text)).await, []);
+            }
+        }
+        assert_eq!(examine(&mut bob, sack).await, inscribed);
+
+        bob.send(give(test.ari, sack, 1)).await;
+        assert_eq!(test.has().await, [(sack, 1, 0)]);
+        ari.pushed();
+        assert_eq!(examine(&mut ari, sack).await, inscribed);
+        test.server.wait(60);
+    }
+
+    // It's the writer's again, who can remove it. Then anyone who has the item can
+    // write on it.
+    ari.send(inscribe(sack, "")).await;
+    assert_eq!(test.text(sack).await, None);
+    ari.send(give(bo, sack, 1)).await;
+    bob.pushed();
+    bob.send(inscribe(sack, "Bo's")).await;
+    let strings = [
+        (PropertyString::Inscription, "Bo's"),
+        (PropertyString::ScribeName, "Bo"),
+    ];
+    assert_eq!(examine(&mut bob, sack).await, Seen::new(&plain, &strings));
 }
 
 #[tokio::test]
