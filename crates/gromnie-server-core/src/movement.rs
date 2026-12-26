@@ -132,7 +132,7 @@ impl Position {
     };
 
     /// `rotation` is a quaternion: W, X, Y, Z.
-    fn new(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Option<Self> {
+    pub(crate) fn new(cell: u32, origin: [f32; 3], rotation: [f32; 4]) -> Option<Self> {
         let [x, y, z] = origin;
         let [w, _, _, qz] = rotation;
         // These are also false for numbers that aren't finite.
@@ -330,6 +330,8 @@ pub(crate) struct Sequences {
     pub(crate) teleport: u16,
     pub(crate) server_control: u16,
     pub(crate) force_position: u16,
+    /// What the character looks like.
+    pub(crate) look: u16,
     /// How many gestures there were. It isn't in any message.
     pub(crate) gestures: u16,
 }
@@ -1035,6 +1037,13 @@ impl Body {
             self.has_news = true;
         }
         self.has_news && self.news.spend(now, 1.0)
+    }
+
+    /// The character looks different now. Returns the number of the change.
+    pub(crate) fn change_look(&mut self) -> u16 {
+        bump(&mut self.state.sequences.look);
+        self.has_news = true;
+        self.state.sequences.look
     }
 
     /// Remember that others were told.

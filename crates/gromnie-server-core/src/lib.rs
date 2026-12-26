@@ -31,7 +31,8 @@
 //!
 //! Also supports character creation (Character_SendCharGenResult) including
 //! heritage/gender-based player setup persisted for world entry, storing the
-//! chosen looks, which everyone sees except for the clothes (`looks`), movement
+//! chosen looks and clothes, which everyone sees (`looks`) and a barber can
+//! change, movement
 //! (Movement_MoveToState, Movement_AutonomousPosition and Movement_Jump), local
 //! chat and emotes that everyone nearby gets (Communication_Talk,
 //! Communication_Emote and Communication_SoulEmote), tells to one player in the
@@ -42,7 +43,8 @@
 //! deleting and restoring characters, and how long a character has been played
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
-//! Characters carry the items that the operator gave them (`items`).
+//! Characters carry the items that the operator gave them (`items`). NPCs stand in
+//! the world, and say a line to players who use them (`npcs`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -83,6 +85,7 @@ pub mod looks;
 pub mod moderation;
 mod movement;
 mod name;
+pub mod npcs;
 mod packet_keys;
 pub mod passwords;
 pub mod protocol;

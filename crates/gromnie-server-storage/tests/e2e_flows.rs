@@ -252,9 +252,10 @@ async fn full_flow_in_memory_and_file() {
             t.codes(&replies),
             vec![
                 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
-                0xF7B0, 0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+                0xF7B0, 0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF, 0xF745,
+                0xF745
             ],
-            "world-entry events + CreatePlayer/Object + Position + experience updates"
+            "world-entry events + CreatePlayer/Object + Position + experience updates + 2 NPCs"
         );
 
         // Chat echo.
@@ -492,6 +493,7 @@ async fn the_looks_chosen_at_creation_are_stored() {
         "shirt": {"style": 9, "palette_template": 10, "hue": hue(3)},
         "trousers": {"style": 11, "palette_template": 12, "hue": hue(4)},
         "shoes": {"style": 13, "palette_template": 14, "hue": hue(5)},
+        "without_effect": false,
     });
     assert_eq!(stored, [expected.clone(), expected]);
 }

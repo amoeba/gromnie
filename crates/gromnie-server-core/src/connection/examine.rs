@@ -13,6 +13,7 @@ use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
 
 use super::Connection;
 use crate::examine::{Disclosure, Place, Sheet};
+use crate::npcs::Npc;
 use crate::protocol::{self, parse_character_option};
 use crate::world::Examined;
 
@@ -30,6 +31,10 @@ const SHOW_ATTRIBUTES: u32 = 0x8;
 /// ACE's PlayerKillerStatus.NPK, which is also what retail sent about most
 /// players.
 const NOT_A_PLAYER_KILLER: i32 = 0x2;
+
+/// Someone whom players can't attack: ACE's PlayerKillerStatus.RubberGlue, which
+/// is what retail sent about NPCs.
+const CANNOT_BE_ATTACKED: i32 = 0x10;
 
 // How many buckets the client's hash tables have, as in retail captures.
 const INT_BUCKETS: u16 = 16;
@@ -235,8 +240,49 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
     }
 }
 
+/// What retail sent about an NPC to players who didn't know more from the skill
+/// Assess Creature: 143 of 154 times in the captures from WintersEbb. It leaves
+/// out its clothes.
+///
+/// TODO: With the skill, players also see the attributes.
+fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
+    let heritage = npc.setup.heritage_group;
+    let ints = [
+        (PropertyInt::CreatureType, creature_type(heritage) as i32),
+        (PropertyInt::Level, int(npc.level)),
+        (PropertyInt::Gender, int(npc.setup.gender)),
+        (PropertyInt::PlayerKillerStatus, CANNOT_BE_ATTACKED),
+        (PropertyInt::HeritageGroup, int(heritage)),
+    ];
+    let strings = [(PropertyString::Template, npc.template.clone())];
+    let creature = CreatureAppraisalProfile {
+        flags: 0,
+        health: npc.health,
+        health_max: npc.health,
+        strength: None,
+        endurance: None,
+        quickness: None,
+        coordination: None,
+        focus: None,
+        self_: None,
+        stamina: None,
+        mana: None,
+        stamina_max: None,
+        mana_max: None,
+        attr_highlight: None,
+        attr_color: None,
+    };
+    ItemSetAppraiseInfo {
+        flags: INT_PROPERTIES | STRING_PROPERTIES | CREATURE_PROFILE,
+        int_properties: Some(table(INT_BUCKETS, ints)),
+        string_properties: Some(table(STRING_BUCKETS, strings)),
+        creature_profile: Some(creature),
+        ..nothing(npc.id)
+    }
+}
+
 impl Connection {
-    /// Examine something. So far, that's only players. Returns what the client is
+    /// Examine something. So far, that's only players and NPCs. Returns what the client is
     /// told.
     pub(super) fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
@@ -256,6 +302,7 @@ impl Connection {
             None | Some(Examined::TooOften) => return Vec::new(),
             Some(Examined::Nothing) => nothing(target),
             Some(Examined::Player(sheet)) => describe(target, *sheet),
+            Some(Examined::Npc(npc)) => describe_npc(&npc),
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);

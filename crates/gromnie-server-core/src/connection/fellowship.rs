@@ -184,6 +184,10 @@ impl Connection {
                     self.build_visibility(id, shown)
                 }
                 Sighting::Appeared(avatar, state) => self.build_appearance(&avatar, state),
+                Sighting::NpcAppeared(npc) => self.build_npc(&npc),
+                Sighting::Restyled(id, appearance, number) => {
+                    self.build_look(id, &appearance, number)
+                }
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),
                 Sighting::Left(id) => self.build_player_delete_object(id),

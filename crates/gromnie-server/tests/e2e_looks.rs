@@ -80,6 +80,7 @@ fn a_real_client_portal_is_imported() {
     assert!(worked, "{said}");
     let statements = std::fs::read_to_string(&sql).unwrap();
     assert_eq!(statements.matches("INSERT INTO looks ").count(), 26);
+    assert_eq!(statements.matches("INSERT INTO clothing ").count(), 35);
     let (worked, said) = import(&dir, &args);
     assert!(!worked, "it overwrote a file: {said}");
 
