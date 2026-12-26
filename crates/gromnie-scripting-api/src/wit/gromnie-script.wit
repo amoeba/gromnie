@@ -255,7 +255,7 @@ interface host {
         target-type: option<string>,
         /// `IconHighlight` bitfield as a flag-name string
         effects: option<string>,
-        /// `WieldType` as a name string (e.g. "MeleeWeapon")
+        /// `CombatUse` as a name string (e.g. "Melee")
         combat-use: option<string>,
         structure: option<u16>,
         max-structure: option<u16>,
