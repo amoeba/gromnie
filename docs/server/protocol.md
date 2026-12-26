@@ -27,8 +27,8 @@ which are listed under Chat channels. NPCs
 also use `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech`
 from Tells, and the messages of Examining players.
 Books are opened with `InventoryUseEvent` and `ItemUseDone` too, which are listed
-under NPCs. Vendors use those two as well, `CharacterServerSaysAttemptFailed` from
-Carrying items, and the messages of Examining players.
+under NPCs. Vendors use those two as well, `EffectsSoundEvent`, and the messages of
+Carrying items and Examining players.
 Inscriptions also use `ItemAppraise` and `ItemSetAppraiseInfo`, which are listed
 under Examining players.
 
@@ -84,8 +84,8 @@ under Examining players.
 | Examining players | Event | `ItemSetAppraiseInfo` |
 | NPCs that stand still and speak | Action | `InventoryUseEvent` |
 | NPCs that stand still and speak | Event | `ItemUseDone` |
-| Looking at what vendors sell | Action | `VendorBuy`, `VendorSell`, which are only refused so far |
-| Looking at what vendors sell | Event | `VendorVendorInfo`, `CommunicationTransientString` |
+| Vendors | Action | `VendorBuy`, `VendorSell` |
+| Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |

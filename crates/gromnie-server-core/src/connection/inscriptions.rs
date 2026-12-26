@@ -16,7 +16,8 @@ pub(super) struct ItemSheet {
     pub(super) value: u32,
     /// With everything that's in it.
     pub(super) burden: u32,
-    /// How many pages a book has, and can have.
+    /// How many pages a book has, and can have. The second is what the client is told
+    /// when the book is opened, as in retail.
     pub(super) pages: Option<(u32, u32)>,
     pub(super) inscription: Option<Inscription>,
 }

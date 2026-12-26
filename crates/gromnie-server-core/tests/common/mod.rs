@@ -5,6 +5,7 @@ pub mod allegiance;
 pub mod items;
 pub mod looks;
 mod messages;
+pub mod vendors;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -21,6 +22,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::Page;
+use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
@@ -184,6 +186,13 @@ impl FlakyStore {
             }
             result.await
         })
+    }
+
+    /// It can also get stuck right after a move is stored.
+    async fn unless_stuck(&self) {
+        while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
     }
 
     /// Run `future` until it waits for this store, and return the rest of it.
@@ -419,14 +428,25 @@ impl Store for FlakyStore {
             }
             let moved = self.unless_failing(self.inner.move_items(id, planned));
             let moved = moved.await?;
-            // It can also get stuck right after the move.
-            while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0
-            {
-                tokio::task::yield_now().await;
-            }
+            self.unless_stuck().await;
             if self.lost_moves.load(Ordering::Relaxed) {
                 return Err(StoreError::new("connection lost"));
             }
+            Ok(moved)
+        })
+    }
+
+    fn make_deal<'a>(&'a self, id: u32, deal: &'a Deal) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_moves.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        let earlier = self.earlier_move.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some((owner, earlier)) = earlier {
+                assert!(self.inner.move_items(owner, &earlier).await?.is_some());
+            }
+            let moved = self.unless_failing(self.inner.make_deal(id, deal)).await?;
+            self.unless_stuck().await;
             Ok(moved)
         })
     }

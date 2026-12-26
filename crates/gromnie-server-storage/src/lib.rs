@@ -28,8 +28,9 @@ use std::sync::MutexGuard;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{self, Page};
+use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
-use gromnie_server_core::items::store::{self as item_store, Moved};
+use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
@@ -335,6 +336,32 @@ impl SqliteStore {
         let conn = self.lock()?;
         let changed = conn.query_row(sql, params, |_| Ok(())).optional();
         Ok(changed.map_err(err)?.is_some())
+    }
+
+    /// Change what a character has, completely or not at all.
+    fn change_items(&self, character_id: u32, planned: &Move) -> Result<Option<Moved>, StoreError> {
+        let params = item_store::move_parameters(character_id, planned);
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        let [change, clean_up] = item_store::move_items(SHARD);
+        let rows: Vec<MovedRow> = {
+            let mut stmt = transaction.prepare(&change).map_err(err)?;
+            let rows = stmt.query_map(params, |row| {
+                Ok(MovedRow {
+                    id: row.get("id")?,
+                    class: row.get("class")?,
+                    container: row.get("container")?,
+                    place: row.get("place")?,
+                })
+            });
+            let rows = rows.map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        // An error undoes it.
+        let moved = item_store::moved(planned, &rows)?;
+        transaction.execute(&clean_up, []).map_err(err)?;
+        transaction.commit().map_err(err)?;
+        Ok(moved)
     }
 }
 
@@ -729,20 +756,15 @@ impl Store for SqliteStore {
         character_id: u32,
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move {
-            let params = item_store::move_parameters(character_id, planned);
-            let mut conn = self.lock()?;
-            let transaction = conn.transaction().map_err(err)?;
-            let [change, clean_up] = item_store::move_items(SHARD);
-            let ids: Vec<u32> = {
-                let mut stmt = transaction.prepare(&change).map_err(err)?;
-                let ids = stmt.query_map(params, |row| row.get(0)).map_err(err)?;
-                ids.collect::<Result<_, _>>().map_err(err)?
-            };
-            transaction.execute(&clean_up, []).map_err(err)?;
-            transaction.commit().map_err(err)?;
-            Ok(item_store::moved(planned, &ids))
-        })
+        Box::pin(async move { self.change_items(character_id, planned) })
+    }
+
+    fn make_deal<'a>(
+        &'a self,
+        character_id: u32,
+        deal: &'a Deal,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.change_items(character_id, deal.change()) })
     }
 
     fn list_friends<'a>(

@@ -5,9 +5,11 @@
 //!
 //! New characters start with a few. Apart from that, nothing that a client sends
 //! can create an item out of nothing: a `Move` only puts what's already there
-//! somewhere else, such as on the ground. Only the operator can, outside of the game.
+//! somewhere else, such as on the ground, and a `Deal` with a vendor needs something
+//! of at least the same value for it. Only the operator can, outside of the game.
 
 pub mod books;
+pub mod deals;
 pub mod definitions;
 pub mod inscriptions;
 pub mod moves;

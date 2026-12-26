@@ -2,6 +2,7 @@
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::deals::{PYREAL, Terms};
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::moves::Inventory;
@@ -157,5 +158,30 @@ async fn inscriptions_go_with_their_item() {
         store.delete_character("Ari", ari, 5.0).await.unwrap();
         store.remove_deleted(10.0).await.unwrap();
         assert_eq!(text(store, SECOND).await, None);
+    }
+}
+
+#[tokio::test]
+async fn selling_an_item_removes_its_inscription() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari", 2).await;
+        for item in [FIRST, SECOND] {
+            assert!(inscribe(store, ari, "Ari", item, "Ari's").await);
+        }
+        let definitions = by_class(store.item_definitions(&[SACK, PYREAL]).await.unwrap());
+        let records = store.list_items(ari).await.unwrap();
+        let has = Inventory::new(records, &definitions).0;
+        let terms = Terms {
+            rate: 1.0,
+            kinds: u32::MAX,
+            min_value: 0,
+            max_value: u32::MAX,
+        };
+        let sale = has.sell(&terms, &[(FIRST, 1)], &definitions[&PYREAL]);
+        let deal = sale.unwrap().deal;
+        store.make_deal(ari, &deal).await.unwrap().unwrap();
+        assert_eq!(text(store, FIRST).await, None);
+        assert_eq!(text(store, SECOND).await.as_deref(), Some("Ari's"));
     }
 }

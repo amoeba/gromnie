@@ -128,8 +128,8 @@ impl Connection {
         self.check_acceptance(&self.recipient(to.id)?, &label)?;
         let changed = self.change_items(None, None, &inventory, &planned);
         let (mut outputs, moved) = changed.await?;
-        if let Some(id) = moved.new_id {
-            new.id = id;
+        if let Some(id) = moved.new_ids.first() {
+            new.id = *id;
         }
         match left {
             Some(left) => outputs.extend(self.build_stack_size(&left)),

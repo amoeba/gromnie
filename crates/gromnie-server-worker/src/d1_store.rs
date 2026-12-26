@@ -13,8 +13,9 @@ use std::pin::Pin;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{self, Page};
+use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
-use gromnie_server_core::items::store::{self as item_store, Moved};
+use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
@@ -305,6 +306,15 @@ impl D1Store {
         &self,
         statements: Vec<D1PreparedStatement>,
     ) -> Result<Vec<u32>, StoreError> {
+        let rows: Vec<IdRow> = self.change_rows(statements).await?;
+        Ok(rows.into_iter().map(|row| row.id).collect())
+    }
+
+    /// The same, but returns all of what the first one does.
+    async fn change_rows<T: serde::de::DeserializeOwned>(
+        &self,
+        statements: Vec<D1PreparedStatement>,
+    ) -> Result<Vec<T>, StoreError> {
         let results = SendFuture::new(self.shard.batch(statements)).await;
         let results = results.map_err(err)?;
         for result in &results {
@@ -318,8 +328,24 @@ impl D1Store {
         let first = results
             .first()
             .ok_or_else(|| StoreError::new("a batch returned nothing"))?;
-        let rows: Vec<IdRow> = first.results().map_err(err)?;
-        Ok(rows.into_iter().map(|row| row.id).collect())
+        first.results().map_err(err)
+    }
+
+    /// Change what a character has, completely or not at all.
+    async fn change_items(
+        &self,
+        character_id: u32,
+        planned: &Move,
+    ) -> Result<Option<Moved>, StoreError> {
+        let statements = {
+            let params = item_store::move_parameters(character_id, planned);
+            let params: [JsValue; 3] = params.map(Into::into);
+            let [change, clean_up] = item_store::move_items(None);
+            let change = self.shard.prepare(change).bind(&params).map_err(err)?;
+            vec![change, self.shard.prepare(clean_up)]
+        };
+        let rows: Vec<MovedRow> = self.change_rows(statements).await?;
+        item_store::moved(planned, &rows)
     }
 }
 
@@ -721,17 +747,15 @@ impl Store for D1Store {
         character_id: u32,
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move {
-            let statements = {
-                let params = item_store::move_parameters(character_id, planned);
-                let params: [JsValue; 3] = params.map(Into::into);
-                let [change, clean_up] = item_store::move_items(None);
-                let change = self.shard.prepare(change).bind(&params).map_err(err)?;
-                vec![change, self.shard.prepare(clean_up)]
-            };
-            let ids = self.change_all(statements).await?;
-            Ok(item_store::moved(planned, &ids))
-        })
+        Box::pin(async move { self.change_items(character_id, planned).await })
+    }
+
+    fn make_deal<'a>(
+        &'a self,
+        character_id: u32,
+        deal: &'a Deal,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.change_items(character_id, deal.change()).await })
     }
 
     fn list_friends<'a>(

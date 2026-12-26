@@ -1,0 +1,671 @@
+//! Buying from vendors, and selling to them.
+//!
+//! Unlike a `Move`, a `Deal` creates items out of nothing. So only `Inventory`
+//! makes these, and works out the price itself: whatever a client asks for,
+//! nobody ever has more value after a deal than before. The store applies it as
+//! it does a move, completely or not at all, and only if the character still has
+//! exactly what it was planned with.
+
+use std::sync::Arc;
+
+use super::moves::{ChangedItem, Inventory};
+use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
+
+/// The class of coins, each of which is worth 1. Nothing else counts as money.
+pub const PYREAL: u32 = 273;
+
+/// Why a deal isn't possible.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoDeal {
+    /// It makes no sense, such as buying nothing.
+    BadRequest,
+    TooExpensive,
+    /// Too much for the main pack.
+    NoRoom,
+    /// The vendor doesn't buy that.
+    Unwanted,
+    /// There's something in that pack.
+    NotEmpty,
+}
+
+/// What a vendor buys, and for how much.
+#[derive(Clone, Copy, Debug)]
+pub struct Terms {
+    /// How much of an item's value the vendor pays.
+    pub rate: f32,
+    /// `ItemType`
+    pub kinds: u32,
+    /// Of one item, not of all in a stack
+    pub min_value: u32,
+    pub max_value: u32,
+}
+
+/// A planned deal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Deal(Move);
+
+impl Deal {
+    /// What changes, for `Store::make_deal`. Unlike other moves, this one changes
+    /// how many items there are.
+    pub fn change(&self) -> &Move {
+        &self.0
+    }
+}
+
+/// A planned deal, and what players are told about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exchange {
+    pub deal: Deal,
+    /// What the player gives away, with what's left of each, which can be 0.
+    pub taken: Vec<Item>,
+    /// What they get: new items, without their IDs. Each is in front of the ones
+    /// before it.
+    pub given: Vec<Item>,
+}
+
+impl Exchange {
+    /// Everything there is after it. `new_ids` are the IDs of what
+    /// was given.
+    pub(crate) fn after(&self, inventory: &Inventory, new_ids: &[u32]) -> Vec<Item> {
+        inventory.after_with(self.deal.change(), new_ids, &self.given)
+    }
+}
+
+/// What this many of an item cost together, or `None` if that's nothing that
+/// anyone could pay.
+///
+/// Retail rounded it up like this for 116 of 121 purchases in the captures from
+/// WintersEbb. ACE does it for each stack (`Vendor.GetSellCost`).
+fn price(value: u32, amount: u32, rate: f32) -> Option<u32> {
+    // Below 1, others could sell it for more.
+    if amount == 0 || !rate.is_finite() || rate < 1.0 {
+        return None;
+    }
+    // Small enough for a float to be exact
+    let value = value.checked_mul(amount)?;
+    let price = (f64::from(value) * f64::from(rate) - 0.1).ceil().max(1.0);
+    (price <= f64::from(u32::MAX)).then_some(price as u32)
+}
+
+/// What a vendor pays for this many of an item, or `None` if there's no such
+/// deal. It's never more than their value.
+///
+/// Retail rounded it down like this for all 13 sales in the captures from
+/// WintersEbb that can be checked. ACE also pays at least 1.
+fn payout(value: u32, amount: u32, rate: f32) -> Option<u32> {
+    // Above 1, others could buy it for less.
+    if value == 0 || amount == 0 || !(0.0..=1.0).contains(&rate) {
+        return None;
+    }
+    let value = value.checked_mul(amount)?;
+    let payout = (f64::from(value) * f64::from(rate) + 0.1).floor().max(1.0);
+    Some(value.min(payout as u32))
+}
+
+/// How many of it fit in one place. A pack is always on its own.
+fn per_stack(definition: &Definition) -> u16 {
+    match definition.items_capacity {
+        Some(_) => 1,
+        None => definition.max_stack.max(1),
+    }
+}
+
+impl Inventory {
+    /// Buy this many of each, at `rate` times their value.
+    ///
+    /// Everything goes to the main pack, in new stacks.
+    ///
+    /// TODO: undecided: ACE uses the other packs when the main one is full.
+    pub fn buy(&self, rate: f32, wanted: &[(Arc<Definition>, u32)]) -> Result<Exchange, NoDeal> {
+        if wanted.is_empty() || wanted.iter().any(|(_, amount)| *amount == 0) {
+            return Err(NoDeal::BadRequest);
+        }
+        let mut total: u32 = 0;
+        for (definition, amount) in wanted {
+            let price = price(definition.value, *amount, rate).ok_or(NoDeal::TooExpensive)?;
+            total = total.checked_add(price).ok_or(NoDeal::TooExpensive)?;
+        }
+        self.exchange(self.pay(total)?, wanted)
+    }
+
+    /// Sell this many of each of these items, by their IDs, for `coins`. All of
+    /// them, or none if there's something wrong with one.
+    ///
+    /// TODO: undecided: retail refused some sales by players who carried too much.
+    /// The three in the captures don't show from which burden on.
+    pub fn sell(
+        &self,
+        terms: &Terms,
+        wanted: &[(u32, u32)],
+        coins: &Arc<Definition>,
+    ) -> Result<Exchange, NoDeal> {
+        if wanted.is_empty() || coins.class != PYREAL {
+            return Err(NoDeal::BadRequest);
+        }
+        let mut total: u32 = 0;
+        let mut sold: Vec<Item> = Vec::new();
+        for &(id, amount) in wanted {
+            let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+            let left = u32::from(item.stack.amount).checked_sub(amount);
+            let left = left.and_then(|left| u16::try_from(left).ok());
+            let left = left.ok_or(NoDeal::BadRequest)?;
+            if amount == 0 || sold.iter().any(|other| other.id == id) {
+                return Err(NoDeal::BadRequest);
+            }
+            let definition = &item.stack.definition;
+            let is_wanted = definition.class != PYREAL
+                && definition.kind & terms.kinds != 0
+                && (terms.min_value..=terms.max_value).contains(&definition.value);
+            if !is_wanted {
+                return Err(NoDeal::Unwanted);
+            }
+            // Also what nobody sees now
+            if self.records.iter().any(|record| record.container == id) {
+                return Err(NoDeal::NotEmpty);
+            }
+            let payout = payout(definition.value, amount, terms.rate).ok_or(NoDeal::Unwanted)?;
+            total = total.checked_add(payout).ok_or(NoDeal::NoRoom)?;
+            item.stack.amount = left;
+            sold.push(item);
+        }
+        self.exchange(sold, &[(coins.clone(), total)])
+    }
+
+    /// Take these, which have what's left of each, and give the others instead.
+    fn exchange(
+        &self,
+        taken: Vec<Item>,
+        wanted: &[(Arc<Definition>, u32)],
+    ) -> Result<Exchange, NoDeal> {
+        let mut left = self.clone();
+        for item in &taken {
+            if item.stack.amount == 0 {
+                left.items.retain(|other| other.id != item.id);
+                left.records.retain(|other| other.id != item.id);
+            } else if let Some(other) = left.items.iter_mut().find(|other| other.id == item.id) {
+                *other = item.clone();
+            }
+        }
+
+        // Before making them, as something could cost next to nothing
+        let stacks = wanted
+            .iter()
+            .map(|(definition, amount)| u64::from(amount.div_ceil(per_stack(definition).into())));
+        if stacks.sum::<u64>() > (MAX_PACK_ITEMS + MAX_SIDE_PACKS).into() {
+            return Err(NoDeal::NoRoom);
+        }
+        let mut given = Vec::new();
+        for (definition, amount) in wanted {
+            let mut amount = *amount;
+            while amount > 0 {
+                let max = per_stack(definition);
+                let one = u16::try_from(amount).unwrap_or(max).min(max);
+                amount -= u32::from(one);
+                given.push(Item {
+                    id: 0,
+                    stack: Stack {
+                        definition: definition.clone(),
+                        amount: one,
+                    },
+                    container: 0,
+                    place: 0,
+                });
+            }
+        }
+
+        let mut changed: Vec<ChangedItem> = taken.iter().map(Into::into).collect();
+        for is_pack in [false, true] {
+            let mut new: Vec<&mut Item> = given
+                .iter_mut()
+                .filter(|item| item.stack.capacity().is_some() == is_pack)
+                .collect();
+            let room = left.room_in_front(new.len(), is_pack);
+            let (places, moved) = room.ok_or(NoDeal::NoRoom)?;
+            for (item, place) in new.iter_mut().zip(places) {
+                item.place = place;
+            }
+            // What's left of a stack could be among those that make room.
+            for moved in moved {
+                match changed.iter_mut().find(|other| other.id == moved.id) {
+                    Some(other) => *other = moved,
+                    None => changed.push(moved),
+                }
+            }
+        }
+        changed.extend(given.iter().map(|item| ChangedItem {
+            id: None,
+            ..item.into()
+        }));
+        Ok(Exchange {
+            deal: Deal(self.plan(changed)),
+            taken,
+            given,
+        })
+    }
+
+    /// Take this many coins, first from the main pack. Returns what's left of
+    /// those stacks.
+    fn pay(&self, price: u32) -> Result<Vec<Item>, NoDeal> {
+        let coins = self
+            .items
+            .iter()
+            .filter(|item| item.stack.class() == PYREAL && item.container != ON_GROUND);
+        let (main, rest): (Vec<_>, Vec<_>) = coins.partition(|item| item.container == 0);
+        let mut missing = price;
+        let mut paid = Vec::new();
+        for item in main.into_iter().chain(rest) {
+            if missing == 0 {
+                break;
+            }
+            let mut item = item.clone();
+            let taken = u16::try_from(missing)
+                .unwrap_or(u16::MAX)
+                .min(item.stack.amount);
+            item.stack.amount -= taken;
+            missing -= u32::from(taken);
+            paid.push(item);
+        }
+        if missing > 0 {
+            return Err(NoDeal::TooExpensive);
+        }
+        Ok(paid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asheron_rs::enums::ItemType;
+
+    use super::*;
+    use crate::items::ItemRecord;
+    use crate::items::definitions::{by_class, temporary};
+    use crate::items::store::Items;
+
+    const OWNER: u32 = 7;
+    const SACK: u32 = 166;
+    const APPLE: u32 = 258;
+    const BREAD: u32 = 259;
+
+    fn definition(class: u32) -> Arc<Definition> {
+        by_class(temporary().into())[&class].clone()
+    }
+
+    fn has(items: &Items) -> Inventory {
+        let (inventory, _) = Inventory::new(items.list(OWNER), &by_class(temporary().into()));
+        inventory
+    }
+
+    fn stack(class: u32, amount: u16) -> Stack {
+        Stack {
+            definition: definition(class),
+            amount,
+        }
+    }
+
+    fn with(stacks: &[(u32, u16)]) -> Items {
+        let mut items = Items::default();
+        for (class, amount) in stacks {
+            items.give(OWNER, stack(*class, *amount)).unwrap();
+        }
+        items
+    }
+
+    fn buy(items: &Items, rate: f32, wanted: &[(u32, u32)]) -> Result<Exchange, NoDeal> {
+        let wanted = wanted.iter().map(|(class, n)| (definition(*class), *n));
+        has(items).buy(rate, &wanted.collect::<Vec<_>>())
+    }
+
+    fn contents(items: &Items) -> Vec<(u32, u16)> {
+        let inventory = has(items);
+        let contents = inventory.contents(0);
+        contents
+            .map(|item| (item.stack.class(), item.stack.amount))
+            .collect()
+    }
+
+    /// The prices are those that retail players paid.
+    #[test]
+    fn prices_are_rounded_up_for_all_of_a_kind_together() {
+        for (value, amount, rate, paid) in [
+            (7, 3, 1.0, Some(21)),
+            (7, 3, 1.4, Some(30)), // 29.4
+            (5, 1, 1.02, Some(5)), // 5.1, which is close enough to 5
+            (0, 4, 1.0, Some(1)),
+            (u32::MAX, 1, 1.0, Some(u32::MAX)),
+            (u32::MAX, 1, 1.1, None),
+            (u32::MAX, u32::MAX, 1.0, None),
+            (7, 0, 1.0, None),
+            (7, 3, 0.99, None),
+            (7, 3, f32::NAN, None),
+            (7, 3, f32::INFINITY, None),
+        ] {
+            assert_eq!(price(value, amount, rate), paid, "{value} {amount} {rate}");
+        }
+    }
+
+    #[test]
+    fn a_purchase_costs_its_price_and_goes_to_the_front() {
+        let mut items = with(&[(PYREAL, 10), (BREAD, 2), (PYREAL, 100)]);
+        let purchase = buy(&items, 1.0, &[(APPLE, 3), (SACK, 1)]).unwrap();
+        let paid = purchase.taken.iter().map(|item| item.stack.amount);
+        assert_eq!(paid.collect::<Vec<_>>(), [0, 24]);
+        let ids = items.change(OWNER, purchase.deal.change());
+        let ids = ids.unwrap().unwrap().new_ids;
+        let after = has(&items);
+        let bought = after.items().iter().filter(|item| ids.contains(&item.id));
+        assert_eq!(bought.count(), 2);
+        assert_eq!(after.contents(0).count(), 4);
+        let (packs, rest): (Vec<_>, Vec<_>) = contents(&items)
+            .into_iter()
+            .partition(|(class, _)| *class == SACK);
+        assert_eq!(packs, [(SACK, 1)]);
+        assert_eq!(rest, [(APPLE, 3), (BREAD, 2), (PYREAL, 24)]);
+    }
+
+    #[test]
+    fn what_does_not_fit_in_a_stack_becomes_more_of_them() {
+        let mut items = with(&[(PYREAL, 25_000)]);
+        let purchase = buy(&items, 1.0, &[(APPLE, 250), (SACK, 2)]).unwrap();
+        let bought = purchase.given.iter();
+        let bought: Vec<_> = bought
+            .map(|item| (item.stack.class(), item.stack.amount))
+            .collect();
+        let expected = [
+            (APPLE, 100),
+            (APPLE, 100),
+            (APPLE, 50),
+            (SACK, 1),
+            (SACK, 1),
+        ];
+        assert_eq!(bought, expected);
+        items
+            .change(OWNER, purchase.deal.change())
+            .unwrap()
+            .unwrap();
+        let mut now = contents(&items);
+        now.retain(|(class, _)| *class == APPLE);
+        // The client puts each new one in front.
+        assert_eq!(now, [(APPLE, 50), (APPLE, 100), (APPLE, 100)]);
+    }
+
+    #[test]
+    fn impossible_purchases_are_refused() {
+        let items = with(&[(PYREAL, 100)]);
+        for (wanted, reason) in [
+            (vec![], NoDeal::BadRequest),
+            (vec![(APPLE, 0)], NoDeal::BadRequest),
+            (vec![(APPLE, 1), (BREAD, 0)], NoDeal::BadRequest),
+            (vec![(APPLE, 15)], NoDeal::TooExpensive),
+            // The sum counts, not only each.
+            (vec![(APPLE, 10), (BREAD, 10)], NoDeal::TooExpensive),
+            (vec![(APPLE, u32::MAX)], NoDeal::TooExpensive),
+            (vec![(APPLE, u32::MAX / 7); 5000], NoDeal::TooExpensive),
+        ] {
+            assert_eq!(buy(&items, 1.0, &wanted), Err(reason));
+        }
+        assert!(buy(&items, 1.0, &[(APPLE, 10), (BREAD, 6)]).is_ok());
+    }
+
+    #[test]
+    fn a_purchase_needs_room_and_spent_coins_make_some() {
+        let mut items = with(&[(PYREAL, 25_000), (PYREAL, 5)]);
+        for _ in 0..MAX_PACK_ITEMS - 2 {
+            items.give(OWNER, stack(BREAD, 1)).unwrap();
+        }
+        assert_eq!(buy(&items, 1.0, &[(APPLE, 1)]), Err(NoDeal::NoRoom));
+        // Both stacks are gone then, but that's not enough.
+        assert_eq!(buy(&items, 1.0, &[(BREAD, 5_001)]), Err(NoDeal::NoRoom));
+        let mut items = with(&[(PYREAL, 5), (PYREAL, 25_000)]);
+        for _ in 0..MAX_PACK_ITEMS - 2 {
+            items.give(OWNER, stack(BREAD, 1)).unwrap();
+        }
+        // The first stack is gone then, and exactly one fits.
+        assert!(buy(&items, 1.0, &[(BREAD, 1)]).is_ok());
+        assert_eq!(buy(&items, 1.0, &[(BREAD, 101)]), Err(NoDeal::NoRoom));
+        // Packs have room of their own.
+        assert!(buy(&items, 1.0, &[(SACK, 7)]).is_ok());
+        assert_eq!(buy(&items, 1.0, &[(SACK, 8)]), Err(NoDeal::NoRoom));
+    }
+
+    /// They could be back later, with a definition.
+    #[test]
+    fn hidden_items_and_coins_count_for_room_but_not_as_money() {
+        let mut records = vec![ItemRecord {
+            id: 1,
+            class: PYREAL,
+            amount: 70_000,
+            container: 0,
+            place: 1,
+        }];
+        let (inventory, _) = Inventory::new(records.clone(), &by_class(temporary().into()));
+        let one = [(definition(APPLE), 1)];
+        assert_eq!(inventory.buy(1.0, &one), Err(NoDeal::TooExpensive));
+        let coins = ItemRecord {
+            id: 2,
+            amount: 50,
+            ..records[0]
+        };
+        records.push(coins);
+        records.extend((3..103).map(|id| ItemRecord {
+            id,
+            class: 12_345,
+            ..coins
+        }));
+        let (inventory, _) = Inventory::new(records, &by_class(temporary().into()));
+        assert_eq!(inventory.buy(1.0, &one), Err(NoDeal::NoRoom));
+    }
+
+    #[test]
+    fn coins_in_other_packs_pay_too() {
+        let mut items = with(&[(SACK, 1), (PYREAL, 5), (PYREAL, 20)]);
+        let inventory = has(&items);
+        let [sack, _, coins] = [0, 1, 2].map(|index| inventory.items()[index].id);
+        let (planned, _) = inventory.put(coins, sack, 0).unwrap();
+        items.change(OWNER, &planned).unwrap().unwrap();
+        let purchase = buy(&items, 1.0, &[(APPLE, 3)]).unwrap();
+        items
+            .change(OWNER, purchase.deal.change())
+            .unwrap()
+            .unwrap();
+        let left = has(&items);
+        let left: Vec<u16> = left.contents(sack).map(|item| item.stack.amount).collect();
+        assert_eq!(left, [4]);
+    }
+
+    /// Putting things in front again and again uses up the room there.
+    #[test]
+    fn the_order_stays_after_many_purchases() {
+        let mut items = with(&[(PYREAL, 25_000)]);
+        let mut expected = Vec::new();
+        for amount in 1..=90 {
+            let purchase = buy(&items, 1.0, &[(BREAD, amount)]).unwrap();
+            items
+                .change(OWNER, purchase.deal.change())
+                .unwrap()
+                .unwrap();
+            expected.insert(0, (BREAD, amount as u16));
+            let mut now = contents(&items);
+            assert_eq!(now.pop().unwrap().0, PYREAL);
+            assert_eq!(now, expected);
+        }
+    }
+
+    #[test]
+    fn what_there_is_after_a_purchase_is_what_the_store_has() {
+        let mut items = with(&[(PYREAL, 5), (PYREAL, 400)]);
+        let inventory = has(&items);
+        let purchase = buy(&items, 1.0, &[(BREAD, 60), (SACK, 1)]).unwrap();
+        let moved = items
+            .change(OWNER, purchase.deal.change())
+            .unwrap()
+            .unwrap();
+        let mut after = purchase.after(&inventory, &moved.new_ids);
+        after.sort_by_key(|item| (item.place, item.id));
+        assert_eq!(after, has(&items).items());
+    }
+
+    fn terms(rate: f32) -> Terms {
+        Terms {
+            rate,
+            kinds: (ItemType::FOOD | ItemType::CONTAINER | ItemType::MONEY).bits(),
+            min_value: 1,
+            max_value: 65,
+        }
+    }
+
+    fn sell(items: &Items, terms: Terms, wanted: &[(u32, u32)]) -> Result<Exchange, NoDeal> {
+        has(items).sell(&terms, wanted, &definition(PYREAL))
+    }
+
+    /// The first is what retail players got.
+    #[test]
+    fn payouts_are_rounded_down_for_each_entry() {
+        for (value, amount, rate, got) in [
+            (65, 1, 0.9, Some(58)),  // 58.5
+            (99, 1, 0.9, Some(89)),  // 89.1
+            (10, 1, 0.895, Some(9)), // 8.95, which is close enough to 9
+            (7, 3, 0.5, Some(10)),   // 10.5
+            (1, 1, 0.1, Some(1)),
+            (0, 5, 0.9, None),
+            (7, 0, 0.9, None),
+            (7, 3, 1.1, None),
+            (7, 3, -0.5, None),
+            (7, 3, f32::NAN, None),
+            (u32::MAX, 1, 1.0, Some(u32::MAX)),
+            (u32::MAX, 2, 1.0, None),
+        ] {
+            assert_eq!(payout(value, amount, rate), got, "{value} {amount} {rate}");
+        }
+    }
+
+    #[test]
+    fn a_sale_takes_items_and_gives_coins() {
+        let mut items = with(&[(APPLE, 5), (SACK, 1), (PYREAL, 10)]);
+        let ids: Vec<u32> = has(&items).items().iter().map(|item| item.id).collect();
+        let [apples, sack] = [ids[0], ids[1]];
+        let sale = sell(&items, terms(0.9), &[(sack, 1), (apples, 2)]).unwrap();
+        let taken: Vec<_> = sale
+            .taken
+            .iter()
+            .map(|item| (item.id, item.stack.amount))
+            .collect();
+        assert_eq!(taken, [(sack, 0), (apples, 3)]);
+        let inventory = has(&items);
+        let moved = items.change(OWNER, sale.deal.change()).unwrap().unwrap();
+        // 58.5 and 12.6, each rounded down
+        assert_eq!(contents(&items), [(PYREAL, 70), (APPLE, 3), (PYREAL, 10)]);
+        let mut after = sale.after(&inventory, &moved.new_ids);
+        after.sort_by_key(|item| (item.place, item.id));
+        assert_eq!(after, has(&items).items());
+    }
+
+    #[test]
+    fn impossible_sales_are_refused() {
+        let items = with(&[(APPLE, 5), (SACK, 1), (PYREAL, 10), (SACK, 1), (BREAD, 2)]);
+        let ids: Vec<u32> = has(&items).items().iter().map(|item| item.id).collect();
+        let [apples, sack, coins, full, bread] = ids[..] else {
+            panic!("{ids:?}")
+        };
+        let mut items = items;
+        let (planned, _) = has(&items).put(bread, full, 0).unwrap();
+        items.change(OWNER, &planned).unwrap().unwrap();
+        for (wanted, reason) in [
+            (vec![], NoDeal::BadRequest),
+            (vec![(apples, 0)], NoDeal::BadRequest),
+            (vec![(apples, 6)], NoDeal::BadRequest),
+            (vec![(apples, 65_537)], NoDeal::BadRequest),
+            (vec![(12_345, 1)], NoDeal::BadRequest),
+            // Not twice, not even in parts
+            (vec![(apples, 2), (apples, 2)], NoDeal::BadRequest),
+            (vec![(coins, 1)], NoDeal::Unwanted),
+            (vec![(full, 1)], NoDeal::NotEmpty),
+            // Not even with what's in it
+            (vec![(bread, 2), (full, 1)], NoDeal::NotEmpty),
+        ] {
+            assert_eq!(sell(&items, terms(0.9), &wanted), Err(reason), "{wanted:?}");
+        }
+        for other in [
+            Terms {
+                kinds: ItemType::FOOD.bits(),
+                ..terms(0.9)
+            },
+            Terms {
+                max_value: 64,
+                ..terms(0.9)
+            },
+            Terms {
+                min_value: 66,
+                ..terms(0.9)
+            },
+        ] {
+            assert_eq!(sell(&items, other, &[(sack, 1)]), Err(NoDeal::Unwanted));
+        }
+        assert_eq!(
+            sell(&items, terms(1.1), &[(sack, 1)]),
+            Err(NoDeal::Unwanted)
+        );
+        // What's in a pack can be sold too.
+        assert!(sell(&items, terms(0.9), &[(bread, 2), (sack, 1)]).is_ok());
+    }
+
+    /// It could hold something that nobody sees now.
+    #[test]
+    fn a_pack_with_something_hidden_is_not_empty() {
+        let sack = ItemRecord {
+            id: 1,
+            class: SACK,
+            amount: 1,
+            container: 0,
+            place: 1,
+        };
+        let hidden = ItemRecord {
+            id: 2,
+            class: 12_345,
+            container: 1,
+            ..sack
+        };
+        let (inventory, _) = Inventory::new(vec![sack, hidden], &by_class(temporary().into()));
+        let sale = inventory.sell(&terms(0.9), &[(1, 1)], &definition(PYREAL));
+        assert_eq!(sale, Err(NoDeal::NotEmpty));
+    }
+
+    #[test]
+    fn coins_need_room_and_what_is_sold_makes_some() {
+        let mut items = with(&[(APPLE, 5), (BREAD, 1)]);
+        for _ in 0..MAX_PACK_ITEMS - 2 {
+            items.give(OWNER, stack(BREAD, 1)).unwrap();
+        }
+        let apples = has(&items).items()[0].id;
+        assert_eq!(
+            sell(&items, terms(0.9), &[(apples, 4)]),
+            Err(NoDeal::NoRoom)
+        );
+        assert!(sell(&items, terms(0.9), &[(apples, 5)]).is_ok());
+    }
+
+    #[test]
+    fn many_coins_become_several_stacks() {
+        let dear = Arc::new(Definition {
+            value: 60_000,
+            ..(*definition(APPLE)).clone()
+        });
+        let record = ItemRecord {
+            id: 1,
+            class: APPLE,
+            amount: 1,
+            container: 0,
+            place: 1,
+        };
+        let definitions = [(APPLE, dear)].into();
+        let (inventory, _) = Inventory::new(vec![record], &definitions);
+        let terms = Terms {
+            max_value: u32::MAX,
+            ..terms(1.0)
+        };
+        let sale = inventory
+            .sell(&terms, &[(1, 1)], &definition(PYREAL))
+            .unwrap();
+        let coins = sale.given.iter().map(|item| item.stack.amount);
+        assert_eq!(coins.collect::<Vec<_>>(), [25_000, 25_000, 10_000]);
+    }
+}

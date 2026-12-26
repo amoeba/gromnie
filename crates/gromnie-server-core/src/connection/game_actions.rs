@@ -755,7 +755,10 @@ impl Connection {
                 GAME_ACTION_APPRAISE => {
                     outputs.extend(self.handle_examine(&action.action_data).await);
                 }
-                GAME_ACTION_BUY | GAME_ACTION_SELL => outputs.extend(self.refuse_trade()),
+                opcode @ (GAME_ACTION_BUY | GAME_ACTION_SELL) => {
+                    let answer = self.handle_deal(opcode, &action.action_data);
+                    outputs.extend(answer.await);
+                }
                 GAME_ACTION_ABUSE_LOG_REQUEST => {
                     outputs.extend(self.handle_abuse_report(&action.action_data).await);
                 }

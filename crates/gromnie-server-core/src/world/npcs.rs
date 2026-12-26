@@ -142,8 +142,8 @@ impl Presence {
     }
 
     /// Use something in the world that the client named, once
-    /// [`allow_use`](Self::allow_use) says so. Returns `None` if another
-    /// connection plays the character now.
+    /// [`allow_use`](Self::allow_use) says so. Deals with vendors have another
+    /// limit. Returns `None` if another connection plays the character now.
     pub(crate) fn use_object(&self, target: u32) -> Option<Used> {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
