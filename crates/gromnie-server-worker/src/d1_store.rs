@@ -639,13 +639,8 @@ impl Store for D1Store {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let ids = serde_json::to_string(ids).map_err(err)?;
-            let stmt = self
-                .shard
-                .prepare(item_store::remove_ground_items(None))
-                .bind(&[JsValue::from_str(&ids)])
-                .map_err(err)?;
-            SendFuture::new(stmt.run()).await.map_err(err)?;
-            Ok(())
+            let sql = item_store::remove_ground_items(None);
+            SendFuture::new(self.run_on_shard(&sql, &[ids.into()])).await
         })
     }
 
