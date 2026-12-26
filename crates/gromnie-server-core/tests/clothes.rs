@@ -157,7 +157,7 @@ async fn clothes_can_be_worn_without_the_tables() {
     let mut test = Dressing::new(CHOICE).await;
     let cap = test.give(CAP).await;
     test.store.failing_clothing.store(true, Ordering::Relaxed);
-    assert_eq!(test.change(wear(cap, EquipMask::HEAD)).await.0, [HAIR]);
+    test.keep(wear(cap, EquipMask::HEAD)).await;
     test.store.failing_clothing.store(false, Ordering::Relaxed);
     let me = test.id;
     // The next change to any item tries again.
@@ -358,6 +358,55 @@ async fn swapped_clothes_come_off_once_the_store_works_again() {
         test.server.wait(10);
         assert_eq!(looks(&test.player.pushed()), 0, "{part}");
     }
+}
+
+/// Nobody sees a character without its other clothes because the store failed, and
+/// the player doesn't have to do anything for the right look to come.
+#[tokio::test]
+async fn a_failing_store_undresses_nobody() {
+    let mut test = Dressing::new(DRESSED).await;
+    let me = test.id;
+    let cap = test.give(CAP).await;
+    let apple = test.give(APPLE).await;
+    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+    let with_cap = [chosen[0], (HEAD, CAP_MODEL), chosen[2]];
+    let changes = [
+        (wear(cap, EquipMask::HEAD), with_cap),
+        (put(cap, me, 0), chosen),
+    ];
+    for (message, expected) in changes {
+        test.store.failing_clothing.store(true, Ordering::Relaxed);
+        test.keep(message).await;
+        test.keep(put(apple, me, 0)).await;
+        test.server.wait(10);
+        assert_eq!(looks(&test.player.pushed()), 0);
+        test.store.failing_clothing.store(false, Ordering::Relaxed);
+        test.server.wait(10);
+        let own = changed(&test.player.pushed());
+        assert_eq!(shown(&own.1).0, expected);
+        assert_eq!(changed(&test.watcher.pushed()), own);
+        test.server.wait(10);
+        assert_eq!(looks(&test.player.pushed()), 0);
+    }
+}
+
+/// Someone has to look like something to enter, but the clothes come later.
+#[tokio::test]
+async fn clothes_that_failed_to_load_at_login_come_later() {
+    let mut test = Dressing::new(DRESSED).await;
+    test.player.log_off().await;
+    test.server.wait(60);
+    test.watcher.pushed();
+    test.store.failing_clothing.store(true, Ordering::Relaxed);
+    let mut player = test.server.enter("Bones", test.id).await;
+    assert_eq!(looks(&player.pushed()), 0);
+    assert_eq!(shown(&look(&test.watcher.pushed(), test.id).0).0, [HAIR]);
+    test.store.failing_clothing.store(false, Ordering::Relaxed);
+    test.server.wait(10);
+    let own = changed(&player.pushed());
+    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
+    assert_eq!(shown(&own.1).0, chosen);
+    assert_eq!(changed(&test.watcher.pushed()), own);
 }
 
 /// Whatever the client sends meanwhile, the store isn't asked again and again.

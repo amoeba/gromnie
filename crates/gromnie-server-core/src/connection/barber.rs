@@ -26,6 +26,7 @@ const NOT_NOW: &str = "The barber isn't here right now. Try again.";
 const REFUSED: &str = "The barber can't do that.";
 const NOT_SAVED: &str = "Your new look couldn't be saved. Try again.";
 const NOT_SHOWN: &str = "Your new look is saved, but it can't be shown.";
+const NOT_SHOWN_YET: &str = "Your new look is saved, but it can't be shown yet.";
 
 impl Connection {
     /// Show the client's barber, with what the character looks like now. The
@@ -106,6 +107,16 @@ impl Connection {
         let Some(look) = self.look_from(&table, setup, &new).await else {
             return self.say_at_barber(NOT_SHOWN);
         };
+        if self.flow.look_is_outdated {
+            // The store failed to load the clothes.
+            self.show_look_later();
+            let mut outputs = self.say_at_barber(NOT_SHOWN_YET);
+            if self.has_character() {
+                let look = Some(look);
+                outputs.extend(self.build_motion_table(&Appearance { setup, look }));
+            }
+            return outputs;
+        }
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let restyled = presence.and_then(|p| p.restyle(now, look.clone()));

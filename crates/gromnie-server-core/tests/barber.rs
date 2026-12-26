@@ -28,6 +28,7 @@ const TEXTBOX_STRING: u32 = 0xF7E0;
 const REFUSED: &str = "The barber can't do that.";
 const TOO_OFTEN: &str = "The barber needs a break. Try again in a moment.";
 const NOT_SAVED: &str = "Your new look couldn't be saved. Try again.";
+const NOT_SHOWN_YET: &str = "Your new look is saved, but it can't be shown yet.";
 const NO_BARBER: &str = "The barber isn't available, as this server has no looks to choose from. Its operator can import them.";
 
 /// The IDs in both of the barber's messages, and its two options.
@@ -606,4 +607,23 @@ async fn the_barber_makes_up_for_clothes_that_failed_to_load() {
     assert_eq!(shown(&changed(&received).1).0, [(HEAD, CAP_MODEL)]);
     let received = shop.player.send(drop_item(apple)).await;
     assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
+}
+
+/// The new look is saved, so it comes once the clothes can be loaded.
+#[tokio::test]
+async fn a_failing_store_undresses_nobody_at_the_barber() {
+    let mut shop = Shop::new(DRESSED).await;
+    shop.open().await;
+    shop.watcher.pushed();
+    shop.store.failing_clothing.store(true, Ordering::Relaxed);
+    let received = shop.finish(NEW_FORM).await;
+    assert_eq!(text(&received), NOT_SHOWN_YET);
+    assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
+    assert!(!opcodes(&shop.watcher.pushed()).contains(&OBJ_DESC_EVENT));
+    shop.store.failing_clothing.store(false, Ordering::Relaxed);
+    shop.server.wait(10);
+    let own = changed(&shop.player.pushed());
+    let parts = shown(&own.1).0;
+    assert!(parts.contains(&(CHEST, 0x802)), "{parts:x?}");
+    assert_eq!(changed(&shop.watcher.pushed()), own);
 }
