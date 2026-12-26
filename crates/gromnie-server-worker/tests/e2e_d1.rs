@@ -897,10 +897,10 @@ async fn worker_d1_refuses_old_character_ids() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// The operator gives someone an item with the SQL in the README. This also shows
-/// that D1 allows what the schema does to number items.
+/// A new character has items, and the operator gives them another with the SQL in
+/// the README. This also shows that D1 allows what the schema does to number items.
 #[tokio::test]
-async fn worker_d1_shows_items_that_the_operator_gave() {
+async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     if !gate() {
         return;
     }
@@ -934,10 +934,13 @@ async fn worker_d1_shows_items_that_the_operator_gave() {
         .with_account("ari", "pw")
         .with_connect_timeout(Duration::from_secs(20));
     let client = client.connect().await.expect("login should succeed");
+    // The name is in use, so this must not give Ari the first items again.
+    client.create_character("Ari").await.expect_err("in use");
     let mut events = client.subscribe();
     client.enter_world("Ari").await.expect("enter the world");
-    let item = async {
-        loop {
+    let mut items = Vec::new();
+    let all = async {
+        while items.len() < 4 {
             let event = events.recv().await.unwrap();
             if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
                 object_id,
@@ -947,13 +950,22 @@ async fn worker_d1_shows_items_that_the_operator_gave() {
                 ..
             })) = event
             {
-                return (object_id, name, stack_size);
+                items.push((object_id - 0x8000_0000, name, stack_size.unwrap()));
             }
         }
     };
-    let item = tokio::time::timeout(Duration::from_secs(20), item).await;
-    let expected = (0x8000_0000, "Apple".to_string(), Some(5));
-    assert_eq!(item.expect("no item"), expected);
+    let in_time = tokio::time::timeout(Duration::from_secs(20), all).await;
+    assert!(in_time.is_ok(), "only these came: {items:?}");
+    let expected = [
+        (0, "Apple", 5),
+        (1, "Bread", 5),
+        (2, "Pyreal", 100),
+        (3, "Apple", 5),
+    ];
+    assert_eq!(items, expected.map(|(id, name, n)| (id, name.into(), n)));
+    let database = rusqlite::Connection::open(&file).unwrap();
+    let count = database.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0));
+    assert_eq!(count, Ok(4));
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }

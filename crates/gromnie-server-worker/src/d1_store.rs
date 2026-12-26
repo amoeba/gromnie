@@ -12,8 +12,8 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
 use gromnie_server_core::items::store as item_store;
+use gromnie_server_core::items::{Definition, ItemRecord, NewItem, definitions};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
@@ -140,6 +140,11 @@ impl From<ItemRow> for ItemRecord {
             amount: row.amount,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct DefinitionRow {
+    definition: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -328,6 +333,7 @@ impl Store for D1Store {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             // Account must exist (the core creates it before adding characters).
@@ -359,6 +365,21 @@ impl Store for D1Store {
                         "INSERT OR REPLACE INTO character_stats (character_id, stats) SELECT last_insert_rowid(), ?1 WHERE changes() = 1",
                     )
                     .bind(&[JsValue::from_str(&json)])
+                    .map_err(err)?;
+                statements.push(stmt);
+            }
+            if !items.is_empty() {
+                // Again, this is 0 if the character wasn't added: the statement
+                // before either adds one row or none.
+                let sql = item_store::add_starting_items(None) + " AND changes() = 1";
+                let stmt = self
+                    .shard
+                    .prepare(sql)
+                    .bind(&[
+                        JsValue::from_str(account),
+                        JsValue::from_str(name),
+                        JsValue::from_str(&item_store::new_items(items)),
+                    ])
                     .map_err(err)?;
                 statements.push(stmt);
             }
@@ -559,6 +580,27 @@ impl Store for D1Store {
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<ItemRow> = result.results().map_err(err)?;
             Ok(rows.into_iter().map(Into::into).collect())
+        })
+    }
+
+    fn item_definitions<'a>(
+        &'a self,
+        classes: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let classes = serde_json::to_string(classes).map_err(err)?;
+            let stmt = self
+                .world
+                .prepare(definitions::list(None))
+                .bind(&[JsValue::from_str(&classes)])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<DefinitionRow> = result.results().map_err(err)?;
+            // One that can't be read counts as missing, and must not hide others.
+            let found = rows.into_iter();
+            Ok(found
+                .filter_map(|row| serde_json::from_str(&row.definition).ok())
+                .collect())
         })
     }
 

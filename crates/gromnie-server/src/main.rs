@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, Stack, TEMPLATES};
+use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, Stack};
 use gromnie_server_core::moderation::Role;
 use gromnie_server_storage::SqliteStore;
 use tracing_subscriber::EnvFilter;
@@ -58,13 +58,13 @@ enum Command {
     },
     /// Give a character a new item, and exit. The server can be running.
     ///
-    /// This is the only way to create items. The player sees it the next time
-    /// they enter the world.
+    /// Apart from what new characters start with, this is the only way to create
+    /// items. The player sees it the next time they enter the world.
     GiveItem {
         /// The character's name, in any case
         character: String,
         /// The item's name, in any case. Without one that exists, this lists
-        /// them
+        /// some
         item: String,
         /// How many, as one stack
         #[arg(default_value_t = 1)]
@@ -97,22 +97,26 @@ fn set_role(account: &str, role: Role) -> Result<(), String> {
     }
 }
 
+/// How many items to list if there's none with the name that the operator gave.
+const NAMES_SHOWN: u32 = 20;
+
 /// Returns what to tell the operator.
 fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String> {
-    let mut templates = TEMPLATES.iter();
-    let Some(template) = templates.find(|template| template.name.eq_ignore_ascii_case(item)) else {
-        let names = TEMPLATES.each_ref().map(|template| template.name);
+    let failed = |err| format!("couldn't give the item: {err}");
+    let store = SqliteStore::open_file(data_dir()).map_err(failed)?;
+    let Some(definition) = store.find_definition(item).map_err(failed)? else {
+        let names = store.definition_names(NAMES_SHOWN).map_err(failed)?;
         return Err(format!(
-            "there's no item {item:?}. There are: {}",
+            "there's no item {item:?}. The first {} are: {}",
+            names.len(),
             names.join(", ")
         ));
     };
-    let name = template.name;
-    let stack = Stack::new(template.class, amount)
-        .ok_or_else(|| format!("a stack of {name} has 1 to {}", template.max_stack))?;
-    let store = SqliteStore::open_file(data_dir());
-    let given = store.and_then(|store| store.give_item(character, stack));
-    match given.map_err(|err| format!("couldn't give the item: {err}"))? {
+    let (name, max) = (definition.name.clone(), definition.max_stack);
+    let stack = Stack::new(definition, amount)
+        .ok_or_else(|| format!("a stack of {name} has 1 to {max}"))?;
+    let given = store.give_item(character, stack);
+    match given.map_err(failed)? {
         GiveItem::Given(id) => Ok(format!(
             "{character:?} has a new item 0x{id:08X}: {name}, {amount}"
         )),

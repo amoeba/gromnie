@@ -9,7 +9,7 @@ use tokio::sync::Barrier;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -209,12 +209,13 @@ impl Store for TestStore {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> StoreFuture<'a, AddCharacter> {
         if self.read_only.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("read-only")) });
         }
         self.inner
-            .create_character(account, name, setup, created_at, stats)
+            .create_character(account, name, setup, created_at, stats, items)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -305,6 +306,10 @@ impl Store for TestStore {
 
     fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
         self.inner.list_items(id)
+    }
+
+    fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        self.inner.item_definitions(classes)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

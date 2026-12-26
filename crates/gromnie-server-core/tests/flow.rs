@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::ItemRecord;
+use gromnie_server_core::items::{Definition, ItemRecord, NewItem};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -548,7 +548,7 @@ async fn character_creation_sends_roster() {
         t.codes(&replies),
         vec![
             0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
-            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0x2CF, 0x2CF
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0x2CF, 0x2CF
         ]
     );
 }
@@ -1293,9 +1293,10 @@ impl Store for FlakyStore {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> StoreFuture<'a, AddCharacter> {
         self.inner
-            .create_character(account, name, setup, created_at, stats)
+            .create_character(account, name, setup, created_at, stats, items)
     }
 
     fn list_characters<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Vec<CharacterRecord>> {
@@ -1318,6 +1319,10 @@ impl Store for FlakyStore {
 
     fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
         self.inner.list_items(id)
+    }
+
+    fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        self.inner.item_definitions(classes)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {

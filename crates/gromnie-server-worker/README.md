@@ -38,8 +38,9 @@ If you don't need Cloudflare's runtime, the native `gromnie-server` is simpler.
 
 ## Items
 
-Players can't create items. Only you can, one stack at a time. This gives a
-character 5 apples, which they see the next time they enter the world:
+New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart
+from that, only you can create items, one stack at a time. This gives a character
+5 apples, which they see the next time they enter the world:
 
 ```bash
 wrangler d1 execute gromnie-shard --remote --command \
@@ -48,9 +49,14 @@ wrangler d1 execute gromnie-shard --remote --command \
 
 The items so far are Apple (258), Bread (259) and Pyreal (273). A stack has at
 most 100 apples or loaves, or 25,000 pyreals. A pack has room for 102 items.
-This command doesn't check any of that, and players don't see stacks that are
-too large. For the native server, it's
+This command doesn't check any of that. For the native server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
+
+What kinds of items there are is in the `item_definitions` table of the
+`gromnie-world` database. The rows with `temporary` = 1 come with the server,
+which corrects them when it starts, and adds them again if they're gone. To change
+one for good, also set `temporary` to 0. Players don't see items that have no
+definition, but keep them, and see them again once there is one.
 
 ## Moderators
 

@@ -5,7 +5,7 @@
 //!
 //!   - **auth**  — `auth.db` (or in-memory): accounts
 //!   - **shard** — `shard.db` (or in-memory): characters
-//!   - **world** — `world.db` (or in-memory): world info
+//!   - **world** — `world.db` (or in-memory): world info, kinds of items
 //!
 //! `open_file(dir)` attaches three files under `dir` and creates them
 //! (recursively creating the directory). `in_memory()` attaches three
@@ -28,7 +28,7 @@ use std::sync::MutexGuard;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::store as item_store;
-use gromnie_server_core::items::{GiveItem, ItemRecord, Stack};
+use gromnie_server_core::items::{Definition, GiveItem, ItemRecord, NewItem, Stack, definitions};
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::shard_sql;
@@ -41,6 +41,9 @@ use rusqlite::{Connection, OptionalExtension, Params, Transaction, params_from_i
 
 /// The alias of the shard database.
 const SHARD: Option<&str> = Some("shard");
+
+/// The alias of the world database.
+const WORLD: Option<&str> = Some("world");
 
 /// Three attached databases backed by a single SQLite connection.
 #[derive(Debug)]
@@ -208,6 +211,26 @@ impl SqliteStore {
         })
     }
 
+    /// The definition of the item called `name`, in any case.
+    pub fn find_definition(&self, name: &str) -> Result<Option<Definition>, StoreError> {
+        let conn = self.lock()?;
+        let found = conn.query_row(&definitions::find(WORLD), [name], |row| {
+            row.get::<_, String>(0)
+        });
+        let found = found.optional().map_err(err)?;
+        found
+            .map(|definition| serde_json::from_str(&definition).map_err(err))
+            .transpose()
+    }
+
+    /// The names of the first `count` kinds of items.
+    pub fn definition_names(&self, count: u32) -> Result<Vec<String>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&definitions::names(WORLD)).map_err(err)?;
+        let names = stmt.query_map([count], |row| row.get(0)).map_err(err)?;
+        names.collect::<Result<_, _>>().map_err(err)
+    }
+
     /// Run all of `statements`, or none.
     fn run(&self, statements: Vec<Statement>) -> Result<(), StoreError> {
         let mut conn = self.lock()?;
@@ -334,6 +357,7 @@ impl Store for SqliteStore {
         setup: CharacterSetup,
         created_at: f64,
         stats: Option<&'a CharacterStats>,
+        items: &'a [NewItem],
     ) -> Pin<Box<dyn Future<Output = Result<AddCharacter, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let stats = stats.map(serde_json::to_string).transpose().map_err(err)?;
@@ -377,6 +401,11 @@ impl Store for SqliteStore {
                     )
                     .map_err(err)?;
                 }
+                conn.execute(
+                    &item_store::add_starting_items(SHARD),
+                    (account, name, item_store::new_items(items)),
+                )
+                .map_err(err)?;
                 conn.commit().map_err(err)?;
                 return Ok(AddCharacter::Added(id));
             }
@@ -541,6 +570,24 @@ impl Store for SqliteStore {
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn item_definitions<'a>(
+        &'a self,
+        classes: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Definition>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let classes = serde_json::to_string(classes).map_err(err)?;
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&definitions::list(WORLD)).map_err(err)?;
+            let found = stmt.query_map([classes], |row| row.get::<_, String>(0));
+            let found = found.map_err(err)?.collect::<Result<Vec<_>, _>>();
+            let found = found.map_err(err)?.into_iter();
+            // One that can't be read counts as missing, and must not hide others.
+            Ok(found
+                .filter_map(|definition| serde_json::from_str(&definition).ok())
+                .collect())
         })
     }
 
