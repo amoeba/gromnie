@@ -27,10 +27,8 @@ pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 // PacketHeaderFlags value directly.
 pub const FLAG_CONNECT_RESPONSE: u32 = PacketHeaderFlags::CONNECT_RESPONSE.bits();
 
-/// Parse untrusted input without panicking. asheron-rs's generated readers
-/// trust length prefixes on the wire; a malformed or hostile payload could
-/// otherwise ask the allocation layer for gigabytes. Any failure — including
-/// a panic inside a generated reader — is reported as `None`.
+/// Parse untrusted input without panicking. Any failure — including a panic
+/// inside one of asheron-rs's generated readers — is reported as `None`.
 fn safe_parse<T, F>(f: F) -> Option<T>
 where
     F: FnOnce() -> Option<T>,
@@ -891,7 +889,7 @@ pub fn parse_communication_talk_direct_by_name(action_data: &[u8]) -> Option<(St
 /// Extract (message, target's ID) from a Communication_TalkDirect payload.
 pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(String, u32)> {
     safe_parse(|| {
-        // asheron-rs would trust any length, so check it first.
+        // asheron-rs also reads strings with a 32-bit length, so check it first.
         read_short_string(&mut Cursor::new(action_data))?;
         let tell = CommunicationTalkDirect::read(&mut Cursor::new(action_data)).ok()?;
         Some((tell.message, tell.target_id.0))
@@ -899,7 +897,7 @@ pub(crate) fn parse_communication_talk_direct(action_data: &[u8]) -> Option<(Str
 }
 
 /// Both sets of options in Character_CharacterOptionsEvent. That's enough
-/// for now, and asheron-rs would trust the lengths of the lists before it.
+/// for now, and the lists before it are skipped without reading them.
 pub(crate) fn parse_character_options(
     action_data: &[u8],
 ) -> Option<(CharacterOptions1, CharacterOptions2)> {
@@ -1231,8 +1229,8 @@ pub(crate) fn parse_fellowship_action(opcode: u32, data: &[u8]) -> Option<Action
     })
 }
 
-/// `read_string`, but safe for untrusted input: it trusts the string's length,
-/// which can be 32-bit and negative, when it allocates.
+/// `read_string`, but only for strings with a 16-bit length. Nothing that a
+/// client sends has to be longer.
 pub(crate) fn read_short_string(cursor: &mut Cursor<&[u8]>) -> Option<String> {
     let rest = cursor.get_ref().get(cursor.position() as usize..)?;
     let (length, text) = rest.split_first_chunk()?;
