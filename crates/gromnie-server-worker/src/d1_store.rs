@@ -22,6 +22,7 @@ use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::store::{self as moderation_store, Statement, Value};
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
+use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::shard_sql;
@@ -176,6 +177,11 @@ impl From<ItemRow> for ItemRecord {
 #[derive(serde::Deserialize)]
 struct NpcRow {
     npc: String,
+}
+
+#[derive(serde::Deserialize)]
+struct MonsterRow {
+    monster: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1129,6 +1135,21 @@ impl Store for D1Store {
             let npcs = rows.iter();
             Ok(npcs
                 .filter_map(|row| serde_json::from_str(&row.npc).ok())
+                .collect())
+        })
+    }
+
+    fn monsters(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(monsters::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<MonsterRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            Ok(rows
+                .iter()
+                .filter_map(|row| serde_json::from_str(&row.monster).ok())
                 .collect())
         })
     }

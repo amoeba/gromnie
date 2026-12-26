@@ -16,6 +16,7 @@ use asheron_rs::messages::s2c::{ItemCreateObject, ItemDeleteObject};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
 use common::allegiance::{TEXT, events, words};
+use common::running::{SPAWN, run};
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
@@ -25,9 +26,6 @@ const EXAMINE: u32 = GameAction::ItemAppraise as u32;
 const USED: u32 = GameEvent::ItemUseDone as u32;
 const TOLD: u32 = GameEvent::CommunicationHearDirectSpeech as u32;
 const EXAMINED: u32 = GameEvent::ItemSetAppraiseInfo as u32;
-const AUTONOMOUS_POSITION: u32 = 0xF753;
-
-const SPAWN: [f32; 3] = [108.0, 108.0, 0.005];
 
 fn read<T: ACDataType>(payload: &[u8]) -> T {
     let mut reader = Cursor::new(payload);
@@ -81,27 +79,6 @@ fn gone(received: &[Received]) -> Vec<u32> {
     deleted
         .map(|(_, payload)| read::<ItemDeleteObject>(payload).object_id.0)
         .collect()
-}
-
-/// Run east or west, from one distance east of the spawn point to another.
-async fn run(player: &mut Player, server: &Server, from: f32, to: f32) -> Vec<Received> {
-    let steps = ((to - from).abs() / 10.0).ceil();
-    let mut received = Vec::new();
-    for step in 1..=steps as u32 {
-        server.wait(1);
-        let x = SPAWN[0] + from + (to - from) * step as f32 / steps;
-        let block = (x / 192.0).floor();
-        let x = x - block * 192.0;
-        let cell = ((0xED + block as u32) << 24) | 0xEE_0000 | ((x / 24.0) as u32 * 8 + 5);
-        let place = [x, SPAWN[1], SPAWN[2], 1.0, 0.0, 0.0, 0.0];
-        // The server's clock only goes up, so it can number the actions.
-        let mut data = words(&[server.now() as u32, AUTONOMOUS_POSITION, cell]);
-        data.extend(place.into_iter().flat_map(f32::to_le_bytes));
-        let stamps = [1u16, 0, 0, 0, 1, 0]; // The last two are the contact.
-        data.extend(stamps.into_iter().flat_map(u16::to_le_bytes));
-        received.extend(player.send(message(0xF7B1, &data)).await);
-    }
-    received
 }
 
 async fn use_object(player: &mut Player, id: u32) -> Vec<Received> {
