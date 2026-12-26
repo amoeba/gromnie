@@ -136,6 +136,8 @@ pub fn temporary() -> [NpcRecord; 2] {
             .into(),
         x: 108.0,
         y: 112.5,
+        qw: 0.0,
+        qz: 1.0,
         ..greeter.clone()
     };
     [greeter, wanderer]
@@ -289,6 +291,13 @@ mod tests {
             let npc = record.npc().unwrap();
             assert!(Position::SPAWN.can_reach(&npc.position), "{}", npc.name);
             assert_eq!(npc.position.cell, Position::SPAWN.cell);
+            // They turn left from north by twice the angle in the quaternion.
+            let [w, z] = npc.position.heading;
+            let angle = 2.0 * z.atan2(w);
+            let [x, y, _] = npc.position.origin;
+            let [to_x, to_y] = [Position::SPAWN.origin[0] - x, Position::SPAWN.origin[1] - y];
+            let ahead = (to_y * angle.cos() - to_x * angle.sin()) / to_x.hypot(to_y);
+            assert!(ahead > 0.99, "{} looks away: {ahead}", npc.name);
         }
     }
 

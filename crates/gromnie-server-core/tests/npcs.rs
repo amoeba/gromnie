@@ -438,6 +438,31 @@ async fn players_can_enter_while_the_npcs_cannot_be_loaded() {
     assert_eq!(ids(&appeared(&ari.pushed())), [npc.id]);
 }
 
+/// Someone far from where others enter doesn't hear of that, and stands still.
+#[tokio::test]
+async fn npcs_that_load_late_appear_to_everyone() {
+    let npc = NpcRecord {
+        cell: 0xF1EE_000D, // Four landblocks east
+        x: 40.0,
+        ..npc(0.0)
+    };
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_npcs(vec![npc.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    store.failing_npcs.store(true, Ordering::Relaxed);
+    let (mut ari, _) = enter(&server, "Ari").await;
+    let received = run(&mut ari, &server, 0.0, 700.0).await;
+    assert_eq!(appeared(&received).len(), 0);
+    ari.pushed();
+
+    store.failing_npcs.store(false, Ordering::Relaxed);
+    enter(&server, "Bo").await;
+    assert_eq!(ids(&appeared(&ari.pushed())), [npc.id]);
+    enter(&server, "Cy").await;
+    assert_eq!(ari.pushed(), [], "only once");
+}
+
 /// Characters stay in the world for 5 seconds while they log off.
 #[tokio::test]
 async fn npcs_do_nothing_for_someone_who_is_logging_off() {

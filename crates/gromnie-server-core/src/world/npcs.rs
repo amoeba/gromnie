@@ -54,6 +54,9 @@ impl Npcs {
 impl World {
     /// Load the NPCs unless the world has them already. Returns the IDs of those
     /// that clients can't be told about, which are left out.
+    ///
+    /// If this failed before, there can be players already. They're told, wherever
+    /// they are.
     pub(crate) async fn load_npcs(&self, store: &dyn Store) -> Result<Vec<u32>, StoreError> {
         let mut unusable = Vec::new();
         let load = async {
@@ -69,7 +72,19 @@ impl World {
             }
             Ok(npcs)
         };
+        let mut is_new = false;
+        let load = async {
+            let npcs = load.await?;
+            is_new = true;
+            Ok(npcs)
+        };
         self.npcs.0.get_or_try_init(|| load).await?;
+        if is_new {
+            let mut state = self.lock();
+            for session in state.sessions.values_mut() {
+                session.tell_about_players();
+            }
+        }
         Ok(unusable)
     }
 }
