@@ -1,9 +1,9 @@
 //! Titles: what the client is told about them, and choosing one to show.
 
-use asheron_rs::gameevents::SocialAddOrSetCharacterTitle;
+use asheron_rs::gameevents::{SocialAddOrSetCharacterTitle, SocialCharacterTitleTable};
+use asheron_rs::types::PackableList;
 
 use super::Connection;
-use super::world_entry::write_u32s;
 use crate::protocol;
 use crate::titles::Titles;
 use crate::world::Presence;
@@ -11,16 +11,16 @@ use crate::world::Presence;
 const EVENT_SOCIAL_CHARACTER_TITLE_TABLE: u32 = 0x0029;
 const EVENT_SOCIAL_ADD_OR_SET_CHARACTER_TITLE: u32 = 0x002B;
 
-/// The payload of Social_CharacterTitleTable. asheron-rs doesn't know about the
-/// version in front, which retail captures and ACE have.
 fn encode_title_table(titles: &Titles) -> Vec<u8> {
-    let earned = titles.earned();
-    let mut out = Vec::new();
-    write_u32s(&mut out, &[1, titles.shown(), earned.len() as u32]);
-    for title in earned {
-        write_u32s(&mut out, &[*title]);
-    }
-    out
+    let list: Vec<u32> = titles.earned().iter().copied().collect();
+    protocol::encode_message(&SocialCharacterTitleTable {
+        version: 1, // In every retail capture, and in ACE
+        display_title: titles.shown(),
+        titles: PackableList {
+            count: list.len() as u32,
+            list,
+        },
+    })
 }
 
 impl Connection {

@@ -794,8 +794,8 @@ impl Presence {
                 return false;
             };
             if let Some(changes) = Changes::since(told, session.body.state()) {
-                sightings.push(Sighting::Moved(*id, changes));
                 *told = changes.state.sequences;
+                sightings.push(Sighting::Moved(*id, changes));
             }
             true
         });

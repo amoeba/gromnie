@@ -74,6 +74,10 @@ Carrying items has no messages of its own: it uses `LoginPlayerDescription` and
 | Admin and moderation | S2C | `LoginAccountBanned`, `LoginAccountBooted` |
 | Admin and moderation | Event | `CommunicationChannelList`, `CommunicationChannelIndex` |
 
+Emote animations have no messages of their own. Their text is in Local chat, and
+their poses and gestures are part of `MovementMoveToState` and
+`MovementSetObjectMovement`.
+
 ## In scope, not supported yet
 
 | Mechanic | Kind | Messages |
