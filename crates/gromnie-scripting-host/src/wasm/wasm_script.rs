@@ -1192,7 +1192,8 @@ mod tests {
                 "Type": "ARMOR",
                 "Behavior": "PLAYER",
                 "Header2": 7,
-                "PluralName": "Magic Swords"
+                "PluralName": "Magic Swords",
+                "CombatUse": "TwoHanded"
             }))
             .expect("fixture should parse");
 
@@ -1236,6 +1237,7 @@ mod tests {
                 assert_eq!(weenie_desc.behavior, "PLAYER");
                 assert_eq!(weenie_desc.header2, Some(7));
                 assert_eq!(weenie_desc.plural_name, Some("Magic Swords".to_string()));
+                assert_eq!(weenie_desc.combat_use, Some("TwoHanded".to_string()));
             }
             other => panic!("expected ItemCreateObject, got {:?}", other),
         }
