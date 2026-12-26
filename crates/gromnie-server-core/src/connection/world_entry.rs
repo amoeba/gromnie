@@ -18,6 +18,7 @@ use super::allegiance::to_client_options;
 use super::effects::physics_state;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
+use super::gifts;
 use super::items::{content_profile, total_burden, total_coins};
 use super::movement::write_position;
 use super::skills::write_skill_table;
@@ -167,7 +168,8 @@ pub(crate) fn encode_login_player_description(
     // SpellbookFilters, CharacterOptions2, inventory, equipped count.
     let option_flags = 0x40 | 0x20 | 0x400; // CharacterOptions2 | SpellbookFilters | SpellLists8
     let (deceives, shown) = examine::to_client_options(stats.disclosure);
-    let first_options = (to_client_options(stats.allegiance) | deceives).bits();
+    let first_options =
+        (to_client_options(stats.allegiance) | deceives | gifts::to_client_options(stats)).bits();
     write_u32s(&mut out, &[option_flags, first_options]);
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
@@ -248,7 +250,7 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
     let physics_flags = PHYSICS_FLAGS | scale.map_or(0, |_| OBJ_SCALE);
     let physics_state = physics_state(state.hidden).bits();
     write_u32s(&mut out, &[physics_flags, physics_state]);
-    write_position(&mut out, state);
+    write_position(&mut out, &state.position);
     // MotionId, SoundId, PhysicsScriptId, SetupId.
     write_u32s(
         &mut out,

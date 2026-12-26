@@ -10,7 +10,8 @@ use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::emotes::{BY_PLAYER, log_out_command};
 use crate::movement::{
-    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Report, Sequences, Sidestep, Snapshot,
+    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
+    Snapshot,
 };
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
@@ -31,10 +32,10 @@ fn write_f32s(out: &mut Vec<u8>, values: &[f32]) {
 }
 
 /// A landcell, a place in it and a rotation.
-pub(super) fn write_position(out: &mut Vec<u8>, state: &Snapshot) {
-    let [w, z] = state.position.heading;
-    write_u32s(out, &[state.position.cell]);
-    write_f32s(out, &state.position.origin);
+pub(super) fn write_position(out: &mut Vec<u8>, position: &Position) {
+    let [w, z] = position.heading;
+    write_u32s(out, &[position.cell]);
+    write_f32s(out, &position.origin);
     write_f32s(out, &[w, 0.0, 0.0, z]);
 }
 
@@ -46,11 +47,10 @@ pub(super) fn write_position(out: &mut Vec<u8>, state: &Snapshot) {
 /// longer than any jump. The retail server sent a velocity with positions in
 /// the air, but there's none to send here, and nobody should be able to hide
 /// where they are.
-fn encode_position(id: u32, state: &Snapshot) -> Vec<u8> {
+fn encode_position(id: u32, position: &Position, sequences: &Sequences) -> Vec<u8> {
     let mut out = Vec::new();
     write_u32s(&mut out, &[id, 0x04]); // PositionFlags::IsGrounded
-    write_position(&mut out, state);
-    let sequences = &state.sequences;
+    write_position(&mut out, position);
     push_u16(&mut out, INSTANCE_SEQUENCE);
     push_u16(&mut out, sequences.position);
     push_u16(&mut out, sequences.teleport);
@@ -212,7 +212,17 @@ impl Connection {
     }
 
     pub(super) fn build_position(&mut self, id: u32, state: &Snapshot) -> Vec<Vec<u8>> {
-        let payload = encode_position(id, state);
+        let payload = encode_position(id, &state.position, &state.sequences);
+        self.build_object_message(OPCODE_MOVEMENT_POSITION_EVENT, &payload)
+    }
+
+    /// The same for an item.
+    pub(super) fn build_item_spot(&mut self, id: u32, spot: &Position) -> Vec<Vec<u8>> {
+        let sequences = Sequences {
+            position: self.next_item_spot(id),
+            ..Sequences::default()
+        };
+        let payload = encode_position(id, spot, &sequences);
         self.build_object_message(OPCODE_MOVEMENT_POSITION_EVENT, &payload)
     }
 

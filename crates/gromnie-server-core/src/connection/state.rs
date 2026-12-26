@@ -29,6 +29,8 @@ pub(crate) struct ItemSequences {
     pub(crate) container: u8,
     /// Of how many there are.
     pub(crate) amount: u8,
+    /// Of where it is in the world.
+    pub(crate) position: u16,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -146,10 +148,13 @@ pub(crate) struct FlowState {
     pub(crate) created_at: f64,
     /// How often the player can ask about their character.
     pub(crate) queries: Throttle,
-    /// How often the player can move, merge or split items.
+    /// How often the player can move, merge, split, drop or pick up items.
     pub(crate) item_moves: Throttle,
     /// What the client was told about each item that changed.
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
+    /// Update sequence numbers of what all items weigh and are worth, by
+    /// `PropertyInt`.
+    pub(crate) item_totals: HashMap<u32, u8>,
     /// The IDs and names in the character list that the client has, in order.
     pub(crate) roster: Vec<(u32, String)>,
 }
@@ -197,6 +202,7 @@ impl FlowState {
             queries: Throttle::new(QUERIES.0, QUERIES.1),
             item_moves: Throttle::new(ITEM_MOVES.0, ITEM_MOVES.1),
             item_sequences: HashMap::new(),
+            item_totals: HashMap::new(),
             roster: Vec::new(),
         }
     }
@@ -220,5 +226,6 @@ impl FlowState {
         self.at_barber = false;
         self.motion_table_sequence = 0;
         self.item_sequences.clear();
+        self.item_totals.clear();
     }
 }

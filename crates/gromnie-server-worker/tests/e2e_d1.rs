@@ -24,7 +24,7 @@ use gromnie_events::{
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
-use gromnie_server_core::items::{ItemRecord, Move, store as item_store};
+use gromnie_server_core::items::{ItemRecord, Move, Position, store as item_store};
 use gromnie_server_core::protocol::{
     OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
     build_c2s_packet, parse_fragment,
@@ -1213,6 +1213,32 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     client.enter_as("ari", owner);
     split(&client, new);
     become_stacks(&[(new, 3), (newest, 2)]).await;
+
+    // It's still on the ground after a restart, and can be taken from there.
+    let lies = async |expected: bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let shard = rusqlite::Connection::open(&file).unwrap();
+            let sql = "SELECT id FROM items WHERE owner = 1 AND location IS NOT NULL";
+            let found = shard.query_row(sql, [], |row| row.get::<_, u32>(0));
+            if found.ok() == expected.then_some(newest) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "not {expected}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let drop_item = GameAction::InventoryDropItem as u32;
+    client.send(0xF7B1, &words(&[0, drop_item, newest]));
+    lies(true).await;
+    drop(worker);
+    let (worker, port) = start("ground");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let put = GameAction::InventoryPutItemInContainer as u32;
+    client.send(0xF7B1, &words(&[0, put, newest, owner, 9]));
+    lies(false).await;
+    become_stacks(&[(new, 3), (newest, 2)]).await;
     drop(worker);
 
     // workerd without wrangler has no way to run SQL from outside.
@@ -1241,6 +1267,44 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
             "it was made already"
         );
         become_stacks(&[(new, 5)]).await;
+
+        // Someone gets all of it, and gives it back.
+        let friend = owner + 1;
+        let has_new = async |owner| {
+            let has = inventory(&file, owner).await;
+            has.items().iter().any(|item| item.id == new)
+        };
+        let to_friend = inventory(&file, owner).await;
+        let to_friend = to_friend.give(new, 5, friend, &Inventory::default());
+        let to_friend = statements(owner, &to_friend.unwrap().0);
+        assert_eq!(run_on_d1(&persist, &to_friend).len(), 1);
+        assert!(run_on_d1(&persist, &to_friend).is_empty(), "only once");
+        become_stacks(&[(new, 5)]).await;
+        assert!(!has_new(owner).await && has_new(friend).await);
+        let back = inventory(&file, friend).await;
+        let back = back.give(new, 5, owner, &inventory(&file, owner).await);
+        let back = statements(friend, &back.unwrap().0);
+        assert_eq!(run_on_d1(&persist, &back).len(), 1);
+        assert!(run_on_d1(&persist, &back).is_empty(), "only once");
+        become_stacks(&[(new, 5)]).await;
+        assert!(has_new(owner).await && !has_new(friend).await);
+
+        // Items that are too old disappear, but not if someone has them again.
+        let old = format!("'[{new}]'");
+        let remove = item_store::remove_ground_items(None).replace("?1", &old);
+        run_on_d1(&persist, &remove);
+        become_stacks(&[(new, 5)]).await;
+        let spot = Position::from_text("3991797797 108 108 0.005 1 0").unwrap();
+        let has = inventory(&file, owner).await;
+        let planned = has.drop(new, spot).unwrap().0;
+        let planned = statements(owner, &planned);
+        assert_eq!(run_on_d1(&persist, &planned).len(), 1);
+        assert!(run_on_d1(&persist, &planned).is_empty(), "only once");
+        let list = item_store::ground_items(None);
+        let lying = run_on_d1(&persist, &list);
+        assert_eq!(lying[0]["location"], serde_json::json!(spot.to_text()));
+        run_on_d1(&persist, &remove);
+        become_stacks(&[]).await;
     }
     let _ = std::fs::remove_dir_all(&persist);
 }
@@ -1268,9 +1332,9 @@ async fn inventory(file: &Path, owner: u32) -> Inventory {
 
 /// What the store runs for a move, with the parameters in it.
 fn statements(owner: u32, planned: &Move) -> String {
-    let [before, changed] = item_store::move_parameters(planned);
+    let [owners, before, changed] = item_store::move_parameters(owner, planned);
     let sql = item_store::move_items(None).join("; ");
-    sql.replace("?1", &owner.to_string())
+    sql.replace("?1", &format!("'{owners}'"))
         .replace("?2", &format!("'{before}'"))
         .replace("?3", &format!("'{changed}'"))
 }
