@@ -162,7 +162,8 @@ impl Inventory {
     ) -> Result<(Move, Item, Item, Position), Refusal> {
         let mut item = self.get(id)?.clone();
         let amount = u16::try_from(amount).map_err(|_| Refusal::BadAmount)?;
-        if amount == 0 || amount >= item.stack.amount {
+        let max = item.stack.definition.max_stack;
+        if amount == 0 || amount >= item.stack.amount || amount > max {
             return Err(Refusal::BadAmount);
         }
         let stack = Stack {
@@ -470,6 +471,8 @@ mod tests {
         let (inventory, _) = Inventory::new(all, &by_class(temporary().into()));
         assert_eq!(inventory.merge(2, 1, 1), Err(Refusal::BadAmount));
         assert!(inventory.merge(1, 2, 99).is_ok());
-        assert!(inventory.split(1, 0, 0, 50).is_ok());
+        let split = |amount| inventory.split(1, 0, 0, amount).map(|_| ());
+        assert_eq!(split(100), Ok(()));
+        assert_eq!(split(101), Err(Refusal::BadAmount));
     }
 }

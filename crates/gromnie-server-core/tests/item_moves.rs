@@ -85,6 +85,8 @@ enum Told {
     ContainerIs(u32, u32),
     /// Item, container and place.
     Contains(u32, u32, u32),
+    /// The same for a pack, which has its place among the other packs.
+    ContainsPack(u32, u32, u32),
     /// Item, amount and value.
     Size(u32, u32, u32),
     Gone(u32),
@@ -118,8 +120,12 @@ fn told(received: &[Received]) -> Vec<Told> {
         let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
         if event == GameEvent::ItemServerSaysContainId as u32 {
             let contain: ItemServerSaysContainId = read(&payload[12..]);
-            assert_eq!(contain.container_type, ContainerProperties::None);
-            return Told::Contains(
+            let told = match contain.container_type {
+                ContainerProperties::None => Told::Contains,
+                ContainerProperties::Container => Told::ContainsPack,
+                other => panic!("unexpected container type: {other:?}"),
+            };
+            return told(
                 contain.object_id.0,
                 contain.container_id.0,
                 contain.slot_index,
@@ -261,6 +267,32 @@ async fn items_keep_the_order_that_the_player_puts_them_in() {
         alice.log_off().await;
         test.server.wait(60);
         assert_eq!(packs(&alice.enter(ari).await).0, order, "{place}");
+    }
+}
+
+#[tokio::test]
+async fn packs_keep_their_own_order() {
+    let test = Test::new().await;
+    let apple = test.give(APPLE, 1).await;
+    let [a, b, c] = [
+        test.give(SACK, 1).await,
+        test.give(SACK, 1).await,
+        test.give(SACK, 1).await,
+    ];
+    let mut alice = test.play().await;
+    for (sack, place, shown, order) in [(c, 1, 1, [a, c, b]), (a, 9, 2, [c, b, a])] {
+        assert_eq!(
+            tell(&mut alice, put(sack, test.ari, place)).await,
+            [
+                Told::ContainerIs(sack, test.ari),
+                Told::ContainsPack(sack, test.ari, shown)
+            ]
+        );
+        alice.log_off().await;
+        test.server.wait(60);
+        let (items, packs) = packs(&alice.enter(test.ari).await);
+        assert_eq!(items, [apple]);
+        assert_eq!(packs, order.map(|sack| (sack, vec![])));
     }
 }
 
