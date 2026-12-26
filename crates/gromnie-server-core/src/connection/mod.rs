@@ -24,6 +24,7 @@ mod fellowship;
 mod friends;
 mod game_actions;
 mod gifts;
+mod hand_ins;
 mod inscriptions;
 mod items;
 mod log_off;
@@ -32,7 +33,6 @@ mod moderation;
 mod monsters;
 mod movement;
 mod npcs;
-mod quests;
 mod shortcuts;
 mod skills;
 mod staff;
@@ -162,6 +162,10 @@ impl Connection {
         let look = self.show_late_clothes().await;
         if !look.is_empty() {
             return look;
+        }
+        let talk = self.go_on_talking().await;
+        if !talk.is_empty() {
+            return talk;
         }
         let Some(login) = &self.login else {
             return std::future::pending().await;

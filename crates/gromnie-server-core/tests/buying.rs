@@ -129,15 +129,15 @@ async fn refused_purchases_say_why() {
 
 #[tokio::test]
 async fn only_vendors_nearby_sell_and_only_their_own_goods() {
-    let [orla, tomas] = temporary();
+    let [orla, _] = temporary();
     let second = NpcRecord {
         id: orla.id + 7,
         class: orla.class + 7,
         ..orla.clone()
     };
-    let (test, mut ari) = shopping(vec![orla.clone(), tomas.clone(), second.clone()]).await;
+    let (test, mut ari) = shopping(vec![orla.clone(), flinrala(), second.clone()]).await;
     let one = [(APPLES, 1)];
-    for id in [second.id, tomas.id, orla.id + 100, test.ari, 0] {
+    for id in [second.id, flinrala().id, orla.id + 100, test.ari, 0] {
         assert_eq!(refused(&test, &mut ari, buy_from(id, &one)).await, FAILED);
     }
     // The IDs of the second vendor's goods come after those of the first.

@@ -1,11 +1,10 @@
-//! Buying from vendors, selling to them, and handing in items for quests.
+//! Buying from vendors, selling to them, and handing items to NPCs.
 //!
 //! Unlike a `Move`, a `Deal` creates items out of nothing. So only `Inventory`
 //! makes these, and works out the price itself: whatever a client asks for,
-//! nobody ever has more value after a deal with a vendor than before. Rewards for
-//! quests can be worth more, so those need a `quests::Completion`. The store applies it as
-//! it does a move, completely or not at all, and only if the character still has
-//! exactly what it was planned with.
+//! nobody ever has more value after a deal than before. The store applies it as it does
+//! a move, completely or not at all, and only if the character still has exactly
+//! what it was planned with.
 
 use std::sync::Arc;
 
@@ -172,9 +171,9 @@ impl Inventory {
         self.exchange(sold, &[(coins.clone(), total)])
     }
 
-    /// Hand in one of a stack for a reward, if there's one. The store must only
-    /// apply this as part of a `quests::Completion`.
-    pub fn hand_in(&self, id: u32, reward: Option<&Stack>) -> Result<Exchange, NoDeal> {
+    /// Hand one of a stack to an NPC, for nothing in return. The store must only
+    /// apply this as part of a `HandIn`.
+    pub fn hand_in(&self, id: u32) -> Result<Exchange, NoDeal> {
         let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
         let left = item.stack.amount.checked_sub(1);
         item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
@@ -182,8 +181,7 @@ impl Inventory {
         if self.records.iter().any(|record| record.container == id) {
             return Err(NoDeal::NotEmpty);
         }
-        let reward = reward.map(|stack| (stack.definition.clone(), stack.amount.into()));
-        self.exchange(vec![item], reward.as_slice())
+        self.exchange(vec![item], &[])
     }
 
     /// Take these, which have what's left of each, and give the others instead.

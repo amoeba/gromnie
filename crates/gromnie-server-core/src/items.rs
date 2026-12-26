@@ -6,9 +6,7 @@
 //! New characters start with a few. Apart from that, nothing that a client sends
 //! can create an item out of nothing: a `Move` only puts what's already there
 //! somewhere else, such as on the ground, and a `Deal` with a vendor needs something
-//! of at least the same value for it. A reward for a quest can be worth more than the
-//! item that was handed in, but only comes with a `quests::Completion`, which limits
-//! how often. The world itself puts items on the ground: see `placements`. Only the
+//! of at least the same value for it. The world itself puts items on the ground: see `placements`. Only the
 //! operator can do more, outside of the game.
 
 pub mod books;

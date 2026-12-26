@@ -24,6 +24,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -36,7 +37,6 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
-use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -158,7 +158,7 @@ pub struct FlakyStore {
     /// Only for what's in books.
     pub failing_books: AtomicBool,
     /// Only for completing quests.
-    pub failing_quests: AtomicBool,
+    pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
     /// Only for inscriptions.
@@ -485,16 +485,8 @@ impl Store for FlakyStore {
         })
     }
 
-    fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
-        self.unless_failing(self.inner.quest_progress(id, quest))
-    }
-
-    fn complete_quest<'a>(
-        &'a self,
-        id: u32,
-        completion: &'a Completion,
-    ) -> StoreFuture<'a, Option<Moved>> {
-        if self.failing_quests.load(Ordering::Relaxed) {
+    fn hand_in<'a>(&'a self, id: u32, hand_in: &'a HandIn) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_hand_ins.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         let earlier = self.earlier_move.lock().unwrap().take();
@@ -502,7 +494,7 @@ impl Store for FlakyStore {
             if let Some((owner, earlier)) = earlier {
                 assert!(self.inner.move_items(owner, &earlier).await?.is_some());
             }
-            let moved = self.unless_failing(self.inner.complete_quest(id, completion));
+            let moved = self.unless_failing(self.inner.hand_in(id, hand_in));
             let moved = moved.await?;
             self.unless_stuck().await;
             Ok(moved)

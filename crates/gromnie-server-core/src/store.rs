@@ -41,6 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::hand_ins::HandIn;
 use crate::items::books::{self, Page, PageChange};
 use crate::items::deals::Deal;
 use crate::items::inscriptions::{self, Inscription};
@@ -55,7 +56,6 @@ use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::monsters::{self, MonsterRecord};
 use crate::npcs::{self, NpcRecord};
-use crate::quests::{Completion, Progress};
 use crate::stamps::{self, Stamp};
 
 /// How many characters an account can have, as in retail. Deleted ones count
@@ -399,21 +399,14 @@ pub trait Store: Send + Sync + 'static {
         quest: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>>;
 
-    /// What a character did about a quest, or `None` if it never completed it.
-    fn quest_progress(
-        &self,
-        character_id: u32,
-        quest: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Progress>, StoreError>> + Send + '_>>;
-
-    /// Complete a quest: take the item, give the reward and the experience, and
-    /// record it. All of that has to be atomic, and only happens if the
-    /// character's items, stats and progress are exactly what it was planned
-    /// with. Otherwise it returns `None`.
-    fn complete_quest<'a>(
+    /// Hand an item to an NPC: take it, and replace the stats with those that have
+    /// the reward. All of that has to be atomic, and only happens if the
+    /// character's items and stats are exactly what it was planned with. Otherwise it
+    /// returns `None`.
+    fn hand_in<'a>(
         &'a self,
         character_id: u32,
-        completion: &'a Completion,
+        hand_in: &'a HandIn,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
 
     /// List a character's friends in the order of their IDs.
@@ -625,10 +618,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let items = crate::items::store::schema(prefix);
     let inscriptions = inscriptions::schema(prefix);
     let pages = books::item_schema(prefix);
-    let quests = crate::quests::shard_schema(prefix);
     let stamps = stamps::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions} {pages} {quests} {stamps}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions} {pages} {stamps}"
     )
 }
 
@@ -686,7 +678,6 @@ pub struct MemoryStore {
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
     /// By character and quest. Lock it after `stats` and before `items`.
-    quests: Arc<Mutex<HashMap<(u32, u32), Progress>>>,
     npcs: Arc<Vec<NpcRecord>>,
     monsters: Arc<Vec<MonsterRecord>>,
     placements: Arc<Vec<PlacementRecord>>,
@@ -1057,32 +1048,19 @@ impl Store for MemoryStore {
         Box::pin(async move { Ok(lock(&self.items)?.stamp(character_id, quest)) })
     }
 
-    fn quest_progress(
-        &self,
-        character_id: u32,
-        quest: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Progress>, StoreError>> + Send + '_>> {
-        Box::pin(async move { Ok(lock(&self.quests)?.get(&(character_id, quest)).copied()) })
-    }
-
-    fn complete_quest<'a>(
+    fn hand_in<'a>(
         &'a self,
         character_id: u32,
-        completion: &'a Completion,
+        hand_in: &'a HandIn,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut stats = lock(&self.stats)?;
-            let mut quests = lock(&self.quests)?;
-            let key = (character_id, completion.quest);
-            if stats.get(&character_id) != Some(&completion.old_stats)
-                || quests.get(&key) != completion.before.as_ref()
-            {
+            if stats.get(&character_id) != Some(&hand_in.old_stats) {
                 return Ok(None);
             }
-            let moved = lock(&self.items)?.change(character_id, completion.deal.change())?;
+            let moved = lock(&self.items)?.change(character_id, hand_in.deal.change())?;
             if moved.is_some() {
-                stats.insert(character_id, completion.stats.clone());
-                quests.insert(key, completion.after);
+                stats.insert(character_id, hand_in.stats.clone());
             }
             Ok(moved)
         })
@@ -1171,7 +1149,6 @@ impl Store for MemoryStore {
             charters.retain(|monarch, _| !removed.contains(monarch));
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
             lock(&self.time_played)?.retain(|character, _| !removed.contains(character));
-            lock(&self.quests)?.retain(|(character, _), _| !removed.contains(character));
             lock(&self.items)?.remove_owners(&removed);
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));

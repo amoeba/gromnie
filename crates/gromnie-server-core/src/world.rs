@@ -300,6 +300,8 @@ struct State {
     examinations: Throttle,
     /// By account.
     uses: Throttle,
+    /// NPCs who took something, and when they're done with it.
+    talking: HashMap<u32, f64>,
     /// By account.
     haircuts: Throttle,
     /// By account.
@@ -384,6 +386,7 @@ impl Default for World {
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
+                talking: HashMap::new(),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),

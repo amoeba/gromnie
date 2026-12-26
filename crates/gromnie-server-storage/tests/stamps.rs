@@ -62,7 +62,7 @@ async fn add(store: &dyn Store, name: &str) -> u32 {
 /// Have the world put an axe on the ground. Returns its ID.
 async fn place(store: &dyn Store) -> u32 {
     let spot = Spot {
-        position: Position::from_text("3991797797 108 108 0.005 1 0").unwrap(),
+        position: Position::from_text("2847146009 108 108 0.005 1 0").unwrap(),
         since: NOON,
     };
     let moved = store.move_items(0, &Move::place(AXE, spot)).await;
@@ -188,7 +188,7 @@ async fn the_operator_decides_which_items_there_are() {
              UPDATE quest_definitions SET min_delta = 5, temporary = 0 WHERE name = 'AxeBrogordQuest';
              UPDATE item_definitions SET quest = 'Unknown', temporary = 0 WHERE class = 30492;
              INSERT INTO item_placements (id, class, cell, x, y, z, qw, qz, respawn)
-                 VALUES (7, 258, 3991797797, 100.5, 100.0, 0.0, 1.0, 0.0, 9);",
+                 VALUES (7, 258, 2847146009, 100.5, 100.0, 0.0, 1.0, 0.0, 9);",
         )
         .unwrap();
     let [axe, letter] = temporary();
