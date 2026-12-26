@@ -97,6 +97,12 @@ player enters, so changes need a restart. The two that are there are temporary: 
 restart puts them back, unless you set `temporary` to 0 on the rows you change.
 `crates/gromnie-server-core/src/npcs.rs` says what the columns mean.
 
+An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
+`vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value
+the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
+can't be less than 1. So nobody can make money by selling what they just bought.
+Players can't buy or sell yet.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this

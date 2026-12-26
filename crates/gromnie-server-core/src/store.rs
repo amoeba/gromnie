@@ -42,6 +42,7 @@ use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
 use crate::items::books::{self, Page};
+use crate::items::deals::Deal;
 use crate::items::store::{Items, Moved};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -336,6 +337,14 @@ pub trait Store: Send + Sync + 'static {
         &'a self,
         character_id: u32,
         planned: &'a Move,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
+
+    /// Buy items, in the same way: completely or not at all, and only if the
+    /// character has exactly what the deal was planned with.
+    fn make_deal<'a>(
+        &'a self,
+        character_id: u32,
+        deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
 
     /// List a character's friends in the order of their IDs.
@@ -886,6 +895,14 @@ impl Store for MemoryStore {
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
         Box::pin(async move { lock(&self.items)?.change(character_id, planned) })
+    }
+
+    fn make_deal<'a>(
+        &'a self,
+        character_id: u32,
+        deal: &'a Deal,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { lock(&self.items)?.change(character_id, deal.change()) })
     }
 
     fn list_friends<'a>(

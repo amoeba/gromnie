@@ -19,6 +19,7 @@ use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::store::Store;
 
 use common::items::*;
+use common::vendors::{APPLES, buy, customer, refused, sell, traded, vendor};
 use common::*;
 
 /// The number of the option to ignore trade requests, from ACE's `CharacterOption`.
@@ -965,6 +966,57 @@ async fn nothing_changes_during_the_swap() {
     assert!(told.contains(&Told::TradeIsDone), "{told:?}");
     assert_eq!(test.has().await, [(bread, 4, 0)]);
     assert_eq!(test.has_items(bo).await, [(apples, 5, 0), (coin, 1, 0)]);
+}
+
+/// Ari is at a vendor and trades with Bo, and offers 5 apples and 100 pyreals.
+async fn trading_at_a_vendor() -> (Test, Player, Player, [u32; 2]) {
+    let test = customer(vec![vendor()]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let (mut alice, mut bob) = enter(&test, bo).await;
+    let has = test.has().await;
+    let [apples, coins] = [has[0].0, has[1].0];
+    start(&mut alice, &mut bob, bo).await;
+    for item in [apples, coins] {
+        alice.send(offer(item)).await;
+    }
+    bob.pushed();
+    (test, alice, bob, [apples, coins])
+}
+
+#[tokio::test]
+async fn offered_items_are_not_sold() {
+    let (test, mut alice, _bob, [apples, _]) = trading_at_a_vendor().await;
+    let bread = test.give(BREAD, 1).await;
+    let reason = "You can't sell what you offer in a trade.";
+    for wanted in [vec![(apples, 1)], vec![(bread, 1), (apples, 5)]] {
+        assert_eq!(refused(&test, &mut alice, sell(&wanted)).await, reason);
+    }
+    // Everything else is.
+    let told = traded(&mut alice, sell(&[(bread, 1)])).await;
+    assert!(told.contains(&Told::Contains(bread, vendor().id, 0)));
+    alice.send(reset()).await;
+    let told = traded(&mut alice, sell(&[(apples, 1)])).await;
+    assert!(
+        matches!(told[1], Told::Size(id, 4, _) if id == apples),
+        "{told:?}"
+    );
+}
+
+/// Otherwise the other one would see more coins than they get.
+#[tokio::test]
+async fn nobody_pays_with_offered_coins() {
+    let (test, mut alice, mut bob, [_, coins]) = trading_at_a_vendor().await;
+    let reason = "You don't have enough pyreals.";
+    let apple = [(APPLES, 1)];
+    assert_eq!(refused(&test, &mut alice, buy(&apple)).await, reason);
+    let more = test.give(PYREAL, 10).await;
+    traded(&mut alice, buy(&apple)).await;
+    let has = test.has().await;
+    assert!(has.contains(&(coins, 100, 0)) && has.contains(&(more, 3, 0)));
+    assert_eq!(refused(&test, &mut alice, buy(&apple)).await, reason);
+    assert_eq!(hears(&mut bob), [], "nothing about it changed");
+    alice.send(reset()).await;
+    traded(&mut alice, buy(&apple)).await;
 }
 
 /// How often the store is used until a swap is stored.

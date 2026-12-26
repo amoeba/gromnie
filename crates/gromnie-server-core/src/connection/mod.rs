@@ -36,6 +36,7 @@ mod state;
 mod titles;
 mod trade;
 mod training;
+mod vendors;
 mod world_entry;
 
 use admission::Admission;

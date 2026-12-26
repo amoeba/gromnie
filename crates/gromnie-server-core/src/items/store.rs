@@ -14,10 +14,19 @@ use super::{
 use crate::store::StoreError;
 
 /// A move that was made.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Moved {
-    /// The ID of the item that's new, if there is one.
-    pub new_id: Option<u32>,
+    /// The IDs of the items that are new, in the order of the plan.
+    pub new_ids: Vec<u32>,
+}
+
+/// An item that changed, as the first statement of `move_items` returns it.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct MovedRow {
+    pub id: u32,
+    pub class: u32,
+    pub container: u32,
+    pub place: u32,
 }
 
 pub(super) fn table(prefix: Option<&str>, name: &str) -> String {
@@ -119,7 +128,7 @@ pub fn remove_ground_items(prefix: Option<&str>) -> String {
 
 /// Statements that have to run in one transaction, in this order. Parameters of
 /// the first: what `move_parameters` returns. It changes
-/// everything or nothing, and returns the `id` of each item that changed. It
+/// everything or nothing, and returns a `MovedRow` for each item that changed. It
 /// does nothing if someone who takes part doesn't have exactly what they had before, or
 /// if an item isn't where it was on the ground.
 ///
@@ -133,7 +142,7 @@ pub fn move_items(prefix: Option<&str>) -> [String; 2] {
         [0, 1, 2, 3, 4, 5, 6, 7].map(field);
     [
         format!(
-            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id"
+            "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each(?3) WHERE (SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each(?1))) = (SELECT COUNT(*) FROM json_each(?2) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each(?2) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length(?2) ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id, class, container, place"
         ),
         format!("DELETE FROM {items} WHERE owner = 0"),
     ]
@@ -199,13 +208,33 @@ fn owner_of(container: u32, character: u32) -> u32 {
     }
 }
 
-/// What came of a move, from the IDs that the first statement of `move_items`
-/// returned.
-pub fn moved(planned: &Move, ids: &[u32]) -> Option<Moved> {
-    let known = |id: &u32| planned.changed.iter().any(|item| item.id == Some(*id));
-    (ids.len() == planned.changed.len()).then(|| Moved {
-        new_id: ids.iter().copied().find(|id| !known(id)),
-    })
+/// What came of a move, from what the first statement of `move_items` returned,
+/// in any order. `None` if that was nothing.
+pub fn moved(planned: &Move, rows: &[MovedRow]) -> Result<Option<Moved>, StoreError> {
+    if rows.is_empty() && !planned.changed.is_empty() {
+        return Ok(None);
+    }
+    let wrong = || StoreError::new("a move changed other items than it should have");
+    if rows.len() != planned.changed.len() {
+        return Err(wrong());
+    }
+    let is_new = |row: &&MovedRow| planned.changed.iter().all(|item| item.id != Some(row.id));
+    let rows: Vec<&MovedRow> = rows.iter().filter(is_new).collect();
+    let new = planned.changed.iter().filter(|item| item.id.is_none());
+    let new_ids = new.map(|new| {
+        // No two new items are in the same place, except for a pack and something
+        // else, as those have an order of their own.
+        let mut same = rows.iter().filter(|row| {
+            (row.class, row.container, row.place) == (new.class, new.container, new.place)
+        });
+        match (same.next(), same.next()) {
+            (Some(row), None) => Ok(row.id),
+            _ => Err(wrong()),
+        }
+    });
+    Ok(Some(Moved {
+        new_ids: new_ids.collect::<Result<_, _>>()?,
+    }))
 }
 
 /// The items in memory, by ID, with their owners.
@@ -275,10 +304,6 @@ impl Items {
         Ok(GiveItem::Given(ids[0]))
     }
 
-    fn next_id(&mut self) -> Result<u32, StoreError> {
-        self.next_ids(1).map(|ids| ids[0])
-    }
-
     /// Use up this many IDs, or none if there aren't that many.
     fn next_ids(&mut self, count: usize) -> Result<Vec<u32>, StoreError> {
         let first = u64::from(FIRST_ITEM_ID) + u64::from(self.created);
@@ -335,8 +360,9 @@ impl Items {
             return Ok(None);
         }
         // First, as it's the only thing that can fail.
-        let has_new = planned.changed.iter().any(|item| item.id.is_none());
-        let new_id = has_new.then(|| self.next_id()).transpose()?;
+        let new = planned.changed.iter().filter(|item| item.id.is_none());
+        let new_ids = self.next_ids(new.count())?;
+        let mut unused = new_ids.iter().copied();
         for change in &planned.changed {
             let ChangedItem {
                 id,
@@ -346,7 +372,7 @@ impl Items {
                 place,
                 ..
             } = *change;
-            let Some(id) = id.or(new_id) else {
+            let Some(id) = id.or_else(|| unused.next()) else {
                 continue;
             };
             self.locations.remove(&id);
@@ -367,7 +393,7 @@ impl Items {
             };
             self.items.insert(id, (owner, item));
         }
-        Ok(Some(Moved { new_id }))
+        Ok(Some(Moved { new_ids }))
     }
 
     pub(crate) fn remove_owners(&mut self, owners: &[u32]) {
