@@ -121,11 +121,23 @@ fn hash(password: &str) -> Result<String, StoreError> {
     Ok(hash.to_string())
 }
 
+fn damaged(why: impl std::fmt::Display) -> StoreError {
+    StoreError::new(format!("the stored password hash is damaged: {why}"))
+}
+
+/// A damaged hash is an error, as the password isn't what's wrong then.
 fn verify(password: &str, hash: &str) -> Result<bool, StoreError> {
-    match Argon2::default().verify_password(password.as_bytes(), hash) {
+    let hash = PasswordHash::new(hash).map_err(damaged)?;
+    // Without these or with a shorter one, argon2 would only say that the
+    // password is wrong.
+    let length = hash.hash.as_ref().map(|output| output.len());
+    if hash.salt.is_none() || length != Some(Params::DEFAULT_OUTPUT_LEN) {
+        return Err(damaged("it's incomplete"));
+    }
+    match Argon2::default().verify_password(password.as_bytes(), &hash) {
         Ok(()) => Ok(true),
         Err(HashError::PasswordInvalid) => Ok(false),
-        Err(err) => Err(failed(err)),
+        Err(err) => Err(damaged(err)),
     }
 }
 

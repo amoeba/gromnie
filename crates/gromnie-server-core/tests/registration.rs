@@ -67,3 +67,51 @@ async fn repeated_logins_are_checked_once() {
         assert_eq!(got_in(&mut bob).await, right, "{password}");
     }
 }
+
+/// Then it's not the player's fault, so the log has to say so.
+#[tokio::test]
+async fn nobody_gets_in_with_a_damaged_hash() {
+    let good = Passwords::inline().hash("pw").await.unwrap();
+    let (without_output, output) = good.rsplit_once('$').unwrap();
+    let (without_salt, _) = without_output.rsplit_once('$').unwrap();
+    for damaged in [
+        "",
+        "pw",
+        without_salt,
+        without_output,
+        &format!("{without_output}$"),
+        &format!("{without_output}${}", &output[..22]),
+        &good[..good.len() - 1],
+        &good.replace("argon2id", "argon2ix"),
+    ] {
+        let server = Server::new();
+        let created = server.store.create_account("bob", damaged, 0.0);
+        assert!(created.await.unwrap());
+        for password in ["pw", "", damaged] {
+            let mut bob = server.connect("bob");
+            bob.send(login_request_with("bob", password)).await;
+            assert!(!got_in(&mut bob).await, "{damaged}");
+            let log = bob.log();
+            assert!(log.contains("STORE_ERROR ensure_account(bob)"), "{log}");
+            assert!(log.contains("hash is damaged"), "{log}");
+            assert!(!log.contains("password mismatch"), "{log}");
+            assert!(!log.contains("$argon2"), "{log}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_debug_output_of_an_account_leaves_out_the_hash() {
+    let server = Server::new();
+    server.add("bob", "Bob").await;
+    let account = server.store.get_account("bob").await.unwrap().unwrap();
+    let hash = account.password_hash.clone();
+    assert!(hash.starts_with("$argon2id$"));
+    for output in [format!("{account:?}"), format!("{account:#?}")] {
+        assert!(output.contains("bob"), "{output}");
+        assert!(
+            !output.contains("$argon2") && !output.contains(&hash),
+            "{output}"
+        );
+    }
+}
