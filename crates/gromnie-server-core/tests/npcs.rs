@@ -42,6 +42,7 @@ fn npc(meters: f32) -> NpcRecord {
     NpcRecord {
         x: SPAWN[0],
         y: SPAWN[1] + meters,
+        shop: None,
         ..greeter
     }
 }
