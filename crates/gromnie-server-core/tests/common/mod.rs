@@ -185,6 +185,13 @@ impl FlakyStore {
         })
     }
 
+    /// It can also get stuck right after a move is stored.
+    async fn unless_stuck(&self) {
+        while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Run `future` until it waits for this store, and return the rest of it.
     pub fn start<'a, T>(
         &self,
@@ -404,11 +411,7 @@ impl Store for FlakyStore {
             }
             let moved = self.unless_failing(self.inner.move_items(id, planned));
             let moved = moved.await?;
-            // It can also get stuck right after the move.
-            while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0
-            {
-                tokio::task::yield_now().await;
-            }
+            self.unless_stuck().await;
             if self.lost_moves.load(Ordering::Relaxed) {
                 return Err(StoreError::new("connection lost"));
             }
@@ -425,7 +428,9 @@ impl Store for FlakyStore {
             if let Some((owner, earlier)) = earlier {
                 assert!(self.inner.move_items(owner, &earlier).await?.is_some());
             }
-            self.unless_failing(self.inner.make_deal(id, deal)).await
+            let moved = self.unless_failing(self.inner.make_deal(id, deal)).await?;
+            self.unless_stuck().await;
+            Ok(moved)
         })
     }
 

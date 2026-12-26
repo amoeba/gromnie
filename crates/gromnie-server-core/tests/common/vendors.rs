@@ -1,8 +1,9 @@
 //! Players at a vendor.
 
-use asheron_rs::enums::{GameEvent, S2CMessage, WeenieError};
+use asheron_rs::enums::{GameAction, GameEvent, S2CMessage, WeenieError};
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 
+use super::allegiance::words;
 use super::items::*;
 use super::*;
 
@@ -10,6 +11,11 @@ pub const USED: u32 = GameEvent::ItemUseDone as u32;
 pub const SHOP: u32 = GameEvent::VendorVendorInfo as u32;
 pub const REASON: u32 = GameEvent::CommunicationTransientString as u32;
 pub const SOUND: u32 = S2CMessage::EffectsSoundEvent as u32;
+
+// What the temporary vendor sells, for 7, 5 and 65 pyreals.
+pub const APPLES: u32 = 0x7F00_0000;
+pub const LOAVES: u32 = 0x7F00_0001;
+pub const SACKS: u32 = 0x7F00_0002;
 
 pub const FAR: &str = "You're too far away.";
 
@@ -25,12 +31,38 @@ pub fn event(received: &Received) -> u32 {
     }
 }
 
-/// Ari, with 5 apples, 5 loaves of bread and 100 pyreals as everyone has first,
-/// who has used the vendor.
-pub async fn shopping(npcs: Vec<NpcRecord>) -> (Test, Player) {
+pub fn buy_from(vendor: u32, wanted: &[(u32, u32)]) -> Vec<u8> {
+    let mut data = vec![vendor, wanted.len() as u32];
+    data.extend(wanted.iter().flat_map(|(good, amount)| [*amount, *good]));
+    data.push(0); // Pyreals
+    game_action(GameAction::VendorBuy as u32, &words(&data))
+}
+
+pub fn buy(wanted: &[(u32, u32)]) -> Vec<u8> {
+    buy_from(vendor().id, wanted)
+}
+
+pub fn sell_to(vendor: u32, wanted: &[(u32, u32)]) -> Vec<u8> {
+    let mut data = vec![vendor, wanted.len() as u32];
+    data.extend(wanted.iter().flat_map(|(item, amount)| [*amount, *item]));
+    game_action(GameAction::VendorSell as u32, &words(&data))
+}
+
+pub fn sell(wanted: &[(u32, u32)]) -> Vec<u8> {
+    sell_to(vendor().id, wanted)
+}
+
+/// Ari, with 5 apples and 100 pyreals.
+pub async fn customer(npcs: Vec<NpcRecord>) -> Test {
     let test = Test::with_npcs(npcs).await;
     test.give(APPLE, 5).await;
     test.give(PYREAL, 100).await;
+    test
+}
+
+/// The same, in the world.
+pub async fn shopping(npcs: Vec<NpcRecord>) -> (Test, Player) {
+    let test = customer(npcs).await;
     let player = test.play().await;
     (test, player)
 }

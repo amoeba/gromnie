@@ -14,26 +14,10 @@ use common::vendors::*;
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 
-// What the temporary vendor sells, for 7, 5 and 65 pyreals.
-const APPLES: u32 = 0x7F00_0000;
-const LOAVES: u32 = 0x7F00_0001;
-const SACKS: u32 = 0x7F00_0002;
-
 const EXPENSIVE: &str = "You don't have enough pyreals.";
 const NO_ROOM: &str = "You don't have enough room in your main pack to buy that.";
 const HEAVY: &str = "You are too encumbered to buy that!";
 const FAILED: &str = "You can't buy that.";
-
-fn buy_from(vendor: u32, wanted: &[(u32, u32)]) -> Vec<u8> {
-    let mut data = vec![vendor, wanted.len() as u32];
-    data.extend(wanted.iter().flat_map(|(good, amount)| [*amount, *good]));
-    data.push(0); // Pyreals
-    game_action(GameAction::VendorBuy as u32, &words(&data))
-}
-
-fn buy(wanted: &[(u32, u32)]) -> Vec<u8> {
-    buy_from(vendor().id, wanted)
-}
 
 /// The order is that of retail captures.
 #[tokio::test]

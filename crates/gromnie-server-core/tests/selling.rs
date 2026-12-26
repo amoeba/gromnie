@@ -17,16 +17,6 @@ const UNWANTED: &str = "This vendor doesn't buy that.";
 const NOT_EMPTY: &str = "You can't sell a pack that isn't empty.";
 const NO_ROOM: &str = "You do not have enough free pack space to sell that!";
 
-fn sell_to(vendor: u32, wanted: &[(u32, u32)]) -> Vec<u8> {
-    let mut data = vec![vendor, wanted.len() as u32];
-    data.extend(wanted.iter().flat_map(|(item, amount)| [*amount, *item]));
-    game_action(GameAction::VendorSell as u32, &words(&data))
-}
-
-fn sell(wanted: &[(u32, u32)]) -> Vec<u8> {
-    sell_to(vendor().id, wanted)
-}
-
 /// The order is that of retail captures. This vendor pays 0.9 times the value.
 #[tokio::test]
 async fn vendors_buy_what_players_have() {

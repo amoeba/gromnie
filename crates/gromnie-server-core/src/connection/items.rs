@@ -29,7 +29,7 @@ use crate::items::store::Moved;
 use crate::items::{Item, Move, ON_GROUND, Spot, definitions};
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
-use crate::world::gifts::Gift;
+use crate::world::gifts::{Gift, Gifts};
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::{Presence, World};
 
@@ -707,22 +707,8 @@ impl Connection {
             let new = lying(&inventory.after(planned, &moved.new_ids));
             turn.finish(&gone, new, spot, self.presence.as_mut());
         }
-        let mut outputs = Vec::new();
-        for id in received.left_ground {
-            outputs.extend(self.build_ground_item_gone(id));
-        }
-        self.flow.load = Load::new(&before);
-        let mut load = Load::new(&carried(&inventory.after(planned, &moved.new_ids)));
-        for Gift { item, .. } in &received.gifts {
-            // Otherwise the move knew about it, and may have changed it.
-            if !self.flow.load.remove(item.id) {
-                load.add(item);
-            }
-        }
-        for gift in received.gifts {
-            outputs.extend(self.build_gift(gift));
-        }
-        let old = std::mem::replace(&mut self.flow.load, load);
+        let after = carried(&inventory.after(planned, &moved.new_ids));
+        let (mut outputs, old) = self.build_received(received, &before, &after);
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -731,6 +717,34 @@ impl Connection {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
         Ok((outputs, moved))
+    }
+
+    /// Tell the client about gifts that came before it hears about a change to what
+    /// the player carries. That was `before` and is now `after`. The client's
+    /// totals are in `flow.load` then. Returns those it had until the change, too.
+    pub(super) fn build_received(
+        &mut self,
+        received: Gifts,
+        before: &[Item],
+        after: &[Item],
+    ) -> (Vec<Vec<u8>>, Load) {
+        let mut outputs = Vec::new();
+        for id in received.left_ground {
+            outputs.extend(self.build_ground_item_gone(id));
+        }
+        self.flow.load = Load::new(before);
+        let mut load = Load::new(after);
+        for Gift { item, .. } in &received.gifts {
+            // Otherwise the change knew about it, and may have changed it.
+            if !self.flow.load.remove(item.id) {
+                load.add(item);
+            }
+        }
+        for gift in received.gifts {
+            outputs.extend(self.build_gift(gift));
+        }
+        let old = std::mem::replace(&mut self.flow.load, load);
+        (outputs, old)
     }
 
     async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {

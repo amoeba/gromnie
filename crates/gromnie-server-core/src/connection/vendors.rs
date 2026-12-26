@@ -13,7 +13,7 @@ use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1, ObjectId, PackableList, VendorProfile};
 
 use super::Connection;
-use super::items::{Place, container_type, describe, total_burden, total_coins};
+use super::items::{Load, Place, container_type, describe, total_burden};
 use crate::items::deals::{Exchange, NoDeal, PYREAL};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
@@ -21,7 +21,7 @@ use crate::items::{Item, Stack};
 use crate::npcs::Npc;
 use crate::protocol;
 use crate::vendors::{Good, Shop};
-use crate::world::Used;
+use crate::world::{Presence, Used};
 
 const CANNOT_BUY: &str = "You can't buy that.";
 const CANNOT_SELL: &str = "You can't sell that.";
@@ -177,15 +177,16 @@ impl Connection {
             _ => Refused::Impossible,
         })?;
         let after = purchase.after(&inventory, &vec![0; purchase.given.len()]);
-        let burden = total_burden(after.iter());
         let max_burden = self.max_burden(character_id).await;
-        if burden > max_burden.map_err(|_| Refused::Impossible)? {
+        if total_burden(after.iter()) > max_burden.map_err(|_| Refused::Impossible)? {
             // As in ACE
             return Err(Refused::Because("You are too encumbered to buy that!"));
         }
-        self.store_deal(vendor, &mut purchase).await?;
+        let stored = self.store_deal(vendor, &inventory, &mut purchase).await;
+        let (mut outputs, old) = stored?;
 
-        let mut outputs = self.build_item_total(PropertyInt::CoinValue, total_coins(&after));
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         for coins in &purchase.taken {
             outputs.extend(match coins.stack.amount {
                 0 => self.build_item_gone(coins.id),
@@ -193,7 +194,7 @@ impl Connection {
             });
         }
         outputs.extend(self.build_sound(Sound::PickUpItem));
-        if burden != total_burden(inventory.items().iter()) {
+        if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
         outputs.extend(self.build_given(&inventory, &purchase));
@@ -229,12 +230,11 @@ impl Connection {
             }
             _ => Refused::Impossible,
         })?;
-        let after = sale.after(&inventory, &vec![0; sale.given.len()]);
-        self.store_deal(vendor, &mut sale).await?;
+        let stored = self.store_deal(vendor, &inventory, &mut sale).await;
+        let (mut outputs, old) = stored?;
 
-        let burden = total_burden(after.iter());
-        let mut outputs = Vec::new();
-        if burden != total_burden(inventory.items().iter()) {
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
         for item in &sale.taken {
@@ -247,15 +247,22 @@ impl Connection {
             outputs.extend(self.build_item_position(item.id, vendor, 0, container_type(item)));
         }
         outputs.extend(self.build_sound(Sound::PickUpItem));
-        outputs.extend(self.build_item_total(PropertyInt::CoinValue, total_coins(&after)));
+        outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         outputs.extend(self.build_given(&inventory, &sale));
         outputs.extend(self.build_shop(vendor, shop));
         outputs.extend(self.build_use_done(WeenieError::None));
         Ok(outputs)
     }
 
-    /// Store a deal, and give the new items their IDs.
-    async fn store_deal(&mut self, vendor: u32, exchange: &mut Exchange) -> Result<(), Refused> {
+    /// Store a deal, and give the new items their IDs. Returns what the client is
+    /// told first, and its totals until the deal. Those after it are in
+    /// `flow.load`.
+    async fn store_deal(
+        &mut self,
+        vendor: u32,
+        inventory: &Inventory,
+        exchange: &mut Exchange,
+    ) -> Result<(Vec<Vec<u8>>, Load), Refused> {
         let (character_id, name) = self.actor_identity();
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {
             Ok(Some(moved)) => moved,
@@ -268,6 +275,9 @@ impl Connection {
                 return Err(Refused::Impossible);
             }
         };
+        // The new totals count what others gave the player until now.
+        let received = self.presence.as_mut().map(Presence::take_gifts);
+        let after = exchange.after(inventory, &moved.new_ids);
         for (item, id) in exchange.given.iter_mut().zip(moved.new_ids) {
             item.id = id;
         }
@@ -282,7 +292,7 @@ impl Connection {
             sum(&exchange.given),
             sum(&exchange.taken),
         ));
-        Ok(())
+        Ok(self.build_received(received.unwrap_or_default(), inventory.items(), &after))
     }
 
     /// Tell the client about new items, each in front of the one before it.
