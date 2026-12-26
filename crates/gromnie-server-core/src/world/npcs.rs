@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 
 use super::{Presence, Sighting, World};
+use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::npcs::Npc;
@@ -130,6 +131,20 @@ impl Presence {
         let npc = self.world.npcs.get(id)?;
         let sees = self.seen_npcs.contains(&id) && here.can_see(&npc.position, true);
         sees.then(|| npc.clone())
+    }
+
+    /// One of what a vendor in sight of someone at `here` sells, by the good's ID.
+    pub(super) fn good_in_sight(&self, here: &Position, id: u32) -> Option<Stack> {
+        let vendors = self.seen_npcs.iter();
+        let mut vendors = vendors.filter_map(|vendor| self.npc_in_sight(here, *vendor));
+        vendors.find_map(|vendor| {
+            let mut goods = vendor.shop.as_ref()?.goods.iter();
+            let good = goods.find(|good| good.id == id)?;
+            Some(Stack {
+                definition: good.definition.clone(),
+                amount: 1,
+            })
+        })
     }
 
     /// Whether the account may use something now. If so, that counts as one use,

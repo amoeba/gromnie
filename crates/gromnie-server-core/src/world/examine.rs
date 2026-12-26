@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::{News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
+use crate::items::Stack;
 use crate::npcs::Npc;
 use crate::squelch;
 use crate::time_played::{MAX_STEP, format_birthday};
@@ -167,6 +168,16 @@ impl Presence {
         }
         let sheet = state.sheet(target, success, now);
         Some(Examined::Player(Box::new(sheet)))
+    }
+
+    /// An item that the player doesn't carry, but that the client was told about
+    /// and still sees: on the ground, or what a vendor sells. Everyone in sight of
+    /// a vendor can open its window, so it doesn't matter whether they did.
+    pub(crate) fn item_in_sight(&self, id: u32) -> Option<Stack> {
+        let state = self.world()?;
+        let here = *state.sessions.get(&self.character)?.body.position();
+        let lying = state.ground.in_sight(&here, &self.seen_items, id);
+        lying.or_else(|| self.good_in_sight(&here, id))
     }
 
     fn change_details(&self, change: impl FnOnce(&mut Details)) -> bool {

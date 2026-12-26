@@ -2,6 +2,7 @@
 //! connect to it.
 
 pub mod allegiance;
+pub mod examining;
 pub mod items;
 pub mod looks;
 mod messages;
