@@ -247,7 +247,6 @@ impl Fellowships {
         let ready: Vec<u32> = ready.collect();
         let mut outbox = Vec::new();
         for id in ready {
-            self.vitals_due.insert(id, now + VITALS_INTERVAL);
             let fellowship = self.membership.get(&id);
             let fellowship = fellowship.and_then(|id| self.fellowships.get(id));
             let (Some(fellowship), Some(fellow)) = (fellowship, self.online.get(&id)) else {
@@ -256,7 +255,12 @@ impl Fellowships {
             let fellow = Arc::new(fellow.clone());
             let members = fellowship.members.iter();
             let watching = members.filter(|member| self.watching.contains(member));
+            let told = outbox.len();
             outbox.extend(watching.map(|member| (*member, Event::Vitals(fellow.clone()))));
+            // Players who open the panel later get everything then.
+            if outbox.len() > told {
+                self.vitals_due.insert(id, now + VITALS_INTERVAL);
+            }
         }
         outbox
     }
@@ -759,6 +763,23 @@ mod tests {
         assert_eq!(f.change(0.0, healthier(2, 5)), told(5));
         f.expire(200.0);
         assert!(f.vitals_due.is_empty() && f.changed_vitals.is_empty());
+    }
+
+    #[test]
+    fn vitals_that_nobody_was_told_about_do_not_delay_the_next() {
+        let mut f = led_by_1(1..=2, &[]);
+        f.act(NOW, 1, Action::RequestUpdate(true));
+        assert_eq!(f.change(NOW, healthier(2, 1)), [], "not a fellow yet");
+        join(&mut f, 1, 2);
+        let told = [(1, vitals(healthier(2, 2)))];
+        assert_eq!(f.change(NOW + 1.0, healthier(2, 2)), told);
+
+        // The same goes for a fellow while no panel is open.
+        f.act(NOW + 10.0, 1, Action::RequestUpdate(false));
+        assert_eq!(f.change(NOW + 10.0, healthier(2, 3)), []);
+        f.act(NOW + 11.0, 1, Action::RequestUpdate(true));
+        let told = [(1, vitals(healthier(2, 4)))];
+        assert_eq!(f.change(NOW + 11.0, healthier(2, 4)), told);
     }
 
     #[test]
