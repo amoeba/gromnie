@@ -29,7 +29,7 @@ also uses the messages about items, and `CommunicationWeenieError`. NPCs also us
 Tells, and the messages of Examining players. Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
-items and Examining players. Inscriptions also use `ItemAppraise` and
+items and Examining players. Items also use `ItemAppraise` and
 `ItemSetAppraiseInfo`, which are listed under Examining players.
 
 | Mechanic | Kind | Messages |

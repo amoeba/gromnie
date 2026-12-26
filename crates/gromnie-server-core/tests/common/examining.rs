@@ -1,0 +1,74 @@
+//! Examining items.
+
+use std::collections::BTreeMap;
+
+use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString};
+use asheron_rs::gameactions::ItemAppraise;
+use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use asheron_rs::types::ObjectId;
+use gromnie_server_core::protocol::encode_message;
+
+use super::items::read;
+use super::*;
+
+// Which parts a response has, from the masks in asheron-rs's protocol.xml.
+const INTS: u32 = 0x1;
+const STRINGS: u32 = 0x8;
+
+/// The payload of the only event, which has to be this one.
+pub fn event(received: &[Received], expected: GameEvent) -> &[u8] {
+    let [(GAME_EVENT, payload)] = received else {
+        panic!("{received:?}");
+    };
+    assert_eq!(payload[8..12], (expected as u32).to_le_bytes());
+    &payload[12..]
+}
+
+/// What a player sees of an item.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub success: bool,
+    pub flags: u32,
+    pub ints: BTreeMap<u32, i32>,
+    pub strings: BTreeMap<u32, String>,
+}
+
+impl Seen {
+    pub fn new(ints: &[(PropertyInt, i32)], strings: &[(PropertyString, &str)]) -> Self {
+        let string_flag = if strings.is_empty() { 0 } else { STRINGS };
+        let strings = strings.iter().map(|(k, v)| (k.clone() as u32, (*v).into()));
+        Self {
+            success: true,
+            flags: INTS | string_flag,
+            ints: ints.iter().map(|(k, v)| (k.clone() as u32, *v)).collect(),
+            strings: strings.collect(),
+        }
+    }
+}
+
+pub async fn examine(player: &mut Player, item: u32) -> Seen {
+    let appraise = ItemAppraise {
+        object_id: ObjectId(item),
+    };
+    let ask = game_action(GameAction::ItemAppraise as u32, &encode_message(&appraise));
+    let received = player.send(ask).await;
+    let info: ItemSetAppraiseInfo = read(event(&received, GameEvent::ItemSetAppraiseInfo));
+    assert_eq!(info.object_id, ObjectId(item));
+    let ints = info.int_properties.into_iter().flat_map(|t| {
+        assert_eq!(t.max_size, 16, "as in retail");
+        t.table
+    });
+    let strings = info.string_properties.into_iter().flat_map(|t| {
+        assert_eq!(t.max_size, 8, "as in retail");
+        t.table
+    });
+    Seen {
+        success: info.success,
+        flags: info.flags,
+        ints: ints.map(|(k, v)| (k as u32, v)).collect(),
+        strings: strings.map(|(k, v)| (k as u32, v)).collect(),
+    }
+}
+
+pub const VALUE: PropertyInt = PropertyInt::Value;
+pub const BURDEN: PropertyInt = PropertyInt::EncumbranceVal;

@@ -7,7 +7,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{GameAction, GameEvent, ItemType};
-use asheron_rs::gameevents::{ItemSetAppraiseInfo, VendorVendorInfo};
+use asheron_rs::gameevents::VendorVendorInfo;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1};
 use common::allegiance::{TEXT, events, words};
@@ -17,10 +17,8 @@ use gromnie_server_core::store::MemoryStore;
 use gromnie_server_core::vendors::ShopRecord;
 
 const USE: u32 = GameAction::InventoryUseEvent as u32;
-const EXAMINE: u32 = GameAction::ItemAppraise as u32;
 const USED: u32 = GameEvent::ItemUseDone as u32;
 const TOLD: u32 = GameEvent::CommunicationHearDirectSpeech as u32;
-const EXAMINED: u32 = GameEvent::ItemSetAppraiseInfo as u32;
 const SHOP: u32 = GameEvent::VendorVendorInfo as u32;
 
 const APPLE: u32 = 258;
@@ -182,18 +180,4 @@ async fn a_shop_that_is_too_far_away_does_not_open() {
     assert_eq!(events(&received, SHOP).len(), 0);
     let text = only(&received, TEXT);
     assert!(text.windows(7).any(|part| part == b"too far"));
-}
-
-/// As for the items that players carry, there's nothing more to see yet. But the
-/// client waits for an answer.
-#[tokio::test]
-async fn examining_goods_gets_an_answer() {
-    let vendor = vendor();
-    let (_server, mut ari) = enter(vec![vendor.clone()]).await;
-    use_object(&mut ari, vendor.id).await;
-    let received = ari.send(game_action(EXAMINE, &words(&[0x7F00_0000]))).await;
-    let answers = events(&received, EXAMINED);
-    assert_eq!(answers.len(), 1);
-    let answer: ItemSetAppraiseInfo = read(&answers[0]);
-    assert_eq!(answer.object_id.0, 0x7F00_0000);
 }

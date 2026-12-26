@@ -1,4 +1,4 @@
-//! Inscribing items, and what an item that a player carries looks like up close.
+//! Inscribing items, and what an item looks like up close.
 
 use asheron_rs::enums::{ObjectDescriptionFlag, PropertyInt, PropertyString};
 use asheron_rs::gameactions::WritingSetInscription;
@@ -8,7 +8,7 @@ use super::Connection;
 use super::examine::{int, properties};
 use super::items::parse;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
-use crate::items::{Definition, is_item_id};
+use crate::items::{Definition, Stack, is_item_id};
 use crate::protocol;
 
 /// What there is to know about an item.
@@ -61,10 +61,18 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
 }
 
 impl Connection {
-    /// Look closely at an item. `None` if the player doesn't carry it.
+    /// An item that the player may examine, and its burden with everything that's
+    /// in it. `None` if they neither see nor carry it, so nobody can find out that
+    /// it exists. Everything that shows items to players has to be in here.
     ///
-    /// TODO: Retail also showed items that lie on the ground.
-    pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
+    /// TODO: What the partner offers in a trade, and what others wield.
+    async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
+        let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
+        if let Some(stack) = in_sight {
+            // Only empty packs can lie on the ground or be for sale.
+            let burden = stack.burden();
+            return Some((stack, burden));
+        }
         if !is_item_id(id) {
             return None;
         }
@@ -73,16 +81,27 @@ impl Connection {
         let item = inventory.items().iter().find(|item| item.id == id)?;
         let contents = inventory.contents(id).map(|item| item.stack.burden());
         let burden = contents.fold(item.stack.burden(), u32::saturating_add);
-        let definition = &item.stack.definition;
+        Some((item.stack.clone(), burden))
+    }
+
+    /// Look closely at an item. `None` if the player may not.
+    pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
+        let (stack, burden) = self.find_item(id).await?;
+        let definition = &stack.definition;
         let book = match definition.max_pages {
             Some(max_pages) => self.load_pages(definition.class, max_pages).await.ok(),
             None => None,
         };
+        // What vendors sell isn't an item yet, so nobody wrote on it.
+        let inscription = match is_item_id(id) {
+            true => self.load_inscription(id).await,
+            false => None,
+        };
         Some(ItemSheet {
-            value: item.stack.value(),
+            value: stack.value(),
             burden,
             pages: book.map(|(max_pages, pages)| (pages.len() as u32, max_pages)),
-            inscription: self.load_inscription(id).await,
+            inscription,
         })
     }
 

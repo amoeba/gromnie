@@ -4,13 +4,13 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString};
-use asheron_rs::gameactions::{InventoryUseEvent, ItemAppraise};
-use asheron_rs::gameevents::{ItemSetAppraiseInfo, WritingBookOpen};
+use asheron_rs::gameactions::InventoryUseEvent;
+use asheron_rs::gameevents::WritingBookOpen;
 use asheron_rs::types::ObjectId;
+use common::examining::*;
 use common::items::{APPLE, SACK, Test, Told, drop_item, give, inscribe, put, read, tell};
 use common::*;
 use gromnie_server_core::items::FIRST_ITEM_ID;
@@ -21,74 +21,12 @@ use gromnie_server_core::store::Store;
 /// The class ID of Guide to Chat.
 const GUIDE: u32 = 29328;
 
-// Which parts a response has, from the masks in asheron-rs's protocol.xml.
-const INTS: u32 = 0x1;
-const STRINGS: u32 = 0x8;
-
 impl Test {
     async fn text(&self, item: u32) -> Option<String> {
         let inscription = self.store.inner.inscription(item).await.unwrap();
         inscription.map(|inscription| inscription.text)
     }
 }
-
-/// The payload of the only event, which has to be this one.
-fn event(received: &[Received], expected: GameEvent) -> &[u8] {
-    let [(GAME_EVENT, payload)] = received else {
-        panic!("{received:?}");
-    };
-    assert_eq!(payload[8..12], (expected as u32).to_le_bytes());
-    &payload[12..]
-}
-
-/// What a player sees of an item.
-#[derive(Debug, Default, PartialEq)]
-struct Seen {
-    success: bool,
-    flags: u32,
-    ints: BTreeMap<u32, i32>,
-    strings: BTreeMap<u32, String>,
-}
-
-impl Seen {
-    fn new(ints: &[(PropertyInt, i32)], strings: &[(PropertyString, &str)]) -> Self {
-        let string_flag = if strings.is_empty() { 0 } else { STRINGS };
-        let strings = strings.iter().map(|(k, v)| (k.clone() as u32, (*v).into()));
-        Self {
-            success: true,
-            flags: INTS | string_flag,
-            ints: ints.iter().map(|(k, v)| (k.clone() as u32, *v)).collect(),
-            strings: strings.collect(),
-        }
-    }
-}
-
-async fn examine(player: &mut Player, item: u32) -> Seen {
-    let appraise = ItemAppraise {
-        object_id: ObjectId(item),
-    };
-    let ask = game_action(GameAction::ItemAppraise as u32, &encode_message(&appraise));
-    let received = player.send(ask).await;
-    let info: ItemSetAppraiseInfo = read(event(&received, GameEvent::ItemSetAppraiseInfo));
-    assert_eq!(info.object_id, ObjectId(item));
-    let ints = info.int_properties.into_iter().flat_map(|t| {
-        assert_eq!(t.max_size, 16, "as in retail");
-        t.table
-    });
-    let strings = info.string_properties.into_iter().flat_map(|t| {
-        assert_eq!(t.max_size, 8, "as in retail");
-        t.table
-    });
-    Seen {
-        success: info.success,
-        flags: info.flags,
-        ints: ints.map(|(k, v)| (k as u32, v)).collect(),
-        strings: strings.map(|(k, v)| (k as u32, v)).collect(),
-    }
-}
-
-const VALUE: PropertyInt = PropertyInt::Value;
-const BURDEN: PropertyInt = PropertyInt::EncumbranceVal;
 
 #[tokio::test]
 async fn a_player_examines_what_they_carry() {
