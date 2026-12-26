@@ -334,6 +334,13 @@ pub enum GameEventMsg {
     FellowshipUpdated {
         fellowship: FellowshipInfo,
     },
+    /// A member joined the fellowship or changed. Joining isn't about this
+    /// character, which gets `FellowshipUpdated` for that.
+    FellowshipMemberUpdated {
+        member: FellowInfo,
+        /// What changed: 1 is everything, 2 the level and 3 the vitals.
+        update_type: u32,
+    },
     /// A member left the fellowship. It may be this character.
     FellowshipMemberQuit {
         member_id: u32,

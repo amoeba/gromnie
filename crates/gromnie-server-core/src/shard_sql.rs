@@ -5,7 +5,9 @@
 //! database, or `None` for D1.
 
 use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
-use crate::store::MAX_CHARACTERS;
+use crate::store::{
+    AddCharacter, FIRST_CHARACTER_ID, LAST_CHARACTER_ID, MAX_CHARACTERS, StoreError,
+};
 
 struct Tables {
     characters: String,
@@ -140,25 +142,66 @@ pub fn select_characters(prefix: Option<&str>) -> String {
     )
 }
 
-/// Parameters: account, name, creation time, setup ID, heritage group and
-/// gender. Returns the ID, or nothing if the account is full or the name is in
-/// use. Older databases can have the same name more than once, so this can't be
-/// a unique index.
-pub fn add_character(prefix: Option<&str>) -> String {
+/// Selects `count`: how many characters have an ID that isn't one of a player.
+pub fn count_wrong_ids(prefix: Option<&str>) -> String {
+    let characters = Tables::new(prefix).characters;
+    format!(
+        "SELECT COUNT(*) AS count FROM {characters} WHERE id NOT BETWEEN {FIRST_CHARACTER_ID} AND {LAST_CHARACTER_ID}"
+    )
+}
+
+/// Refuse a database that has some of those.
+pub fn check_ids(wrong: u32) -> Result<(), StoreError> {
+    if wrong == 0 {
+        return Ok(());
+    }
+    Err(StoreError::new(format!(
+        "the shard database is from an older version: the IDs of {wrong} characters aren't in the range of players. Delete that database to start with an empty one"
+    )))
+}
+
+/// Selects the `id` that the next character gets. It's after
+/// `LAST_CHARACTER_ID` if none are left.
+fn next_id(prefix: Option<&str>) -> String {
     let Tables {
         characters,
         last_removed,
         ..
     } = Tables::new(prefix);
     format!(
-        "INSERT INTO {characters} (id, account, name, created_at, setup_id, heritage_group, gender) SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM {characters}), 0), COALESCE((SELECT id FROM {last_removed}), 0)), ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT COUNT(*) FROM {characters} WHERE account = ?1) < {MAX_CHARACTERS} AND NOT EXISTS (SELECT 1 FROM {characters} WHERE name = ?2 COLLATE NOCASE) RETURNING id"
+        "SELECT MAX({FIRST_CHARACTER_ID}, 1 + COALESCE((SELECT MAX(id) FROM {characters}), 0), 1 + COALESCE((SELECT id FROM {last_removed}), 0)) AS id"
     )
 }
 
-/// Parameter: account.
-pub fn count_characters(prefix: Option<&str>) -> String {
+/// Parameters: account, name, creation time, setup ID, heritage group and
+/// gender. Returns the ID, or nothing if the account is full, the name is in
+/// use, or no IDs are left. Older databases can have the same name more than
+/// once, so this can't be a unique index.
+pub fn add_character(prefix: Option<&str>) -> String {
     let Tables { characters, .. } = Tables::new(prefix);
-    format!("SELECT COUNT(*) AS count FROM {characters} WHERE account = ?1")
+    let next = next_id(prefix);
+    format!(
+        "INSERT INTO {characters} (id, account, name, created_at, setup_id, heritage_group, gender) SELECT id, ?1, ?2, ?3, ?4, ?5, ?6 FROM ({next}) WHERE id <= {LAST_CHARACTER_ID} AND (SELECT COUNT(*) FROM {characters} WHERE account = ?1) < {MAX_CHARACTERS} AND NOT EXISTS (SELECT 1 FROM {characters} WHERE name = ?2 COLLATE NOCASE) RETURNING id"
+    )
+}
+
+/// Parameters: account and name. Selects `reason`: why `add_character` didn't
+/// add this character, for `not_added`.
+pub fn why_not_added(prefix: Option<&str>) -> String {
+    let Tables { characters, .. } = Tables::new(prefix);
+    let next = next_id(prefix);
+    format!(
+        "SELECT CASE WHEN (SELECT COUNT(*) FROM {characters} WHERE account = ?1) >= {MAX_CHARACTERS} THEN 'full' WHEN ({next}) > {LAST_CHARACTER_ID} AND NOT EXISTS (SELECT 1 FROM {characters} WHERE name = ?2 COLLATE NOCASE) THEN 'no IDs' ELSE 'name' END AS reason"
+    )
+}
+
+/// What to return for the `reason` that `why_not_added` selected.
+pub fn not_added(reason: &str) -> Result<AddCharacter, StoreError> {
+    match reason {
+        "full" => Ok(AddCharacter::AccountFull),
+        "no IDs" => Err(StoreError::no_ids_left()),
+        _ => Ok(AddCharacter::NameInUse),
+    }
 }
 
 /// Parameters: account, character ID, and when to remove it. Returns the ID if

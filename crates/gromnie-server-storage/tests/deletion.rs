@@ -3,7 +3,8 @@
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
-    AddCharacter, AddFriend, CharacterKey, FriendRecord, MAX_CHARACTERS, MemoryStore, Store,
+    AddCharacter, AddFriend, CharacterKey, FIRST_CHARACTER_ID, FriendRecord, MAX_CHARACTERS,
+    MemoryStore, Store,
 };
 use gromnie_server_storage::SqliteStore;
 
@@ -121,7 +122,10 @@ async fn deleted_characters_count_until_they_are_removed() {
         }
         let more = || add(&*store, "alice", "More");
         assert_eq!(more().await, AddCharacter::AccountFull);
-        store.delete_character("alice", 1, 100.0).await.unwrap();
+        store
+            .delete_character("alice", FIRST_CHARACTER_ID, 100.0)
+            .await
+            .unwrap();
         assert_eq!(more().await, AddCharacter::AccountFull);
         let taken = add(&*store, "bob", "CHAR 0").await;
         assert_eq!(taken, AddCharacter::NameInUse);
@@ -159,14 +163,19 @@ async fn databases_from_before_deletion_keep_working() {
     let old = "
         CREATE TABLE characters (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1);
         CREATE TABLE character_stats (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL);
-        INSERT INTO characters (id, account, name, created_at) VALUES (7, 'alice', 'Ari', 1.0);";
+        INSERT INTO characters (id, account, name, created_at) VALUES (0x50000007, 'alice', 'Ari', 1.0);";
     dir.shard().execute_batch(old).unwrap();
 
     {
         let store = SqliteStore::open_file(&dir.0).unwrap();
         let character = store.list_characters("alice").await.unwrap().remove(0);
-        assert_eq!((character.id, character.delete_at), (7, None));
-        assert!(store.delete_character("alice", 7, 100.0).await.unwrap());
+        assert_eq!((character.id, character.delete_at), (0x5000_0007, None));
+        assert!(
+            store
+                .delete_character("alice", 0x5000_0007, 100.0)
+                .await
+                .unwrap()
+        );
     }
     // It's remembered, and so is which IDs were used.
     {
@@ -176,7 +185,10 @@ async fn databases_from_before_deletion_keep_working() {
         store.remove_deleted(100.0).await.unwrap();
     }
     let store = SqliteStore::open_file(&dir.0).unwrap();
-    assert_eq!(add(&store, "bob", "Bo").await, AddCharacter::Added(8));
+    assert_eq!(
+        add(&store, "bob", "Bo").await,
+        AddCharacter::Added(0x5000_0008)
+    );
 }
 
 #[tokio::test]
