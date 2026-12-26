@@ -140,13 +140,13 @@ impl Load {
         self.0.insert(item.id, (item.stack.burden(), coins));
     }
 
-    /// So does removing one that isn't there.
-    fn remove(&mut self, id: u32) {
-        self.0.remove(&id);
+    pub(super) fn has(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
     }
 
-    fn has(&self, id: u32) -> bool {
-        self.0.contains_key(&id)
+    /// Returns whether it was there.
+    fn remove(&mut self, id: u32) -> bool {
+        self.0.remove(&id).is_some()
     }
 
     pub(super) fn burden(&self) -> i32 {
@@ -740,7 +740,9 @@ impl Connection {
     /// What the player carries now, after others took and gave these. That isn't
     /// what the others saw, as something else can have changed since.
     pub(super) fn build_new_totals(&mut self, left: &[Item], came: &[Item]) -> Vec<Vec<u8>> {
-        left.iter().for_each(|item| self.flow.load.remove(item.id));
+        for item in left {
+            self.flow.load.remove(item.id);
+        }
         came.iter().for_each(|item| self.flow.load.add(item));
         let mut outputs = Vec::new();
         if total_burden(left.iter()) != total_burden(came.iter()) {
@@ -778,7 +780,9 @@ impl Connection {
         }
         for (id, item) in news {
             match item {
-                None => load.remove(id),
+                None => {
+                    load.remove(id);
+                }
                 // Otherwise the change knew about it, and may have changed it.
                 Some(item) if !self.flow.load.has(id) => load.add(item),
                 Some(_) => {}
@@ -787,7 +791,9 @@ impl Connection {
         // Each is only counted when the client hears of it.
         for delivery in received.deliveries.iter().rev() {
             let (left, came) = delivery.changes();
-            came.iter().for_each(|item| self.flow.load.remove(item.id));
+            for item in came {
+                self.flow.load.remove(item.id);
+            }
             left.iter().for_each(|item| self.flow.load.add(item));
         }
         for delivery in received.deliveries {

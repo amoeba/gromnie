@@ -161,6 +161,12 @@ impl Inventory {
         self.spot = Some(spot);
     }
 
+    /// Whether this is stored for the character, also if it doesn't make sense
+    /// and nobody sees it.
+    pub(crate) fn is_stored(&self, id: u32) -> bool {
+        self.records.iter().any(|record| record.id == id)
+    }
+
     /// Whether the character has this item.
     pub(crate) fn has(&self, id: u32) -> bool {
         self.carried(id).is_ok()

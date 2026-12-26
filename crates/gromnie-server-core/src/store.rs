@@ -43,6 +43,7 @@ pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
 use crate::items::books::{self, Page};
 use crate::items::deals::Deal;
+use crate::items::inscriptions::{self, Inscription};
 use crate::items::store::{Items, Moved};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -329,6 +330,21 @@ pub trait Store: Send + Sync + 'static {
         ids: &'a [u32],
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 
+    /// What's written on this item, if anything.
+    fn inscription(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Inscription>, StoreError>> + Send + '_>>;
+
+    /// Write on an item, or remove what's there if the text is empty. Returns
+    /// whether anything changed: the scribe has to have the item, and nobody
+    /// else's inscription can be on it. This has to be atomic.
+    fn inscribe<'a>(
+        &'a self,
+        item: u32,
+        inscription: &'a Inscription,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
     /// Move, merge, split, drop or pick up items, completely or not at all.
     /// Returns `None` without doing anything if what the character has, or the
     /// item on the ground, isn't exactly what the move was planned with. This has
@@ -543,8 +559,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let deletion = crate::shard_sql::deletion_schema(prefix);
     let oaths = crate::shard_sql::oath_schema(prefix);
     let items = crate::items::store::schema(prefix);
+    let inscriptions = inscriptions::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions}"
     )
 }
 
@@ -887,6 +904,21 @@ impl Store for MemoryStore {
             lock(&self.items)?.remove_from_ground(ids);
             Ok(())
         })
+    }
+
+    fn inscription(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Inscription>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.items)?.inscription(item)) })
+    }
+
+    fn inscribe<'a>(
+        &'a self,
+        item: u32,
+        inscription: &'a Inscription,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.items)?.inscribe(item, inscription)) })
     }
 
     fn move_items<'a>(

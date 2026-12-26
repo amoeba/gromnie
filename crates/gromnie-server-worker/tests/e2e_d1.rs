@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags};
+use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags, S2CMessage};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -1370,6 +1370,19 @@ async fn worker_d1_opens_books() {
     let (heading, _) = pages[1].text.split_at(40);
     assert!(heading.contains('\n'));
     client.wait_for(heading.as_bytes());
+
+    let drop_item = GameAction::InventoryDropItem as u32;
+    client.send(0xF7B1, &words(&[0, drop_item, BOOK]));
+    client.wait_for(&words(&[GameEvent::ItemServerSaysMoveItem as u32, BOOK]));
+    // There's no answer about a book on the ground, except that this is done.
+    client.send(0xF7B1, &words(&[0, use_item, BOOK]));
+    client.wait_for(&words(&[GameEvent::ItemUseDone as u32, 0]));
+    let pick_up = GameAction::InventoryPutItemInContainer as u32;
+    client.send(0xF7B1, &words(&[0, pick_up, BOOK, FIRST_ID, 0]));
+    let contain = GameEvent::ItemServerSaysContainId as u32;
+    client.wait_for(&words(&[contain, BOOK, FIRST_ID]));
+    client.send(0xF7B1, &words(&[0, use_item, BOOK]));
+    client.wait_for(&words(&[open, BOOK, count]));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
@@ -1409,6 +1422,68 @@ async fn worker_d1_shows_the_npcs() {
     let seen = tokio::time::timeout(Duration::from_secs(20), npcs).await;
     assert!(seen.is_ok(), "never saw {expected:?}");
     drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// Inscriptions are in the shard database, and go with their item.
+#[tokio::test]
+async fn worker_d1_keeps_inscriptions() {
+    if !gate() {
+        return;
+    }
+
+    const SACK: u32 = 166;
+    const ITEM: u32 = 0x8000_0100;
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-inscriptions",
+        std::process::id()
+    ));
+    let (port, http) = (free_udp_port(), free_http_port());
+    let mut worker = WorkerGuard::new("inscriptions", port, http, &persist, "inscriptions");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(port, "ari", "Ari").await);
+    drop(enter(port, "bo", "Bo").await);
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let sql = "INSERT INTO items (id, class, amount, owner) VALUES (?1, ?2, 1, ?3)";
+    assert_eq!(shard.execute(sql, [ITEM, SACK, FIRST_ID]), Ok(1));
+
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let inscribe = GameAction::WritingSetInscription as u32;
+    let examine = GameAction::ItemAppraise as u32;
+    for text in ["Ari's", "It's\nmine"] {
+        let set = [words(&[0, inscribe, ITEM]), string_bytes(text)].concat();
+        client.send(0xF7B1, &set);
+        client.send(0xF7B1, &words(&[0, examine, ITEM]));
+        client.wait_for(text.as_bytes());
+    }
+
+    // It goes along when the sack is given away, and stays the writer's.
+    let bo = FIRST_ID + 1;
+    let friend = SkillClient::connect_as(port, "bo");
+    friend.enter_as("bo", bo);
+    client.wait_for(&words(&[S2CMessage::ItemCreateObject as u32, bo]));
+    let give = GameAction::InventoryGiveObjectRequest as u32;
+    client.send(0xF7B1, &words(&[0, give, bo, ITEM, 1]));
+    client.wait_for(b"You give Bo Sack.");
+    friend.wait_for(b"Ari gives you Sack.");
+    let set = [words(&[0, inscribe, ITEM]), string_bytes("Bo's")].concat();
+    friend.send(0xF7B1, &set);
+    friend.send(0xF7B1, &words(&[0, examine, ITEM]));
+    friend.wait_for(b"It's\nmine");
+    drop(worker);
+
+    // workerd without wrangler can't run this.
+    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+        let count = || {
+            let sql = "SELECT COUNT(*) FROM item_inscriptions";
+            let count = shard.query_row(sql, [], |row| row.get::<_, u32>(0));
+            count.unwrap()
+        };
+        assert_eq!(count(), 1);
+        run_on_d1(&persist, &format!("DELETE FROM items WHERE id = {ITEM}"));
+        assert_eq!(count(), 0);
+    }
     let _ = std::fs::remove_dir_all(&persist);
 }
 

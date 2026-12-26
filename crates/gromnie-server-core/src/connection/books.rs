@@ -10,7 +10,7 @@ use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
 use super::Connection;
 use super::items::parse;
 use crate::items::books::{MAX_PAGE_LENGTH, Page};
-use crate::items::{FIRST_ITEM_ID, Item};
+use crate::items::{Item, is_item_id};
 use crate::protocol;
 
 /// What retail sent as the author's ID if it wasn't a player.
@@ -43,6 +43,11 @@ impl Connection {
             return Ok(None);
         };
         let list: Vec<_> = pages.into_iter().map(|p| page_data(p, false)).collect();
+        let inscription = self.load_inscription(id).await;
+        let (scribe_id, scribe_name, inscription) = match inscription {
+            Some(it) => (it.scribe_id, it.scribe, it.text),
+            None => Default::default(),
+        };
         let open = protocol::encode_message(&WritingBookOpen {
             book_id: ObjectId(id),
             max_num_pages: max_pages,
@@ -54,9 +59,9 @@ impl Connection {
                     list,
                 },
             },
-            inscription: String::new(),
-            scribe_id: ObjectId(0),
-            scribe_name: String::new(),
+            inscription,
+            scribe_id: ObjectId(scribe_id),
+            scribe_name,
         });
         let event = GameEvent::WritingBookOpen as u32;
         Ok(Some(self.build_ordered_game_event(
@@ -109,7 +114,7 @@ impl Connection {
         id: u32,
     ) -> Result<Option<(u32, Vec<Page>)>, WeenieError> {
         // NPCs and players can't be in anyone's inventory.
-        if id < FIRST_ITEM_ID {
+        if !is_item_id(id) {
             return Ok(None);
         }
         let inventory = self.load_items(character_id).await;
@@ -122,6 +127,15 @@ impl Connection {
         let Some((class, max_pages)) = item.and_then(of_book) else {
             return Ok(None);
         };
+        self.load_pages(class, max_pages).await.map(Some)
+    }
+
+    /// The same for a kind of book that can have `max_pages`.
+    pub(super) async fn load_pages(
+        &self,
+        class: u32,
+        max_pages: u8,
+    ) -> Result<(u32, Vec<Page>), WeenieError> {
         match self.store.book_pages(class).await {
             Ok(mut pages) => {
                 pages.truncate(max_pages.into());
@@ -129,7 +143,7 @@ impl Connection {
                     0 => max_pages.into(),
                     count => count,
                 };
-                Ok(Some((count, pages)))
+                Ok((count, pages))
             }
             Err(err) => {
                 self.log(&format!("STORE_ERROR book_pages({class}): {err}"));

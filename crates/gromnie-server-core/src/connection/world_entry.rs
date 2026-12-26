@@ -20,6 +20,7 @@ use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
 use super::items::{content_profile, total_burden, total_coins};
 use super::movement::write_position;
+use super::shortcuts;
 use super::skills::write_skill_table;
 use super::{gifts, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
@@ -164,9 +165,13 @@ pub(crate) fn encode_login_player_description(
 
     write_skill_table(&mut out, stats);
 
-    // PlayerModule: option flags, CharacterOptions1, 8 empty spell lists,
+    // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 empty spell lists,
     // SpellbookFilters, CharacterOptions2, inventory, equipped count.
-    let option_flags = 0x40 | 0x20 | 0x400; // CharacterOptions2 | SpellbookFilters | SpellLists8
+    // CharacterOptions2 | SpellbookFilters | SpellLists8, and maybe
+    // CharacterOptionDataFlag.Shortcut in ACE, which asheron-rs has no name for
+    const SHORTCUTS: u32 = 0x1;
+    let shortcuts = shortcuts::to_client(&stats.shortcuts);
+    let option_flags = 0x40 | 0x20 | 0x400 | shortcuts.as_ref().map_or(0, |_| SHORTCUTS);
     let (deceives, shown) = examine::to_client_options(stats.disclosure);
     let first_options = (to_client_options(stats.allegiance)
         | deceives
@@ -174,6 +179,12 @@ pub(crate) fn encode_login_player_description(
         | trade::to_client_options(stats))
     .bits();
     write_u32s(&mut out, &[option_flags, first_options]);
+    if let Some(shortcuts) = shortcuts {
+        write_u32s(&mut out, &[shortcuts.count]);
+        for shortcut in &shortcuts.list {
+            out.extend(protocol::encode_message(shortcut));
+        }
+    }
     for _ in 0..8 {
         write_u32s(&mut out, &[0]);
     }

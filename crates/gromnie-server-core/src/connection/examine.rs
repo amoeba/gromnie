@@ -12,6 +12,7 @@ use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
 
 use super::Connection;
+use super::inscriptions;
 use crate::examine::{Disclosure, Place, Sheet};
 use crate::npcs::Npc;
 use crate::protocol::{self, parse_character_option};
@@ -102,8 +103,28 @@ fn table<K: Eq + Hash, V>(
 }
 
 /// A number for the client, which can't have those above `i32::MAX`.
-fn int(value: u32) -> i32 {
+pub(super) fn int(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// An answer with only numbers and texts.
+pub(super) fn properties(
+    target: u32,
+    ints: Vec<(PropertyInt, i32)>,
+    strings: Vec<(PropertyString, String)>,
+) -> ItemSetAppraiseInfo {
+    let string_flag = if strings.is_empty() {
+        0
+    } else {
+        STRING_PROPERTIES
+    };
+    ItemSetAppraiseInfo {
+        flags: INT_PROPERTIES | string_flag,
+        success: true,
+        int_properties: Some(table(INT_BUCKETS, ints)),
+        string_properties: (!strings.is_empty()).then(|| table(STRING_BUCKETS, strings)),
+        ..nothing(target)
+    }
 }
 
 /// The answer when there's nothing to see. This is ACE's. Retail didn't answer,
@@ -225,18 +246,12 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
         attr_highlight: None,
         attr_color: None,
     };
-    let string_flag = if strings.is_empty() {
-        0
-    } else {
-        STRING_PROPERTIES
-    };
+    let properties = properties(target, ints, strings);
     ItemSetAppraiseInfo {
-        flags: INT_PROPERTIES | string_flag | CREATURE_PROFILE,
+        flags: properties.flags | CREATURE_PROFILE,
         success: sheet.success,
-        int_properties: Some(table(INT_BUCKETS, ints)),
-        string_properties: (!strings.is_empty()).then(|| table(STRING_BUCKETS, strings)),
         creature_profile: Some(creature),
-        ..nothing(target)
+        ..properties
     }
 }
 
@@ -282,9 +297,9 @@ fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
 }
 
 impl Connection {
-    /// Examine something. So far, that's only players and NPCs. Returns what the client is
-    /// told.
-    pub(super) fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+    /// Examine a player, an NPC, or an item that the player carries. Returns
+    /// what the client is told.
+    pub(super) async fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
             self.log(&format!("UNPARSEABLE_APPRAISE size={}", action_data.len()));
             return Vec::new();
@@ -300,7 +315,11 @@ impl Connection {
             .and_then(|presence| presence.examine(now, target));
         let info = match examined {
             None | Some(Examined::TooOften) => return Vec::new(),
-            Some(Examined::Nothing) => nothing(target),
+            // Nobody is told whether an item exists that someone else has.
+            Some(Examined::Nothing) => match self.examine_item(target).await {
+                Some(sheet) => inscriptions::describe(target, sheet),
+                None => nothing(target),
+            },
             Some(Examined::Player(sheet)) => describe(target, *sheet),
             Some(Examined::Npc(npc)) => describe_npc(&npc),
         };

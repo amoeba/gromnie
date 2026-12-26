@@ -171,12 +171,15 @@ pub const GAME_ACTION_ADD_TO_TRADE: u32 = action_opcode!(TradeAddToTrade);
 pub const GAME_ACTION_RESET_TRADE: u32 = action_opcode!(TradeResetTrade);
 pub const GAME_ACTION_ACCEPT_TRADE: u32 = action_opcode!(TradeAcceptTrade);
 pub const GAME_ACTION_DECLINE_TRADE: u32 = action_opcode!(TradeDeclineTrade);
+pub const GAME_ACTION_ADD_SHORTCUT: u32 = action_opcode!(CharacterAddShortCut);
+pub const GAME_ACTION_REMOVE_SHORTCUT: u32 = action_opcode!(CharacterRemoveShortCut);
 pub const GAME_ACTION_GIVE: u32 = action_opcode!(InventoryGiveObjectRequest);
 pub const GAME_ACTION_SPLIT_TO_GROUND: u32 = action_opcode!(InventoryStackableSplitTo3D);
 pub const GAME_ACTION_PUT_ITEM_IN_CONTAINER: u32 = action_opcode!(InventoryPutItemInContainer);
 pub const GAME_ACTION_MERGE_STACKS: u32 = action_opcode!(InventoryStackableMerge);
 pub const GAME_ACTION_SPLIT_STACK: u32 = action_opcode!(InventoryStackableSplitToContainer);
 pub const GAME_ACTION_BOOK_PAGE: u32 = action_opcode!(WritingBookPageData);
+pub const GAME_ACTION_INSCRIBE: u32 = action_opcode!(WritingSetInscription);
 
 pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
 pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);
