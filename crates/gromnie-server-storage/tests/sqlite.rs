@@ -426,7 +426,7 @@ async fn characters_are_created_together_with_their_stats() {
             .unwrap();
 
         let setup = CharacterSetup::default();
-        let create = || store.create_character("bob", "Hero", setup, 0.0, Some(&stats));
+        let create = || store.create_character("bob", "Hero", setup, 0.0, Some(&stats), &[]);
         assert_eq!(create().await.unwrap(), AddCharacter::Added(FIRST_ID));
         assert_eq!(
             store.get_stats(FIRST_ID).await.unwrap(),
@@ -449,7 +449,7 @@ async fn a_character_is_not_created_if_its_stats_cannot_be_stored() {
         .unwrap();
 
     let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
-    let created = store.create_character("bob", "Hero", setup, 0.0, Some(&stats));
+    let created = store.create_character("bob", "Hero", setup, 0.0, Some(&stats), &[]);
     assert!(created.await.is_err());
     assert_eq!(store.list_characters("bob").await.unwrap(), []);
     drop(store); // Windows can't delete files that are open
