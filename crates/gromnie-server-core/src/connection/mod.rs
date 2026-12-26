@@ -606,7 +606,7 @@ impl Connection {
                         outputs.extend(self.build_player_create_object(
                             parsed_enter.character_id,
                             &name,
-                            setup.setup_id,
+                            setup,
                             &Snapshot::default(),
                         ));
                         outputs.extend(

@@ -72,7 +72,7 @@ pub struct World {
 pub(crate) struct Avatar {
     pub(crate) id: u32,
     pub(crate) name: String,
-    pub(crate) setup_id: u32,
+    pub(crate) setup: CharacterSetup,
 }
 
 /// Something that happened to a player.
@@ -369,7 +369,7 @@ impl World {
                 avatar: Avatar {
                     id: character,
                     name: fellow.name.clone(),
-                    setup_id: setup.setup_id,
+                    setup,
                 },
                 member: MemberRecord {
                     id: character,

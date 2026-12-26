@@ -1530,3 +1530,92 @@ async fn players_see_who_enters_and_leaves_the_world() {
     let pushed = first.conn.next_push().await;
     assert_eq!(sightings(&pushed), [(2, None)]);
 }
+
+/// The setup, motion, sound and physics tables, and scale of a character.
+type Look = ([Option<u32>; 4], Option<f32>);
+
+/// What the character `id` looks like in `replies`.
+fn look_of(id: u32, replies: &[Vec<u8>]) -> Look {
+    use asheron_rs::messages::s2c::ItemCreateObject;
+    use asheron_rs::readers::ACDataType;
+    let mut looks = messages(replies)
+        .into_iter()
+        .filter_map(|(opcode, payload)| {
+            if opcode != 0xF745 {
+                return None;
+            }
+            let mut cursor = std::io::Cursor::new(&payload[..]);
+            let object = ItemCreateObject::read(&mut cursor).unwrap();
+            assert_eq!(cursor.position(), payload.len() as u64);
+            let body = object.physics_description;
+            let ids = [
+                body.setup_id,
+                body.motion_id,
+                body.sound_id,
+                body.physics_script_id,
+            ];
+            (object.object_id.0 == id).then(|| (ids.map(|id| id.map(|id| id.0)), body.scale))
+        });
+    looks.next().expect("the character")
+}
+
+#[tokio::test]
+async fn characters_move_sound_and_are_as_big_as_their_heritage() {
+    for (heritage, gender, [setup, motion, sound, physics], scale) in [
+        // Characters who are 100% tall have no scale.
+        (
+            1,
+            1,
+            [0x0200_0001, 0x0900_0001, 0x2000_0001, 0x3400_0004],
+            None,
+        ),
+        (
+            3,
+            2,
+            [0x0200_004E, 0x0900_0001, 0x2000_0002, 0x3400_0004],
+            None,
+        ),
+        (
+            8,
+            1,
+            [0x0200_1A18, 0x0900_0216, 0x2000_00D8, 0x3400_0004],
+            Some(1.3),
+        ),
+        (
+            13,
+            2,
+            [0x0200_1A20, 0x0900_0205, 0x2000_009E, 0x3400_00A6],
+            Some(0.6),
+        ),
+    ] {
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+        let world = Arc::new(gromnie_server_core::world::World::new());
+        let connect = || {
+            let TestConn { conn, store, logs } = TestConn::with_store(store.clone());
+            let conn = conn.with_world(world.clone());
+            TestConn { conn, store, logs }
+        };
+        for (account, setup) in [
+            ("flow-watcher", CharacterSetup::default()),
+            ("flow-look", CharacterSetup::from_raw(heritage, gender)),
+        ] {
+            store.create_account(account, "pw", 0.0).await.unwrap();
+            let added = store.add_character(account, account, setup, 0.0).await;
+            assert!(matches!(added, Ok(AddCharacter::Added(_))));
+        }
+        let enter = async |t: &mut TestConn, account: &str, id: u32| {
+            complete_handshake(t, account).await;
+            t.handle(&c2s_fragment(0xF7C8, &[])).await;
+            t.handle(&c2s_fragment(0xF657, &enter_world_payload(id, account)))
+                .await
+        };
+        let (mut watcher, mut player) = (connect(), connect());
+        enter(&mut watcher, "flow-watcher", 1).await;
+        let own = enter(&mut player, "flow-look", 2).await;
+        let pushed = watcher.conn.next_push().await;
+
+        let expected = ([setup, motion, sound, physics].map(Some), scale);
+        assert_eq!(look_of(2, &own), expected, "to the player");
+        assert_eq!(look_of(2, &pushed), expected, "to others");
+    }
+}
