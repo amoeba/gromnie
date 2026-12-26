@@ -313,18 +313,10 @@ async fn someone_who_was_replaced_changes_nothing() {
     let mut shop = Shop::new(CHOICE).await;
     shop.open().await;
     let before = stored(&shop.server, shop.id).await;
-    let replies = {
-        let datagram = finish(NEW_FORM);
-        let mut finishing = shop
-            .store
-            .start(shop.player.conn.handle_datagram(&datagram));
-        // The same account can't log in twice, so this does it as the world
-        // sees it.
-        let mut other = shop.server.log_in("Bones").await;
-        assert!(entered(&other.enter(shop.id).await));
-        finishing.as_mut().await
-    };
-    drop(replies);
+    let finishing = shop.store.start(shop.player.send(finish(NEW_FORM)));
+    let mut other = shop.server.log_in("Bones").await;
+    assert!(entered(&other.enter(shop.id).await));
+    assert!(!opcodes(&finishing.await).contains(&OBJ_DESC_EVENT));
     assert_eq!(stored(&shop.server, shop.id).await, before);
 }
 
