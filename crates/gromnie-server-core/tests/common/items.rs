@@ -81,6 +81,8 @@ pub enum Told {
     ContainerIs(u32, u32),
     /// Item, container and place.
     Contains(u32, u32, u32),
+    /// The same for a pack, which has its place among the other packs.
+    ContainsPack(u32, u32, u32),
     /// Item, amount and value.
     Size(u32, u32, u32),
     Gone(u32),
@@ -154,8 +156,12 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
         if event == GameEvent::ItemServerSaysContainId as u32 {
             let contain: ItemServerSaysContainId = read(&payload[12..]);
-            assert_eq!(contain.container_type, ContainerProperties::None);
-            return Told::Contains(
+            let told = match contain.container_type {
+                ContainerProperties::None => Told::Contains,
+                ContainerProperties::Container => Told::ContainsPack,
+                other => panic!("unexpected container type: {other:?}"),
+            };
+            return told(
                 contain.object_id.0,
                 contain.container_id.0,
                 contain.slot_index,

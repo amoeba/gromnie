@@ -122,6 +122,32 @@ async fn items_keep_the_order_that_the_player_puts_them_in() {
 }
 
 #[tokio::test]
+async fn packs_keep_their_own_order() {
+    let test = Test::new().await;
+    let apple = test.give(APPLE, 1).await;
+    let [a, b, c] = [
+        test.give(SACK, 1).await,
+        test.give(SACK, 1).await,
+        test.give(SACK, 1).await,
+    ];
+    let mut alice = test.play().await;
+    for (sack, place, shown, order) in [(c, 1, 1, [a, c, b]), (a, 9, 2, [c, b, a])] {
+        assert_eq!(
+            tell(&mut alice, put(sack, test.ari, place)).await,
+            [
+                Told::ContainerIs(sack, test.ari),
+                Told::ContainsPack(sack, test.ari, shown)
+            ]
+        );
+        alice.log_off().await;
+        test.server.wait(60);
+        let (items, packs) = packs(&alice.enter(test.ari).await);
+        assert_eq!(items, [apple]);
+        assert_eq!(packs, order.map(|sack| (sack, vec![])));
+    }
+}
+
+#[tokio::test]
 async fn stacks_merge_completely_or_in_part() {
     let test = Test::new().await;
     let few = test.give(APPLE, 3).await;
