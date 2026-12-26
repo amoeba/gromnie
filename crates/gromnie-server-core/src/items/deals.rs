@@ -45,7 +45,8 @@ pub struct Terms {
 pub struct Deal(Move);
 
 impl Deal {
-    /// What changes, for stores.
+    /// What changes, for `Store::make_deal`. Unlike other moves, this one changes
+    /// how many items there are.
     pub fn change(&self) -> &Move {
         &self.0
     }

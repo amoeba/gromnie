@@ -55,7 +55,7 @@ async fn vendors_buy_what_players_have() {
 }
 
 #[tokio::test]
-async fn each_reason_not_to_buy_is_told() {
+async fn refused_sales_say_why() {
     let (test, mut ari) = shopping(vec![vendor()]).await;
     let sack = test.give(SACK, 1).await;
     let [apples, coins] = [0, 1].map(|index| sack - 2 + index);

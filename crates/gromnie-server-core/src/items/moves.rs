@@ -55,7 +55,8 @@ pub struct Recipient {
 }
 
 /// A planned move. Only `Inventory` makes these, and they never change how many
-/// of each item there are.
+/// of each item there are. The one in a `Deal` does, so that has a type of its
+/// own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
     /// Everything that the character has before the move, and the item on the

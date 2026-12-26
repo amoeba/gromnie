@@ -112,7 +112,7 @@ async fn several_things_can_be_bought_at_once() {
 }
 
 #[tokio::test]
-async fn each_reason_not_to_sell_is_told() {
+async fn refused_purchases_say_why() {
     let (test, mut ari) = shopping(vec![vendor()]).await;
     for (wanted, reason) in [
         (vec![(APPLES, 15)], EXPENSIVE),
