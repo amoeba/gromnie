@@ -3,8 +3,8 @@
 //! This is what retail servers sent in January 2017. In the captures from
 //! WintersEbb, they sent it 243 times that asheron-rs can read.
 
-use asheron_rs::enums::GameEvent;
-use asheron_rs::gameevents::VendorVendorInfo;
+use asheron_rs::enums::{GameEvent, WeenieError};
+use asheron_rs::gameevents::{CommunicationTransientString, VendorVendorInfo};
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1, ObjectId, PackableList, VendorProfile};
 
 use super::Connection;
@@ -69,5 +69,25 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let payload = protocol::encode_message(&describe_shop(vendor, shop));
         self.build_ordered_game_event(character_id, GameEvent::VendorVendorInfo as u32, &payload)
+    }
+
+    /// Answer a request to buy or sell something. The client doesn't let the
+    /// player use anything until it's told that this is over. When retail servers
+    /// refused a sale, they sent the same three messages, also without an error.
+    ///
+    /// TODO: Do it instead.
+    pub(super) fn refuse_trade(&mut self) -> Vec<Vec<u8>> {
+        if !self.has_character() {
+            return Vec::new();
+        }
+        let (character_id, _) = self.actor_identity();
+        let reason = protocol::encode_message(&CommunicationTransientString {
+            message: "You can't buy or sell anything yet.".into(),
+        });
+        let event = GameEvent::CommunicationTransientString as u32;
+        let mut outputs = self.build_ordered_game_event(character_id, event, &reason);
+        outputs.extend(self.build_item_refusal(character_id, WeenieError::None));
+        outputs.extend(self.build_use_done(WeenieError::None));
+        outputs
     }
 }
