@@ -23,8 +23,9 @@ const TITLE_CHANGES: (u32, f64) = (5, 5.0);
 /// TODO: undecided. This lets someone sort a pack by hand.
 const ITEM_MOVES: (u32, f64) = (30, 1.0);
 
-/// The same for turning the pages of books. Each one reads the database.
-const BOOK_READS: (u32, f64) = (30, 0.5);
+/// The same for turning the pages of books. Each one reads the database. When
+/// players turn a page of their own, the client also sends it back.
+const BOOK_READS: (u32, f64) = (60, 0.5);
 
 /// The same for inscribing items. Each one writes to the database.
 const INSCRIPTIONS: (u32, f64) = (10, 3.0);
@@ -33,7 +34,7 @@ const INSCRIPTIONS: (u32, f64) = (10, 3.0);
 /// Dragging one item to a slot that has another is up to four.
 const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 
-/// The same for changing pages. Those that stay the same don't count.
+/// The same for adding and changing pages. Those that stay the same don't count.
 ///
 /// TODO: undecided. This is enough to write a book at the speed of typing.
 const PAGE_CHANGES: (u32, f64) = (10, 3.0);

@@ -3,9 +3,13 @@
 //! All of this is what retail servers sent in January 2017.
 
 use asheron_rs::enums::{GameEvent, WeenieError};
-use asheron_rs::gameactions::{WritingBookDeletePage, WritingBookModifyPage, WritingBookPageData};
+use asheron_rs::gameactions::{
+    WritingBookAddPage, WritingBookData, WritingBookDeletePage, WritingBookModifyPage,
+    WritingBookPageData,
+};
 use asheron_rs::gameevents::{
-    WritingBookDeletePageResponse, WritingBookOpen, WritingBookPageDataResponse,
+    WritingBookAddPageResponse, WritingBookDeletePageResponse, WritingBookModifyPageResponse,
+    WritingBookOpen, WritingBookPageDataResponse,
 };
 use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
 
@@ -123,6 +127,56 @@ impl Connection {
         self.build_ordered_game_event(character_id, event, &response)
     }
 
+    /// Send a whole book again. The client asks for this if a page that it added
+    /// isn't where it expected, or couldn't be added.
+    pub(super) async fn handle_book_request(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(ask) = parse::<WritingBookData>(action_data) else {
+            self.log(&format!(
+                "UNPARSEABLE_BOOK_REQUEST size={}",
+                action_data.len()
+            ));
+            return Vec::new();
+        };
+        if !self.has_character() || !self.flow.book_reads.allow((self.now_fn)(), "") {
+            return Vec::new();
+        }
+        let opened = self.open_book(ask.object_id.0).await;
+        opened.ok().flatten().unwrap_or_default()
+    }
+
+    /// Add an empty page after the last one. The client sends this when the player
+    /// turns to it, or opens an empty book, and can't turn pages until there's an
+    /// answer.
+    pub(super) async fn handle_add_page(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(add) = parse::<WritingBookAddPage>(action_data) else {
+            return self.log_unparseable_change(action_data);
+        };
+        let ObjectId(id) = add.object_id;
+        let Some(book) = self.book_to_change(id).await else {
+            return Vec::new();
+        };
+        let (character_id, name) = self.actor_identity();
+        let number = book.pages.len() as u32;
+        let success = book.is_writable
+            && number < book.max_pages
+            && self.flow.page_changes.allow((self.now_fn)(), "")
+            && self
+                .store_page(character_id, id, number, PageChange::Add { author: &name })
+                .await;
+        // If this fails, the client asks for the book again. If that's empty, it
+        // adds a page again, which would never end.
+        if !success && number == 0 {
+            return Vec::new();
+        }
+        let response = protocol::encode_message(&WritingBookAddPageResponse {
+            book_id: add.object_id,
+            page_number: number,
+            success,
+        });
+        let event = GameEvent::WritingBookAddPageResponse as u32;
+        self.build_ordered_game_event(character_id, event, &response)
+    }
+
     /// Write on a page. The client sends this when the player turns away from a
     /// page of their own, mostly without any change.
     ///
@@ -131,14 +185,23 @@ impl Connection {
         let Some(write) = parse::<WritingBookModifyPage>(action_data) else {
             return self.log_unparseable_change(action_data);
         };
-        if is_page_text(&write.page_text) {
-            let change = PageChange::Write {
-                text: &write.page_text,
-            };
-            self.change_page(write.object_id.0, write.page_num, change)
-                .await;
+        if !self.has_character() {
+            return Vec::new();
         }
-        Vec::new()
+        let (ObjectId(id), number) = (write.object_id, write.page_num);
+        let text = &write.page_text;
+        let success = is_page_text(text)
+            && self
+                .change_page(id, number, PageChange::Write { text })
+                .await;
+        let response = protocol::encode_message(&WritingBookModifyPageResponse {
+            book_id: write.object_id,
+            page_number: number.cast_unsigned(),
+            success,
+        });
+        let (character_id, _) = self.actor_identity();
+        let event = GameEvent::WritingBookModifyPageResponse as u32;
+        self.build_ordered_game_event(character_id, event, &response)
     }
 
     /// Remove a page. The client sends this when the player turns away from a
@@ -175,30 +238,43 @@ impl Connection {
     ///
     /// TODO: Retail had books in which anyone could change every page.
     async fn change_page(&mut self, id: u32, number: i32, change: PageChange<'_>) -> bool {
-        let now = (self.now_fn)();
-        if !self.has_character() || !self.flow.book_reads.allow(now, "") {
-            return false;
-        }
-        let (character_id, _) = self.actor_identity();
-        let Ok(Some(book)) = self.find_book(character_id, id).await else {
+        let Some(book) = self.book_to_change(id).await else {
             return false;
         };
         let Ok(number) = u32::try_from(number) else {
             return false;
         };
+        let (character_id, _) = self.actor_identity();
         let page = book.pages.get(number as usize);
         let page = page.filter(|page| page.author_id == Some(character_id));
         let Some(page) = page.filter(|_| book.is_writable) else {
             return false;
         };
-        if matches!(change, PageChange::Write { text } if text == page.text) {
-            return true;
+        if let PageChange::Write { text } = change {
+            if text == page.text {
+                return true;
+            }
+            // The client doesn't notice if a page couldn't be removed, and would
+            // write on the wrong one after that. So removing them isn't limited,
+            // but there can't be more of that than of adding them.
+            if !self.flow.page_changes.allow((self.now_fn)(), "") {
+                return false;
+            }
         }
-        if !self.flow.page_changes.allow(now, "") {
-            return false;
+        self.store_page(character_id, id, number, change).await
+    }
+
+    /// The book that a player wants to change, if they carry it.
+    async fn book_to_change(&mut self, id: u32) -> Option<Book> {
+        if !self.has_character() || !self.flow.book_reads.allow((self.now_fn)(), "") {
+            return None;
         }
-        let changed = self.store.change_page(character_id, id, number, change);
-        match changed.await {
+        let (character_id, _) = self.actor_identity();
+        self.find_book(character_id, id).await.ok().flatten()
+    }
+
+    async fn store_page(&self, owner: u32, id: u32, number: u32, change: PageChange<'_>) -> bool {
+        match self.store.change_page(owner, id, number, change).await {
             Ok(changed) => changed,
             Err(err) => {
                 self.log(&format!("STORE_ERROR change_page({id}, {number}): {err}"));
