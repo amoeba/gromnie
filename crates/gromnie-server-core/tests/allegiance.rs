@@ -541,6 +541,13 @@ async fn only_members_hear_allegiance_chat() {
     }
     assert!(outsider.pushed().is_empty());
 
+    // The retail client doesn't show lines over 255 long.
+    let cut = "x".repeat(255);
+    assert_eq!(heard(&a.say(room, &"x".repeat(256)).await), line(&cut));
+    for player in [&mut *b, &mut *c, &mut *d] {
+        assert_eq!(heard(&player.pushed()), line(&cut));
+    }
+
     // An outsider can't talk in the room, or in someone else's.
     let refused = [
         outsider.say(room, "Psst").await,
