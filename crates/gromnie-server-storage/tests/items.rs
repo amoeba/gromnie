@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::books::Page;
+use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Terms;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
@@ -307,7 +307,7 @@ async fn characters_and_their_items_are_created_together() {
 async fn all_stores_have_the_same_definitions() {
     for store in stores() {
         assert_eq!(definition(&*store, 1).await, None);
-        for class in [SACK, APPLE, 259, PYREAL, GUIDE] {
+        for class in [SACK, APPLE, 259, PYREAL, GUIDE, 364, 365] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
             assert_eq!(definition(&*store, class).await, expected);
@@ -388,7 +388,8 @@ async fn the_database_refuses_definitions_that_cannot_be() {
 }
 
 async fn inventory(store: &dyn Store, owner: u32) -> Inventory {
-    let found = store.item_definitions(&ALL).await.unwrap();
+    let classes = [&ALL[..], &[365]].concat();
+    let found = store.item_definitions(&classes).await.unwrap();
     let (inventory, wrong) =
         Inventory::new(store.list_items(owner).await.unwrap(), &by_class(found));
     assert_eq!(wrong, []);
@@ -990,6 +991,7 @@ async fn temporary_pages_are_corrected_until_there_are_others() {
         "INSERT INTO book_pages (class, page, author, text) VALUES ({GUIDE}, 7, 'Me', 'Second'), ({GUIDE}, 0, '', 'First')"
     ));
     let page = |author: &str, text: &str| Page {
+        author_id: None,
         author: author.into(),
         text: text.into(),
     };
@@ -1022,4 +1024,42 @@ async fn the_database_refuses_pages_that_do_not_fit() {
     let long = |length: usize| format!("text = '{}'", "é".repeat(length));
     assert!(set(&long(1001)).is_err());
     assert_eq!(set(&long(1000)), Ok(1));
+}
+
+/// Pages stay with a book that lies on the ground, and go wherever items do.
+#[tokio::test]
+async fn pages_go_when_their_item_disappears() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let [book, lost, apples, more] = [0, 1, 2, 3].map(|index| FIRST_ITEM_ID + index);
+        for (class, amount) in [(365, 1), (365, 1), (APPLE, 1), (APPLE, 2)] {
+            store.give("Ari", stack(class, amount).await).unwrap();
+        }
+        // Players can't write on apples, but the store doesn't know that.
+        for item in [book, lost, apples, more] {
+            let add = PageChange::Add { author: "Ari" };
+            assert!(store.change_page(ari, item, 0, add).await.unwrap());
+        }
+        let has_pages = async || {
+            let mut has = Vec::new();
+            for item in [book, lost, apples, more] {
+                has.push(store.item_pages(item).await.unwrap().len());
+            }
+            has
+        };
+        for item in [book, lost] {
+            let has = inventory(&*store, ari).await;
+            let planned = has.drop(item, spot(1.0)).unwrap().0;
+            store.move_items(ari, &planned).await.unwrap().unwrap();
+        }
+        assert_eq!(has_pages().await, [1, 1, 1, 1]);
+        let write = PageChange::Write { text: "x" };
+        assert!(!store.change_page(ari, book, 0, write).await.unwrap());
+        store.remove_ground_items(&[lost]).await.unwrap();
+        assert_eq!(has_pages().await, [1, 0, 1, 1]);
+        let has = inventory(&*store, ari).await;
+        let planned = has.merge(apples, more, 1).unwrap().0;
+        store.move_items(ari, &planned).await.unwrap().unwrap();
+        assert_eq!(has_pages().await, [1, 0, 0, 1]);
+    }
 }

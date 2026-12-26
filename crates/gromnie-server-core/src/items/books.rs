@@ -1,22 +1,38 @@
-//! What's written in books that are the same for everyone, such as guides. It's
-//! in the world database, by the class of the book.
-//!
-//! TODO: Players can't write in books yet.
+//! What's written in books. If it's the same for everyone, as in guides, it's in
+//! the world database, by the class of the book. What players write is in the
+//! shard database, by the ID of the book.
 
 use serde::Deserialize;
 
 use super::store::table;
+use crate::moderation::store::Value;
 
 /// How many characters fit on a page. Retail servers told clients this about
 /// every book.
 pub const MAX_PAGE_LENGTH: u32 = 1000;
 
-/// A page of a book: a row of `book_pages`.
+/// A page of a book: a row of `book_pages` or `item_pages`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Page {
+    /// The character who wrote it, or `None` if it came with the book.
+    pub author_id: Option<u32>,
     /// Who wrote it, or nothing.
     pub author: String,
     pub text: String,
+}
+
+/// What someone who carries a book does to one of its pages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageChange<'a> {
+    /// Add an empty page after the last one.
+    Add {
+        author: &'a str,
+    },
+    Write {
+        text: &'a str,
+    },
+    /// The pages after it move up.
+    Remove,
 }
 
 /// TODO: This is temporary, until there's data for all items. The text isn't
@@ -33,6 +49,7 @@ const GUIDE: [&str; 3] = [
 pub(crate) fn temporary(class: u32) -> Vec<Page> {
     let texts: &[&str] = if class == GUIDE_TO_CHAT { &GUIDE } else { &[] };
     let page = |text: &&str| Page {
+        author_id: None,
         author: GUIDE_AUTHOR.into(),
         text: (*text).into(),
     };
@@ -88,4 +105,75 @@ pub fn list(prefix: Option<&str>) -> String {
     format!(
         "SELECT json_object('author', author, 'text', text) AS page FROM {pages} WHERE class = ?1 ORDER BY book_pages.page"
     )
+}
+
+/// What players wrote. Pages are in the order of their IDs, so that the others
+/// stay as they are when one is removed. They go with their book: the trigger
+/// does that, wherever items are removed. SQLite wants the names in a trigger
+/// without a prefix.
+pub(crate) fn item_schema(prefix: Option<&str>) -> String {
+    let [pages, index, trigger] =
+        ["item_pages", "item_pages_by_item", "remove_item_pages"].map(|name| table(prefix, name));
+    let max = u32::MAX;
+    let number = |name: &str| {
+        format!(
+            "{name} INTEGER NOT NULL CHECK (typeof({name}) = 'integer' AND {name} BETWEEN 0 AND {max})"
+        )
+    };
+    let text = |name: &str, length: u32| {
+        format!(
+            "{name} TEXT NOT NULL CHECK (typeof({name}) = 'text' AND length({name}) <= {length})"
+        )
+    };
+    let columns = [
+        "id INTEGER PRIMARY KEY".into(),
+        number("item_id"),
+        number("author_id"),
+        text("author", 64),
+        text("text", MAX_PAGE_LENGTH),
+    ];
+    let columns = columns.join(", ");
+    format!(
+        "CREATE TABLE IF NOT EXISTS {pages} ({columns}); CREATE INDEX IF NOT EXISTS {index} ON item_pages (item_id); CREATE TRIGGER IF NOT EXISTS {trigger} AFTER DELETE ON items BEGIN DELETE FROM item_pages WHERE item_id = OLD.id; END;"
+    )
+}
+
+/// Parameter: the book's ID. Selects `page` in the same way as `list`.
+pub fn item_pages(prefix: Option<&str>) -> String {
+    let pages = table(prefix, "item_pages");
+    format!(
+        "SELECT json_object('author_id', author_id, 'author', author, 'text', text) AS page FROM {pages} WHERE item_id = ?1 ORDER BY id"
+    )
+}
+
+/// Change a page of a book. Returns the `id` of the row, or nothing if that
+/// isn't possible: `owner` has to have the book now, and to have written the page.
+/// A new page has to come right after the last one.
+pub fn change_page<'a>(
+    prefix: Option<&str>,
+    owner: u32,
+    item: u32,
+    page: u32,
+    change: PageChange<'a>,
+) -> (String, Vec<Value<'a>>) {
+    let [pages, items] = ["item_pages", "items"].map(|name| table(prefix, name));
+    let has = format!("EXISTS (SELECT 1 FROM {items} WHERE id = ?2 AND owner = ?1)");
+    let row = format!(
+        "id = (SELECT id FROM {pages} WHERE item_id = ?2 ORDER BY id LIMIT 1 OFFSET ?3) AND author_id = ?1 AND {has}"
+    );
+    let mut values: Vec<_> = [owner, item, page].map(|n| Value::Number(n.into())).into();
+    let sql = match change {
+        PageChange::Add { author } => {
+            values.push(Value::Text(author));
+            format!(
+                "INSERT INTO {pages} (item_id, author_id, author, text) SELECT ?2, ?1, ?4, '' WHERE {has} AND (SELECT COUNT(*) FROM {pages} WHERE item_id = ?2) = ?3 RETURNING id"
+            )
+        }
+        PageChange::Write { text } => {
+            values.push(Value::Text(text));
+            format!("UPDATE {pages} SET text = ?4 WHERE {row} RETURNING id")
+        }
+        PageChange::Remove => format!("DELETE FROM {pages} WHERE {row} RETURNING id"),
+    };
+    (sql, values)
 }

@@ -41,7 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
-use crate::items::books::{self, Page};
+use crate::items::books::{self, Page, PageChange};
 use crate::items::deals::Deal;
 use crate::items::inscriptions::{self, Inscription};
 use crate::items::store::{Items, Moved};
@@ -345,6 +345,23 @@ pub trait Store: Send + Sync + 'static {
         inscription: &'a Inscription,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
+    /// What players wrote in this book, page by page.
+    fn item_pages(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>>;
+
+    /// Change one page of a book. Returns whether that was possible: only who has
+    /// the book can, only a page's author can change it, and a new page has to
+    /// come right after the last one. This has to be atomic.
+    fn change_page<'a>(
+        &'a self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
     /// Move, merge, split, drop or pick up items, completely or not at all.
     /// Returns `None` without doing anything if what the character has, or the
     /// item on the ground, isn't exactly what the move was planned with. This has
@@ -560,8 +577,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let oaths = crate::shard_sql::oath_schema(prefix);
     let items = crate::items::store::schema(prefix);
     let inscriptions = inscriptions::schema(prefix);
+    let pages = books::item_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions} {pages}"
     )
 }
 
@@ -919,6 +937,23 @@ impl Store for MemoryStore {
         inscription: &'a Inscription,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move { Ok(lock(&self.items)?.inscribe(item, inscription)) })
+    }
+
+    fn item_pages(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.items)?.pages(item)) })
+    }
+
+    fn change_page<'a>(
+        &'a self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.items)?.change_page(owner, item, page, change)) })
     }
 
     fn move_items<'a>(

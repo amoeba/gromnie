@@ -74,14 +74,11 @@ impl Connection {
         let contents = inventory.contents(id).map(|item| item.stack.burden());
         let burden = contents.fold(item.stack.burden(), u32::saturating_add);
         let definition = &item.stack.definition;
-        let book = match definition.max_pages {
-            Some(max_pages) => self.load_pages(definition.class, max_pages).await.ok(),
-            None => None,
-        };
+        let book = self.load_book(id, definition).await.ok().flatten();
         Some(ItemSheet {
             value: item.stack.value(),
             burden,
-            pages: book.map(|(max_pages, pages)| (pages.len() as u32, max_pages)),
+            pages: book.map(|book| (book.pages.len() as u32, book.max_pages)),
             inscription: self.load_inscription(id).await,
         })
     }
@@ -148,7 +145,7 @@ mod tests {
         let all = temporary().into_iter();
         let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
-        assert_eq!(names, ["Sack"]);
+        assert_eq!(names, ["Sack", "Book", "Parchment"]);
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));
     }

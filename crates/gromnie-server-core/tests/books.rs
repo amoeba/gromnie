@@ -1,4 +1,4 @@
-//! Integration tests for reading books.
+//! Integration tests for reading and writing books.
 
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
@@ -7,19 +7,25 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, WeenieError};
-use asheron_rs::gameactions::{InventoryUseEvent, WritingBookPageData};
+use asheron_rs::gameactions::{
+    InventoryUseEvent, WritingBookDeletePage, WritingBookModifyPage, WritingBookPageData,
+};
 use asheron_rs::gameevents::{
-    CommunicationHearDirectSpeech, ItemUseDone, WritingBookOpen, WritingBookPageDataResponse,
+    CommunicationHearDirectSpeech, ItemUseDone, WritingBookDeletePageResponse, WritingBookOpen,
+    WritingBookPageDataResponse,
 };
 use asheron_rs::types::ObjectId;
 use common::items::{APPLE, Test, drop_item, put, read};
 use common::*;
+use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::encode_message;
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::store::{MemoryStore, Store};
 
 /// The class ID of Guide to Chat.
 const GUIDE: u32 = 29328;
+/// The class ID of a Book, which players can write in.
+const BOOK: u32 = 364;
 
 /// What the client gets as the ID of an author who isn't a player.
 const NOBODY: ObjectId = ObjectId(u32::MAX);
@@ -34,6 +40,23 @@ async fn with_npc() -> (Test, u32) {
     let server = Server::with_store(store.clone());
     let ari = server.add("alice", "Ari").await;
     (Test { server, store, ari }, id)
+}
+
+/// A book in which a character wrote these pages.
+async fn write(test: &Test, name: &str, id: u32, pages: &[&str]) -> u32 {
+    let book = test.give_to(name, BOOK, 1).await;
+    for (page, text) in (0..).zip(pages) {
+        for change in [PageChange::Add { author: name }, PageChange::Write { text }] {
+            let changed = test.store.inner.change_page(id, book, page, change);
+            assert!(changed.await.unwrap());
+        }
+    }
+    book
+}
+
+async fn texts(test: &Test, book: u32) -> Vec<String> {
+    let pages = test.store.inner.item_pages(book).await.unwrap();
+    pages.into_iter().map(|page| page.text).collect()
 }
 
 fn use_item(id: u32) -> Vec<u8> {
@@ -57,8 +80,43 @@ fn ask_for_page(book: u32, page_num: i32) -> Vec<u8> {
     )
 }
 
+fn change_page(book: u32, page_num: i32, text: &str) -> Vec<u8> {
+    let modify = WritingBookModifyPage {
+        object_id: ObjectId(book),
+        page_num,
+        page_text: text.into(),
+    };
+    game_action(
+        GameAction::WritingBookModifyPage as u32,
+        &encode_message(&modify),
+    )
+}
+
+/// The client splits messages that don't fit in one packet.
+async fn send_in_parts(player: &mut Player, whole: &[u8]) {
+    const HEADERS: usize = 20 + 16; // Of the packet and its only fragment
+    let parts: Vec<_> = whole[HEADERS..].chunks(448).collect();
+    for (index, part) in parts.iter().enumerate() {
+        let part = fragment(parts.len() as u16, index as u16, part);
+        player.send(packet(4, &part)).await;
+    }
+}
+
+fn remove_page(book: u32, page_num: i32) -> Vec<u8> {
+    let delete = WritingBookDeletePage {
+        object_id: ObjectId(book),
+        page_num,
+    };
+    game_action(
+        GameAction::WritingBookDeletePage as u32,
+        &encode_message(&delete),
+    )
+}
+
 #[derive(Debug, PartialEq)]
 enum Told {
+    /// Book, page, and whether it worked.
+    Removed(u32, u32, bool),
     Open(WritingBookOpen),
     Page(WritingBookPageDataResponse),
     Done(WeenieError),
@@ -76,6 +134,10 @@ fn told(received: &[Received]) -> Vec<Told> {
         }
         if event == GameEvent::WritingBookPageDataResponse as u32 {
             return Told::Page(read(payload));
+        }
+        if event == GameEvent::WritingBookDeletePageResponse as u32 {
+            let removed: WritingBookDeletePageResponse = read(payload);
+            return Told::Removed(removed.book_id.0, removed.page_number, removed.success);
         }
         if event == GameEvent::CommunicationHearDirectSpeech as u32 {
             let speech: CommunicationHearDirectSpeech = read(payload);
@@ -266,4 +328,150 @@ async fn a_book_stays_closed_while_the_database_fails() {
         assert_eq!(told(&ari.send(use_item(book)).await).len(), 2);
     }
     assert!(ari.log().contains("STORE_ERROR book_pages"));
+}
+
+#[tokio::test]
+async fn a_player_reads_what_players_wrote() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One", "Two"]).await;
+    let mut ari = test.play().await;
+    let answer = told(&ari.send(use_item(book)).await);
+    let [Told::Open(open), Told::Done(WeenieError::None)] = &answer[..] else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(open.max_num_pages, 50, "there's room for more");
+    let pages = &open.page_data.pages.list;
+    assert_eq!(pages.len(), 2);
+    for page in pages {
+        assert_eq!(page.author_id, ObjectId(test.ari));
+        assert_eq!(page.author_name, "Ari");
+        assert_eq!(page.author_account, "");
+    }
+    let answer = told(&ari.send(ask_for_page(book, 1)).await);
+    let [Told::Page(page)] = &answer[..] else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(page.page_data.page_text.as_deref(), Some("Two"));
+}
+
+#[tokio::test]
+async fn players_change_and_remove_their_own_pages() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One", "Two", "Three"]).await;
+    let mut ari = test.play().await;
+    for text in ["Two\n\nlines", ""] {
+        ari.send(change_page(book, 1, text)).await;
+        assert_eq!(texts(&test, book).await, ["One", text, "Three"]);
+    }
+    let longest = "é".repeat(1000);
+    send_in_parts(&mut ari, &change_page(book, 1, &longest)).await;
+    assert_eq!(texts(&test, book).await, ["One", &longest, "Three"]);
+    let removed = told(&ari.send(remove_page(book, 1)).await);
+    assert_eq!(removed, [Told::Removed(book, 1, true)]);
+    assert_eq!(texts(&test, book).await, ["One", "Three"]);
+}
+
+#[tokio::test]
+async fn text_that_does_not_belong_on_a_page_is_refused() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One"]).await;
+    let mut ari = test.play().await;
+    for text in ["a\0b", "a\u{1b}b", "a\tb"] {
+        ari.send(change_page(book, 0, text)).await;
+        assert_eq!(texts(&test, book).await, ["One"], "{text:?}");
+    }
+    // With a byte order mark, asheron-rs reads text as UTF-8, so a changed client
+    // can send characters that others can't show.
+    let text = string_bytes("\u{feff}日本");
+    let data = [&book.to_le_bytes()[..], &[0; 4], &text].concat();
+    ari.send(game_action(GameAction::WritingBookModifyPage as u32, &data))
+        .await;
+    assert_eq!(texts(&test, book).await, ["One"]);
+    for opcode in [
+        GameAction::WritingBookModifyPage,
+        GameAction::WritingBookDeletePage,
+    ] {
+        let cut_off = game_action(opcode as u32, &book.to_le_bytes());
+        assert_eq!(ari.send(cut_off).await, []);
+    }
+    assert_eq!(ari.log().matches("UNPARSEABLE_PAGE_CHANGE").count(), 2);
+}
+
+#[tokio::test]
+async fn nobody_changes_the_pages_of_others() {
+    let test = Test::new().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let guide = test.give(GUIDE, 1).await;
+    let bos = write(&test, "Bo", bo, &["Bo's"]).await;
+    // Ari carries this one, but Bo wrote it.
+    let given = write(&test, "Bo", bo, &["Hi Ari"]).await;
+    let mut ari = test.play().await;
+    let mut bos_player = test.server.enter("bob", bo).await;
+    ari.pushed();
+    bos_player.send(drop_item(given)).await;
+    ari.pushed();
+    ari.send(put(given, test.ari, 0)).await;
+    for (book, page) in [(guide, 0), (bos, 0), (given, 0), (given, -1), (given, 1)] {
+        ari.send(change_page(book, page, "x")).await;
+        let removed = told(&ari.send(remove_page(book, page)).await);
+        let number = page.cast_unsigned();
+        assert_eq!(removed, [Told::Removed(book, number, false)]);
+    }
+    assert_eq!(texts(&test, bos).await, ["Bo's"]);
+    assert_eq!(texts(&test, given).await, ["Hi Ari"]);
+    assert_eq!(texts(&test, guide).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn pages_that_are_too_long_are_refused() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One"]).await;
+    let mut ari = test.play().await;
+    send_in_parts(&mut ari, &change_page(book, 0, &"a".repeat(1001))).await;
+    assert_eq!(texts(&test, book).await, ["One"]);
+}
+
+/// The client sends each page of its own that the player turns away from, mostly
+/// without any change.
+#[tokio::test]
+async fn only_real_changes_count_towards_the_limit() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["0"]).await;
+    let mut ari = test.play().await;
+    for _ in 0..25 {
+        ari.send(change_page(book, 0, "0")).await;
+    }
+    test.server.wait(60);
+    let mut written = 0;
+    for number in 1..=25 {
+        let text = number.to_string();
+        ari.send(change_page(book, 0, &text)).await;
+        if texts(&test, book).await != [text] {
+            break;
+        }
+        written = number;
+    }
+    assert!((5..25).contains(&written), "{written}");
+    test.server.wait(10);
+    ari.send(change_page(book, 0, "later")).await;
+    assert_eq!(texts(&test, book).await, ["later"]);
+}
+
+#[tokio::test]
+async fn pages_stay_as_they_are_while_the_database_fails() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One"]).await;
+    let mut ari = test.play().await;
+    for failing in [&test.store.failing_books, &test.store.failing_page_changes] {
+        failing.store(true, Ordering::Relaxed);
+        ari.send(change_page(book, 0, "x")).await;
+        let removed = told(&ari.send(remove_page(book, 0)).await);
+        assert_eq!(removed, [Told::Removed(book, 0, false)]);
+        failing.store(false, Ordering::Relaxed);
+    }
+    assert_eq!(texts(&test, book).await, ["One"]);
+    assert_eq!(ari.log().matches("STORE_ERROR book_pages").count(), 2);
+    assert_eq!(ari.log().matches("STORE_ERROR change_page").count(), 2);
+    let removed = told(&ari.send(remove_page(book, 0)).await);
+    assert_eq!(removed, [Told::Removed(book, 0, true)]);
 }

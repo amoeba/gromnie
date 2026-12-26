@@ -21,7 +21,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::books::Page;
+use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::store::Moved;
@@ -152,6 +152,7 @@ pub struct FlakyStore {
     pub lost_moves: AtomicBool,
     /// Only for inscriptions.
     pub failing_inscriptions: AtomicBool,
+    pub failing_page_changes: AtomicBool,
     /// What a character does right before the next move.
     pub earlier_move: Mutex<Option<(u32, Move)>>,
     /// What everyone has besides their own items.
@@ -415,6 +416,23 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.inscribe(item, inscription))
+    }
+
+    fn item_pages(&self, item: u32) -> StoreFuture<'_, Vec<Page>> {
+        self.unless_failing(self.inner.item_pages(item))
+    }
+
+    fn change_page<'a>(
+        &'a self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange<'a>,
+    ) -> StoreFuture<'a, bool> {
+        if self.failing_page_changes.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.change_page(owner, item, page, change))
     }
 
     fn move_items<'a>(&'a self, id: u32, planned: &'a Move) -> StoreFuture<'a, Option<Moved>> {

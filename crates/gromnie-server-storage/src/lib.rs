@@ -27,7 +27,7 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::books::{self, Page};
+use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
@@ -320,6 +320,16 @@ fn execute_all(
 
 /// The alias of the database with accounts and what moderators do.
 const DATABASE: Option<&str> = Some("auth");
+
+/// Run a query that takes a number and selects pages.
+fn list_pages(conn: &Connection, sql: &str, of: u32) -> Result<Vec<Page>, StoreError> {
+    let mut stmt = conn.prepare(sql).map_err(err)?;
+    let pages = stmt.query_map([of], |row| row.get::<_, String>(0));
+    let pages = pages.map_err(err)?;
+    pages
+        .map(|page| serde_json::from_str(&page.map_err(err)?).map_err(err))
+        .collect()
+}
 
 fn parameter(value: Value) -> rusqlite::types::Value {
     match value {
@@ -683,12 +693,7 @@ impl Store for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            let mut stmt = conn.prepare(&books::list(WORLD)).map_err(err)?;
-            let pages = stmt.query_map([class], |row| row.get::<_, String>(0));
-            let pages = pages.map_err(err)?;
-            pages
-                .map(|page| serde_json::from_str(&page.map_err(err)?).map_err(err))
-                .collect()
+            list_pages(&conn, &books::list(WORLD), class)
         })
     }
 
@@ -746,6 +751,30 @@ impl Store for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let (sql, values) = inscriptions::set(SHARD, item, inscription);
+            let values = values.into_iter().map(parameter);
+            self.change_character(&sql, params_from_iter(values))
+        })
+    }
+
+    fn item_pages(
+        &self,
+        item: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Page>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            list_pages(&conn, &books::item_pages(SHARD), item)
+        })
+    }
+
+    fn change_page<'a>(
+        &'a self,
+        owner: u32,
+        item: u32,
+        page: u32,
+        change: PageChange<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (sql, values) = books::change_page(SHARD, owner, item, page, change);
             let values = values.into_iter().map(parameter);
             self.change_character(&sql, params_from_iter(values))
         })

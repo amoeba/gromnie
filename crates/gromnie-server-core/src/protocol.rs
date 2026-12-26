@@ -174,6 +174,8 @@ pub const GAME_ACTION_MERGE_STACKS: u32 = action_opcode!(InventoryStackableMerge
 pub const GAME_ACTION_SPLIT_STACK: u32 = action_opcode!(InventoryStackableSplitToContainer);
 pub const GAME_ACTION_BOOK_PAGE: u32 = action_opcode!(WritingBookPageData);
 pub const GAME_ACTION_INSCRIBE: u32 = action_opcode!(WritingSetInscription);
+pub const GAME_ACTION_WRITE_PAGE: u32 = action_opcode!(WritingBookModifyPage);
+pub const GAME_ACTION_REMOVE_PAGE: u32 = action_opcode!(WritingBookDeletePage);
 
 pub const GAME_ACTION_ADD_FRIEND: u32 = action_opcode!(SocialAddFriend);
 pub const GAME_ACTION_REMOVE_FRIEND: u32 = action_opcode!(SocialRemoveFriend);

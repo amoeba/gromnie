@@ -87,7 +87,8 @@ definition, but keep them, and see them again once there is one.
 What books say is in `book_pages`, in the same database: a row for each page, with
 the `class` of the book. Pages have at most 1000 characters. Once a book has a
 page of yours, with `temporary` = 0, the pages that came with the server are
-removed from it.
+removed from it. What players write is in `item_pages` in the `gromnie-shard`
+database, by the ID of the book.
 
 ## NPCs
 
