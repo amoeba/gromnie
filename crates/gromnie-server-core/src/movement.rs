@@ -1310,11 +1310,12 @@ impl Body {
     /// Get ready to fight, or stop that. Returns what to tell its own client, which
     /// needs to hear it even if nothing changed.
     pub(crate) fn fight(&mut self, stance: Stance) -> Snapshot {
-        // Its client also stops walking.
-        if self.state.motion.stance != stance || self.walks_on {
+        // Its client also stops walking and resting.
+        let rests = matches!(self.state.motion.forward, Some(Forward::Pose(it)) if it.is_resting());
+        if self.state.motion.stance != stance || self.walks_on || rests {
             // There are no gestures for spells in other stances, and nothing to reload.
             let stops = match self.state.motion.forward {
-                Some(Forward::Pose(pose)) => pose.is_casting(),
+                Some(Forward::Pose(pose)) => rests || pose.is_casting(),
                 Some(Forward::Aim(_) | Forward::Reload(_)) => true,
                 _ => false,
             };

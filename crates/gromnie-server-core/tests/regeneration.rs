@@ -92,3 +92,23 @@ async fn whoever_rests_gets_their_stamina_back_faster() {
         }
     }
 }
+
+/// Their client is told to stand, even if they were at peace already.
+#[tokio::test]
+async fn whoever_rests_stands_up_to_fight() {
+    for modes in [
+        &[CombatMode::MELEE, CombatMode::NON_COMBAT][..],
+        &[CombatMode::NON_COMBAT],
+    ] {
+        let test = Test::new().await;
+        let mut ari = test.play().await;
+        press(&mut ari, 1, Some(0x4100_0014), 0).await;
+        let kind = GameAction::CombatChangeCombatMode as u32;
+        for mode in modes {
+            ari.send(game_action(kind, &words(&[mode.bits()]))).await;
+        }
+        let levels = pass(&test, &mut ari, 6);
+        let stamina = of(&levels, CurVitalId::CurrentStamina);
+        assert_eq!(stamina, [(1, 53)], "{modes:?}");
+    }
+}

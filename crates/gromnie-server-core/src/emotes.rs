@@ -152,6 +152,11 @@ impl Pose {
         self == Self::READING || self.is_casting()
     }
 
+    /// Whether someone rests like this.
+    pub(crate) fn is_resting(self) -> bool {
+        RESTING.contains(self.0)
+    }
+
     /// Whether it's the gesture of a spell.
     pub(crate) fn is_casting(self) -> bool {
         CASTING.contains(self.0)
