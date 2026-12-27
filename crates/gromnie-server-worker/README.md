@@ -111,8 +111,9 @@ your own machine, delete `data` instead.
 
 ## Items
 
-New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart
-from that, only you can create items, one stack at a time. This gives a character
+New characters start with 5 apples, 5 loaves of bread and 100 pyreals, and all but
+Olthoi with a Pathwarden Token. Apart from that and what NPCs, monsters and chests have,
+only you can create items, one stack at a time. This gives a character
 5 apples, which they see the next time they enter the world:
 
 ```bash
@@ -126,8 +127,11 @@ Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628),
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), Scroll of Harm Other (1554), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
-(44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any
-food, potion or ingredient;
+(44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
+Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
+Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
+Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, or 100 of any
+food, potion, ingredient or token;
 sacks, books, baking pans, healing kits, scrolls and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
@@ -184,8 +188,10 @@ And these actions:
 - 62: give `amount` experience.
 - 3: give `amount` of the item `gift`.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
-  has to be the last step.
-- 22: stamp the player for the quest in `text`.
+  has to be the last step. After the name of the quest, there can be an `@` and more
+  text: then it goes on with the rows that have all of that as their `quest`.
+- 22: stamp the player for the quest in `text`. There can be two different ones at
+  most in one talk, also after a question.
 - 119: give the player the contract with the number `amount`, if it's in
   `contract_definitions`.
 

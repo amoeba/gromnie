@@ -10,7 +10,7 @@
 //! TODO: what someone needs to wear or hold it, such as a skill, and what it does
 //! for them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{
@@ -994,6 +994,12 @@ pub(crate) fn temporary() -> [Definition; 41] {
             )
         },
     ]
+}
+
+/// The clothing IDs of all that players can wear, for what those look like.
+pub fn clothing_ids() -> BTreeSet<u32> {
+    let definitions = temporary().into_iter();
+    definitions.filter_map(|it| it.clothing_id).collect()
 }
 
 /// All columns, as the table has them.

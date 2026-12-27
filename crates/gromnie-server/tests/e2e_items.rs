@@ -60,8 +60,13 @@ async fn new_characters_start_with_a_few_items() {
     let server = TestServer::spawn("starting-items", None);
     let client = log_in(&server).await;
     client.create_character("Ari").await.expect("create");
-    let items = enter(&client, "Ari", 3).await;
-    let expected = [("Apple", 5), ("Bread", 5), ("Pyreal", 100)];
+    let items = enter(&client, "Ari", 4).await;
+    let expected = [
+        ("Apple", 5),
+        ("Bread", 5),
+        ("Pyreal", 100),
+        ("Pathwarden Token", 1),
+    ];
     assert_eq!(items, expected.map(|(name, amount)| (name.into(), amount)));
 }
 
@@ -86,8 +91,13 @@ async fn a_player_gets_what_the_operator_gave_them() {
     assert!(worked, "{said}");
 
     let client = log_in(&server).await;
-    let items = enter(&client, "Ari", 11).await;
-    let mut expected = vec![("Apple", 5), ("Bread", 5), ("Pyreal", 100)];
+    let items = enter(&client, "Ari", 12).await;
+    let mut expected = vec![
+        ("Apple", 5),
+        ("Bread", 5),
+        ("Pyreal", 100),
+        ("Pathwarden Token", 1),
+    ];
     expected.extend([("Sack", 1); 7]);
     expected.push(("Apple", 12));
     let expected = expected.into_iter();

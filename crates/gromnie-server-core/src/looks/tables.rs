@@ -333,9 +333,11 @@ impl From<&dat::ObjDesc> for Changes {
 }
 
 /// The tables for every heritage and gender, from the file for character
-/// creation. `palette_set` and `clothing` read one by its ID.
+/// creation, and how the `items` look that players can wear: all those with these IDs.
+/// `palette_set` and `clothing` read one by its ID.
 pub fn from_data_file(
     looks: &CharGenLooks,
+    items: &BTreeSet<u32>,
     mut palette_set: impl FnMut(u32) -> Result<PaletteSet, String>,
     mut clothing: impl FnMut(u32) -> Result<ClothingTable, String>,
 ) -> Result<Tables, String> {
@@ -369,7 +371,7 @@ pub fn from_data_file(
         .flatten()
         .copied()
         .collect();
-    for id in clothes {
+    for id in clothes.union(items).copied() {
         let clothes = Clothing::from_data_file(&clothing(id)?, &mut palette_set)
             .map_err(|err| format!("the clothing 0x{id:08X}: {err}"))?;
         tables.clothing.insert(id, clothes);
@@ -467,6 +469,11 @@ mod tests {
         })
     }
 
+    /// A hauberk that nobody can choose at creation.
+    fn items() -> BTreeSet<u32> {
+        [0x1000_0001, 0x1000_0006].into()
+    }
+
     fn clothing(_: u32) -> Result<ClothingTable, String> {
         Ok(ClothingTable::default())
     }
@@ -474,9 +481,9 @@ mod tests {
     #[test]
     fn tables_have_what_the_data_file_does() {
         let Tables { looks, clothing } =
-            from_data_file(&everyone(), palette_set, clothing).unwrap();
+            from_data_file(&everyone(), &items(), palette_set, clothing).unwrap();
         assert_eq!(looks.len(), 26);
-        assert!(clothing.into_keys().eq(0x1000_0001..=0x1000_0005));
+        assert!(clothing.into_keys().eq(0x1000_0001..=0x1000_0006));
         let texture = |new| Changes {
             textures: vec![(16, 0x0500_0001, new)],
             parts: Vec::new(),
@@ -528,14 +535,14 @@ mod tests {
     fn a_file_that_lacks_something_is_refused() {
         let mut looks = everyone();
         looks.heritage_groups.remove(&4);
-        assert!(from_data_file(&looks, palette_set, clothing).is_err());
+        assert!(from_data_file(&looks, &items(), palette_set, clothing).is_err());
         let missing = |id| match id {
             0x0F00_0003 => Err("there's no palette set".to_string()),
             _ => palette_set(id),
         };
-        assert!(from_data_file(&everyone(), missing, clothing).is_err());
+        assert!(from_data_file(&everyone(), &items(), missing, clothing).is_err());
         let missing = |_| Err("there's no clothing".to_string());
-        assert!(from_data_file(&everyone(), palette_set, missing).is_err());
+        assert!(from_data_file(&everyone(), &items(), palette_set, missing).is_err());
     }
 
     #[test]

@@ -92,15 +92,11 @@ pub struct NewItem {
 pub(crate) const PATHWARDEN_TOKEN: u32 = 33613;
 pub(crate) const PATHWARDEN_KEY: u32 = 33608;
 
-/// What new characters have. The first is what only Olthoi go without: in the captures,
+/// What new characters have. Only Olthoi go without the last: in the captures,
 /// all 111 others whose first login is there had a token, and none of 19 Olthoi.
 ///
 /// TODO: Retail gave each profession its own starting items.
 const STARTING_ITEMS: [NewItem; 4] = [
-    NewItem {
-        class: PATHWARDEN_TOKEN,
-        amount: 1,
-    },
     NewItem {
         class: 258, // Apple
         amount: 5,
@@ -113,12 +109,16 @@ const STARTING_ITEMS: [NewItem; 4] = [
         class: 273, // Pyreal
         amount: 100,
     },
+    NewItem {
+        class: PATHWARDEN_TOKEN,
+        amount: 1,
+    },
 ];
 
 pub(crate) fn starting_items(heritage: u32) -> &'static [NewItem] {
     let olthoi = [HeritageGroup::Olthoi, HeritageGroup::OlthoiAcid];
     match olthoi.into_iter().any(|kind| kind as u32 == heritage) {
-        true => &STARTING_ITEMS[1..],
+        true => &STARTING_ITEMS[..3],
         false => &STARTING_ITEMS,
     }
 }
