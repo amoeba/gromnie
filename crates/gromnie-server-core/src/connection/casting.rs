@@ -165,10 +165,10 @@ impl Connection {
     }
 
     /// Something that the character waited for is over.
-    pub(super) fn go_on_casting(&mut self, casting: Casting) -> Vec<Vec<u8>> {
+    pub(super) async fn go_on_casting(&mut self, casting: Casting) -> Vec<Vec<u8>> {
         match casting.stage {
             Stage::Turning(cast) => self.begin_gesture(cast),
-            Stage::Gesturing(cast) => self.land_cast(&cast),
+            Stage::Gesturing(cast) => self.land_cast(&cast).await,
             Stage::Recovering => self.build_use_done(WeenieError::None),
         }
     }
@@ -193,18 +193,27 @@ impl Connection {
         outputs
     }
 
-    fn land_cast(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
+    async fn land_cast(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
         let landing = self
             .presence
             .as_ref()
             .and_then(|it| it.land_cast(now, cast));
-        let Some(landing) = landing else {
+        let Some(mut landing) = landing else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
+        let mut enchantment = Vec::new();
+        let mut is_refreshed = false;
+        if landing == Landing::Enchanted {
+            match self.enchant(&cast.spell).await {
+                Some((outputs, refreshed)) => (enchantment, is_refreshed) = (outputs, refreshed),
+                None => landing = Landing::Failed(WeenieError::ActionCancelled),
+            }
+        }
         let (id, _) = self.actor_identity();
         // Mana comes first, then health.
         let mut outputs = self.drain_mailbox();
+        outputs.extend(enchantment);
         let spell = &cast.spell.name;
         let text = match &landing {
             Landing::Fizzled(_) => {
@@ -220,6 +229,8 @@ impl Connection {
                 "You cast {spell} and restore {} of your health.",
                 count(*points)
             )),
+            Landing::Enchanted => Some(cast_on(spell, "yourself", is_refreshed)),
+            Landing::Imperiled(name, is_refreshed) => Some(cast_on(spell, name, *is_refreshed)),
             Landing::Harmed(name, points, _) => Some(format!(
                 "With {spell} you drain {} of health from {name}.",
                 count(*points)
@@ -248,9 +259,9 @@ impl Connection {
             Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
             _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
         };
-        // Healers see the effect first.
+        // Those who heal or strengthen themselves see the effect first.
         let rest = match landing {
-            Landing::Healed(_) => [effect, stands],
+            Landing::Healed(_) | Landing::Enchanted => [effect, stands],
             _ => [stands, effect],
         };
         outputs.extend(rest.into_iter().flatten());
@@ -271,6 +282,16 @@ impl Connection {
         });
         self.build_ui_message(OPCODE_COMMUNICATION_HEAR_SPEECH, &payload)
     }
+}
+
+/// What casters read about a spell that lasts.
+fn cast_on(spell: &str, target: &str, is_refreshed: bool) -> String {
+    let refreshing = if is_refreshed {
+        format!(", refreshing {spell}")
+    } else {
+        String::new()
+    };
+    format!("You cast {spell} on {target}{refreshing}")
 }
 
 fn count(points: u32) -> String {

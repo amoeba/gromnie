@@ -137,6 +137,9 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
+        self.earned.entry(id).or_default().has_died = true;
+        // This ends its spells.
+        self.change_stats(now, id, |_| {});
     }
 
     /// Take those who fell to where they come back, and end the protection of those who

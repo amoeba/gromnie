@@ -698,7 +698,7 @@ impl State {
             is_critical,
             power,
             strength,
-            protection.armor,
+            protection.armor + living.more_armor(now),
             protection.resistance,
         );
         let share = f64::from(damage) / f64::from(monster.max_health);
@@ -1295,5 +1295,37 @@ mod tests {
         world.expire(202.0);
         player.attack(204.0, id, AttackHeight::High, 0.0);
         assert_eq!(count(&fights(&mut other, 204.0), is_swing), 1);
+    }
+
+    #[tokio::test]
+    async fn imperiled_monsters_lose_more_health() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        let spells = crate::spells::temporary();
+        let mut spell = spells.into_iter().find(|it| it.id == 25).unwrap();
+        // So much that it doesn't depend on luck
+        spell.points = -10_000.0;
+        let mut hits = Vec::new();
+        for start in [0.0, 20.0] {
+            player.attack(start, id, AttackHeight::High, 1.0);
+            for step in 0..50 {
+                let now = start + f64::from(step) * 0.2;
+                world.expire(now);
+                for fight in fights(&mut player, now) {
+                    if let Fight::Hit { damage, .. } = fight {
+                        hits.push((start, damage));
+                    }
+                }
+            }
+            player.stop_attacking();
+            let mut state = world.lock();
+            state
+                .monsters
+                .get_mut(id)
+                .unwrap()
+                .imperil(start + 19.0, &spell);
+        }
+        let of = |start: f64| hits.iter().filter(move |it| it.0 == start).map(|it| it.1);
+        let (most, least) = (of(0.0).max().unwrap(), of(20.0).min().unwrap());
+        assert!(least > 10 * most, "{hits:?}");
     }
 }

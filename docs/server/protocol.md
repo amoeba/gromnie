@@ -40,7 +40,7 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
 `QualitiesPrivateUpdateAttribute2ndLevel`. Bolts also use `ItemCreateObject`,
-`ItemSetState` and `ItemDeleteObject`.
+`ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
@@ -98,6 +98,7 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
+| Casting spells | Event | `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicPurgeEnchantments` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -210,7 +211,7 @@ from the other tables. Whoever builds that adds what else it needs.
 | Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
-| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | Death | Action | `InventoryNoLongerViewingContents` |

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::deaths::{Fate, Harm};
+use super::enchantments::Imperiled;
 use super::fights::Watched;
 use super::foes::Stage;
 use super::view::{Shown, Viewer};
@@ -28,6 +29,7 @@ pub(super) struct Living {
     /// The number of its latest motion.
     pub(super) motions: u16,
     pub(super) regeneration: Regeneration,
+    pub(super) imperiled: Option<Imperiled>,
 }
 
 /// All monsters, by ID.
@@ -144,6 +146,7 @@ impl World {
                 is_roused: false,
                 motions: 0,
                 regeneration: Regeneration::default(),
+                imperiled: None,
                 monster,
             };
             monsters.insert(id, living);

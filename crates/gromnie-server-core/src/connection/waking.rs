@@ -24,13 +24,15 @@ impl Connection {
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
         let bolt = bolt.map(Duration::from_secs_f64);
         let earned = self.earned_in(now);
+        let enchantment = self.enchantment_ends_in(now);
         let actions = craft.into_iter().chain(meal).chain(healing);
         let actions = actions
             .chain(turning)
             .chain(reading)
             .chain(attuning)
             .chain(casting);
-        let actions = actions.chain(errand).chain(earned).chain(bolt);
+        let actions = actions.chain(errand).chain(earned);
+        let actions = actions.chain(enchantment).chain(bolt);
         talks.chain(actions).min()
     }
 
@@ -41,6 +43,7 @@ impl Connection {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
+        outputs.extend(self.end_enchantments().await);
         outputs.extend(self.go_on_with_bolts());
         let now = (self.now_fn)();
         let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
@@ -52,7 +55,7 @@ impl Connection {
         }
         if let Some(casting) = self.casting.take_if(|it| it.time_left(now).is_zero()) {
             if self.is_in_world() {
-                outputs.extend(self.go_on_casting(casting));
+                outputs.extend(self.go_on_casting(casting).await);
             }
             return outputs;
         }

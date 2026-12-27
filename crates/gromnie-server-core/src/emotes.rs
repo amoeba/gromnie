@@ -99,10 +99,14 @@ const POSE: u32 = 0x4300;
 const ATOYOT_POSE: u32 = 0x4200;
 
 /// The gestures for spells.
-const CASTING: [Command; 4] = [
+const CASTING: [Command; 6] = [
     Command::MagicSelfHeart,
     Command::MagicHarm,
     Command::MagicTransfer,
+    // For the caster's skills and attributes
+    Command::MagicSelfHead,
+    // For what makes others weaker
+    Command::MagicClap,
     // For bolts of war magic
     Command::MagicRecoilMissile,
 ];

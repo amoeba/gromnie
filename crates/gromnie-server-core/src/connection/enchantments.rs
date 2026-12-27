@@ -1,0 +1,209 @@
+//! Spells that last: storing them, ending them, and what the player's client is told.
+//!
+//! The order and all numbers are those of retail captures from January 2017.
+
+use std::time::Duration;
+
+use asheron_rs::enums::{
+    EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipmentSet, GameEvent, Sound, SpellCategory,
+};
+use asheron_rs::gameevents::{MagicRemoveEnchantment, MagicUpdateEnchantment};
+use asheron_rs::types::{
+    Enchantment as EnchantmentData, EnchantmentRegistry, LayeredSpellId, ObjectId, PackableList,
+    SpellId, StatMod,
+};
+
+use super::Connection;
+use super::kills::RETRY_AFTER;
+use super::waking::time_left;
+use crate::enchantments::{Change, Enchantment, Enchantments};
+use crate::experience::CharacterStats;
+use crate::spells::SpellRecord;
+
+/// The layer of a spell. Retail counted up while several of one category were there.
+const LAYER: u16 = 1;
+/// What retail sent as the limit for spells that don't degrade.
+const NO_LIMIT: f32 = -666.0;
+
+/// Vitae is a spell of its own. These are its number and power in the client's spell
+/// table (0x0E00000E in client_portal.dat).
+const VITAE: u16 = 666;
+const VITAE_POWER: u32 = 30;
+
+impl Connection {
+    /// How long until a spell on the character runs out.
+    pub(super) fn enchantment_ends_in(&self, now: f64) -> Option<Duration> {
+        let left = self.presence.as_ref()?.enchantment_left(now)?;
+        if self.logging_off.is_some() {
+            return None;
+        }
+        let left = Duration::from_secs_f64(left);
+        // The store may have failed.
+        Some(left.max(time_left(self.earning_waits_until, now, RETRY_AFTER)))
+    }
+
+    /// Put a spell on the player's own character, and store that. Returns what the
+    /// client is told, and whether the spell was there already. `None` if that fails.
+    pub(super) async fn enchant(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, bool)> {
+        let _locks = self.lock_items(None).await?;
+        let presence = self.presence.as_ref()?;
+        // Something else has to be stored first, such as a death that ends all spells.
+        if presence.has_earned() {
+            return None;
+        }
+        let (id, _) = self.actor_identity();
+        let age = presence.age((self.now_fn)())?;
+        let change = |stats: &mut CharacterStats| stats.enchantments.add(spell, id, age);
+        let (stats, (enchantment, is_refreshed)) = self.update_stats(id, change).await?;
+        if let Some(presence) = &self.presence {
+            presence.set_stats((self.now_fn)(), &stats);
+        }
+        let content = MagicUpdateEnchantment {
+            enchantment: to_client(&enchantment, age),
+        };
+        let outputs = self.build_event(GameEvent::MagicUpdateEnchantment, &content);
+        Some((outputs, is_refreshed))
+    }
+
+    /// End the spells that ran out. If the store fails, that's for later.
+    pub(super) async fn end_enchantments(&mut self) -> Vec<Vec<u8>> {
+        if self.enchantment_ends_in((self.now_fn)()) != Some(Duration::ZERO) {
+            return Vec::new();
+        }
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
+        let now = (self.now_fn)();
+        let age = self.presence.as_ref().and_then(|it| it.age(now));
+        let age = age.unwrap_or_default();
+        let (id, _) = self.actor_identity();
+        let ended = self.update_stats(id, |stats| stats.enchantments.expire(age));
+        let Some((stats, ended)) = ended.await else {
+            self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
+            return Vec::new();
+        };
+        if let Some(presence) = &self.presence {
+            presence.set_stats(now, &stats);
+        }
+        let mut outputs = Vec::new();
+        for spell in ended {
+            let content = MagicRemoveEnchantment {
+                spell_id: layered(spell, LAYER),
+            };
+            outputs.extend(self.build_event(GameEvent::MagicRemoveEnchantment, &content));
+            outputs.extend(self.build_sound_of(id, Sound::SpellExpire, 1.0));
+        }
+        outputs
+    }
+}
+
+fn layered(spell: u16, layer: u16) -> LayeredSpellId {
+    LayeredSpellId {
+        id: SpellId(spell),
+        layer,
+    }
+}
+
+/// For a character that has been played for `age` seconds.
+fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
+    let Change { key, points, .. } = enchantment.change;
+    let left = enchantment.until.saturating_sub(age);
+    let duration = f64::from(enchantment.duration);
+    EnchantmentData {
+        id: layered(enchantment.spell, LAYER),
+        spell_category: SpellCategory::try_from(enchantment.category)
+            .unwrap_or(SpellCategory::Undef),
+        has_equipment_set: 1,
+        power_level: enchantment.power,
+        // How long ago it began, below 0
+        start_time: (f64::from(left) - duration).min(0.0),
+        duration,
+        caster_id: ObjectId(enchantment.caster),
+        degrade_modifier: 0.0,
+        degrade_limit: NO_LIMIT,
+        last_time_degraded: 0.0,
+        stat_mod: StatMod {
+            type_: enchantment.change.kind(),
+            key,
+            value: points as f32,
+        },
+        equipment_set: Some(EquipmentSet::None),
+    }
+}
+
+/// What the client gets for a character that lost this many percent by dying.
+pub(super) fn vitae_to_client(percent: u8) -> EnchantmentData {
+    EnchantmentData {
+        id: layered(VITAE, 0),
+        spell_category: SpellCategory::Vitae,
+        has_equipment_set: 1,
+        power_level: VITAE_POWER,
+        start_time: 0.0,
+        // It has no end.
+        duration: -1.0,
+        caster_id: ObjectId(0),
+        degrade_modifier: 0.0,
+        degrade_limit: 1.0,
+        last_time_degraded: 0.0,
+        stat_mod: StatMod {
+            type_: EnchantmentTypeFlags::SECOND_ATT
+                | EnchantmentTypeFlags::SKILL
+                | EnchantmentTypeFlags::MULTIPLE_STAT
+                | EnchantmentTypeFlags::MULTIPLICATIVE
+                | EnchantmentTypeFlags::ADDITIVE_DEGRADE
+                | EnchantmentTypeFlags::VITAE,
+            key: 0,
+            value: 1.0 - f32::from(percent) / 100.0,
+        },
+        equipment_set: Some(EquipmentSet::None),
+    }
+}
+
+/// All of them, for Login_PlayerDescription. `None` if there aren't any.
+pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<EnchantmentRegistry> {
+    let list = enchantments.spells().iter();
+    let list: Vec<_> = list.map(|it| to_client(it, age)).collect();
+    let vitae = (enchantments.vitae() > 0).then(|| vitae_to_client(enchantments.vitae()));
+    // asheron-rs calls the lists those of life and creature spells, but in the 2013
+    // client and in ACE's `EnchantmentMask`, the first is for enchantments that multiply
+    // and the second for those that add something. All of ours add something.
+    let mut flags = EnchantmentRegistryFlags::empty();
+    flags.set(EnchantmentRegistryFlags::CREATURE_SPELLS, !list.is_empty());
+    flags.set(EnchantmentRegistryFlags::VITAE, vitae.is_some());
+    (!flags.is_empty()).then(|| EnchantmentRegistry {
+        flags,
+        life_spells: None,
+        creature_spells: (!list.is_empty()).then_some(PackableList {
+            count: list.len() as u32,
+            list,
+        }),
+        vitae,
+        cooldowns: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Those are the bytes that retail sent after a first death.
+    #[test]
+    fn vitae_is_what_retail_sent() {
+        let bytes = crate::protocol::encode_message(&vitae_to_client(5));
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        let retail = "9A020000CC0001001E0000000000000000000000000000000000F0BF\
+                      00000000000000000000803F00000000000000001260A00000000000\
+                      3333733F00000000";
+        assert_eq!(hex, retail);
+    }
+
+    #[test]
+    fn there_is_no_registry_without_enchantments() {
+        let mut enchantments = Enchantments::default();
+        assert_eq!(registry(&enchantments, 0), None);
+        enchantments.set_vitae(5);
+        let registry = registry(&enchantments, 0).unwrap();
+        assert_eq!(registry.flags, EnchantmentRegistryFlags::VITAE);
+        assert_eq!(registry.vitae, Some(vitae_to_client(5)));
+    }
+}
