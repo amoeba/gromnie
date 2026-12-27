@@ -151,6 +151,8 @@ pub enum Told {
     Burden(i32),
     Coins(i32),
     Refused(u32, WeenieError),
+    /// Why something didn't work. The client has the text.
+    Mistake(WeenieError),
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
@@ -351,9 +353,10 @@ fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
     } else if is(GameEvent::TradeClearTradeAcceptance) {
         Told::NobodyAccepts
     } else if is(GameEvent::CommunicationWeenieError) {
-        let error = read::<CommunicationWeenieError>(payload).type_;
-        assert_eq!(error, WeenieError::TradeComplete);
-        Told::TradeIsDone
+        match read::<CommunicationWeenieError>(payload).type_ {
+            WeenieError::TradeComplete => Told::TradeIsDone,
+            error => Told::Mistake(error),
+        }
     } else {
         return None;
     })

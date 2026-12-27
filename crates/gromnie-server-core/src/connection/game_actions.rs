@@ -874,6 +874,9 @@ impl Connection {
                 // teleported.
                 GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION => {
                     self.flow.login_complete = true;
+                    let (id, _) = self.actor_identity();
+                    let account = self.flow.account.as_deref().unwrap_or_default();
+                    self.log(&format!("WORLD_LOADED account={account} character_id={id}"));
                     outputs.extend(self.handle_loaded());
                 }
                 _ => {

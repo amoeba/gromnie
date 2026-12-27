@@ -35,8 +35,8 @@ pub enum PageChange<'a> {
     Remove,
 }
 
-/// TODO: This is temporary, until there's data for all items. The text isn't
-/// retail's.
+/// TODO: These are temporary, until there's data for all items. The text of this
+/// one isn't retail's.
 const GUIDE_TO_CHAT: u32 = 29328;
 const GUIDE_AUTHOR: &str = "Orla the Greeter";
 const GUIDE: [&str; 3] = [
@@ -45,15 +45,30 @@ const GUIDE: [&str; 3] = [
     "Talking to everyone\n\nThe channels General, Trade, LFG and Roleplay reach all who listen to them, wherever they are.\n\nFellowships and allegiances have channels of their own.",
 ];
 
+/// This is what retail's said, from a capture.
+const LETTER_TO_RYNDYA: u32 = 30492;
+const LETTER_AUTHOR: &str = "Brogord the Forester";
+const LETTER: [&str; 1] = [
+    "\nMy beloved Ryndya,\n\nI will write quickly, for I can hear the door above resounding with the efforts of the Tumeroks to find entrance. My time is short. I hope that you have heeded my command and followed little Flinrala through the mage's portal. Our daughter will need you in the coming years. Remember, both of you, that I will always love you. \n\n- B\n",
+];
+
+/// The books with temporary pages: their class, the author and the pages.
+const TEMPORARY: [(u32, &str, &[&str]); 2] = [
+    (GUIDE_TO_CHAT, GUIDE_AUTHOR, &GUIDE),
+    (LETTER_TO_RYNDYA, LETTER_AUTHOR, &LETTER),
+];
+
 /// The temporary pages of a book, in order.
 pub(crate) fn temporary(class: u32) -> Vec<Page> {
-    let texts: &[&str] = if class == GUIDE_TO_CHAT { &GUIDE } else { &[] };
-    let page = |text: &&str| Page {
-        author_id: None,
-        author: GUIDE_AUTHOR.into(),
-        text: (*text).into(),
-    };
-    texts.iter().map(page).collect()
+    let books = TEMPORARY.iter().filter(|(book, ..)| *book == class);
+    let pages = books.flat_map(|(_, author, texts)| {
+        texts.iter().map(|text| Page {
+            author_id: None,
+            author: (*author).into(),
+            text: (*text).into(),
+        })
+    });
+    pages.collect()
 }
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -70,13 +85,17 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         let text = text.replace('\'', "''").replace('\n', "' || char(10) || '");
         format!("'{text}'")
     };
-    let class = GUIDE_TO_CHAT;
-    let rows = (0..).zip(temporary(class)).map(|(number, page): (u32, _)| {
-        let [author, text] = [&page.author, &page.text].map(|t| text(t));
-        format!("({class}, {number}, {author}, {text})")
-    });
-    let rows: Vec<String> = rows.collect();
-    let (count, rows) = (rows.len(), rows.join(", "));
+    let numbered = TEMPORARY
+        .iter()
+        .flat_map(|(class, ..)| (0..).zip(temporary(*class)).map(move |page| (class, page)));
+    let (keys, rows): (Vec<String>, Vec<String>) = numbered
+        .map(|(class, (number, page)): (_, (u32, _))| {
+            let [author, text] = [&page.author, &page.text].map(|t| text(t));
+            let key = format!("{class}, {number}");
+            (format!("({key})"), format!("({key}, {author}, {text})"))
+        })
+        .unzip();
+    let [keys, rows] = [keys, rows].map(|rows| rows.join(", "));
     let number = |name: &str, max: u32| {
         format!(
             "{name} INTEGER NOT NULL CHECK (typeof({name}) = 'integer' AND {name} BETWEEN 0 AND {max})"
@@ -95,7 +114,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let columns = columns.join(", ");
     let replaced = format!("SELECT class FROM {pages} WHERE temporary = 0");
     format!(
-        "CREATE TABLE IF NOT EXISTS {pages} ({columns}, PRIMARY KEY (class, page)); DELETE FROM {pages} WHERE temporary = 1 AND (class <> {class} OR page >= {count} OR class IN ({replaced})); WITH new (class, page, author, text) AS (VALUES {rows}) INSERT INTO {pages} (class, page, author, text, temporary) SELECT class, page, author, text, 1 FROM new WHERE class NOT IN ({replaced}) ON CONFLICT (class, page) DO UPDATE SET author = excluded.author, text = excluded.text WHERE temporary = 1 AND (author, text) IS NOT (excluded.author, excluded.text);"
+        "CREATE TABLE IF NOT EXISTS {pages} ({columns}, PRIMARY KEY (class, page)); DELETE FROM {pages} WHERE temporary = 1 AND ((class, page) NOT IN (VALUES {keys}) OR class IN ({replaced})); WITH new (class, page, author, text) AS (VALUES {rows}) INSERT INTO {pages} (class, page, author, text, temporary) SELECT class, page, author, text, 1 FROM new WHERE class NOT IN ({replaced}) ON CONFLICT (class, page) DO UPDATE SET author = excluded.author, text = excluded.text WHERE temporary = 1 AND (author, text) IS NOT (excluded.author, excluded.text);"
     )
 }
 

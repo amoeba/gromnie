@@ -342,6 +342,35 @@ async fn held_items_offered_in_a_trade_cannot_be_used() {
     assert_eq!(test.has().await, [(dagger, 1, WORN), (apple, 1, 0)]);
 }
 
+/// Of the 7,272 recipes in ACE's world data (v0.9.296), 1,475 use up an attuned
+/// source and 1,986 an attuned target. Attuned items only stay with their owner.
+#[tokio::test]
+async fn attuned_items_can_be_used_up() {
+    const LETTER: u32 = 30492;
+    let recipe = |source, target| RecipeRecord {
+        source,
+        target,
+        source_used: 1,
+        target_used: 1,
+        result: APPLE_PIE,
+        amount: 1,
+        text: "You wrap it.".into(),
+    };
+    let recipes = vec![recipe(LETTER, APPLE), recipe(APPLE, LETTER)];
+    let test = Test::with_store(MemoryStore::new().with_recipes(recipes)).await;
+    let letters = [test.give(LETTER, 1).await, test.give(LETTER, 1).await];
+    let apples = test.give(APPLE, 2).await;
+    let mut ari = test.play().await;
+    let refusal = [Told::Refused(letters[0], WeenieError::AttunedItem)];
+    assert_eq!(tell(&mut ari, drop_item(letters[0])).await, refusal);
+
+    let done = Done(WeenieError::None);
+    assert!(craft(&mut ari, letters[0], apples).await.contains(&done));
+    assert!(craft(&mut ari, apples, letters[1]).await.contains(&done));
+    let pies = [(apples + 1, 1, 0), (apples + 2, 1, 0)];
+    assert_eq!(test.has().await, pies);
+}
+
 /// Retail only said this much.
 fn failed(me: u32, claps: u16) -> Vec<Answer> {
     vec![

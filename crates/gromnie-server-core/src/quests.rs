@@ -26,6 +26,7 @@ use crate::items::deals::Deal;
 use crate::items::store::{self as items, Moved, MovedRow, move_parameters};
 use crate::items::{Definition, Stack};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
+use crate::stamps::time_left;
 use crate::store::StoreError;
 
 /// A quest as it's stored: a row of `quests`, without the NPC that has it.
@@ -119,13 +120,8 @@ impl Quest {
         let Some(wait) = self.wait else {
             return Availability::Never;
         };
-        let passed = now - progress.completed_at;
-        if passed >= f64::from(wait) {
-            return Availability::Now;
-        }
-        // The clock can have been set back since, or be broken.
-        let left = (f64::from(wait) - passed.max(0.0)).ceil();
-        Availability::Later((left as u32).clamp(1, wait))
+        let left = time_left(progress.completed_at, wait, now);
+        left.map_or(Availability::Now, Availability::Later)
     }
 }
 

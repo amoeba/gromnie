@@ -82,6 +82,8 @@ pub(crate) enum NoOffer {
     NotTheirs,
     /// There's something in that pack.
     NotEmpty,
+    /// It has to stay with the player.
+    Attuned,
 }
 
 /// What comes of agreeing to a trade.
