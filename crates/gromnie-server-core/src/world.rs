@@ -80,6 +80,7 @@ mod recipes;
 mod regeneration;
 pub(crate) mod shots;
 mod staff;
+mod suicides;
 pub(crate) mod trades;
 mod view;
 pub(crate) mod waits;
@@ -497,6 +498,8 @@ struct Session {
     shows_chance: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
+    /// What's left of `/die`, if the player used that.
+    dying: Option<suicides::Dying>,
     /// When the character is gone, if it's logging off. Its connection may be
     /// gone already.
     leaves_at: Option<f64>,
@@ -513,6 +516,8 @@ struct Session {
     is_beaten: bool,
     /// What other players did to them since they were last unhurt.
     harm: deaths::Harm,
+    /// The names of those in `harm`, who may have left since.
+    attackers: BTreeMap<u32, String>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -602,6 +607,7 @@ impl World {
         state.go_on_fighting(now);
         state.go_on_with_bolts(now);
         state.go_on_with_the_dead(now);
+        state.go_on_with_suicides(now);
         state.go_on_with_dead_players(now);
         state.end_respites(now);
         state.close_deserted(now);
@@ -835,6 +841,7 @@ impl World {
                 attacks_once: stats.attacks_once,
                 accepts_permits: stats.accepts_permits,
                 permits: permits::Permits::default(),
+                dying: None,
                 watched: None,
                 held: Vec::new(),
                 armor: BTreeMap::new(),
@@ -849,6 +856,7 @@ impl World {
                 life: Default::default(),
                 is_beaten: false,
                 harm: Default::default(),
+                attackers: BTreeMap::new(),
                 behind: false,
             },
         );
@@ -1000,6 +1008,24 @@ impl State {
         gone.sort_unstable();
         for character in gone {
             self.leave(character);
+        }
+    }
+
+    /// Pass on what a character says, to everyone whom this kind of speech reaches.
+    fn speak(&self, character: u32, kind: SpeechKind, text: String) {
+        let Some(speaker) = self.sessions.get(&character) else {
+            return;
+        };
+        let speech = Arc::new(Speech {
+            kind,
+            speaker_id: character,
+            speaker: speaker.avatar.name.clone(),
+            text,
+        });
+        for (id, session) in &self.sessions {
+            if self.reaches(character, kind, *id) && session.listens(speaker.person(), kind) {
+                session.chat(News::Heard(speech.clone()));
+            }
         }
     }
 
@@ -1252,25 +1278,10 @@ impl Presence {
             SpeechKind::Channel(_) | SpeechKind::Allegiance(_) => cut_channel_line(&mut text),
             _ => check_length(&text)?,
         }
-        if text.trim().is_empty() {
-            return Ok(());
-        }
-        if let Some(state) = self.world()
-            && let Some(speaker) = state.sessions.get(&self.character)
+        if !text.trim().is_empty()
+            && let Some(state) = self.world()
         {
-            let speech = Arc::new(Speech {
-                kind,
-                speaker_id: self.character,
-                speaker: speaker.avatar.name.clone(),
-                text,
-            });
-            for (id, session) in &state.sessions {
-                if state.reaches(self.character, kind, *id)
-                    && session.listens(speaker.person(), kind)
-                {
-                    session.chat(News::Heard(speech.clone()));
-                }
-            }
+            state.speak(self.character, kind, text);
         }
         Ok(())
     }

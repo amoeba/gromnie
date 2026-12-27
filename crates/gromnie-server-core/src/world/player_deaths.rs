@@ -70,7 +70,8 @@ pub(crate) struct Death {
 /// Someone died, as their own client is told.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fall {
-    pub(crate) message: String,
+    /// What they read about it. `None` if they killed themselves with `/die`.
+    pub(crate) message: Option<String>,
     pub(crate) state: Snapshot,
 }
 
@@ -132,6 +133,8 @@ impl State {
         let vitals = session.details.traits.vitals;
         if by_player {
             session.harm.add(blow.by, taken);
+            session.attackers.insert(blow.by, blow.name.into());
+            session.attackers.retain(|id, _| session.harm.is_by(*id));
         }
         self.note_fight(now, blow.by, id);
         if is_fatal {
@@ -147,13 +150,23 @@ impl State {
 
     fn fell(&mut self, now: f64, id: u32, blow: &Blow) {
         self.end_trade(id);
-        let by_player = self.sessions.contains_key(&blow.by);
+        // With `/die`
+        let by_themselves = blow.by == id;
+        let struck_by_player = self.sessions.contains_key(&blow.by);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         let status = session.avatar.killer_status;
-        let is_beaten = by_player && status != KillerStatus::Harmless;
         let harm = std::mem::take(&mut session.harm);
+        let mut attackers = std::mem::take(&mut session.attackers);
+        // As in ACE (`Die` in `Player_Death.cs`), `/die` is no way out for someone whom a
+        // player hurt.
+        let by_player = if by_themselves {
+            harm.most().is_some()
+        } else {
+            struck_by_player
+        };
+        let is_beaten = by_player && status != KillerStatus::Harmless;
         // As in ACE. In the captures, 12 of those who killed someone couldn't loot them.
         let looter = harm
             .most()
@@ -167,21 +180,28 @@ impl State {
             session.details.stats.respite_until = respite_until;
         }
         let name = session.avatar.name.clone();
-        let death = describe_death(&name, blow.name, blow.kind, blow.is_critical, roll());
+        let death = (!by_themselves)
+            .then(|| describe_death(&name, blow.name, blow.kind, blow.is_critical, roll()));
         session.is_beaten = is_beaten;
         session.give_up();
         session.mode_after_meal = None;
+        session.dying = None;
         session.life = Life::Falling(now + FALLING_TIME);
         session.stop_waiting(now + FALLING_TIME);
+        let killer = looter
+            .filter(|_| by_themselves)
+            .and_then(|looter| attackers.remove(&looter));
         let died = Death {
             name,
             appearance: session.avatar.appearance.clone(),
             position: session.body.footing(),
-            killer: blow.name.into(),
+            killer: killer.unwrap_or_else(|| blow.name.into()),
             looter,
         };
         let state = session.body.fall();
-        if looter.is_some() {
+        // In ACE, nobody is said to have defeated someone who used `/die`.
+        let defeated_by = looter.filter(|_| !by_themselves);
+        if defeated_by.is_some() {
             let place = died.position.coordinates();
             let line = describe_defeat(blow.name, &died.name, place.as_deref());
             for session in self.sessions.values_mut() {
@@ -192,22 +212,29 @@ impl State {
             return;
         };
         session.tell_own(Fight::OwnVital(0, 0));
+        // For `/die`, retail told everyone an empty text.
+        let (for_victim, for_killer, for_others) = match death {
+            Some(it) => (Some(it.for_victim), Some(it.for_killer), it.for_others),
+            None => (None, None, String::new()),
+        };
         session.tell_own(Fight::Fell(Fall {
-            message: death.for_victim,
+            message: for_victim,
             state,
         }));
         let here = *session.body.position();
-        if let Some(killer) = self.sessions.get_mut(&blow.by) {
-            killer.tell_own(Fight::Killed(death.for_killer));
+        if let Some(message) = for_killer
+            && let Some(killer) = self.sessions.get_mut(&blow.by)
+        {
+            killer.tell_own(Fight::Killed(message));
         }
         let dies = Fight::PlayerDied {
-            message: death.for_others,
+            message: for_others,
             killed: id,
             killer: blow.by,
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
-        if let Some(looter) = looter {
+        if let Some(looter) = defeated_by {
             // Even if they left: it's stored when they're back.
             self.earned.entry(looter).or_default().kill(now as u64);
             self.change_stats(now, looter, |stats| stats.killed_at = Some(now as u64));

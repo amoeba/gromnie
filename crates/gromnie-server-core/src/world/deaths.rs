@@ -26,8 +26,15 @@ pub(super) enum Fate {
 pub(super) struct Harm(BTreeMap<u32, f64>);
 
 impl Harm {
+    /// A hit that took nothing doesn't count.
     pub(super) fn add(&mut self, by: u32, damage: u32) {
-        *self.0.entry(by).or_default() += f64::from(damage);
+        if damage > 0 {
+            *self.0.entry(by).or_default() += f64::from(damage);
+        }
+    }
+
+    pub(super) fn is_by(&self, player: u32) -> bool {
+        self.0.contains_key(&player)
     }
 
     /// It got this much back of what it was `missing`. That counts against

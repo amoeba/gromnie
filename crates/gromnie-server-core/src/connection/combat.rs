@@ -119,7 +119,7 @@ impl Connection {
         power: f32,
     ) -> Vec<Vec<u8>> {
         // As in ACE (`HandleActionTargetedMeleeAttack`, and the same for missiles)
-        if self.healing.is_some() || self.praying.is_some() {
+        if self.healing.is_some() || self.praying.is_some() || self.is_dying() {
             let mut outputs = self.build_error(WeenieError::YoureTooBusy);
             outputs.extend(self.build_fight(Fight::Done(None)));
             return outputs;
@@ -295,10 +295,13 @@ impl Connection {
             }
             Fight::LogsOff(log_off) => self.build_log_off(&log_off),
             Fight::Fell(Fall { message, state }) => {
-                let mut outputs = self.build_event(
-                    GameEvent::CombatHandleVictimNotificationEventSelf,
-                    &CombatHandleVictimNotificationEventSelf { message },
-                );
+                let mut outputs = match message {
+                    Some(message) => self.build_event(
+                        GameEvent::CombatHandleVictimNotificationEventSelf,
+                        &CombatHandleVictimNotificationEventSelf { message },
+                    ),
+                    None => self.build_error(WeenieError::YouKilledYourself),
+                };
                 outputs.extend(self.build_own_motion(&state, &state.motion));
                 outputs.extend(self.end_actions());
                 outputs

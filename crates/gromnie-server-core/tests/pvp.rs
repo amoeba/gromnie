@@ -1243,6 +1243,69 @@ async fn nobody_can_be_let_loot_the_corpse_of_someone_whom_a_player_killed() {
     }
 }
 
+/// Use `/die`, and wait until that's over. Returns what each of them is told.
+async fn end_it(server: &Server, player: &mut Player, other: &mut Player) -> [Vec<Received>; 2] {
+    player
+        .send(game_action(GameAction::CharacterSuicide as u32, &[]))
+        .await;
+    let told = pass(server, 17, [&mut *player, &mut *other]);
+    assert_eq!(deaths(&told[0]).len(), 1);
+    player.woken().await;
+    told
+}
+
+/// Whoever hurt a Player Killer most counts as the killer if they use `/die`. But nobody
+/// reads who defeated them, and Asheron doesn't mind. All of that is as in ACE
+/// (`HandleSuicide` and `Die` in `Player_Death.cs`).
+#[tokio::test]
+async fn player_killers_do_not_keep_their_things_by_dying_on_their_own() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, ari_id, mut bo, bo_id) = enemies(&store, &server).await;
+    hit(&server, &mut ari, &mut bo, bo_id).await;
+    let told = end_it(&server, &mut bo, &mut ari).await;
+    for told in &told {
+        assert_eq!(defeats(told), [""; 0]);
+    }
+    let corpses = store.corpses().await.unwrap();
+    assert_eq!(corpses[0].looter, Some(ari_id));
+    assert_eq!(corpses[0].killer, "Ari");
+    ari.woken().await;
+    let killer = store.get_stats(ari_id).await.unwrap().unwrap();
+    assert_eq!(killer.killed_at, None);
+    let stats = store.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 5);
+    assert!(stats.respite_until.is_some());
+}
+
+#[tokio::test]
+async fn player_killers_whom_nobody_hurt_have_no_respite_from_dying_on_their_own() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    end_it(&server, &mut bo, &mut ari).await;
+    let corpses = store.corpses().await.unwrap();
+    assert_eq!((corpses[0].looter, &*corpses[0].killer), (None, "Bo"));
+    let stats = store.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats.respite_until, None);
+    assert!(stats.is_player_killer);
+}
+
+/// Also as in ACE.
+#[tokio::test]
+async fn player_killers_lite_who_were_hurt_lose_nothing_by_dying_on_their_own() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    hit(&server, &mut ari, &mut bo, bo_id).await;
+    let [by_bo, _] = end_it(&server, &mut bo, &mut ari).await;
+    let harmless = |it: &Told| matches!(it, Status(id, NOT_A_KILLER, _) if *id == bo_id);
+    assert!(told(&by_bo).iter().any(harmless));
+    assert_eq!(store.corpses().await.unwrap(), []);
+    let stats = store.get_stats(bo_id).await.unwrap().unwrap_or_default();
+    assert_eq!(stats.enchantments.vitae(), 0);
+}
+
 /// The second of these players hits the first, logs off and is killed while frozen.
 /// They're Player Killers already, or become Lite ones. Instead of logging off, the
 /// player can lose the connection.
