@@ -20,7 +20,7 @@ use crate::protocol::{
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
 use crate::world::fights::Strike;
-use crate::world::{Avatar, Changes};
+use crate::world::{Avatar, Changes, Presence};
 
 /// Factors for walking backwards and sideways, from ACE and the client.
 const BACKWARDS_SPEED: f32 = 0.65;
@@ -245,6 +245,15 @@ impl Connection {
     /// Take the character to the town where it started. Returns what the client is
     /// told.
     pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+        self.recall_with(name, Presence::recall).await
+    }
+
+    /// The same, but `go` takes the character away.
+    pub(super) async fn recall_with(
+        &mut self,
+        name: &str,
+        go: impl FnOnce(&Presence, f64) -> Option<Correction>,
+    ) -> Vec<Vec<u8>> {
         // As in ACE
         if self.turning.is_some() {
             return self.build_error(WeenieError::YoureTooBusy);
@@ -253,7 +262,7 @@ impl Connection {
         self.log(&format!("Teleporting {actor_name} ({id}) via {name}"));
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
-        let correction = presence.and_then(|presence| presence.recall(now));
+        let correction = presence.and_then(|presence| go(presence, now));
         let mut outputs = Vec::new();
         if let Some(correction) = correction {
             outputs.extend(self.build_correction(correction));

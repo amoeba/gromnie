@@ -111,8 +111,8 @@ impl World {
     /// Someone bought this house. Call this once it's stored. Everyone who isn't
     /// welcome anymore has to leave. Returns their names.
     pub(crate) fn sell_home(&self, now: f64, home: Home) -> Vec<String> {
-        self.set_home(home.house.house, Some(home));
         let mut state = self.lock();
+        self.change_home(&mut state, home.house.house, Some(home));
         let intruders = state.sessions.iter().filter_map(|(id, session)| {
             let order = self.eviction(&state, &session.account, session.body.position())?;
             Some((*id, session.avatar.name.clone(), order))
@@ -141,7 +141,10 @@ impl World {
     /// Someone else owns a house now, or nobody does, or others can go in. Call this
     /// once it's stored.
     pub(crate) fn set_home(&self, house: u32, home: Option<Home>) {
-        let mut state = self.lock();
+        self.change_home(&mut self.lock(), house, home);
+    }
+
+    fn change_home(&self, state: &mut State, house: u32, home: Option<Home>) {
         state.homes.set(house, home);
         for place in self.places_of(house) {
             state.tell_near([place; 2], None);
@@ -151,23 +154,27 @@ impl World {
     /// The account of a house's owner has a character that it didn't have when the
     /// house was bought or loaded.
     pub(crate) fn add_resident(&self, account: &str, character: u32) {
-        let home = self
-            .home_of(account)
-            .filter(|home| home.house.owner != character && !home.residents.contains(&character));
-        if let Some(home) = home {
-            let mut home = Home::clone(&home);
+        let mut state = self.lock();
+        let is_new = |home: &Home| {
+            home.house.account == account
+                && home.house.owner != character
+                && !home.residents.contains(&character)
+        };
+        let home = state.homes.all().find(|home| is_new(home));
+        if let Some(mut home) = home.map(|home| Home::clone(home)) {
             home.residents.push(character);
-            self.set_home(home.house.house, Some(home));
+            self.change_home(&mut state, home.house.house, Some(home));
         }
     }
 
     /// Characters were removed for good. Their houses are free again.
     pub(crate) fn forget_owners(&self, removed: &[u32]) {
-        let homes: Vec<_> = self.lock().homes.all().cloned().collect();
-        for home in homes {
-            if removed.contains(&home.house.owner) {
-                self.set_home(home.house.house, None);
-            }
+        let mut state = self.lock();
+        let homes = state.homes.all().map(|home| &home.house);
+        let free = homes.filter(|house| removed.contains(&house.owner));
+        let free: Vec<u32> = free.map(|house| house.house).collect();
+        for house in free {
+            self.change_home(&mut state, house, None);
         }
     }
 }

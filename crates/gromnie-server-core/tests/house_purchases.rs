@@ -554,6 +554,12 @@ async fn players_recall_to_their_house() {
         Some((0xB2B3_001F, CRYSTAL_PLACE))
     );
 
+    // Like other recalls, it has to wait for someone who's about to be a killer.
+    ari.act(GameAction::CharacterEnterPKLite as u32, &[]).await;
+    let received = ari.act(RECALL, &[]).await;
+    assert_eq!(errors(&received), [WeenieError::YoureTooBusy as u32]);
+    assert_eq!(place_of(&received, ari.id), None);
+
     // Without a house, this goes where other recalls go.
     let mut bo = settlement.visitor("Bo", FRONT).await;
     let received = bo.act(RECALL, &[]).await;
