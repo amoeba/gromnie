@@ -24,8 +24,10 @@ use gromnie_server_core::store::{MemoryStore, Store};
 /// A drudge that stands 1 m north of where characters enter the world. It dies of a
 /// single hit, doesn't fight back, and doesn't come back.
 fn prey() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
         x: SPAWN[0],
         y: SPAWN[1] + 1.0,
         health: 1,

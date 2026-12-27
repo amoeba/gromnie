@@ -1,6 +1,6 @@
-//! How monsters fight back: they attack players who come close.
+//! How monsters fight back: they attack players who come close. How they get to them is in
+//! `chases`.
 //!
-//! They don't walk, so they only fight those they can reach from where they stand.
 //! Like the rest of a fight, all of this happens in `World::expire`, and there's
 //! nothing to do for a monster that nobody is near.
 //!
@@ -13,8 +13,10 @@ use std::sync::Arc;
 use asheron_rs::enums::{AttackHeight, DamageLocation};
 
 use super::State;
+use super::chases::{GETTING_READY, Walk, Whereabouts};
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
+use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
 use crate::combat::{
@@ -33,13 +35,24 @@ const LONGEST_PAUSE: f64 = 1.0;
 /// What a monster in a fight does.
 #[derive(Clone, Debug)]
 pub(super) enum Stage {
-    /// It swings at this time.
-    Waiting(f64),
+    /// It swings at this time, or runs after someone: the one whom it fought before, if
+    /// it can.
+    Waiting { until: f64, last: Option<u32> },
+    /// It's on its way to a player, or home.
+    Walking(Walk),
     /// The hit lands at the first time, unless it did already, and the swing ends at
     /// the second one.
     Swinging {
         target: u32,
         attack: Attack,
+        lands: Option<f64>,
+        ends: f64,
+    },
+    /// It casts a spell. The bolt leaves at the first time, unless it did already, and it's
+    /// over at the second one.
+    Casting {
+        target: u32,
+        spell: Arc<KnownSpell>,
         lands: Option<f64>,
         ends: f64,
     },
@@ -62,20 +75,22 @@ fn pause() -> f64 {
 }
 
 impl Living {
-    fn state(&self) -> Snapshot {
+    pub(super) fn state(&self) -> Snapshot {
         let mut state = Snapshot::at(self.monster.position);
         if self.is_roused {
             state.motion.stance = Stance::BareHands;
         }
         state.sequences.movement = self.motions;
-        state.sequences.position = self.motions;
+        state.sequences.position = self.positions;
+        state.run_rate = self.monster.legs.run_rate;
         state
     }
 
-    /// Start with another motion.
-    fn moves(&mut self, fights: bool) -> Snapshot {
+    /// Start with another motion. Clients also hear where it is.
+    pub(super) fn moves(&mut self, fights: bool) -> Snapshot {
         self.is_roused = fights;
         self.motions = self.motions.wrapping_add(1);
+        self.positions = self.positions.wrapping_add(1);
         self.state()
     }
 
@@ -107,11 +122,12 @@ impl State {
     /// Do what's due for all monsters.
     pub(super) fn go_on_with_monsters(&mut self, now: f64) {
         if self.sessions.is_empty() {
+            self.monsters.all_mut().for_each(Living::settle);
             return;
         }
-        let places = self.sessions.values().map(|it| *it.body.position());
-        let places: Vec<Position> = places.collect();
-        let busy = self.monsters.in_a_fight_or_near(&places);
+        let players = self.sessions.values().map(|it| Whereabouts::of(&it.body));
+        let players: Vec<Whereabouts> = players.collect();
+        let busy = self.monsters.in_a_fight_or_near(&players);
         for id in busy {
             self.go_on_with_monster(id, now);
         }
@@ -127,16 +143,20 @@ impl State {
             };
             match &mut living.stage {
                 None => {
-                    if self.in_reach_of(id).is_empty() {
-                        return;
+                    if !self.in_reach_of(id).is_empty() {
+                        self.wait(id, now + pause(), None);
+                    } else if !self.noticed_by(id).is_empty() {
+                        self.get_ready(id, now);
                     }
-                    if let Some(living) = self.monsters.get_mut(id) {
-                        living.stage = Some(Stage::Waiting(now + pause()));
-                    }
+                    return;
                 }
-                Some(Stage::Waiting(at)) if is_due(*at, now) => {
-                    let at = since(*at, now);
-                    self.swing_at_someone(id, at);
+                Some(Stage::Waiting { until, last }) if is_due(*until, now) => {
+                    let (at, last) = (since(*until, now), *last);
+                    self.fight_someone(id, last, at, now);
+                }
+                Some(Stage::Walking(_)) => {
+                    self.go_on_walking(id, now);
+                    return;
                 }
                 Some(Stage::Swinging {
                     target,
@@ -148,14 +168,91 @@ impl State {
                     let (target, attack) = (*target, attack.clone());
                     self.hit_player(id, target, &attack, now);
                 }
-                Some(Stage::Swinging {
-                    lands: None, ends, ..
-                }) if is_due(*ends, now) => {
-                    let next = since(*ends, now) + pause();
-                    living.stage = Some(Stage::Waiting(next));
+                Some(Stage::Casting {
+                    target,
+                    spell,
+                    lands,
+                    ..
+                }) if lands.is_some_and(|at| is_due(at, now)) => {
+                    *lands = None;
+                    let (target, spell) = (*target, spell.clone());
+                    self.throw_at(id, target, &spell, now);
+                }
+                Some(
+                    Stage::Swinging {
+                        target,
+                        lands: None,
+                        ends,
+                        ..
+                    }
+                    | Stage::Casting {
+                        target,
+                        lands: None,
+                        ends,
+                        ..
+                    },
+                ) if is_due(*ends, now) => {
+                    let (last, next) = (*target, since(*ends, now) + pause());
+                    self.wait(id, next, Some(last));
                 }
                 _ => return,
             }
+        }
+    }
+
+    /// Do something else at this time.
+    pub(super) fn wait(&mut self, id: u32, until: f64, last: Option<u32>) {
+        if let Some(living) = self.monsters.get_mut(id) {
+            living.stage = Some(Stage::Waiting { until, last });
+        }
+    }
+
+    /// Attack someone in reach, or run after someone.
+    pub(super) fn fight_someone(&mut self, id: u32, last: Option<u32>, at: f64, now: f64) {
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        let target = match living.plan() {
+            Plan::Swing => pick(&self.in_reach_of(id), roll()).copied(),
+            Plan::Cast(spell) => self.pick_for(id, last, &spell),
+        };
+        match target {
+            Some(target) => self.attack(id, target, at),
+            None => self.chase_someone(id, last, now),
+        }
+    }
+
+    /// Swing at a player or cast a spell at them, as the monster has planned.
+    pub(super) fn attack(&mut self, id: u32, target: u32, at: f64) {
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        let plan = living.plan();
+        living.plan = None;
+        match plan {
+            Plan::Swing => self.swing_at(id, target, at),
+            Plan::Cast(spell) => self.cast_at(id, target, spell, at),
+        }
+    }
+
+    /// Whom to cast this spell at: the one whom the monster fought, or someone else whom
+    /// it notices.
+    fn pick_for(&self, id: u32, last: Option<u32>, spell: &KnownSpell) -> Option<u32> {
+        let is_near = |player: &u32| self.is_in_range(id, *player, spell);
+        let last = last.filter(|last| self.chased(id, *last).is_some() && is_near(last));
+        last.or_else(|| {
+            let noticed = self.noticed_by(id).into_iter();
+            let near: Vec<u32> = noticed.filter(is_near).collect();
+            pick(&near, roll()).copied()
+        })
+    }
+
+    /// The monster noticed someone who isn't in reach.
+    fn get_ready(&mut self, id: u32, now: f64) {
+        self.wait(id, now + GETTING_READY, None);
+        if let Some(living) = self.monsters.get_mut(id) {
+            let (here, state) = (living.monster.position, living.moves(true));
+            self.show_fight(&here, None, &Fight::Roused { monster: id, state });
         }
     }
 
@@ -171,23 +268,16 @@ impl State {
             .collect()
     }
 
-    /// Swing at one of the players in reach. If there's nobody left, the monster calms
-    /// down.
-    fn swing_at_someone(&mut self, id: u32, at: f64) {
-        let target = pick(&self.in_reach_of(id), roll()).copied();
-        let there = target.and_then(|target| self.sessions.get(&target));
+    /// Swing at a player.
+    fn swing_at(&mut self, id: u32, target: u32, at: f64) {
+        let there = self.sessions.get(&target);
         let there = there.map(|session| *session.body.position());
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
         let here = living.monster.position;
-        let Some((target, attack)) = target.zip(living.pick_attack()) else {
+        let Some(attack) = living.pick_attack() else {
             living.stage = None;
-            if living.is_roused {
-                let state = living.moves(false);
-                let calms = Fight::Calmed { monster: id, state };
-                self.show_fight(&here, None, &calms);
-            }
             return;
         };
         // Clients would move the monster to the player if it stuck to them like in
@@ -341,12 +431,15 @@ mod tests {
     use crate::store::{MemoryStore, Played};
     use crate::world::{Presence, Sighting, World};
 
-    /// A world with this monster, which stands 1 m from where players enter and always
+    /// A world with this monster, which doesn't walk. It stands 1 m from where players enter and always
     /// hits them.
     async fn world(change: impl Fn(&mut MonsterRecord)) -> Arc<World> {
-        let [mut monster, _] = temporary();
+        let [mut monster, ..] = temporary();
+        monster.cell = Position::HOLTBURG.cell;
+        monster.home_radius = 0.0;
         monster.x = Position::HOLTBURG.origin[0] + 1.0;
         monster.y = Position::HOLTBURG.origin[1];
+        monster.z = Position::HOLTBURG.origin[2];
         monster.melee_attack = 1000;
         change(&mut monster);
         let store = MemoryStore::new().with_monsters(vec![monster]);

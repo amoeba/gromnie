@@ -66,8 +66,11 @@ const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 /// north. Somebody without any training hits it about every other time. It doesn't
 /// fight back.
 fn dummy() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 2.0,
         qw: 1.0,
@@ -82,7 +85,7 @@ fn dummy() -> MonsterRecord {
 /// The same drudge, but it fights back. It hits somebody without any training about
 /// every other time.
 fn fighter() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         melee_attack: 7,
         attacks: drudge.attacks,
@@ -285,6 +288,40 @@ async fn a_swing_looks_as_in_retail() {
 
     let seen = swings(&bo.pushed(), id);
     assert_eq!(seen, [(Command::AttackLow2, 1, swing.speed)]);
+}
+
+/// In the captures, someone kicked with 75.1% of the power bar, and nobody did with 73.4%.
+#[tokio::test]
+async fn bare_hands_kick_with_a_lot_of_power() {
+    for (power, command) in [
+        (0.734, Command::AttackMed2),
+        (0.7511, Command::AttackMed3),
+        (1.0, Command::AttackMed3),
+    ] {
+        let monster = dummy();
+        let server = server(std::slice::from_ref(&monster));
+        let (mut bo, _) = enter(&server, "bo").await;
+        let (mut ari, id) = enter(&server, "ari").await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        bo.pushed();
+        // Without a pause for the power bar
+        server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, power))
+            .await;
+        // They may miss for a while.
+        for _ in 0..120 {
+            if !events(&received, HIT).is_empty() {
+                break;
+            }
+            received.extend(pass(&server, &mut ari, 1));
+        }
+        let swung = swings(&received, id);
+        assert!(!swung.is_empty() && swung.iter().all(|it| it.0 == command));
+        assert_eq!(swings(&bo.pushed(), id), swung);
+        let hit: CombatHandleAttackerNotificationEvent = read(&events(&received, HIT)[0]);
+        assert_eq!(hit.type_, DamageType::BLUDGEONING);
+    }
 }
 
 /// The client doesn't have to ask for each swing.
@@ -1036,6 +1073,11 @@ async fn a_monster_dies_and_comes_back() {
     for received in [&received, &seen] {
         let motion = free_motions(received, monster.id).pop().unwrap();
         assert_eq!(motion.state.forward_command, Some(Command::Dead));
+        // They hear where it falls, as it may have been on its way.
+        let places: Vec<MovementPositionEvent> = all(received, 0xF748);
+        let falls = places.iter().rfind(|it| it.object_id.0 == monster.id);
+        let falls = falls.map(|it| it.position.object_position_sequence);
+        assert_eq!(falls, Some(motion.object_movement_sequence));
         assert_eq!(gone(received, monster.id), 0);
     }
     let received = pass(&server, &mut ari, 2);

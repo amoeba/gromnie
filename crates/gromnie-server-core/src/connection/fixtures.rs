@@ -124,6 +124,7 @@ pub(super) fn describe(
         scale: None,
         position: &fixture.position,
         motions_before: 0,
+        positions_before: 0,
         state: PhysicsState::IGNORE_COLLISION,
         behavior: ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE,
         useability: Usable::SOURCE_REMOTE,

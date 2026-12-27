@@ -37,9 +37,25 @@ fn read<T: ACDataType>(payload: &[u8]) -> T {
     value
 }
 
-/// A drudge near the spawn point.
+/// A drudge near the spawn point, and a rat. They stay where they are.
+fn pair() -> [MonsterRecord; 2] {
+    let mut x = 72.0;
+    let [drudge, rat, _] = temporary();
+    [drudge, rat].map(|monster| {
+        x += 12.0;
+        MonsterRecord {
+            cell: 0xA9B4_0019,
+            x,
+            y: 17.0,
+            z: 94.005,
+            home_radius: 0.0,
+            ..monster
+        }
+    })
+}
+
 fn near() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, _] = pair();
     drudge
 }
 
@@ -104,7 +120,7 @@ async fn health(player: &mut Player, id: u32) -> Option<CombatQueryHealthRespons
 /// captures from WintersEbb.
 #[tokio::test]
 async fn players_see_monsters_as_retail_showed_them() {
-    let [drudge, rat] = temporary();
+    let [drudge, rat] = pair();
     let server = server(&[drudge.clone(), rat.clone(), far()], &[]);
     let (_player, received) = enter(&server, "Ari").await;
     let objects = appeared(&received);

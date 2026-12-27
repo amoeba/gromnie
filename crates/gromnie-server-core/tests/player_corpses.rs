@@ -30,11 +30,14 @@ const DEATHBED: [f32; 3] = [SPAWN[0] - 1.0, SPAWN[1], SPAWN[2]];
 /// A drudge that stands 1 m north of where characters enter the world, always hits and
 /// kills whoever it hits.
 fn killer() -> MonsterRecord {
-    let [mut drudge, _] = temporary();
+    let [mut drudge, ..] = temporary();
     for attack in &mut drudge.attacks {
         attack.damage = 1000.0;
     }
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 1.0,
         melee_attack: 1_000_000,

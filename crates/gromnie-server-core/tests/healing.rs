@@ -583,8 +583,11 @@ async fn leaving_ends_the_healing_and_keeps_the_kit() {
 
 #[tokio::test]
 async fn dying_ends_the_healing_and_keeps_the_kit() {
-    let [drudge, _] = monsters::temporary();
+    let [drudge, ..] = monsters::temporary();
     let drudge = MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 2.0,
         // Ari is good at evading too.

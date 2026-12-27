@@ -42,6 +42,7 @@ use crate::time_played::Clock;
 mod archery;
 pub(crate) mod casting;
 pub(crate) mod character_locks;
+pub(crate) mod chases;
 mod chests;
 pub(crate) mod containers;
 mod contracts;
@@ -64,6 +65,7 @@ pub(crate) mod hooks;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
+mod monster_magic;
 mod monsters;
 mod npcs;
 mod oaths;
@@ -300,8 +302,7 @@ pub(crate) enum Sighting {
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
-    /// The number is that of its latest motion.
-    MonsterAppeared(Arc<Monster>, u16),
+    MonsterAppeared(Arc<Monster>, chases::Bearing),
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
@@ -1941,8 +1942,9 @@ mod tests {
     #[tokio::test]
     async fn fights_out_of_view_are_told_until_the_client_forgets_who_is_in_them() {
         let world = in_two_rooms().await;
-        let [mut record, _] = crate::monsters::temporary();
+        let [mut record, ..] = crate::monsters::temporary();
         (record.cell, record.x, record.y, record.z) = (0x0107_0102, 0.0, 0.0, 0.0);
+        record.home_radius = 0.0;
         let monster = record.id;
         let store = crate::store::MemoryStore::new().with_monsters(vec![record]);
         world.load_npcs(&store).await.unwrap();

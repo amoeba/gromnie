@@ -192,7 +192,25 @@ impl Connection {
             Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
-            Fight::Calmed { monster, state } => self.build_monster_motion(monster, &state),
+            Fight::Casts { monster, state } => {
+                // It turned to its target.
+                let mut outputs = self.build_position(monster, &state);
+                outputs.extend(self.build_monster_motion(monster, &state));
+                outputs
+            }
+            Fight::Roused { monster, state } | Fight::Calmed { monster, state } => {
+                self.build_monster_motion(monster, &state)
+            }
+            Fight::SetOut {
+                monster,
+                state,
+                course,
+            } => {
+                let mut outputs = self.build_position(monster, &state);
+                outputs.extend(self.build_course(monster, &state, course));
+                outputs
+            }
+            Fight::OnItsWay { monster, state } => self.build_position(monster, &state),
             Fight::Began => self.build_event(
                 GameEvent::CombatHandleCommenceAttackEvent,
                 &CombatHandleCommenceAttackEvent {},
@@ -230,7 +248,12 @@ impl Connection {
                 GameEvent::CombatHandleVictimNotificationEventOther,
                 &CombatHandleVictimNotificationEventOther { message },
             ),
-            Fight::Died { monster, state } => self.build_monster_motion(monster, &state),
+            Fight::Died { monster, state } => {
+                // It may have been on its way.
+                let mut outputs = self.build_position(monster, &state);
+                outputs.extend(self.build_monster_motion(monster, &state));
+                outputs
+            }
             Fight::Missed(defender_name) => self.build_event(
                 GameEvent::CombatHandleEvasionAttackerNotificationEvent,
                 &CombatHandleEvasionAttackerNotificationEvent { defender_name },

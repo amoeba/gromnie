@@ -75,13 +75,14 @@ pub fn price() -> Vec<(u32, u32)> {
 
 /// A monster 1 m from those who are in `FRONT`, which kills them with one hit.
 pub fn killer() -> MonsterRecord {
-    let [drudge, _] = monsters::temporary();
+    let [drudge, ..] = monsters::temporary();
     let mut drudge = MonsterRecord {
         cell: 2_998_075_423,
         x: 87.0,
         y: 150.0,
         z: 116.0,
         melee_attack: 1000,
+        home_radius: 0.0,
         ..drudge
     };
     for attack in &mut drudge.attacks {

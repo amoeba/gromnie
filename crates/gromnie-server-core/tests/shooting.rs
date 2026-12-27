@@ -89,6 +89,7 @@ fn one((opcode, payload): &Received) -> Option<Seen> {
                     assert_eq!((how.bitmember, how.animation_speed), (0x1F09_EE0F, 1.0));
                     Turns(id, data.target_id.0)
                 }
+                MovementData::Type6(_) => return None, // A monster runs to them.
                 other => panic!("{other:?}"),
             }
         }
@@ -170,11 +171,13 @@ fn check_arrow(object: &ItemCreateObject) {
 /// A drudge that stands this far north of where characters enter the world, who look that
 /// way. Every arrow hits it. It doesn't fight back.
 fn dummy(meters: f32) -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
         x: SPAWN[0],
         y: SPAWN[1] + meters,
+        z: SPAWN[2],
+        home_radius: 0.0,
         qw: 1.0,
         qz: 0.0,
         health: 100_000,
@@ -340,6 +343,29 @@ async fn an_archer_hits_a_monster() {
     let done = archer.pass(0.3).await;
     // They go on until they stop.
     assert_eq!(done[..2], [Done(0), Began]);
+}
+
+/// It's at home 22 m away, where an arrow would fly for 1 s, and comes closer by 1 m/s.
+#[tokio::test]
+async fn an_arrow_hits_a_monster_where_it_has_run_to() {
+    let [drudge, ..] = temporary();
+    let runner = MonsterRecord {
+        awareness: 24.0,
+        home_radius: 24.0,
+        run_speed: 0.5,
+        attacks: drudge.attacks,
+        ..dummy(22.0)
+    };
+    let mut archer = Archer::new(std::slice::from_ref(&runner), 250).await;
+    archer.pass(10.0).await;
+    let me = archer.me;
+    let aims = archer.send(shoot(runner.id, 0.0)).await;
+    assert!(matches!(aims[0], Does(id, _) if id == me), "{aims:?}");
+    let shot = archer.pass(0.12).await;
+    assert!(shot.iter().any(|it| matches!(it, Flies(_))), "{shot:?}");
+    let landed = archer.pass(0.75).await;
+    let hit = |it: &Seen| matches!(it, Hit(DamageType::PIERCING, _));
+    assert!(landed.iter().any(hit), "{landed:?}");
 }
 
 #[tokio::test]
