@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{EquipMask, GameAction, ItemType, WeenieError};
+use asheron_rs::enums::{CharacterOptions2, EquipMask, GameAction, ItemType, WeenieError};
 use common::items::{
     APPLE, CAP, DAGGER, PANTS, SHIRT, Told, action, drop_item, give, put, shirt, tell, told, wear,
 };
@@ -110,6 +110,53 @@ async fn everyone_sees_the_clothes_that_a_player_puts_on() {
     assert_eq!(parts, [chosen[0], with_both[1], chosen[2]]);
     let (parts, _) = test.change(put(cap, me, 0)).await;
     assert_eq!(parts, chosen);
+}
+
+/// The option to show the helmet, `ShowYourHelmOrHeadGear` in ACE's `CharacterOption`.
+fn show_helm(on: bool) -> Vec<u8> {
+    let kind = GameAction::CharacterPlayerOptionChangedEvent;
+    action(kind, &[0x2F, on.into()])
+}
+
+/// The same as part of all options at once.
+fn show_helm_with_all(on: bool) -> Vec<u8> {
+    let mut second = CharacterOptions2::from_bits_retain(0x0294_8700);
+    second.set(CharacterOptions2::SHOW_HELM, on);
+    // Flags for the second set, the first set, no spells, and the second set
+    let data = [0x40, 0x50C4_A54A, 0, second.bits()];
+    action(GameAction::CharacterCharacterOptionsEvent, &data)
+}
+
+#[tokio::test]
+async fn players_can_hide_their_helmets() {
+    let mut test = Dressing::new(DRESSED).await;
+    let me = test.id;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    test.player.send(action(loaded, &[])).await;
+    test.watcher.pushed();
+    let cap = test.give(CAP).await;
+    let [chest, leg] = [(CHEST, 0x802), (LEG, 0x804)];
+    let bare = [HAIR, chest, leg];
+    // The hat that they chose at creation counts, too.
+    assert_eq!(test.change(show_helm(false)).await.0, bare);
+    assert_eq!(test.change(wear(cap, EquipMask::HEAD)).await.0, bare);
+    test.keep(show_helm(false)).await;
+    let capped = [chest, (HEAD, CAP_MODEL), leg];
+    assert_eq!(test.change(show_helm(true)).await.0, capped);
+    test.keep(show_helm_with_all(true)).await;
+    assert_eq!(test.change(show_helm_with_all(false)).await.0, bare);
+
+    // It's still hidden after coming back, for everyone.
+    test.player.log_off().await;
+    test.server.wait(60);
+    test.watcher.pushed();
+    let mut player = test.server.log_in("Bones").await;
+    let (own, _) = look(&player.enter(me).await, me);
+    assert_eq!(shown(&own).0, bare);
+    assert_eq!(look(&test.watcher.pushed(), me).0, own);
+    player.pushed();
+    test.player = player;
+    assert_eq!(test.change(show_helm(true)).await.0, capped);
 }
 
 /// However it leaves the player, and wherever it comes from.

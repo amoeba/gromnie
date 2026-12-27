@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use asheron_rs::enums::CoverageMask;
+
 use super::Looks;
 use super::clothing::{Clothing, ClothingTables, Worn, dress};
 use super::tables::{Look, LookTable};
@@ -19,6 +21,8 @@ pub(crate) struct Wardrobe {
     pub(crate) table: Option<LookTable>,
     /// What the character wears, apart from the clothes that the player chose.
     pub(crate) clothes: Vec<Worn>,
+    /// The player doesn't want anyone to see what's on the character's head.
+    pub(crate) hides_helm: bool,
     /// The clothing that was loaded, by ID. It's `None` if the operator didn't import
     /// it. There's never more than there are kinds of items and choices.
     clothing: BTreeMap<u32, Option<Clothing>>,
@@ -48,7 +52,10 @@ impl Wardrobe {
     pub(crate) fn look(&self, setup: CharacterSetup) -> Option<Arc<Look>> {
         let (looks, table) = (self.looks.as_ref()?, self.table.as_ref()?);
         let worn = dress(table.outfit(looks), &self.clothes).into_iter();
+        // Hoods that belong to something bigger stay, as in ACE (`CalculateObjDesc`).
+        let is_hidden = |worn: &Worn| self.hides_helm && worn.coverage == CoverageMask::HEAD;
         let worn: Vec<_> = worn
+            .filter(|worn| !is_hidden(worn))
             .filter_map(|worn| Some((worn, self.clothing.get(&worn.clothing_id)?.as_ref()?)))
             .collect();
         table.look(looks, setup, &worn).map(Arc::new)

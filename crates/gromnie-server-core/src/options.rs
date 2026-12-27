@@ -1,6 +1,6 @@
-//! The options that only matter to a player's client. The server keeps them and sends them
-//! back when the character enters the world. Those that change what the server does are
-//! stored with what they're about.
+//! The options that only matter to a player's client, and the one to show the helmet. The
+//! server keeps them and sends them back when the character enters the world. The others that
+//! change what the server does are stored with what they're about.
 
 use asheron_rs::enums::{CharacterOptions1, CharacterOptions2};
 use serde::{Deserialize, Serialize};
@@ -8,11 +8,14 @@ use serde::{Deserialize, Serialize};
 type First = CharacterOptions1;
 type Second = CharacterOptions2;
 
+/// The number of the option to show the helmet.
+pub(crate) const SHOW_HELM: u32 = 0x2F;
+
 /// The options kept here, with the numbers that clients use to change a single one. Those
 /// are from ACE's `CharacterOption`.
 ///
 /// TODO: Some do something in ACE: accepting all invitations to fellowships, sharing
-/// loot, and showing the ranks to others.
+/// loot, showing the cloak, and showing the ranks to others.
 const KEPT: [(u32, First, Second); 33] = [
     first(0x04, First::DISABLE_MOST_WEATHER_EFFECTS),
     second(0x05, Second::PERSISTENT_AT_DAY),
@@ -42,7 +45,7 @@ const KEPT: [(u32, First, Second); 33] = [
     second(0x2C, Second::FILTER_LANGUAGE),
     second(0x2D, Second::CONFIRM_VOLATILE_RARE_USE),
     second(0x2E, Second::HEAR_SOCIETY_CHAT),
-    second(0x2F, Second::SHOW_HELM),
+    second(SHOW_HELM, Second::SHOW_HELM),
     second(0x30, Second::DISABLE_DISTANCE_FOG),
     second(0x31, Second::USE_MOUSE_TURNING),
     second(0x32, Second::SHOW_CLOAK),
@@ -93,6 +96,11 @@ impl ClientOptions {
             First::from_bits_retain(self.first),
             Second::from_bits_retain(self.second),
         )
+    }
+
+    /// Whether the player's helmet is part of their look.
+    pub(crate) fn shows_helm(self) -> bool {
+        self.sets().1.contains(Second::SHOW_HELM)
     }
 
     /// With one option changed. `None` if it isn't kept here.
