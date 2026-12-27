@@ -35,6 +35,7 @@ mod houses;
 mod inscriptions;
 mod items;
 mod killers;
+mod kills;
 mod log_off;
 mod looks;
 mod meals;
@@ -124,6 +125,8 @@ pub struct Connection {
     healing: Option<healing::Healing>,
     /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
+    /// When to try again to store experience from fights, after that failed.
+    earning_waits_until: f64,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -157,6 +160,7 @@ impl Connection {
             meal: None,
             healing: None,
             turning: None,
+            earning_waits_until: 0.0,
             login: None,
             trusts_sender: false,
         }

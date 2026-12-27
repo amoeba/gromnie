@@ -89,6 +89,8 @@ impl Connection {
         if let Some(mut logging_off) = logging_off.filter(|it| it.work.is_some()) {
             logging_off.store().await;
         }
+        // This comes last, as the work before it can hold the character's lock.
+        self.save_earned(id).await;
     }
 
     fn forget_character(&mut self) {
@@ -160,6 +162,7 @@ impl Connection {
         let account = self.flow.account.clone().unwrap_or_default();
         async move {
             helper.save_played(id, played).await;
+            helper.save_earned(id).await;
             let payloads = helper.encode_roster(&account).await.map_err(|err| {
                 helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
             });

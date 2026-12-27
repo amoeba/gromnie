@@ -144,7 +144,7 @@ impl Connection {
         match meal.stage {
             Stage::Lowers(id) => self.eat(id, now),
             Stage::Eats(id) => {
-                let state = self.presence.as_ref().and_then(|it| it.stop_eating(now));
+                let state = self.presence.as_ref().and_then(|it| it.end_pose(now));
                 let mut outputs =
                     state.map_or_else(Vec::new, |it| self.build_own_motion(&it, &it.motion));
                 let result = match self.swallow(id).await {

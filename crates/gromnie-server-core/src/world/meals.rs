@@ -4,6 +4,7 @@ use asheron_rs::enums::{Sound, WeenieError};
 
 use super::fights::Fight;
 use super::{Presence, Session, State};
+use crate::emotes::Pose;
 use crate::experience::VITALS_COUNT;
 use crate::movement::Snapshot;
 
@@ -72,18 +73,9 @@ impl Presence {
     pub(crate) fn eat(&self, now: f64) -> Option<Snapshot> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        let body = session.body.eat();
+        let body = session.body.pose(Pose::EATING);
         state.announce(self.character, now);
         Some(body)
-    }
-
-    /// The same for when it stops. `None` if it does something else already.
-    pub(crate) fn stop_eating(&self, now: f64) -> Option<Snapshot> {
-        let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
-        let body = session.body.stop_eating();
-        state.announce(self.character, now);
-        body
     }
 
     /// The vitals that the character would have after `restore`.

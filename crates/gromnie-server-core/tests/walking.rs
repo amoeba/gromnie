@@ -12,6 +12,7 @@ use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
 use common::allegiance::{events, words};
 use common::items::*;
+use common::trading::{offer, open};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
@@ -626,6 +627,147 @@ async fn eating_ends_the_walk() {
     }
 }
 
+/// Someone else, this far north, whom the player can see.
+async fn someone(test: &Test, ari: &mut Player, meters: f32) -> (u32, Player) {
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    test.server.wait(10);
+    walk_to(test, &mut bob, 1, meters).await;
+    bob.pushed();
+    ari.pushed();
+    (bo, bob)
+}
+
+/// The numbers are those of all walks to give something in the captures.
+#[tokio::test]
+async fn a_player_walks_up_to_whoever_gets_something() {
+    let flinrala = NpcRecord {
+        y: SPAWN[1] + 8.0,
+        ..wanting(APPLE, 200)
+    };
+    for to_npc in [false, true] {
+        let test = Test::with_npcs(vec![flinrala.clone()]).await;
+        let apples = test.give(APPLE, 5).await;
+        let mut ari = test.play().await;
+        let (bo, mut bob) = someone(&test, &mut ari, 8.0).await;
+        let to = if to_npc { flinrala.id } else { bo };
+        let received = ari.send(give(to, apples, 1)).await;
+        assert_eq!(without_motions(received.clone()), []);
+        let walk = walk(&received, test.ari);
+        assert_eq!(walk.target.0, to);
+        assert_eq!(walk.move_to_params.bitmember, 0x0041_EE4F);
+        let expected = [0.6, 0.0, 100.0, 1.0, 15.0, 0.0];
+        assert_eq!(distances(&walk.move_to_params), expected);
+
+        let received = walk_to(&test, &mut ari, 1, 5.0).await;
+        assert_eq!(without_motions(received), [], "3 m is too far");
+        assert_eq!(test.has().await, [(apples, 5, 0)]);
+        assert_eq!(
+            told_events(&bob.pushed(), GameEvent::ItemServerSaysContainId),
+            0
+        );
+        let received = walk_to(&test, &mut ari, 2, 7.0).await;
+        assert!(!without_motions(received).is_empty());
+        assert_eq!(test.has().await, [(apples, 4, 0)]);
+        // The NPC has more to say.
+        assert_eq!(ari.conn.wakes_in().is_some(), to_npc);
+    }
+}
+
+/// The numbers are those of all walks to a trade in the captures.
+#[tokio::test]
+async fn a_player_walks_up_to_whom_they_want_to_trade_with() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, mut bob) = someone(&test, &mut ari, 8.0).await;
+    let received = ari.send(open(bo)).await;
+    assert_eq!(without_motions(received.clone()), []);
+    let walk = walk(&received, test.ari);
+    assert_eq!(walk.target.0, bo);
+    assert_eq!(walk.move_to_params.bitmember, 0x0041_EE4F);
+    let expected = [0.6, 0.0, f32::MAX, 1.0, 15.0, 0.0];
+    assert_eq!(distances(&walk.move_to_params), expected);
+    assert_eq!(told_events(&bob.pushed(), GameEvent::TradeRegisterTrade), 0);
+
+    let received = walk_to(&test, &mut ari, 1, 7.0).await;
+    assert!(matches!(
+        without_motions(received)[..],
+        [Told::TradeStarts(by, with, _)] if by == test.ari && with == bo
+    ));
+    assert_eq!(told_events(&bob.pushed(), GameEvent::TradeRegisterTrade), 1);
+}
+
+#[tokio::test]
+async fn gifts_and_trades_that_do_not_happen_get_an_answer() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    let (bo, _bob) = someone(&test, &mut ari, 8.0).await;
+    let refused = |reason| Told::Refused(apples, reason);
+    let mut number = 0;
+    for (request, answers) in [
+        (
+            give(bo, apples, 5),
+            [WeenieError::CantGetThere, WeenieError::ActionCancelled].map(refused),
+        ),
+        (open(bo), [LOST, CANCELLED]),
+    ] {
+        test.server.wait(10);
+        let control = control(&ari.send(request.clone()).await, test.ari);
+        number += 1;
+        let received = press(&mut ari, number, Some(WALK_FORWARD), control).await;
+        assert_eq!(without_motions(received), answers[..1]);
+        ari.send(request).await;
+        let mode = [CombatMode::NON_COMBAT.bits()];
+        let received = ari.send(action(GameAction::CombatChangeCombatMode, &mode));
+        assert_eq!(without_motions(received.await), answers[1..]);
+    }
+    assert_eq!(test.has().await, [(apples, 5, 0)]);
+}
+
+/// The client follows them.
+#[tokio::test]
+async fn a_player_follows_someone_who_walks_away() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    let (bo, mut bob) = someone(&test, &mut ari, 4.0).await;
+    ari.send(give(bo, apples, 5)).await;
+    assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 2);
+    walk_to(&test, &mut bob, 2, 8.0).await;
+    ari.pushed();
+    let received = ari.wake().await;
+    assert_eq!(without_motions(received), []);
+    assert!(ari.conn.wakes_in().unwrap().as_secs() > 10);
+    walk_to(&test, &mut ari, 1, 6.5).await;
+    assert_eq!(test.has().await, []);
+
+    // Whoever leaves can't get anything.
+    let more = test.give(APPLE, 5).await;
+    walk_to(&test, &mut bob, 3, 14.0).await;
+    ari.pushed();
+    test.server.wait(5);
+    ari.send(give(bo, more, 5)).await;
+    bob.log_off().await;
+    ari.pushed();
+    let received = walk_to(&test, &mut ari, 2, 7.0).await;
+    assert!(stops(&received, test.ari));
+    let refused = [Told::Refused(more, WeenieError::NoObject)];
+    assert_eq!(without_motions(received), refused);
+}
+
+#[tokio::test]
+async fn a_player_hears_that_whom_they_want_to_trade_with_left() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, mut bob) = someone(&test, &mut ari, 8.0).await;
+    ari.send(open(bo)).await;
+    bob.log_off().await;
+    ari.pushed();
+    let received = walk_to(&test, &mut ari, 1, 3.0).await;
+    assert!(stops(&received, test.ari));
+    assert_eq!(without_motions(received), [LOST]);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
 /// The class of the Scroll of Harm Other.
 const SCROLL: u32 = 1554;
 
@@ -709,4 +851,62 @@ async fn moving_ends_the_reading_pose() {
     let received = ari.wake().await;
     assert!(motions(&received, test.ari).is_empty());
     assert_eq!(told_events(&received, GameEvent::MagicUpdateSpell), 1);
+}
+
+/// Walking away would end the trade that they have.
+#[tokio::test]
+async fn nobody_walks_to_a_trade_while_they_have_another() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, _bob) = someone(&test, &mut ari, 1.0).await;
+    let cy = test.server.add("cat", "Cy").await;
+    let mut cat = test.server.enter("cat", cy).await;
+    test.server.wait(10);
+    walk_to(&test, &mut cat, 1, 8.0).await;
+    ari.send(open(bo)).await;
+    ari.pushed();
+    let received = ari.send(open(cy)).await;
+    let refusal = Told::Status("You are already trading".into());
+    assert_eq!(told(&received), [refusal]);
+    assert_eq!(ari.conn.wakes_in(), None);
+    test.server.world.expire(test.server.now());
+    assert_eq!(told_events(&ari.pushed(), GameEvent::TradeCloseTrade), 0);
+}
+
+#[tokio::test]
+async fn asking_too_often_for_a_trade_does_not_start_a_walk() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, _bob) = someone(&test, &mut ari, 8.0).await;
+    for _ in 0..5 {
+        let received = ari.send(open(bo)).await;
+        assert!(opcodes(&received).contains(&MOTION));
+    }
+    ari.wake().await;
+    let received = ari.send(open(bo)).await;
+    // The 15 seconds were enough for another one, which is this.
+    assert!(opcodes(&received).contains(&MOTION));
+    let received = ari.send(open(bo)).await;
+    let refusal = Told::Status("You must wait a while before trading again".into());
+    assert_eq!(told(&received), [refusal]);
+    // One that worked counts once.
+    assert!(ari.conn.wakes_in().is_some(), "still on the way");
+}
+
+/// Walking away would end the trade, and they could give it away after all.
+#[tokio::test]
+async fn nobody_walks_to_give_away_what_they_offer_in_a_trade() {
+    let flinrala = NpcRecord {
+        y: SPAWN[1] + 8.0,
+        ..wanting(APPLE, 200)
+    };
+    let test = Test::with_npcs(vec![flinrala.clone()]).await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    let (bo, _bob) = someone(&test, &mut ari, 1.0).await;
+    ari.send(open(bo)).await;
+    ari.send(offer(apples)).await;
+    ari.pushed();
+    let received = ari.send(give(flinrala.id, apples, 5)).await;
+    let refusal = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
+    assert_eq!(told(&received), [refusal]);
+    assert_eq!(ari.conn.wakes_in(), None);
 }
