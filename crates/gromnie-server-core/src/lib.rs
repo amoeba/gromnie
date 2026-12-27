@@ -76,6 +76,7 @@ mod allegiance;
 pub mod appearance;
 mod charter;
 pub mod client_packets;
+mod combat;
 mod connection;
 mod emotes;
 mod examine;

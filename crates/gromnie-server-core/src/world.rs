@@ -36,6 +36,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
 mod examine;
+pub(crate) mod fights;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
@@ -259,6 +260,8 @@ pub(crate) enum Sighting {
     PutAway(u32),
     /// Another player did something with this one.
     Received(Delivery),
+    /// Something in a fight, by the player or near them.
+    Fight(fights::Fight),
 }
 
 /// Something between two players that one of them has to be told, in order.
@@ -373,6 +376,16 @@ struct Session {
     /// What others did with the player since the last look.
     deliveries: Vec<Delivery>,
     refuses_gifts: bool,
+    /// What happened in fights since the last look.
+    fights: Vec<fights::Fight>,
+    /// What the character is doing to a monster.
+    attack: Option<fights::Attack>,
+    /// When its last swing ended.
+    swung_at: f64,
+    /// Whether it only swings once each time that the player attacks.
+    attacks_once: bool,
+    /// The monster that the player selected.
+    watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,
     ignores_trades: bool,
@@ -452,6 +465,8 @@ impl World {
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
         state.finish_leaving(now);
+        state.go_on_fighting(now);
+        state.tell_health(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
@@ -643,6 +658,11 @@ impl World {
                 waits_for_page: false,
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
+                fights: Vec::new(),
+                attack: None,
+                swung_at: f64::NEG_INFINITY,
+                attacks_once: stats.attacks_once,
+                watched: None,
                 held: Vec::new(),
                 ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,
@@ -874,9 +894,9 @@ impl Presence {
             return None;
         }
         session.leaves_at = Some(now + LEAVING_TIME);
-        session.body.log_out();
+        session.attack = None;
+        let own = session.body.log_out();
         let shown = session.body.take_visibility();
-        let body = *session.body.state();
         // What was played and not stored counts when the character comes back.
         let seconds = std::mem::take(&mut session.clock).take();
         let played = Played {
@@ -886,7 +906,7 @@ impl Presence {
         state.keep_played(self.character, played);
         state.end_trade(self.character);
         state.announce(self.character, now);
-        Some((shown, body))
+        Some((shown, own))
     }
 
     /// Leave the world at once, even while logging off.
@@ -1136,6 +1156,12 @@ impl Presence {
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         let deliveries = std::mem::take(&mut session.deliveries);
+        let fights = std::mem::take(&mut session.fights);
+        // These come first, as whoever swings can move on afterwards.
+        let fights = fights
+            .into_iter()
+            .filter(|it| it.is_seen_by(self.character, now, &mut self.seen, &self.seen_monsters));
+        sightings.extend(fights.map(Sighting::Fight));
         // The client gets to know these again, so whoever holds them has to come
         // after that.
         let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
@@ -1434,6 +1460,7 @@ mod tests {
                 format!("{} from {}", gift.item.id, gift.from)
             }
             Sighting::Received(Delivery::Trade(event)) => format!("{event:?}"),
+            Sighting::Fight(fight) => format!("{fight:?}"),
         };
         sightings.iter().map(name).collect()
     }
@@ -1681,6 +1708,52 @@ mod tests {
         go(&world, 2, 32.0, 0x101);
         assert_eq!(names(&watcher.look(32.0)), ["+2"]);
         assert!(watcher.sees(2));
+    }
+
+    #[tokio::test]
+    async fn fights_out_of_view_are_told_until_the_client_forgets_who_is_in_them() {
+        let world = in_two_rooms().await;
+        let [mut monster, _] = crate::monsters::temporary();
+        (monster.cell, monster.x, monster.y, monster.z) = (0x0107_0102, 0.0, 0.0, 0.0);
+        let target = monster.id;
+        let store = crate::store::MemoryStore::new().with_monsters(vec![monster]);
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let mut watcher = enter(&world, fellow(1), 0);
+        let _fighter = enter(&world, fellow(2), 0);
+        go(&world, 1, 0.0, 0x102);
+        go(&world, 2, 0.0, 0x102);
+        watcher.look(0.0);
+        let mut fights_at = |now: f64| {
+            let mut state = world.lock();
+            let body = &mut state.sessions.get_mut(&2).unwrap().body;
+            let [_, state_of_fighter] = body.strike();
+            let swing = fights::Fight::Swing(fights::Strike {
+                by: 2,
+                target,
+                command: asheron_rs::enums::Command::Invalid,
+                speed: 1.0,
+                state: state_of_fighter,
+            });
+            let struck = fights::Fight::Struck {
+                target,
+                height: asheron_rs::enums::AttackHeight::High,
+                side: [true, true],
+                is_wound: false,
+            };
+            let fights = &mut state.sessions.get_mut(&1).unwrap().fights;
+            fights.extend([swing, struck]);
+            drop(state);
+            let sightings = watcher.look(now).into_iter();
+            sightings
+                .filter(|it| matches!(it, Sighting::Fight(_)))
+                .count()
+        };
+        assert_eq!(fights_at(0.0), 2);
+        go(&world, 1, 1.0, 0x100);
+        assert_eq!(fights_at(1.0), 2);
+        assert_eq!(fights_at(2.0), 2, "the client still has both");
+        assert_eq!(fights_at(30.0), 0);
     }
 
     /// A client that still has someone ignores what's numbered like something that

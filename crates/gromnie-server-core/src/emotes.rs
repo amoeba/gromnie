@@ -199,6 +199,13 @@ impl Gestures {
         self.count = self.count.wrapping_add(1);
     }
 
+    /// Count something that whoever sees it is told in another way.
+    pub(crate) fn skip(&mut self) {
+        self.recent.rotate_left(1);
+        self.recent[REMEMBERED - 1] = None;
+        self.count = self.count.wrapping_add(1);
+    }
+
     /// Clap while crafting. To others, it looks like any other gesture.
     pub(crate) fn clap(&mut self) {
         self.add(&Gesture {
@@ -218,9 +225,10 @@ impl Gestures {
     /// The same as `since`, but those up to the number `split` are apart from
     /// those after it.
     pub(crate) fn since_split_at(&self, told: u16, split: u16) -> [Vec<PackedMotionCommand>; 2] {
+        let [new, later] = [told, split].map(|number| self.count.wrapping_sub(number));
+        let after = self.since(self.count.wrapping_sub(later.min(new)));
         let mut before = self.since(told);
-        let later = usize::from(self.count.wrapping_sub(split));
-        let after = before.split_off(before.len().saturating_sub(later));
+        before.truncate(before.len().saturating_sub(after.len()));
         [before, after]
     }
 
@@ -316,5 +324,22 @@ mod tests {
         assert_eq!(numbers(5), [6]);
         assert!(numbers(6).is_empty());
         assert_eq!(gestures.since(5)[0].command_id, Command::Cheer);
+    }
+
+    #[test]
+    fn skipped_gestures_only_count() {
+        let mut gestures = Gestures::default();
+        gestures.add(&gesture(Command::Wave, 1).unwrap());
+        gestures.skip();
+        gestures.add(&gesture(Command::Cheer, 1).unwrap());
+        let numbers = |new: &[PackedMotionCommand]| -> Vec<u16> {
+            new.iter().map(|it| it.packed_sequence & 0x7FFF).collect()
+        };
+        assert_eq!(numbers(&gestures.since(0)), [1, 3]);
+        let split = |told, at| gestures.since_split_at(told, at).map(|new| numbers(&new));
+        assert_eq!(split(0, 1), [vec![1], vec![3]]);
+        assert_eq!(split(0, 0), [vec![], vec![1, 3]]);
+        assert_eq!(split(0, 3), [vec![1, 3], vec![]]);
+        assert_eq!(split(2, 1), [vec![], vec![3]]);
     }
 }

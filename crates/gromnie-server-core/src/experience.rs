@@ -281,6 +281,9 @@ pub struct CharacterStats {
     /// Whether nobody can ask the player to trade.
     #[serde(default)]
     pub ignores_trades: bool,
+    /// Whether the character only swings once each time that the player attacks.
+    #[serde(default)]
+    pub attacks_once: bool,
     /// The shortcut bar.
     #[serde(default)]
     pub shortcuts: Shortcuts,

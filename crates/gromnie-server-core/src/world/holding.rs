@@ -69,6 +69,7 @@ impl State {
         let held = held(session);
         if session.held != held {
             session.held = held;
+            session.fight_only_with_bare_hands();
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, Some(player));
         }

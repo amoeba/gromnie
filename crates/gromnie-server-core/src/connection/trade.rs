@@ -452,7 +452,11 @@ impl Connection {
         outputs
     }
 
-    fn build_event(&mut self, event: GameEvent, content: &impl ACWritable) -> Vec<Vec<u8>> {
+    pub(super) fn build_event(
+        &mut self,
+        event: GameEvent,
+        content: &impl ACWritable,
+    ) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let payload = protocol::encode_message(content);
         self.build_ordered_game_event(character_id, event as u32, &payload)
