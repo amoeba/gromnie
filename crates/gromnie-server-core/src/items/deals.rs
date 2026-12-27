@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::moves::{ChangedItem, Inventory};
-use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
+use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, Stack};
 use crate::experience::VITALS_COUNT;
 use crate::recipes::Outcome;
 
@@ -383,7 +383,7 @@ impl Inventory {
     fn usable(&self, class: u32, may_use: impl Fn(u32) -> bool) -> impl Iterator<Item = &Item> {
         self.items
             .iter()
-            .filter(move |item| item.stack.class() == class && item.container != ON_GROUND)
+            .filter(move |item| item.stack.class() == class && item.is_carried())
             .filter(move |item| !self.kept.contains(&item.id) && may_use(item.id))
     }
 

@@ -38,8 +38,8 @@ pub(super) const POSITION: u32 = 0x8000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
 // These are from ACProtocol's protocol.xml, and ACE's WeenieHeaderFlag has the same.
-const ITEMS_CAPACITY: u32 = 0x2;
-const CONTAINERS_CAPACITY: u32 = 0x4;
+pub(super) const ITEMS_CAPACITY: u32 = 0x2;
+pub(super) const CONTAINERS_CAPACITY: u32 = 0x4;
 pub(super) const USABLE: u32 = 0x10;
 pub(super) const USE_RADIUS: u32 = 0x20;
 pub(super) const RADAR_COLOR: u32 = 0x10_0000;
@@ -248,7 +248,7 @@ impl Connection {
     }
 
     /// Use something: a book, a contract or food that the character carries, an NPC, a portal, a
-    /// door or the crystal of a house. The client waits until it's told that this is done, so there's always an answer.
+    /// door, the crystal of a house or a corpse. The client waits until it's told that this is done, so there's always an answer.
     pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_use(action_data) else {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
@@ -293,6 +293,9 @@ impl Connection {
 
     /// Use something in the world. If it can be walked up to, that has happened.
     pub(super) async fn use_object(&mut self, now: f64, target: u32) -> Vec<Vec<u8>> {
+        if let Some(outputs) = self.use_container(now, target).await {
+            return outputs;
+        }
         let presence = self.presence.as_ref();
         let used = presence.and_then(|p| p.use_object(target));
         if let Some(Used::Portal(portal)) = &used {

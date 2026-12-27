@@ -199,6 +199,7 @@ impl Connection {
                 Sighting::MonsterAppeared(monster, motions) => {
                     self.build_monster(&monster, motions)
                 }
+                Sighting::CorpseAppeared(corpse) => self.build_corpse(&corpse),
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
                 Sighting::FixtureAppeared(fixture, door, tenancy) => {
                     self.build_fixture(&fixture, door, &tenancy)

@@ -12,6 +12,7 @@ use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
 
 use super::Connection;
+use super::corpses;
 use super::fixtures::describe_examined;
 use super::inscriptions;
 use crate::examine::{Disclosure, Place, Sheet};
@@ -385,7 +386,7 @@ fn describe_portal(portal: &Portal) -> ItemSetAppraiseInfo {
 }
 
 impl Connection {
-    /// Examine a player, an NPC, a monster, a portal, a fixture or an item. Returns what the
+    /// Examine a player, an NPC, a monster, a corpse, a portal, a fixture or an item. Returns what the
     /// client is told.
     pub(super) async fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
@@ -414,6 +415,7 @@ impl Connection {
             Some(Examined::Player(sheet)) => describe(target, *sheet),
             Some(Examined::Npc(npc)) => describe_npc(&npc),
             Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
+            Some(Examined::Corpse(corpse)) => corpses::describe_examined(&corpse),
             Some(Examined::Portal(portal)) => describe_portal(&portal),
             Some(Examined::Fixture(fixture, door, tenancy)) => {
                 describe_examined(&fixture, door, &tenancy)
