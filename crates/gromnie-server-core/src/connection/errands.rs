@@ -75,6 +75,10 @@ impl Connection {
     /// Ends what it was on its way to. Returns what the client is told.
     pub(super) async fn go_and_do(&mut self, task: Task) -> Vec<Vec<u8>> {
         let mut outputs = self.end_errand();
+        if self.progress_to(task.goal()).is_some_and(|it| !it.is_near) {
+            // What happened before this walk doesn't end it.
+            outputs.extend(self.drain_mailbox());
+        }
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         if presence.is_some_and(|presence| presence.set_out(now, task.goal())) {

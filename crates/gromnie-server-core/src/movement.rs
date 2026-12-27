@@ -788,8 +788,9 @@ pub(crate) struct Body {
     /// When to tell others how it moves after a jump, if it hasn't landed by
     /// then.
     resumes_at: Option<f64>,
-    /// Whether the server had it walk somewhere while it was in the air. Others know
-    /// that already when it lands.
+    /// Whether the server has it walk somewhere, until something else moves or stops it.
+    /// Others know that already, so standing isn't news when it lands, or when the
+    /// player lets go of a key.
     walks_on: bool,
 }
 
@@ -907,7 +908,7 @@ impl Body {
         if landed {
             self.resumes_at = None;
             // Others saw the character stop for the jump.
-            if !std::mem::take(&mut self.walks_on) {
+            if !self.walks_on {
                 bump(&mut self.state.sequences.movement);
             }
         }
@@ -929,14 +930,16 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
-                self.walks_on = false;
+                self.walks_on &= motion.is_standing();
+                let gestures = self.state.sequences.gestures;
                 self.state.motion = Motion {
                     stance: self.state.motion.stance,
                     ..motion
                 };
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
-                if self.resumes_at.is_none() {
+                let is_known = self.walks_on && self.state.sequences.gestures == gestures;
+                if self.resumes_at.is_none() && !is_known {
                     bump(&mut self.state.sequences.movement);
                     self.has_news = true;
                 }
@@ -1091,10 +1094,10 @@ impl Body {
     /// others if they heard too much already: a client can ask for this at any time.
     pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {
         self.stand_for_fight();
-        self.walks_on = self.state.jump.is_some();
         self.resumes_at = None;
         self.state.run_rate = self.run_rate;
         let own = self.take_control();
+        self.walks_on = true;
         if self.news.spend(now, 1.0) {
             (own, Some(self.state))
         } else {
@@ -1123,6 +1126,7 @@ impl Body {
     /// The server says how the character moves now. Returns what to tell its client,
     /// with the numbers of the motion and the action.
     fn take_control(&mut self) -> Snapshot {
+        self.walks_on = false;
         bump(&mut self.own_movement);
         bump(&mut self.state.sequences.server_control);
         let mut state = self.state;

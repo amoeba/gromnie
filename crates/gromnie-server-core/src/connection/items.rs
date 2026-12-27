@@ -815,14 +815,21 @@ impl Connection {
 
     /// The most that the character can carry, in burden units.
     pub(super) async fn max_burden(&self, character_id: u32) -> Result<i32, WeenieError> {
-        let stats = match self.store.get_stats(character_id).await {
-            Ok(stats) => stats.unwrap_or_else(CharacterStats::new),
+        let stats = self.load_stats(character_id).await?;
+        Ok(burden_limit(&stats))
+    }
+
+    pub(super) async fn load_stats(
+        &self,
+        character_id: u32,
+    ) -> Result<CharacterStats, WeenieError> {
+        match self.store.get_stats(character_id).await {
+            Ok(stats) => Ok(stats.unwrap_or_else(CharacterStats::new)),
             Err(err) => {
                 self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
-                return Err(WeenieError::ActionCancelled);
+                Err(WeenieError::ActionCancelled)
             }
-        };
-        Ok(burden_limit(&stats))
+        }
     }
 
     /// Store a move, and change the world if it's about the ground, which needs a

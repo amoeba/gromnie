@@ -217,6 +217,13 @@ house's object by its ID, and lets nobody in without it, so keep retail's IDs.
 `houses` says which house a crystal sells, by retail's number. `house_terms` and
 `house_costs` have the level that a buyer needs and what the house costs, for all
 crystals of a class. The items have to be in `item_definitions`.
+`house_objects` says which house an object stands for, and where those go who have to
+leave it. `house_cells` has the cells of the house and its yard. Those are the ones
+that the client's own data reserves for it, so there's no point in changing them.
+
+`owned_houses` in the shard database says who owns a house, and `house_purchases`
+when each account last bought one: it can't buy another for 30 days. To free a house,
+stop the server and delete its row in `owned_houses`.
 
 ## Spells
 
@@ -236,7 +243,10 @@ characters shouldn't get it, set `place` to 0 as well, as a deleted row comes ba
 `recipes` in the world database says what players can make: using the item `source`
 on the item `target` makes `amount` of the item `result`, and tells the player
 `text`. All three are classes of items. `source_used` and `target_used` are how many
-of each that uses up, or 0 to keep them. It doesn't work the other way around,
+of each that uses up, or 0 to keep them. `skill` is the number of the skill that it
+needs, such as 39 for Cooking, and `difficulty` how hard it is. If either is 0, it
+always works. If it fails, `failed_source_used` and `failed_target_used` are used up
+instead, and the player is told `failed_text`. It doesn't work the other way around,
 unless there's a recipe for that too. The server reads them once, when someone first
 crafts, so changes need a restart. The three that are there are temporary, like the
 NPCs. `crates/gromnie-server-core/src/recipes.rs` says where they come from.

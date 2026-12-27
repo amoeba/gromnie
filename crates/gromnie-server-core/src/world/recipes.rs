@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
-use super::World;
+use super::{Presence, World};
 use crate::items::definitions::by_class;
 use crate::recipes::{Recipe, Recipes};
 use crate::store::{Store, StoreError};
@@ -49,5 +49,25 @@ impl World {
         };
         let recipes = self.recipes.0.get_or_try_init(|| load).await?;
         Ok((recipes.get(&classes).cloned(), problems))
+    }
+}
+
+impl Presence {
+    /// Set whether the player sees the chance before crafting something that can fail.
+    /// Returns whether it was still theirs to change.
+    pub(crate) fn show_chance(&self, on: bool) -> bool {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|state| state.sessions.get_mut(&self.character));
+        session.map(|session| session.shows_chance = on).is_some()
+    }
+
+    pub(crate) fn shows_chance(&self) -> bool {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|state| state.sessions.get(&self.character));
+        session.is_some_and(|session| session.shows_chance)
     }
 }

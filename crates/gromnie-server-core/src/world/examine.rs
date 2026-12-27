@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
+use super::homes::Tenancy;
 use super::{Door, News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
 use crate::experience::VITALS_COUNT;
@@ -91,7 +92,7 @@ impl Attempts {
 }
 
 /// A random number from 0 to 1, without 1.
-pub(super) fn roll() -> f64 {
+pub(crate) fn roll() -> f64 {
     // This is the standard library's only source of randomness.
     let bits = RandomState::new().hash_one(0) >> 11; // As many as an f64 can have
     bits as f64 / (1u64 << 53) as f64
@@ -135,7 +136,7 @@ pub(crate) enum Examined {
     /// The number is its health.
     Monster(Arc<Monster>, u32),
     Portal(Arc<Portal>),
-    Fixture(Arc<Fixture>, Door),
+    Fixture(Arc<Fixture>, Door, Tenancy),
 }
 
 impl Session {
@@ -185,7 +186,8 @@ impl Presence {
         }
         if let Some(fixture) = self.fixture_in_sight(here, target) {
             let door = state.doors.get(target);
-            return Some(Examined::Fixture(fixture, door));
+            let tenancy = state.homes.get(fixture.house());
+            return Some(Examined::Fixture(fixture, door, tenancy));
         }
         let seen = &self.seen_monsters;
         if let Some((monster, health)) = state.monsters.in_sight(here, seen, target) {

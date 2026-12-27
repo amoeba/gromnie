@@ -59,6 +59,7 @@ use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::monsters::{self, MonsterRecord};
 use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
+use crate::ownership::{OwnedHouse, Purchase, WAIT};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
 use crate::rooms::{AllRooms, Rooms};
@@ -567,6 +568,34 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>>;
 
+    /// All houses that somebody owns, in the order of their numbers.
+    fn owned_houses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<OwnedHouse>, StoreError>> + Send + '_>>;
+
+    /// When this account last bought a house, in seconds, also if it doesn't have it
+    /// anymore.
+    fn last_house_purchase<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>>;
+
+    /// Give a character a house for what it costs, completely or not at all. Returns
+    /// whether it did: not if somebody owns it, if the account has a house already or
+    /// has to wait, or if the character's items aren't exactly what this was planned
+    /// with. All of that has to be atomic.
+    fn buy_house<'a>(
+        &'a self,
+        character_id: u32,
+        purchase: &'a Purchase,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Take the house of a character away. Returns which it was, if it had one.
+    fn abandon_house(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>>;
+
     /// What characters of a heritage and gender can look like. `None` if the
     /// operator didn't import that, which only they can.
     fn look_table(
@@ -719,9 +748,10 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let inscriptions = inscriptions::schema(prefix);
     let pages = books::item_schema(prefix);
     let stamps = stamps::shard_schema(prefix);
+    let houses = crate::ownership::schema(prefix);
     let contracts = contracts::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts} {houses}"
     )
 }
 
@@ -797,6 +827,16 @@ pub struct MemoryStore {
     placements: Arc<Vec<PlacementRecord>>,
     portals: Arc<Vec<PortalRecord>>,
     fixtures: Arc<Vec<FixtureRecord>>,
+    /// Lock the others first.
+    houses: Arc<Mutex<Houses>>,
+}
+
+#[derive(Debug, Default)]
+struct Houses {
+    /// By number.
+    owned: BTreeMap<u32, OwnedHouse>,
+    /// When each account last bought one.
+    purchases: HashMap<String, u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1316,6 +1356,8 @@ impl Store for MemoryStore {
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
             lock(&self.progress)?.retain(|character, _| !removed.contains(character));
             lock(&self.items)?.remove_owners(&removed);
+            let mut houses = lock(&self.houses)?;
+            houses.owned.retain(|_, it| !removed.contains(&it.owner));
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));
             }
@@ -1540,6 +1582,67 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.fixtures.to_vec()) })
+    }
+
+    fn owned_houses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<OwnedHouse>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.houses)?.owned.values().cloned().collect()) })
+    }
+
+    fn last_house_purchase<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.houses)?.purchases.get(account).copied()) })
+    }
+
+    fn buy_house<'a>(
+        &'a self,
+        character_id: u32,
+        purchase: &'a Purchase,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let accounts = lock(&self.inner)?;
+            let mut items = lock(&self.items)?;
+            let mut houses = lock(&self.houses)?;
+            let mut characters = accounts.values().flat_map(|it| &it.characters);
+            let Some(buyer) = characters.find(|it| it.id == character_id) else {
+                return Ok(false);
+            };
+            let Purchase { house, now, deal } = purchase;
+            let last = houses.purchases.get(&buyer.account);
+            if houses.owned.contains_key(house)
+                || houses.owned.values().any(|it| it.account == buyer.account)
+                || last.is_some_and(|at| at.saturating_add(WAIT) > *now)
+                || items.change(character_id, deal.change())?.is_none()
+            {
+                return Ok(false);
+            }
+            houses.purchases.insert(buyer.account.clone(), *now);
+            let owned = OwnedHouse {
+                house: *house,
+                owner: character_id,
+                owner_name: buyer.name.clone(),
+                account: buyer.account.clone(),
+                bought_at: *now,
+            };
+            houses.owned.insert(*house, owned);
+            Ok(true)
+        })
+    }
+
+    fn abandon_house(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut houses = lock(&self.houses)?;
+            let mut owned = houses.owned.values();
+            let house = owned.find(|it| it.owner == character_id).map(|it| it.house);
+            house.inspect(|house| drop(houses.owned.remove(house)));
+            Ok(house)
+        })
     }
 
     fn look_table(

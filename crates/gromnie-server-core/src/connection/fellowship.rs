@@ -187,6 +187,7 @@ impl Connection {
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
+                Sighting::Evicted(evicted) => self.build_evicted(evicted),
                 Sighting::Shown(shown) => {
                     let (id, _) = self.actor_identity();
                     self.build_visibility(id, shown)
@@ -197,7 +198,12 @@ impl Connection {
                     self.build_monster(&monster, motions)
                 }
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
-                Sighting::FixtureAppeared(fixture, door) => self.build_fixture(&fixture, door),
+                Sighting::FixtureAppeared(fixture, door, tenancy) => {
+                    self.build_fixture(&fixture, door, &tenancy)
+                }
+                Sighting::TenancyChanged(fixture, tenancy) => {
+                    self.build_tenancy(&fixture, &tenancy)
+                }
                 Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)

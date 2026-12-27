@@ -405,6 +405,27 @@ async fn other_motions_end_the_walk() {
     }
 }
 
+/// The client hears about the stance before the walk then, so it still walks.
+#[tokio::test]
+async fn a_fight_that_ended_before_the_walk_does_not_end_it() {
+    let npc = npc(12.0);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let dagger = test.give(DAGGER, 1).await;
+    let mut ari = test.play().await;
+    let mode = GameAction::CombatChangeCombatMode;
+    ari.send(action(mode, &[CombatMode::MELEE.bits()])).await;
+    ari.send(wear(dagger, HAND)).await;
+    let received = ari.send(use_it(npc.id)).await;
+    assert!(matches!(
+        motions(&received, test.ari)[..],
+        [MovementData::Type0(_), MovementData::Type6(_)]
+    ));
+    assert_eq!(told_events(&received, GameEvent::ItemUseDone), 0);
+    let received = walk_to(&test, &mut ari, 1, 10.0).await;
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    assert_eq!(without_motions(received), [DONE, said]);
+}
+
 /// Holding something ends a fight with bare hands, and the client is told to stand.
 #[tokio::test]
 async fn the_end_of_a_fight_ends_the_walk() {
@@ -442,4 +463,24 @@ async fn others_see_someone_walk_who_was_in_the_air() {
     seen.extend(bob.pushed());
     let last = motions(&seen, test.ari).pop();
     assert!(matches!(last, Some(MovementData::Type6(_))), "{last:?}");
+}
+
+/// The player let go of a key before the walk began.
+#[tokio::test]
+async fn letting_go_of_a_key_does_not_hide_the_walk_from_others() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    press(&mut ari, 1, Some(WALK_FORWARD), 0.0).await;
+    bob.pushed();
+    ari.send(use_it(npc.id)).await;
+    walk(&bob.pushed(), test.ari);
+    press(&mut ari, 2, None, 0.0).await;
+    test.server.wait(1);
+    assert_eq!(motions(&bob.pushed(), test.ari).len(), 0);
+    // Moving still shows.
+    press(&mut ari, 3, Some(WALK_FORWARD), 0.0).await;
+    let seen = motions(&bob.pushed(), test.ari);
+    assert!(matches!(seen[..], [MovementData::Type0(_)]), "{seen:?}");
 }

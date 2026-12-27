@@ -6,7 +6,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{
     ChatFragmentType, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason, EquipMask,
     GameAction, GameEvent, ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64,
-    S2CMessage, TradeSide, WeenieError, WeenieErrorWithString,
+    S2CMessage, SkillId, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -24,10 +24,12 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::protocol::encode_message;
+use gromnie_server_core::skills;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 use super::*;
@@ -47,6 +49,8 @@ pub const BUCKLER: u32 = 44;
 pub const CAP: u32 = 118;
 pub const SHIRT: u32 = 130;
 pub const PANTS: u32 = 127;
+
+pub const COOKING: u32 = SkillId::Cooking as u32;
 
 pub struct Test {
     pub server: Server,
@@ -91,6 +95,19 @@ impl Test {
 
     pub async fn give(&self, class: u32, amount: u32) -> u32 {
         self.give_to("Ari", class, amount).await
+    }
+
+    /// Ari cooks so well that nothing goes wrong.
+    pub async fn learn_cooking(&self) {
+        let mut stats = CharacterStats::new();
+        // Coordination and focus, which count for Cooking
+        for attribute in &mut stats.attributes[3..5] {
+            attribute.innate = 4000;
+        }
+        let cooking = skills::info(COOKING).unwrap();
+        let price = cooking.training_cost;
+        stats.train_skill(cooking, price, 1).unwrap();
+        self.store.inner.save_stats(self.ari, &stats).await.unwrap();
     }
 
     pub async fn play(&self) -> Player {
