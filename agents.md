@@ -132,6 +132,7 @@ propose or build server work, check:
 Rules:
 
 - **In:** go ahead.
+- **Later:** planned, but don't start it until the maintainer says so.
 - **Undecided or not listed:** ask the maintainer before you start.
 - **Out:** don't build it, stub it or suggest it as a next step.
 - Only the maintainer changes a mechanic's status.
