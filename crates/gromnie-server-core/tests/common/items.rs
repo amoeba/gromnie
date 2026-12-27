@@ -5,18 +5,18 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     ChatFragmentType, Command, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason,
-    EquipMask, GameAction, GameEvent, ParentLocation, PropertyBool, PropertyInstanceId,
-    PropertyInt, PropertyInt64, S2CMessage, SkillId, Sound, TradeSide, WeenieError,
-    WeenieErrorWithString,
+    EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool,
+    PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, SkillId, Sound, TradeSide,
+    WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
     CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationPopUpString,
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
-    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem,
-    ItemStopViewingObjectContents, ItemUseDone, ItemWearItem, SocialSendClientContractTracker,
-    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
-    TradeResetTrade, TradeTradeFailure,
+    InventorySalvageOperationsResultData, ItemOnViewContents, ItemServerSaysContainId,
+    ItemServerSaysMoveItem, ItemStopViewingObjectContents, ItemUseDone, ItemWearItem,
+    SocialSendClientContractTracker, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
+    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
@@ -202,6 +202,9 @@ pub enum Told {
     Refused(u32, WeenieError),
     /// Why something didn't work. The client has the text.
     Mistake(WeenieError),
+    /// The skill that was used, what stays as it was, and for each material the average
+    /// workmanship and the units.
+    Salvaged(u32, Vec<u32>, Vec<(MaterialType, f64, u32)>),
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
@@ -408,6 +411,14 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                     Told::Contract(id, stage)
                 }
             };
+        }
+        if event == GameEvent::InventorySalvageOperationsResultData as u32 {
+            let done = read::<InventorySalvageOperationsResultData>(&payload[12..]).result;
+            assert_eq!(done.aug_bonus, 0);
+            let refused = done.not_salvagable.list.iter().map(|id| id.0);
+            let results = done.salvage_results.list.into_iter();
+            let results = results.map(|it| (it.material, it.workmanship, it.units));
+            return Told::Salvaged(done.skill_used as u32, refused.collect(), results.collect());
         }
         if let Some(told) = told_about_trade(event, &payload[12..]) {
             return told;

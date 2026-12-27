@@ -31,6 +31,7 @@ pub use moves::Move;
 pub use own::Own;
 
 pub use crate::movement::Position;
+use crate::salvage;
 
 /// The IDs that items can have, which is ACE's range for everything that isn't
 /// a player or part of the landscape (`ObjectGuid.cs`, `DynamicMin` and
@@ -200,8 +201,42 @@ impl Stack {
         Some((self.uses.unwrap_or(max), max))
     }
 
+    /// `None` if it makes no sense, or if there's more of it than a client can be told.
+    /// More than `max_stack` are fine: definitions can change, and nobody may lose an item
+    /// because of that.
+    pub fn with_own(
+        definition: &Arc<Definition>,
+        amount: u32,
+        uses: Option<u16>,
+        own: Option<Own>,
+    ) -> Option<Self> {
+        let definition = match &own {
+            Some(own) => Arc::new(own.apply(definition, uses)?),
+            None => definition.clone(),
+        };
+        Some(Self {
+            definition,
+            amount: u16::try_from(amount).ok()?,
+            uses,
+            own,
+        })
+    }
+
+    /// The same for all that went into it, if it's a bag of salvage.
     pub(crate) fn workmanship(&self) -> Option<u32> {
         self.own.as_ref()?.values().workmanship
+    }
+
+    /// What players see, which is the average in a bag of salvage.
+    pub(crate) fn average_workmanship(&self) -> Option<f32> {
+        let average = salvage::average(self.own.as_ref()?.values());
+        let average = average.map(|it| it as f32);
+        average.or_else(|| self.workmanship().map(|it| it as f32))
+    }
+
+    /// How many items were salvaged for it, if it's a bag of salvage.
+    pub(crate) fn salvaged_items(&self) -> Option<u32> {
+        self.own.as_ref()?.values().items
     }
 
     pub(crate) fn own_text(&self) -> Option<Arc<str>> {
@@ -212,10 +247,11 @@ impl Stack {
     ///
     /// Healing kits in the captures lost value with each use, in proportion: that's so
     /// for all but 7 of 316 used ones. A Handy Healing Kit, worth 10, still had 9 after
-    /// one of its 20 uses.
+    /// one of its 20 uses. The value of a bag of salvage is what went into it.
     pub(crate) fn unit_value(&self) -> u32 {
         let value = self.definition.value;
-        let Some((left, max)) = self.uses().filter(|(left, max)| left < max) else {
+        let used = self.uses().filter(|(left, max)| left < max);
+        let Some((left, max)) = used.filter(|_| self.salvaged_items().is_none()) else {
             return value;
         };
         // It's less than `value`.
@@ -281,29 +317,16 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
-    /// `None` if there's no definition of it, more than a client can be told, or if what's
-    /// different about it makes no sense.
-    /// More than `max_stack` are fine: definitions can change, and nobody may
-    /// lose an item because of that.
+    /// `None` if there's no definition of it, and as with `Stack::with_own`.
     pub(crate) fn item(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Item> {
         let definition = definitions.get(&self.class)?;
-        let (own, definition) = match &self.own {
-            Some(text) => {
-                let own = Own::parse(text)?;
-                let definition = own.apply(definition)?;
-                (Some(own), Arc::new(definition))
-            }
-            None => (None, definition.clone()),
-        };
-        let stack = Stack {
-            definition,
-            amount: u16::try_from(self.amount).ok()?,
-            uses: self.uses,
-            own,
+        let own = match &self.own {
+            Some(text) => Some(Own::parse(text)?),
+            None => None,
         };
         Some(Item {
             id: self.id,
-            stack,
+            stack: Stack::with_own(definition, self.amount, self.uses, own)?,
             container: self.container,
             place: self.place,
         })
