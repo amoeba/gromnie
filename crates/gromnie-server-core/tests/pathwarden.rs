@@ -12,6 +12,7 @@ use asheron_rs::enums::{
     WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use common::allegiance::events;
 use common::contracts::*;
 use common::examining::event;
 use common::items::*;
@@ -469,17 +470,17 @@ async fn the_chest_only_opens_where_the_client_keeps_it_open() {
     let walks = |received: &[Received]| opcodes(received).contains(&MOTION);
     // With the key first, and then to open it
     let received = ari.send(use_key(key, CHEST)).await;
-    assert!(walks(&received), "{:?}", told(&received));
+    assert!(walks(&received));
     assert_eq!(test.classes().await, [KEY]);
     ari.send(stand_at(1, [x, y + 0.2, z])).await;
     assert_eq!(test.classes().await, [0; 0]);
     ari.send(stand_at(2, [x, y, z])).await;
     let received = ari.send(use_chest()).await;
-    assert!(walks(&received), "{:?}", told(&received));
-    let is_open = |told: &[Told]| told.iter().any(|it| matches!(it, Told::Holds(CHEST, _)));
-    assert!(!is_open(&told(&received)));
+    assert!(walks(&received));
+    let contents = GameEvent::ItemOnViewContents as u32;
+    assert!(events(&received, contents).is_empty());
     let received = ari.send(stand_at(3, [x, y + 0.2, z])).await;
-    assert!(is_open(&told(&received)), "{:?}", told(&received));
+    assert_eq!(events(&received, contents).len(), 1);
 }
 
 #[tokio::test]

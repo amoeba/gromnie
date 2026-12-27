@@ -111,7 +111,8 @@ impl Hooks {
             name,
             position: placed.fixture.position,
             radius: placed.fixture.kind.use_radius()?,
-            width: placed.fixture.kind.width(),
+            // A hook has no width, but looks like what's on it, and that can be anything.
+            width: placed.hung.stack().is_none().then_some(0.0),
         })
     }
 

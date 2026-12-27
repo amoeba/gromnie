@@ -20,7 +20,7 @@ use super::{Presence, State};
 use crate::chests::Capacity;
 use crate::hooks::{self, Hook};
 use crate::items::Item;
-use crate::movement::Position;
+use crate::movement::{Position, TOUCHING};
 
 /// A container in the world, whatever it is.
 pub(super) struct Container {
@@ -28,8 +28,8 @@ pub(super) struct Container {
     pub(super) position: Position,
     /// How near someone has to be to use it, in meters: that's the space between them.
     pub(super) radius: f32,
-    /// How far it reaches from its center, in meters.
-    pub(super) width: f64,
+    /// How far it reaches from its center, in meters, if that's known.
+    pub(super) width: Option<f64>,
 }
 
 impl Container {
@@ -42,7 +42,8 @@ impl Container {
     /// They were even told to walk when their center was further than the use radius from
     /// the container's, which was over right away. TODO: do that too: they turn to it then.
     fn reach(&self, width: f64) -> f64 {
-        f64::from(self.radius) + self.width + width
+        let widths = self.width.map_or(TOUCHING, |own| own + width);
+        f64::from(self.radius) + widths
     }
 
     /// Whether someone here is near enough to use it and what's in it. That's also so for

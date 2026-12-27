@@ -94,6 +94,10 @@ pub(crate) enum Kind {
     Hook(Hook),
 }
 
+/// How far a chest reaches from its center, in meters: the radius of its setup in
+/// `client_portal.dat`. Both kinds here have the same (0x0200007C and 0x02000A97).
+pub(crate) const CHEST_WIDTH: f64 = 0.45;
+
 impl Kind {
     /// How close players have to be to use it, in meters. It's what retail said.
     /// `None` for what can't be used.
@@ -108,17 +112,7 @@ impl Kind {
         }
     }
 
-    /// How far a container reaches from its center, in meters: the radius of its setup in
-    /// `client_portal.dat`. Both chests here have the same (0x0200007C and 0x02000A97).
-    /// Those of hooks have none.
-    pub(crate) fn width(&self) -> f64 {
-        match self {
-            Self::Chest(_) => 0.45,
-            _ => 0.0,
-        }
-    }
-
-    /// The same as `use_radius` from its center. Only altars are so wide that players stop walking out of
+    /// The same from its center. Only altars are so wide that players stop walking out of
     /// reach.
     pub(crate) fn use_radius_from_center(&self) -> Option<f32> {
         let own = match self {

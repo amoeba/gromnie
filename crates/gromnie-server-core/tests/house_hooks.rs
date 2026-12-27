@@ -14,6 +14,7 @@ use common::allegiance::{events, word, words};
 use common::houses::*;
 use common::items::read;
 use common::*;
+use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::store::Store;
 
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
@@ -368,4 +369,27 @@ async fn what_hangs_there_goes_with_the_house() {
     assert_eq!(stored(&settlement, WALL).await, []);
     go_in(&mut cy, &settlement).await;
     assert_eq!(open(&mut cy, &settlement, WALL).await, Some(vec![]));
+}
+
+/// A hook has no width, but looks like what's on it, and the server doesn't know how wide
+/// that is. The client stops walking 10 m away from it, however wide it is.
+#[tokio::test]
+async fn a_hook_with_something_on_it_is_in_reach_from_further_away() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+    go_in(&mut ari, &settlement).await;
+    let hook = temporary().into_iter().find(|it| it.id == WALL).unwrap();
+    // This far north of it. A human reaches 0.679 m from the center.
+    let away = |meters: f32| [hook.x, hook.y + meters, hook.z];
+
+    ari.walk(&settlement, hook.cell, away(10.9)).await;
+    assert_eq!(open(&mut ari, &settlement, WALL).await, None);
+    // They're on their way, so it opens as soon as they're there.
+    let received = ari.walk(&settlement, hook.cell, away(10.6)).await;
+    assert_eq!(events(&received, CONTENTS), [words(&[WALL, 0])]);
+    put(&mut ari, &settlement, dagger, WALL).await;
+    assert_eq!(open(&mut ari, &settlement, WALL).await, None, "closed");
+    ari.walk(&settlement, hook.cell, away(10.9)).await;
+    assert_eq!(open(&mut ari, &settlement, WALL).await, Some(vec![dagger]));
 }

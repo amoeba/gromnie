@@ -153,7 +153,7 @@ impl Corpses {
             name: corpse.name(),
             position: corpse.position,
             radius: USE_RADIUS,
-            width: corpse.of.width(),
+            width: Some(corpse.of.width()),
         })
     }
 

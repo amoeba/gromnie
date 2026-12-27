@@ -16,7 +16,7 @@ use super::containers::{Container, Opening};
 use super::fixtures::Door;
 use super::{Presence, State};
 use crate::chests::{Capacity, Chest, Treasure};
-use crate::fixtures::{Fixture, Kind};
+use crate::fixtures::{CHEST_WIDTH, Fixture, Kind};
 use crate::items::NewItem;
 
 /// For how many seconds only whoever unlocked a chest can open it. It's ACE's
@@ -89,7 +89,7 @@ impl Chests {
             name: fixture.name.clone(),
             position: fixture.position,
             radius: fixture.kind.use_radius()?,
-            width: fixture.kind.width(),
+            width: Some(CHEST_WIDTH),
         })
     }
 
