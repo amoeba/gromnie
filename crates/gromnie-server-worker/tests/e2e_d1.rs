@@ -2017,7 +2017,7 @@ async fn worker_d1_keeps_the_corpses_of_players() {
     let (worker, port) = start("new");
     let (player, _, id) = enter(port, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
-    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100), (33613, 1)]).await;
     drop((player, worker));
 
     // Someone who loses coins, next to a drudge that kills them with one hit
