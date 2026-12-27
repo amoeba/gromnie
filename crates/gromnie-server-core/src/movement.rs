@@ -1376,7 +1376,6 @@ impl Body {
     /// client.
     pub(crate) fn fall(&mut self) -> Snapshot {
         self.stop();
-        self.thaw();
         self.poses = false;
         self.state.motion.forward = Some(Forward::Dead);
         self.take_control()
@@ -1457,7 +1456,7 @@ impl Body {
         self.take_control()
     }
 
-    /// Stop, and stay like that until `log_out` or `fall`. Someone who was hidden shows.
+    /// Stop, and stay like that until `log_out`. Someone who was hidden shows.
     /// Returns what to tell its own client.
     pub(crate) fn freeze(&mut self) -> Snapshot {
         if self.loading {
@@ -1470,17 +1469,13 @@ impl Body {
         self.take_control()
     }
 
-    fn thaw(&mut self) {
-        self.owes_visibility |= std::mem::take(&mut self.state.frozen);
-    }
-
     /// Stop, and start the animation for logging off. Someone who was hidden
     /// shows. Returns what to tell its own client.
     pub(crate) fn log_out(&mut self) -> Snapshot {
         if self.loading {
             self.show();
         }
-        self.thaw();
+        self.owes_visibility |= std::mem::take(&mut self.state.frozen);
         self.state.motion.stance = Stance::Peace;
         self.stop();
         self.state.gestures.log_out();

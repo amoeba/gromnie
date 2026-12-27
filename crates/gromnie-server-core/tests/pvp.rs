@@ -36,7 +36,7 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::Stack;
 use gromnie_server_core::portals::{PortalRecord, temporary};
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const TEXT: u32 = 0xF7E0;
 const SOUND: u32 = 0xF750;
@@ -882,6 +882,67 @@ async fn logging_off_after_a_hit_takes_20_seconds_longer() {
     // By now, the hit was more than 2 minutes ago.
     let received = bo.start_log_off().await;
     assert_eq!(slowly(&received, bo_id), [LogsOut]);
+}
+
+/// Two rivals, of whom the second hit the first, logs off and is killed while frozen.
+/// Returns them, and what they were told since.
+async fn killed_while_frozen(
+    store: &MemoryStore,
+    server: &Server,
+) -> (Player, Player, u32, [Vec<Received>; 2]) {
+    let bo_id = server.add("Bo", "Bo").await;
+    let nearly_dead = Played {
+        vitals: Some([1, 100, 100]),
+        ..Played::default()
+    };
+    // Every attack can miss.
+    for _ in 0..50 {
+        store.save_played(bo_id, nearly_dead).await.unwrap();
+        let (mut ari, ari_id) = enter(server, "Ari").await;
+        let mut bo = server.enter("Bo", bo_id).await;
+        bo.send(loaded()).await;
+        turn(&mut ari).await;
+        turn(&mut bo).await;
+        hit(server, &mut bo, &mut ari, ari_id).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.pushed();
+        bo.start_log_off().await;
+        ari.send(attack(bo_id)).await;
+        for _ in 0..17 {
+            let told = pass(server, 1, [&mut ari, &mut bo]);
+            if !deaths(&told[1]).is_empty() {
+                return (ari, bo, bo_id, told);
+            }
+        }
+        pass(server, 200, [&mut ari, &mut bo]);
+        ari.conn.close().await;
+        bo.conn.close().await;
+        pass(server, 200, [&mut ari, &mut bo]);
+    }
+    panic!("nobody died");
+}
+
+/// As in ACE (`Player_Death.cs`): the wait goes on, so they come back first and log off
+/// from there.
+#[tokio::test]
+async fn someone_killed_while_frozen_comes_back_before_logging_off() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, mut bo, bo_id, _) = killed_while_frozen(&store, &server).await;
+    let [own, _] = pass(&server, 2, [&mut bo, &mut ari]);
+    assert!(opcodes(&own).contains(&TELEPORT));
+    assert_eq!(
+        slowly(&bo.send(loaded()).await, bo_id),
+        [Slowly::Frozen(true)]
+    );
+
+    let mut told = Vec::new();
+    for _ in 0..25 {
+        let [own, _] = pass(&server, 1, [&mut bo, &mut ari]);
+        told.extend(slowly(&own, bo_id));
+    }
+    use Slowly::*;
+    assert_eq!(told, [Frozen(false), LogsOut, Gone]);
 }
 
 /// Closing the client is no way out, and neither is coming back at once.

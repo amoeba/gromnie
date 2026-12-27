@@ -75,6 +75,12 @@ impl Session {
         matches!(self.life, Life::Falling(_))
     }
 
+    /// Whether they come back if they die now. Whoever only plays the animation for logging
+    /// off doesn't, and what they'd come back with is stored.
+    fn gets_up(&self) -> bool {
+        self.leaves_at.is_none() || self.frozen_until.is_some()
+    }
+
     /// The vitals that they come back with after dying.
     pub(super) fn vitals_after_death(&self) -> [u32; VITALS_COUNT] {
         let max = self.details.traits.max_vitals;
@@ -181,16 +187,20 @@ impl State {
         }
     }
 
-    /// Those who died and aren't in the world anymore, but have to leave a corpse.
+    /// Those who died and have to leave a corpse, but have no connection anymore.
     pub(super) fn dead_who_left(&self) -> Vec<u32> {
+        let is_alone = |id: &u32| match self.sessions.get(id) {
+            Some(session) => session.mailbox.is_closed() && self.has_died(*id),
+            None => true,
+        };
         let ids = self.deaths.keys().copied();
-        ids.filter(|id| !self.sessions.contains_key(id)).collect()
+        ids.filter(is_alone).collect()
     }
 
     /// Whether this character died and doesn't fall anymore, so its corpse is due.
     fn has_died(&self, id: u32) -> bool {
         let session = self.sessions.get(&id);
-        let falls = session.is_some_and(|it| it.is_falling() && it.leaves_at.is_none());
+        let falls = session.is_some_and(|it| it.is_falling() && it.gets_up());
         self.deaths.contains_key(&id) && !falls
     }
 
@@ -200,8 +210,7 @@ impl State {
         let mut back = Vec::new();
         for (id, session) in &mut self.sessions {
             match session.life {
-                // Whoever is leaving is gone soon, and what they come back with is stored.
-                Life::Falling(until) if is_due(until, now) && session.leaves_at.is_none() => {
+                Life::Falling(until) if is_due(until, now) && session.gets_up() => {
                     back.push(*id);
                 }
                 // It's never further ahead, unless the clock was set back.
@@ -491,13 +500,13 @@ mod tests {
         player.log_off(0.0).unwrap();
         hurt(&world, 1.0, u32::MAX);
         let expected = after_death(&world);
-        world.expire(4.9);
+        world.expire(2.0);
         assert!(player.is_falling(), "they don't get up anymore");
-        world.expire(5.0);
+        world.expire(2.1);
         assert!(!world.has(1));
         // What was stored when they left is older, even if that comes later.
         world.return_played(1, before);
-        let played = world.take_played(1, 5.0);
+        let played = world.take_played(1, 2.1);
         assert_eq!(played.place, Some(Position::HOLTBURG));
         assert_eq!(played.vitals, Some(expected));
     }

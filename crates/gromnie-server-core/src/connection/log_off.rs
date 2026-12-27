@@ -12,8 +12,9 @@ use super::state::Phase;
 use crate::fragments::FragmentAssembler;
 use crate::moderation::Command;
 use crate::protocol::{
-    GAME_ACTION_COMMUNICATION_TALK, OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_ORDERED_GAME_ACTION,
-    ParsedOrderedGameAction, encode_message, parse_communication_talk,
+    GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_COMMUNICATION_TALK,
+    OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_ORDERED_GAME_ACTION, ParsedOrderedGameAction,
+    encode_message, parse_communication_talk,
 };
 use crate::store::Played;
 use crate::world::character_locks::CharacterLocks;
@@ -44,6 +45,11 @@ pub(super) struct LoggingOff {
 }
 
 impl LoggingOff {
+    /// Whether the store is done with this.
+    pub(super) fn is_stored(&self) -> bool {
+        self.work.is_none()
+    }
+
     /// Finish once the store is done with this, but only once. It's safe to
     /// cancel this and call it again.
     pub(super) async fn store(&mut self) {
@@ -197,7 +203,8 @@ impl Connection {
     }
 
     /// Handle a message from someone whose character is logging off. In the
-    /// captures, others still heard what they said. Everything else is ignored.
+    /// captures, others still heard what they said. Everything else is ignored, except
+    /// that the client has loaded, which it also says after coming back from a death.
     ///
     /// TODO: find out if retail servers allowed anything else, such as emotes
     /// and tells. The captures don't show it.
@@ -205,16 +212,23 @@ impl Connection {
         &mut self,
         message: Option<(u32, u32, Vec<u8>)>,
     ) -> Vec<Vec<u8>> {
-        let said = match message {
+        let action = match message {
             Some((_, OPCODE_ORDERED_GAME_ACTION, payload)) => {
                 ParsedOrderedGameAction::parse(&payload)
-                    .filter(|it| it.action_opcode == GAME_ACTION_COMMUNICATION_TALK)
-                    .and_then(|it| parse_communication_talk(&it.action_data))
-                    .filter(|text| Command::find(text).is_none())
             }
             _ => None,
         };
         let mut outputs = Vec::new();
+        let is_loaded = |it: &ParsedOrderedGameAction| {
+            it.action_opcode == GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION
+        };
+        if action.as_ref().is_some_and(is_loaded) {
+            outputs.extend(self.handle_loaded());
+        }
+        let said = action
+            .filter(|it| it.action_opcode == GAME_ACTION_COMMUNICATION_TALK)
+            .and_then(|it| parse_communication_talk(&it.action_data))
+            .filter(|text| Command::find(text).is_none());
         if let Some(text) = said.filter(|_| self.is_in_world()) {
             outputs.extend(self.say(SpeechKind::Talk, text));
         }
