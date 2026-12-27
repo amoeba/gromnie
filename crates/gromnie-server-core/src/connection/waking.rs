@@ -26,6 +26,7 @@ impl Connection {
         let bolt = bolt.map(Duration::from_secs_f64);
         let earned = self.earned_in(now);
         let enchantment = self.enchantment_ends_in(now);
+        let vitae = self.vitae_ends_in(now);
         let loss = self.may_have_lost_house.then_some(Duration::ZERO);
         let actions = craft.into_iter().chain(loss).chain(meal).chain(healing);
         let actions = actions
@@ -35,7 +36,7 @@ impl Connection {
             .chain(recalling)
             .chain(casting);
         let actions = actions.chain(errand).chain(earned);
-        let actions = actions.chain(enchantment).chain(bolt);
+        let actions = actions.chain(enchantment).chain(vitae).chain(bolt);
         let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
         talks.chain(actions).chain(corpse).min()
     }
@@ -53,6 +54,7 @@ impl Connection {
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
         outputs.extend(self.end_enchantments().await);
+        outputs.extend(self.end_vitae());
         outputs.extend(self.go_on_with_bolts());
         outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();

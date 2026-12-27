@@ -28,6 +28,7 @@ use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, SpellId};
 use common::items::*;
 use common::*;
+use gromnie_server_core::enchantments::Enchantments;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::skills;
@@ -78,6 +79,8 @@ enum Answer {
     Enchanted(u32, f64, f64),
     /// It ran out.
     Expired(u32),
+    /// The character lost some of its abilities by dying.
+    Weakened,
     /// All enchantments ended.
     Purged,
     Other(u32),
@@ -180,7 +183,11 @@ fn answer((opcode, payload): &Received) -> Answer {
     } else if is(GameEvent::CombatHandleAttackDoneEvent) {
         AttackDone(read::<CombatHandleAttackDoneEvent>(payload).number)
     } else if is(GameEvent::MagicUpdateEnchantment) {
-        enchanted(&read::<MagicUpdateEnchantment>(payload).enchantment)
+        let enchantment = read::<MagicUpdateEnchantment>(payload).enchantment;
+        match enchantment.spell_category {
+            SpellCategory::Vitae => Weakened,
+            _ => enchanted(&enchantment),
+        }
     } else if is(GameEvent::MagicRemoveEnchantment) {
         let spell = read::<MagicRemoveEnchantment>(payload).spell_id;
         assert_eq!(spell.layer, 1);
@@ -1440,6 +1447,14 @@ async fn enchantments_are_kept_across_logins() {
     assert_eq!(self::registry(&entered), None);
 }
 
+/// Nothing but what the character lost by dying.
+fn vitae(stats: &CharacterStats) -> Enchantments {
+    assert!(stats.enchantments.vitae() > 0);
+    let mut vitae = Enchantments::default();
+    vitae.set_vitae(stats.enchantments.vitae());
+    vitae
+}
+
 #[tokio::test]
 async fn dying_ends_enchantments() {
     let monster = killer();
@@ -1452,7 +1467,7 @@ async fn dying_ends_enchantments() {
     assert_eq!(told.iter().filter(|it| **it == Purged).count(), 1);
     let stats = mage.test.store.inner.get_stats(mage.me).await;
     let stats = stats.unwrap().unwrap();
-    assert_eq!(stats.enchantments, Default::default());
+    assert_eq!(stats.enchantments, vitae(&stats));
     mage.pass(10);
     let told = answers(&mage.ari.woken().await);
     assert!(!told.contains(&Purged), "there's nothing left");
@@ -1471,9 +1486,10 @@ async fn logging_off_while_dead_ends_enchantments() {
     assert!(!told.contains(&Purged), "it isn't back yet: {told:?}");
     let stats = mage.test.store.inner.get_stats(mage.me).await;
     let stats = stats.unwrap().unwrap();
-    assert_eq!(stats.enchantments, Default::default());
+    assert_eq!(stats.enchantments, vitae(&stats));
     let entered = mage.ari.enter(mage.me).await;
-    assert_eq!(registry(&entered), None);
+    let registry = registry(&entered).unwrap();
+    assert_eq!(registry.flags, EnchantmentRegistryFlags::VITAE);
 }
 
 #[tokio::test]

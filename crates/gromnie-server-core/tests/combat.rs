@@ -1245,9 +1245,9 @@ async fn a_player_dies_and_comes_back() {
         1
     );
     assert_eq!(place(&received, id), Some(SPAWN));
-    // 75% of 55, 60 and 60
+    // 75% of what the vitae leaves of 55, which is 53
     let vitals = own_vitals(&received);
-    assert_eq!(vitals[0], Some(41));
+    assert_eq!(vitals[0], Some(40));
     let motion = free_motions(&received, id).pop().unwrap();
     assert_eq!(motion.stance, StanceMode::NonCombat);
     assert_eq!(motion.state.forward_command, None);
@@ -1270,7 +1270,7 @@ async fn a_player_dies_and_comes_back() {
         assert_eq!((script.object_id.0, script.script_type), (id, 0x33));
         assert_eq!(script.speed, 1.0);
     }
-    assert!(own_health(&received).iter().all(|health| *health >= 41));
+    assert!(own_health(&received).iter().all(|health| *health >= 40));
 
     // That ends after a minute.
     let received = pass(&server, &mut ari, 45);
@@ -1307,7 +1307,7 @@ async fn a_player_who_leaves_while_they_fall_comes_back_like_others() {
     let received = ari.enter(id).await;
     let description: LoginPlayerDescription = read(&events(&received, DESCRIPTION)[0]);
     let health = description.qualities.attributes.unwrap().health.unwrap();
-    assert_eq!(health.current, 41);
+    assert_eq!(health.current, 40);
     let mut new = all::<ItemCreateObject>(&received, CREATE).into_iter();
     let own = new.rfind(|it| it.object_id.0 == id).unwrap();
     let place = own.physics_description.position.unwrap().frame.origin;
