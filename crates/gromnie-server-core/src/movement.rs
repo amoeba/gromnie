@@ -286,6 +286,12 @@ impl Position {
         self.is_within(f64::from(radius) + TOUCHING, other)
     }
 
+    /// Whether someone here can use something at `other` that has this use radius. That's
+    /// always so once they've walked up to it.
+    pub(crate) fn can_use(&self, other: &Self, radius: f32) -> bool {
+        self.can_reach(other) || self.is_beside(other, radius)
+    }
+
     /// Whether someone who became a Player Killer Lite here was near enough to where
     /// they started.
     pub(crate) fn is_still_at(&self, start: &Self) -> bool {
