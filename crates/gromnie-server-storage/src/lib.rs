@@ -28,6 +28,7 @@ use std::sync::MutexGuard;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
 use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
@@ -1288,6 +1289,20 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let portals = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(portals.collect())
+        })
+    }
+
+    fn fixtures(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&fixtures::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let fixtures = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(fixtures.collect())
         })
     }
 

@@ -144,6 +144,7 @@ pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = action_opcode!(Communicati
 pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(CharacterTeleToPKLArena);
 pub const GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA: u32 = action_opcode!(CharacterTeleToPKArena);
 pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(CharacterTeleToLifestone);
+pub const GAME_ACTION_HOUSE_QUERY_HOUSE: u32 = action_opcode!(HouseQueryHouse);
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
 pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
 pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);

@@ -8,6 +8,7 @@ use asheron_rs::enums::EmoteCategory;
 use tokio::sync::OnceCell;
 
 use super::{Presence, Sighting, State, World};
+use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
@@ -191,6 +192,7 @@ pub(crate) enum Used {
     TooFar,
     Npc(Arc<Npc>),
     Portal(Arc<Portal>),
+    Fixture(Arc<Fixture>),
 }
 
 impl Presence {
@@ -257,6 +259,12 @@ impl Presence {
         if let Some(portal) = self.portal_in_sight(&here, target) {
             return Some(match here.can_reach(&portal.position) {
                 true => Used::Portal(portal),
+                false => Used::TooFar,
+            });
+        }
+        if let Some(fixture) = self.fixture_in_sight(&here, target) {
+            return Some(match here.can_reach(&fixture.position) {
+                true => Used::Fixture(fixture),
                 false => Used::TooFar,
             });
         }

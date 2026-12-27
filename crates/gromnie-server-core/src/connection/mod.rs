@@ -24,6 +24,7 @@ mod crafting;
 mod effects;
 mod examine;
 mod fellowship;
+mod fixtures;
 mod friends;
 mod game_actions;
 mod gifts;
@@ -699,6 +700,7 @@ impl Connection {
                         self.load_npcs().await;
                         self.load_monsters().await;
                         self.load_portals().await;
+                        self.load_fixtures().await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
                         if !hold.is_current() {

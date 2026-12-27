@@ -1,0 +1,399 @@
+//! What stands in the world and stays there: signs, doors, and what a house is
+//! made of. See `houses` for what those cost.
+//!
+//! They're in the world database, as two tables like those of NPCs:
+//! `fixture_definitions` and `fixture_placements`. The server reads them once, so
+//! changes need a restart.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::Deserialize;
+
+use crate::fellowship::MAX_MESSAGE_LENGTH;
+use crate::houses::{self, HouseRecord, Offer};
+use crate::items::definitions::Definition;
+use crate::movement::Position;
+use crate::npcs::{
+    ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
+    is_readable, table, table_name,
+};
+
+const SIGN: u32 = 0;
+const DOOR: u32 = 1;
+const HOUSE: u32 = 2;
+const CRYSTAL: u32 = 3;
+
+/// A fixture as it's stored: a row of `fixture_placements` with its definition.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FixtureRecord {
+    /// The object's ID, which clients name it by. It's one of those for NPCs, but
+    /// nothing else can have the same. The client's data has the IDs of all
+    /// houses: it only lets players in if the one that it expects is there.
+    pub id: u32,
+    /// Which definition it has.
+    pub class: u32,
+    /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, and 3
+    /// for the crystal that sells one.
+    pub kind: u32,
+    pub name: String,
+    /// What the client shows when a player examines a sign.
+    pub text: String,
+    pub setup: u32,
+    /// Without the 0x06000000 that such IDs start with.
+    pub icon: u32,
+    /// How doors and crystals move. 0 for the others, which don't.
+    pub motions: u32,
+    pub value: u32,
+    pub burden: u32,
+    /// The landblock in the upper half, and the cell in the lower one.
+    pub cell: u32,
+    /// In meters from the landblock's southwest corner.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Which way it faces, as the W and Z of a quaternion. The others are 0.
+    pub qw: f32,
+    pub qz: f32,
+    /// What a crystal sells.
+    pub house: Option<HouseRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Sign,
+    Door,
+    House,
+    Crystal(Offer),
+}
+
+/// A fixture that clients can be told about.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fixture {
+    pub(crate) id: u32,
+    pub(crate) class: u32,
+    pub(crate) kind: Kind,
+    pub(crate) name: String,
+    pub(crate) text: String,
+    pub(crate) setup: u32,
+    pub(crate) icon: u32,
+    pub(crate) motions: u32,
+    pub(crate) value: u32,
+    pub(crate) burden: u32,
+    pub(crate) position: Position,
+}
+
+impl FixtureRecord {
+    /// `None` if clients couldn't be told about it. `definitions` has the items
+    /// that houses cost, by class.
+    pub(crate) fn fixture(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Fixture> {
+        let origin = [self.x, self.y, self.z];
+        let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
+        let kind = match self.kind {
+            SIGN => Kind::Sign,
+            DOOR => Kind::Door,
+            HOUSE => Kind::House,
+            CRYSTAL => Kind::Crystal(self.house?.offer(definitions)?),
+            _ => return None,
+        };
+        let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
+            && self.class <= MAX_CLASS
+            && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
+            && self.text.chars().count() <= MAX_MESSAGE_LENGTH
+            && self.burden <= u16::MAX.into()
+            && is_readable(&self.name)
+            && is_readable(&self.text);
+        fits.then_some(Fixture {
+            id: self.id,
+            class: self.class,
+            kind,
+            name: self.name,
+            text: self.text,
+            setup: self.setup,
+            icon: self.icon,
+            motions: self.motions,
+            value: self.value,
+            burden: self.burden,
+            position,
+        })
+    }
+}
+
+/// Evensong Settlement, east of Holtburg: 8 cottages, each with its door and its
+/// crystal, and a sign. Everything about them is from retail captures of January
+/// 2017.
+///
+/// TODO: These are temporary, until there's data for all of them.
+pub fn temporary() -> Vec<FixtureRecord> {
+    type Place = (u32, [f32; 3], [f32; 2]);
+    // Each has its cell in the landblock, its place, and which way it faces.
+    const HOUSES: [Place; 8] = [
+        (
+            0x132,
+            [39.1113, 57.6167, 119.999_504],
+            [-0.354247, -0.935152],
+        ),
+        (
+            0x138,
+            [33.2587, 110.903, 115.999_504],
+            [-0.683005, -0.730413],
+        ),
+        (
+            0x104,
+            [37.0361, 152.797, 115.999_504],
+            [-0.893686, -0.448693],
+        ),
+        (
+            0x10D,
+            [86.3314, 156.589, 115.999_504],
+            [-0.999266, -0.038312],
+        ),
+        (
+            0x112,
+            [130.572, 158.786, 113.999_504],
+            [-0.926603, 0.376041],
+        ),
+        (
+            0x119,
+            [134.414, 104.752, 113.999_504],
+            [-0.684994, 0.728549],
+        ),
+        (0x120, [133.45, 61.6635, 113.999_504], [-0.294233, 0.955734]),
+        (0x12B, [80.907, 57.9001, 115.999_504], [0.0170412, 0.999855]),
+    ];
+    const CRYSTALS: [Place; 8] = [
+        (0x0B, [44.2491, 57.773, 120.065], [0.380625, 0.924729]),
+        (0x0D, [38.5287, 101.934, 116.065], [0.726588, 0.687073]),
+        (0x0F, [43.5244, 154.377, 116.065], [0.934403, 0.356218]),
+        (0x1F, [82.938, 152.199, 116.065], [0.999979, 0.00648144]),
+        (0x2F, [129.971, 153.421, 114.065], [0.917077, -0.398711]),
+        (0x2D, [129.114, 113.218, 114.065], [0.726483, -0.687185]),
+        (0x2B, [128.303, 62.0495, 114.065], [0.350922, -0.936405]),
+        (0x1B, [84.3142, 61.5626, 116.065], [0.00358536, -0.999994]),
+    ];
+    // The last part of each ID, then the same.
+    const DOORS: [(u32, Place); 8] = [
+        (
+            0x87,
+            (0x0B, [41.3747, 60.4895, 120.082], [-0.380259, -0.92488]),
+        ),
+        (
+            0x99,
+            (0x0D, [37.0892, 112.167, 116.082], [-0.692852, -0.72108]),
+        ),
+        (
+            0x11,
+            (0x0F, [41.6648, 149.004, 116.082], [-0.913012, -0.407933]),
+        ),
+        (0x28, (0x1F, [87.3088, 152.466, 116.082], [1.0, 0.0])),
+        (
+            0x3A,
+            (0x2F, [126.372, 155.569, 114.082], [0.931056, -0.364876]),
+        ),
+        (
+            0x4C,
+            (0x2D, [130.379, 103.287, 114.082], [0.717671, -0.696382]),
+        ),
+        (
+            0x5E,
+            (0x2B, [130.438, 65.5191, 114.082], [0.392739, -0.91965]),
+        ),
+        (
+            0x75,
+            (0x1B, [79.9809, 61.0281, 116.082], [0.0301024, -0.999547]),
+        ),
+    ];
+    let place = |id, (cell, [x, y, z], [qw, qz]): Place, fixture| FixtureRecord {
+        id: 0x7B2B_3000 + id,
+        cell: 0xB2B3_0000 + cell,
+        x,
+        y,
+        z,
+        qw,
+        qz,
+        ..fixture
+    };
+    let sign = place(
+        0xAB,
+        (0x1D, [73.9772, 97.7888, 116.0], [0.912588, -0.40888]),
+        FixtureRecord {
+            id: 0,
+            class: 12601,
+            kind: SIGN,
+            name: "Evensong Settlement".into(),
+            text: "Welcome to Evensong Settlement".into(),
+            setup: 0x0200_0BD7,
+            icon: 0x12D3,
+            motions: 0,
+            value: 125,
+            burden: 9000,
+            cell: 0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            qw: 1.0,
+            qz: 0.0,
+            house: None,
+        },
+    );
+    let plain = |class, kind, name: &str, setup, icon| FixtureRecord {
+        class,
+        kind,
+        name: name.into(),
+        text: String::new(),
+        setup,
+        icon,
+        value: 0,
+        burden: 0,
+        ..sign.clone()
+    };
+    let doors = DOORS.map(|(id, at)| {
+        let door = FixtureRecord {
+            motions: 0x0900_0202,
+            ..plain(412, DOOR, "Door", 0x0200_19FF, 0x1317)
+        };
+        place(id, at, door)
+    });
+    let houses = (0..).zip(HOUSES).map(|(i, at)| {
+        let house = FixtureRecord {
+            burden: 10,
+            ..plain(9819 + i, HOUSE, "Cottage", 0x0200_0A42, 0x2181)
+        };
+        place(0x9A + i, at, house)
+    });
+    let crystals = (0..).zip(CRYSTALS).map(|(i, at)| {
+        let crystal = FixtureRecord {
+            motions: 0x0900_00B8,
+            house: Some(houses::temporary(127 + i)),
+            ..plain(
+                houses::CRYSTAL_CLASS,
+                CRYSTAL,
+                "Cottage",
+                0x0200_0AAF,
+                0x218C,
+            )
+        };
+        place(0xA2 + i, at, crystal)
+    });
+    let mut fixtures: Vec<_> = doors.into_iter().chain(houses).chain(crystals).collect();
+    fixtures.push(sign);
+    fixtures.sort_by_key(|fixture| fixture.id);
+    fixtures
+}
+
+/// The columns of `fixture_definitions`, apart from `temporary`.
+const DEFINITIONS: [(&str, Column); 9] = [
+    ("class", CLASS),
+    ("kind", Column::Number(SIGN, CRYSTAL)),
+    ("name", Column::Name),
+    ("text", Column::Text),
+    ("setup", ANY),
+    ("icon", ANY),
+    ("motions", ANY),
+    ("value", ANY),
+    ("burden", ANY),
+];
+
+/// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
+/// database, or `None` for D1.
+pub(crate) fn schema(prefix: Option<&str>) -> String {
+    let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    let fixtures = temporary();
+    let mut definitions: Vec<String> = Vec::new();
+    for it in &fixtures {
+        let row = format!(
+            "{}, {}, {}, {}, {}, {}, {}, {}, {}",
+            it.class,
+            it.kind,
+            text(&it.name),
+            text(&it.text),
+            it.setup,
+            it.icon,
+            it.motions,
+            it.value,
+            it.burden
+        );
+        if !definitions.contains(&row) {
+            definitions.push(row);
+        }
+    }
+    let placements: Vec<String> = fixtures
+        .iter()
+        .map(|it| {
+            let place = [it.x, it.y, it.z, it.qw, it.qz].map(|number| format!("{number:?}"));
+            format!("{}, {}, {}, {}", it.id, it.class, it.cell, place.join(", "))
+        })
+        .collect();
+    let definitions = table(
+        &table_name(prefix, "fixture_definitions"),
+        &DEFINITIONS,
+        1,
+        &definitions,
+    );
+    let placements = table(
+        &table_name(prefix, "fixture_placements"),
+        &PLACEMENTS,
+        1,
+        &placements,
+    );
+    let houses = houses::schema(prefix, &fixtures);
+    format!("{definitions} {placements} {houses}")
+}
+
+/// Selects `fixture`: a `FixtureRecord` as JSON. Leaves out placements of a class
+/// that has no definition.
+pub fn list(prefix: Option<&str>) -> String {
+    let [definitions, placements] =
+        ["fixture_definitions", "fixture_placements"].map(|name| table_name(prefix, name));
+    let of_placement = PLACEMENTS.iter().map(|(name, _)| ("p", *name));
+    let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
+    let fields: Vec<String> = of_placement
+        .chain(of_definition)
+        .map(|(table, name)| format!("'{name}', {table}.{name}"))
+        .collect();
+    let fields = fields.join(", ");
+    let house = houses::select(prefix, "p.id", "p.class");
+    format!(
+        "SELECT json_object({fields}, 'house', {house}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::definitions;
+
+    #[test]
+    fn clients_are_not_told_about_fixtures_that_would_confuse_them() {
+        let items = definitions::by_class(definitions::temporary().to_vec());
+        let sign = temporary().pop().unwrap();
+        let crystal = temporary()
+            .into_iter()
+            .find(|it| it.kind == CRYSTAL)
+            .unwrap();
+        assert!(sign.clone().fixture(&items).is_some());
+        assert!(crystal.clone().fixture(&items).is_some());
+        let changes: [fn(&mut FixtureRecord); 10] = [
+            |it| it.id = 0x5000_0001, // A player's
+            |it| it.id = 0x8000_0000, // An item's
+            |it| it.class = MAX_CLASS + 1,
+            |it| it.kind = 4,
+            |it| it.name = String::new(),
+            |it| it.name = "a".repeat(MAX_NAME_LENGTH + 1),
+            |it| it.text = "a\nb".into(),
+            |it| it.text = "日本".into(), // Clients can't show it
+            |it| it.x = 1e6,
+            |it| it.burden = 65_536,
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut bad = sign.clone();
+            change(&mut bad);
+            assert_eq!(bad.fixture(&items), None, "change {i}");
+        }
+        let without = FixtureRecord {
+            house: None,
+            ..crystal
+        };
+        assert_eq!(without.fixture(&items), None);
+    }
+}

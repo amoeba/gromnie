@@ -47,7 +47,8 @@
 //! the world, say a line to players who use them (`npcs`), and give them
 //! experience for items that they want (`npc_emotes`). Monsters stand in it too
 //! (`monsters`), and players can see their health. Portals take players somewhere
-//! else (`portals`).
+//! else (`portals`). Signs, doors and houses stand there as well (`fixtures`,
+//! `houses`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -84,9 +85,11 @@ mod emotes;
 mod examine;
 pub mod experience;
 mod fellowship;
+pub mod fixtures;
 mod fragments;
 pub mod hand_ins;
 pub mod handshake;
+pub mod houses;
 pub mod items;
 pub mod looks;
 pub mod moderation;

@@ -22,7 +22,7 @@ use gromnie_server_core::looks;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
-use gromnie_server_core::{monsters, npcs};
+use gromnie_server_core::{fixtures, monsters, npcs, portals};
 use tokio::sync::OnceCell;
 use worker::wasm_bindgen; // `durable_object` needs it in scope
 use worker::wasm_bindgen_futures::spawn_local;
@@ -107,6 +107,8 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
         let store = MemoryStore::new()
             .with_npcs(npcs::temporary().to_vec())
             .with_monsters(monsters::temporary().to_vec())
+            .with_portals(portals::temporary().to_vec())
+            .with_fixtures(fixtures::temporary())
             .with_placements(placements::temporary().to_vec());
         return Ok(Arc::new(store));
     };

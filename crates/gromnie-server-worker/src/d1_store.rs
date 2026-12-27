@@ -13,6 +13,7 @@ use std::pin::Pin;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
 use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
@@ -202,6 +203,11 @@ struct MonsterRow {
 #[derive(serde::Deserialize)]
 struct PlacementRow {
     placement: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureRow {
+    fixture: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1322,6 +1328,20 @@ impl Store for D1Store {
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.portal).ok())
+                .collect())
+        })
+    }
+    fn fixtures(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(fixtures::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<FixtureRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            Ok(rows
+                .iter()
+                .filter_map(|row| serde_json::from_str(&row.fixture).ok())
                 .collect())
         })
     }
