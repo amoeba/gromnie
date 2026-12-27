@@ -7,8 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    C2SMessage, ChatFragmentType, CombatMode, Command, GameAction, GameEvent, PropertyString,
-    S2CMessage, StanceMode, WeenieError,
+    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, PropertyString, S2CMessage,
+    StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{ItemUseDone, MagicUpdateSpell};
 use asheron_rs::messages::s2c::{
@@ -261,23 +261,12 @@ async fn others_see_someone_read() {
     assert_eq!(forward(bob.pushed()), [None]);
 }
 
-/// Walk 250 m to the east, which is out of sight.
+/// Walk 217 m to the west, which is out of sight.
 async fn walk_away(test: &Test, player: &mut Player) {
-    for distance in (50..=250).step_by(50) {
+    let [_, y, z] = SPAWN;
+    for (number, x) in (1..).zip([24.0, -36.0, -96.0, -133.0]) {
         test.server.wait(10);
-        let x = 84 + distance;
-        let (block, x) = (x / 192, x % 192);
-        let cell = (0xA9 + block) << 24 | 0xB4_0000 | (x / 24 * 8 + 1);
-        let position = GameAction::MovementAutonomousPosition as u32;
-        let mut data = [distance, position, cell].map(u32::to_le_bytes).concat();
-        for value in [x as f32, 7.1, 94.005, 1.0, 0.0, 0.0, 0.0] {
-            data.extend(value.to_le_bytes());
-        }
-        for value in [1, 0, 0, 0, 1, 0] {
-            data.extend(u16::to_le_bytes(value));
-        }
-        let action = message(C2SMessage::OrderedGameAction as u32, &data);
-        player.send(action).await;
+        player.send(stand_at(number, [x, y, z])).await;
     }
 }
 
