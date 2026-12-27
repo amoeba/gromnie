@@ -22,7 +22,8 @@ pub const BARS: usize = 8;
 pub struct SpellRecord {
     /// Its number in the client's spell table.
     pub id: u16,
-    /// For the operator. Clients have their own.
+    /// Players read this in the texts about casting it. In the spellbook, clients show
+    /// their own names.
     pub name: String,
     /// The number of the skill that it belongs to.
     pub skill: u32,
