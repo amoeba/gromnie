@@ -462,13 +462,34 @@ impl SqliteStore {
         if parsed != hand_in.old_stats {
             return Ok(None);
         }
-        let [mark, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
-        let params = rusqlite::params![character_id, old, marked, owners, before];
+        let [mark, stamp, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
+        let change_stamp = hand_in.deal.change().stamp();
+        let quest = change_stamp.map(|stamp| stamp.quest.as_str());
+        let had = change_stamp.and_then(|stamp| stamp.before);
+        let params = rusqlite::params![
+            character_id,
+            old,
+            marked,
+            owners,
+            before,
+            quest,
+            had.map(|stamp| stamp.times),
+            had.map(|stamp| stamp.stamped_at),
+        ];
         let is_marked = transaction
             .query_row(&mark, params, |_| Ok(()))
             .optional()
             .map_err(err)?
             .is_some();
+        let new_stamp = change_stamp.map(|stamp| stamp.after);
+        let params = rusqlite::params![
+            character_id,
+            marked,
+            quest,
+            new_stamp.map(|stamp| stamp.times),
+            new_stamp.map(|stamp| stamp.stamped_at),
+        ];
+        transaction.execute(&stamp, params).map_err(err)?;
         let rows: Vec<MovedRow> = {
             let mut stmt = transaction.prepare(&change).map_err(err)?;
             let params = rusqlite::params![character_id, marked, owners, before, changed];

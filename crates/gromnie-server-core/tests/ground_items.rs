@@ -130,7 +130,7 @@ async fn others_see_a_dropped_item_and_can_take_it() {
 #[tokio::test]
 async fn items_lie_near_npcs() {
     let mut test = Test::new().await;
-    let [npc, _] = temporary();
+    let [npc, ..] = temporary();
     let mut store = FlakyStore::default();
     store.inner = MemoryStore::new().with_npcs(vec![npc.clone()]);
     test.store = Arc::new(store);

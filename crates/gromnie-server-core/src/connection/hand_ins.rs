@@ -1,78 +1,168 @@
-//! Handing items to NPCs who want them.
+//! Using NPCs who have more to say than one line, and handing items to NPCs who want
+//! them.
 //!
-//! Retail had two ways to do this. This is the one where the NPC really gets the item,
-//! which was half of the 16,080 times that players gave an NPC something in the
-//! captures. In the other one, the client first hears that the item stays where it is.
+//! Retail had two ways to hand something in. This is the one where the NPC really gets
+//! the item, which was half of the 16,080 times that players gave an NPC something in
+//! the captures. In the other one, the client first hears that the item stays where it
+//! is.
 //!
 //! What the NPC does then comes with pauses: see `Connection::wakes_in`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    ChatFragmentType, PropertyInt, PropertyInt64, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, GameEvent, PropertyInt, PropertyInt64, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
+use asheron_rs::gameevents::CommunicationPopUpString;
 
 use super::Connection;
 use super::gifts::NoGift;
-use super::items::{container_type, reason};
+use super::items::{burden_limit, container_type, reason, total_burden, total_coins};
 use super::waking::time_left;
 use crate::experience::CharacterStats;
 use crate::hand_ins::HandIn;
-use crate::items::deals::NoDeal;
-use crate::items::{Stack, grouped};
-use crate::npc_emotes::{Action, MAX_DURATION, Step, Wanted, experience};
+use crate::items::deals::{Exchange, NoDeal};
+use crate::items::moves::Inventory;
+use crate::items::{Item, Stack, grouped};
+use crate::npc_emotes::{Action, MAX_DURATION, Reaction, Step, duration, experience};
 use crate::npcs::Npc;
+use crate::protocol;
 use crate::skills::{next_credit_level, total_credits};
+use crate::stamps::{Stamp, StampChange};
 use crate::world::{Tell, Used};
 
-/// What an NPC still does after it took an item.
+/// What an NPC still does. What the player gets is stored already.
 pub(crate) struct Talk {
     npc: Arc<Npc>,
     /// Never empty
-    steps: VecDeque<Step>,
+    lines: VecDeque<Line>,
     next_at: f64,
-    /// The player's stats after the last hand-in, to this NPC or another one.
+    /// The player's stats after the last reward, from this NPC or another one. Without
+    /// a reward, nobody needs them.
     last: CharacterStats,
-    /// The player's `granted_level` before the first hand-in that isn't told in full.
+    /// The player's `granted_level` before the first reward that isn't told in full.
     granted: u32,
 }
 
+/// Something that the client is told.
+struct Line {
+    /// In seconds, after the one before.
+    delay: f64,
+    news: News,
+}
+
+#[derive(Clone)]
+enum News {
+    Tell(String),
+    Text(String),
+    PopUp(String),
+    /// What the player really got. It's less at the highest level.
+    Experience(u32),
+    /// What the NPC gave, as in "500 Pyreals", and where that is, if the player still
+    /// has it.
+    Gift(String, Option<Item>),
+}
+
+/// What an NPC gives, in the order of its steps.
+struct Gifts {
+    /// What fits, without the IDs.
+    exchange: Exchange,
+    /// Which of the gifts those are.
+    fit: Vec<bool>,
+}
+
+/// An item that a player hands to an NPC.
+struct Offer {
+    inventory: Inventory,
+    id: u32,
+    /// What the player is told that they gave.
+    label: String,
+}
+
 impl Talk {
-    fn new(npc: Arc<Npc>, wanted: &Wanted, now: f64, hand_in: HandIn) -> Option<Self> {
-        let next_at = now + wanted.steps.first()?.delay;
-        let mut steps: VecDeque<_> = wanted.steps.iter().cloned().collect();
-        let mut stats = hand_in.old_stats;
-        let granted = stats.granted_level();
-        for step in &mut steps {
-            if let Action::Experience(amount) = &mut step.action {
-                let before = stats.total_experience;
-                stats.gain_experience((*amount).into());
-                // It's less at the highest level.
-                let earned = stats.total_experience - before;
-                *amount = u32::try_from(earned).unwrap_or(*amount);
-            }
-        }
-        Some(Self {
-            npc,
-            steps,
-            next_at,
-            last: hand_in.stats,
-            granted,
-        })
-    }
-
-    /// The experience that's stored, but that the client doesn't know of yet.
     fn untold(&self) -> u64 {
-        experience(&self.steps)
+        let news = self.lines.iter().map(|line| &line.news);
+        let experience = news.map(|news| match news {
+            News::Experience(amount) => u64::from(*amount),
+            _ => 0,
+        });
+        experience.sum()
     }
 
-    /// How long until the next step.
+    /// How long until the next line.
     pub(super) fn time_left(&self, now: f64) -> Duration {
         time_left(self.next_at, now, MAX_DURATION)
     }
+}
+
+/// What the client is told about these steps. `gifts` are the items that the NPC gives,
+/// in order, or `None` for those that don't fit.
+fn lines(
+    npc: &Npc,
+    steps: Vec<Step>,
+    mut stats: CharacterStats,
+    gifts: Vec<Option<Item>>,
+) -> VecDeque<Line> {
+    let mut gifts = gifts.into_iter();
+    let mut lines = VecDeque::new();
+    let mut delay = 0.0;
+    for step in steps {
+        delay += step.delay;
+        let news = match step.action {
+            Action::Tell(text) => News::Tell(text),
+            Action::Text(text) => News::Text(text),
+            Action::PopUp(text) => News::PopUp(text),
+            Action::Experience(amount) => {
+                let before = stats.total_experience;
+                stats.gain_experience(amount.into());
+                let earned = stats.total_experience - before;
+                News::Experience(u32::try_from(earned).unwrap_or(amount))
+            }
+            Action::Give(stack) => match gifts.next().flatten() {
+                Some(item) => News::Gift(stack.label(), Some(item)),
+                None => News::Text(format!("{} tries to give you {}.", npc.name, stack.label())),
+            },
+            Action::Stamp(_) => continue,
+        };
+        lines.push_back(Line { delay, news });
+        delay = 0.0;
+    }
+    lines
+}
+
+/// Find out what fits. This is the one place that decides what happens to the rest:
+/// it's lost, and the player still gets everything else.
+///
+/// That's what retail most likely did. In 101 captures, players read "X tries to give
+/// you Y" instead of getting it. Their experience and the hand-in still counted, and in
+/// 139 of those that were checked, the item appeared on the ground at most once. ACE
+/// doesn't create it either (`Player.GiveFromEmote`).
+fn what_fits(
+    inventory: &Inventory,
+    taken: Option<u32>,
+    gifts: &[&Stack],
+    max_burden: i32,
+) -> Result<Gifts, NoDeal> {
+    let mut exchange = inventory.hand_in(taken, &[])?;
+    let (mut given, mut fit) = (Vec::new(), Vec::new());
+    for &gift in gifts {
+        given.push(gift.clone());
+        let more = inventory.hand_in(taken, &given).ok().filter(|more| {
+            let after = more.after(inventory, &vec![0; given.len()]);
+            gift.burden() == 0 || total_burden(after.iter()) <= max_burden
+        });
+        fit.push(more.is_some());
+        match more {
+            Some(more) => exchange = more,
+            None => {
+                given.pop();
+            }
+        }
+    }
+    Ok(Gifts { exchange, fit })
 }
 
 impl Connection {
@@ -87,58 +177,169 @@ impl Connection {
             return Err(WeenieError::TradeItemBeingTraded.into());
         }
         let npc = self.npc_in_reach(request.target_id.0)?;
-        let is_busy = || {
-            let error = WeenieErrorWithString::AiRefuseItemDuringEmote;
-            NoGift::About(error, npc.name.clone())
-        };
-        let now = (self.now_fn)();
-        let presence = self.presence.as_ref();
-        if presence.is_some_and(|presence| presence.is_talking(now, npc.id)) {
-            return Err(is_busy());
-        }
+        self.check_talk(&npc)?;
         let (character_id, _) = self.actor_identity();
-        let failed = WeenieError::ActionCancelled;
-        let inventory = self.load_items(character_id).await.ok_or(failed.clone())?;
+        let inventory = self.load_items(character_id).await;
+        let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
         // The client names an amount, but an NPC only takes one.
         let (stack, _) = inventory.part(id, request.amount).map_err(reason)?;
-        let one = Stack {
-            definition: stack.definition.clone(),
-            amount: 1,
-        };
-        let wanted = npc.wants.iter().find(|wanted| wanted.item == one.class());
+        let wanted = npc.wants.iter().find(|wanted| wanted.item == stack.class());
         let Some(wanted) = wanted else {
             let mut outputs = self.build_item_refusal(id, WeenieError::TradeAiDoesntWant);
             let error = WeenieErrorWithString::DoesntKnowWhatToDoWithThat;
             outputs.extend(self.build_error_about(error, &npc.name));
             return Ok(outputs);
         };
-        let mut exchange = match inventory.hand_in(id) {
-            Ok(exchange) => exchange,
-            Err(NoDeal::NotEmpty) => return Err(WeenieError::TradeNonEmptyContainer.into()),
-            Err(_) => return Err(failed.into()),
+        let one = Stack {
+            definition: stack.definition.clone(),
+            amount: 1,
         };
+        let offer = Offer {
+            inventory,
+            id,
+            label: one.label(),
+        };
+        self.react(&npc, &wanted.reaction, Some(offer)).await
+    }
+
+    /// Use an NPC that has more to say than one line. Returns what the client is told,
+    /// or why nothing happens.
+    pub(super) async fn talk_to(
+        &mut self,
+        npc: &Arc<Npc>,
+        reaction: &Reaction,
+    ) -> Result<Vec<Vec<u8>>, WeenieError> {
+        let result = match self.check_talk(npc) {
+            Ok(()) => self.react(npc, reaction, None).await,
+            Err(busy) => Err(busy),
+        };
+        result.map_err(|refusal| match refusal {
+            NoGift::Reason(reason) => reason,
+            // Retail said nothing else to a player who used an NPC that still talked to
+            // them, in the one capture that has that.
+            NoGift::About(..) => WeenieError::None,
+        })
+    }
+
+    /// An NPC does one thing at a time.
+    fn check_talk(&self, npc: &Npc) -> Result<(), NoGift> {
+        let (now, presence) = ((self.now_fn)(), self.presence.as_ref());
+        match presence.is_some_and(|presence| presence.is_talking(now, npc.id)) {
+            true => Err(busy(npc)),
+            false => Ok(()),
+        }
+    }
+
+    /// The stamp that this character has for a quest.
+    async fn stamp(&self, character_id: u32, quest: &str) -> Result<Option<Stamp>, NoGift> {
+        let stamp = self.store.stamp(character_id, quest).await;
+        stamp.map_err(|err| {
+            self.log(&format!("STORE_ERROR stamp({character_id}): {err}"));
+            WeenieError::ActionCancelled.into()
+        })
+    }
+
+    /// Answer all that the NPC asks about quests. Returns everything that it does then,
+    /// and the stamp that it gives. That one is only right as long as the answers are.
+    async fn follow(
+        &self,
+        character_id: u32,
+        mut reaction: &Reaction,
+    ) -> Result<(Vec<Step>, Option<StampChange>), NoGift> {
+        let now = (self.now_fn)();
+        let mut stamps: HashMap<&str, Option<Stamp>> = HashMap::new();
+        let mut steps = reaction.steps.clone();
+        while let Some(test) = &reaction.test {
+            let stamp = self.stamp(character_id, &test.quest.name).await?;
+            stamps.insert(&test.quest.name, stamp);
+            reaction = match test.quest.is_open(stamp, now) {
+                true => &test.open,
+                false => &test.done,
+            };
+            steps.extend_from_slice(&reaction.steps);
+        }
+        let quest = steps.iter().find_map(|step| match &step.action {
+            Action::Stamp(quest) => Some(quest.name.clone()),
+            _ => None,
+        });
+        let Some(quest) = quest else {
+            return Ok((steps, None));
+        };
+        let before = match stamps.get(quest.as_str()) {
+            Some(stamp) => *stamp,
+            None => self.stamp(character_id, &quest).await?,
+        };
+        Ok((steps, Some(StampChange::new(&quest, before, now))))
+    }
+
+    /// Have an NPC do all of this, after it took an item if there's an offer. What the
+    /// player gets is stored first. Returns what the client is told now.
+    async fn react(
+        &mut self,
+        npc: &Arc<Npc>,
+        reaction: &Reaction,
+        offer: Option<Offer>,
+    ) -> Result<Vec<Vec<u8>>, NoGift> {
+        let (character_id, _) = self.actor_identity();
+        let failed = || NoGift::from(WeenieError::ActionCancelled);
+        let (steps, stamp) = self.follow(character_id, reaction).await?;
+        let is_reward =
+            |step: &Step| matches!(step.action, Action::Experience(_) | Action::Give(_));
+        if offer.is_none() && stamp.is_none() && !steps.iter().any(is_reward) {
+            self.npc_in_reach(npc.id)?;
+            let now = (self.now_fn)();
+            let presence = self.presence.as_ref();
+            let talking = presence.and_then(|presence| presence.start_talk(now, npc.id));
+            talking
+                .ok_or_else(|| busy(npc))?
+                .until(now + duration(&steps));
+            let outputs = self.build_use_done(WeenieError::None);
+            let lines = lines(npc, steps, CharacterStats::default(), Vec::new());
+            return Ok(self.start_talking(npc, lines, None, outputs).await);
+        }
+
+        let (inventory, taken) = match offer {
+            Some(offer) => (Some(offer.inventory), Some((offer.id, offer.label))),
+            None => (self.load_items(character_id).await, None),
+        };
+        let mut inventory = inventory.ok_or_else(failed)?;
+        if let Some(stamp) = stamp {
+            inventory.stamp_with(stamp);
+        }
         let old_stats = match self.store.get_stats(character_id).await {
             // Everyone in the world has some.
-            Ok(stats) => stats.ok_or(failed.clone())?,
+            Ok(stats) => stats.ok_or_else(failed)?,
             Err(err) => {
                 self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
-                return Err(failed.into());
+                return Err(failed());
             }
         };
+        let gifts = steps.iter().filter_map(|step| match &step.action {
+            Action::Give(stack) => Some(stack),
+            _ => None,
+        });
+        let gifts = gifts.collect::<Vec<_>>();
+        let id = taken.as_ref().map(|(id, _)| *id);
+        let max_burden = burden_limit(&old_stats);
+        let Gifts { mut exchange, fit } = match what_fits(&inventory, id, &gifts, max_burden) {
+            Ok(gifts) => gifts,
+            Err(NoDeal::NotEmpty) => return Err(WeenieError::TradeNonEmptyContainer.into()),
+            Err(_) => return Err(failed()),
+        };
         let mut stats = old_stats.clone();
-        stats.gain_experience(wanted.experience());
+        stats.gain_experience(experience(&steps));
         let hand_in = HandIn {
             deal: exchange.deal.clone(),
             old_stats,
             stats,
         };
-        // A lot can happen while the store is busy, such as another connection
-        // that plays the character now.
+        let locks = self.lock_items(None).await.ok_or_else(failed)?;
+        // A lot can happen while the store is busy.
         self.npc_in_reach(npc.id)?;
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let talking = presence.and_then(|presence| presence.start_talk(now, npc.id));
-        let talking = talking.ok_or_else(is_busy)?;
+        let talking = talking.ok_or_else(|| busy(npc))?;
         let handed_in = self.store.hand_in(character_id, &hand_in).await;
         let moved = match handed_in {
             Ok(Some(moved)) => moved,
@@ -147,14 +348,18 @@ impl Connection {
                     Err(err) => format!("STORE_ERROR hand_in({character_id}): {err}"),
                     Ok(_) => format!("OUTDATED_HAND_IN of {character_id}"),
                 });
-                return Err(failed.into());
+                return Err(failed());
             }
         };
         self.show_stats(&hand_in.stats);
         let (mut outputs, old) =
             self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
+        drop(locks); // What the NPC says takes time.
 
-        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        // The client hears about the gifts when the NPC gives them.
+        let given = &exchange.given;
+        let burden = self.flow.load.burden() - total_burden(given.iter());
+        let coins = self.flow.load.coins() - total_coins(given);
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
@@ -167,27 +372,59 @@ impl Connection {
                 _ => self.build_stack_size(item),
             });
         }
-        let text = format!("You give {} {}.", npc.name, one.label());
-        outputs.extend(self.build_textbox_string(&text));
+        match taken {
+            Some((_, label)) => {
+                let text = format!("You give {} {label}.", npc.name);
+                outputs.extend(self.build_textbox_string(&text));
+            }
+            None => outputs.extend(self.build_use_done(WeenieError::None)),
+        }
         for item in exchange.taken.iter().filter(|item| item.stack.amount == 0) {
             outputs.extend(self.build_item_gone(item.id));
         }
         // TODO: In retail, the NPC turned to the player now.
         // The store can have taken longer than the first pause.
-        let now = (self.now_fn)();
-        talking.until(now + wanted.duration());
-        let talk = Talk::new(npc.clone(), wanted, now, hand_in);
-        if let Some(mut talk) = talk {
+        talking.until((self.now_fn)() + duration(&steps));
+        let mut given = exchange.given.into_iter();
+        let gifts = fit
+            .into_iter()
+            .map(|fits| if fits { given.next() } else { None });
+        let lines = lines(npc, steps, hand_in.old_stats.clone(), gifts.collect());
+        let talk = self.start_talking(npc, lines, Some(hand_in), outputs);
+        Ok(talk.await)
+    }
+
+    /// Returns `outputs`, and everything that the NPC says right away. If there's a
+    /// reward, it's stored.
+    async fn start_talking(
+        &mut self,
+        npc: &Arc<Npc>,
+        lines: VecDeque<Line>,
+        reward: Option<HandIn>,
+        mut outputs: Vec<Vec<u8>>,
+    ) -> Vec<Vec<u8>> {
+        let (mut last, mut granted) = Default::default();
+        if let Some(reward) = reward {
+            granted = reward.old_stats.granted_level();
+            last = reward.stats;
             for other in &mut self.flow.talks {
-                other.last = talk.last.clone();
-                talk.granted = talk.granted.max(other.granted);
+                other.last = last.clone();
+                granted = granted.max(other.granted);
             }
-            self.flow.talks.push(talk);
+        }
+        if let Some(first) = lines.front() {
+            self.flow.talks.push(Talk {
+                npc: npc.clone(),
+                next_at: (self.now_fn)() + first.delay,
+                lines,
+                last,
+                granted,
+            });
         }
         loop {
             let more = self.go_on_talking().await;
             if more.is_empty() {
-                return Ok(outputs);
+                return outputs;
             }
             outputs.extend(more);
         }
@@ -205,52 +442,87 @@ impl Connection {
             let Some(index) = due else {
                 return Vec::new();
             };
-            let next = self.flow.talks[index].steps.front();
-            // The player can have spent some of it since.
-            let current = match next.map(|step| &step.action) {
-                Some(Action::Experience(_)) => {
-                    let (character_id, _) = self.actor_identity();
+            // The player can have spent or used up some of it since.
+            let (character_id, _) = self.actor_identity();
+            let mut current = None;
+            let next = self.flow.talks[index].lines.front();
+            match next.map(|line| line.news.clone()) {
+                Some(News::Experience(_)) => {
                     let stats = self.store.get_stats(character_id).await;
-                    stats.ok().flatten()
+                    current = stats.ok().flatten();
                 }
-                _ => None,
-            };
-            let outputs = self.do_step(index, current);
+                Some(News::Gift(label, Some(item))) => {
+                    let inventory = self.load_items(character_id).await;
+                    let now = inventory.map(|has| has.carried(item.id).ok().cloned());
+                    let news = News::Gift(label, now.unwrap_or(Some(item)));
+                    if let Some(line) = self.flow.talks[index].lines.front_mut() {
+                        line.news = news;
+                    }
+                }
+                _ => {}
+            }
+            let outputs = self.say_next(index, current);
             if !outputs.is_empty() {
                 return outputs;
             }
         }
     }
 
-    /// Do the next step of this talk. `current` are the player's stats, if they're
-    /// needed and known.
-    fn do_step(&mut self, index: usize, current: Option<CharacterStats>) -> Vec<Vec<u8>> {
+    /// Tell the client the next line of this talk. `current` are the player's stats, if
+    /// they're needed and known.
+    fn say_next(&mut self, index: usize, current: Option<CharacterStats>) -> Vec<Vec<u8>> {
         let talk = &mut self.flow.talks[index];
         let npc = talk.npc.clone();
-        let step = talk.steps.pop_front();
+        let line = talk.lines.pop_front();
         let current = current.unwrap_or_else(|| talk.last.clone());
         let granted = talk.granted;
-        match talk.steps.front() {
+        match talk.lines.front() {
             Some(next) => talk.next_at += next.delay,
             None => {
                 self.flow.talks.remove(index);
             }
         }
-        match step.map(|step| step.action) {
-            Some(Action::Tell(text)) => self.build_told(&Tell {
+        match line.map(|line| line.news) {
+            Some(News::Tell(text)) => self.build_told(&Tell {
                 sender_id: npc.id,
                 sender: npc.name.clone(),
                 text,
             }),
-            Some(Action::Experience(amount)) => {
+            Some(News::Text(text)) => self.build_textbox_string(&text),
+            Some(News::PopUp(message)) => {
+                let (character_id, _) = self.actor_identity();
+                let payload = protocol::encode_message(&CommunicationPopUpString { message });
+                let event = GameEvent::CommunicationPopUpString as u32;
+                self.build_ordered_game_event(character_id, event, &payload)
+            }
+            Some(News::Experience(amount)) => {
                 // What comes later is stored already, but it's not told yet.
                 let untold = self.flow.talks.iter().map(Talk::untold).sum();
                 let stats = current.without_experience(untold, granted);
                 let old_level = stats.without_experience(amount.into(), granted).level;
                 self.build_experience(amount.into(), old_level, &stats)
             }
+            Some(News::Gift(label, item)) => self.build_npc_gift(&npc, &label, item),
             None => Vec::new(),
         }
+    }
+
+    /// As retail did, apart from the sound.
+    fn build_npc_gift(&mut self, npc: &Npc, label: &str, item: Option<Item>) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        if item.as_ref().is_some_and(|item| item.stack.burden() > 0) {
+            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        }
+        if total_coins(item.as_slice()) > 0 {
+            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        }
+        let text = format!("{} gives you {label}.", npc.name);
+        outputs.extend(self.build_textbox_string(&text));
+        if let Some(item) = item {
+            outputs.extend(self.build_given_item(&item));
+        }
+        outputs
     }
 
     /// The NPC with this ID, if the player is close enough.
@@ -304,6 +576,11 @@ impl Connection {
         outputs.extend(self.build_textbox_string(&text));
         outputs
     }
+}
+
+fn busy(npc: &Npc) -> NoGift {
+    let error = WeenieErrorWithString::AiRefuseItemDuringEmote;
+    NoGift::About(error, npc.name.clone())
 }
 
 /// What retail said to someone who reached a level.

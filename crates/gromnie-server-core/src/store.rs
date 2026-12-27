@@ -407,10 +407,10 @@ pub trait Store: Send + Sync + 'static {
         quest: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>>;
 
-    /// Hand an item to an NPC: take it, and replace the stats with those that have
-    /// the reward. All of that has to be atomic, and only happens if the
-    /// character's items and stats are exactly what it was planned with. Otherwise it
-    /// returns `None`.
+    /// Hand an item to an NPC, or get something from one: take the item, add those that
+    /// the NPC gives, stamp the character, and replace the stats with those that have the
+    /// reward. All of that has to be atomic, and only happens if the character's items,
+    /// stats and stamp are exactly what it was planned with. Otherwise it returns `None`.
     fn hand_in<'a>(
         &'a self,
         character_id: u32,

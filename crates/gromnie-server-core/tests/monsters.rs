@@ -186,7 +186,7 @@ async fn examining_a_monster_shows_its_level_and_health() {
 
 #[tokio::test]
 async fn players_see_the_health_of_what_they_select() {
-    let [npc, _] = npcs::temporary();
+    let [npc, ..] = npcs::temporary();
     let server = server(&[near(), far()], std::slice::from_ref(&npc));
     let (_bo, _) = enter(&server, "Bo").await;
     let (mut ari, _) = enter(&server, "Ari").await;
@@ -250,7 +250,7 @@ async fn monsters_go_out_of_sight() {
 
 #[tokio::test]
 async fn monsters_that_make_no_sense_are_left_out() {
-    let [npc, _] = npcs::temporary();
+    let [npc, ..] = npcs::temporary();
     let bad = MonsterRecord {
         health: 0,
         id: near().id + 1,

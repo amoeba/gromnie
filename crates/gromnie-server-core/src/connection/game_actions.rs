@@ -55,6 +55,7 @@ use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
 use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
+use crate::world::character_locks::CharacterLocks;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
     Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, ChatType, GameMessageGroup,
@@ -320,8 +321,22 @@ impl Connection {
     }
 
     /// Change what's stored about this character. If that fails, the change
-    /// still lasts until the player leaves. Returns whether it worked.
+    /// still lasts until the player leaves. Returns whether it worked. If another
+    /// connection plays the character by then, it doesn't know about the change, so
+    /// that isn't stored.
     pub(super) async fn save(&self, change: impl Fn(&mut CharacterStats)) -> bool {
+        match self.lock_items(None).await {
+            Some(locks) => self.save_locked(&locks, change).await,
+            None => false,
+        }
+    }
+
+    /// The same for those who have the character's lock already.
+    pub(super) async fn save_locked(
+        &self,
+        _: &CharacterLocks,
+        change: impl Fn(&mut CharacterStats),
+    ) -> bool {
         let (id, _) = self.actor_identity();
         self.update_stats(id, change).await.is_some()
     }

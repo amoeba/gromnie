@@ -33,7 +33,7 @@ fn read<T: ACDataType>(payload: &[u8]) -> T {
 }
 
 fn vendor() -> NpcRecord {
-    let [orla, _] = temporary();
+    let [orla, ..] = temporary();
     assert!(orla.shop.is_some());
     orla
 }

@@ -36,7 +36,7 @@ fn read<T: ACDataType>(payload: &[u8]) -> T {
 
 /// An NPC this far north of the spawn point, in the same landblock.
 fn npc(meters: f32) -> NpcRecord {
-    let [greeter, _] = temporary();
+    let [greeter, ..] = temporary();
     NpcRecord {
         x: SPAWN[0],
         y: SPAWN[1] + meters,
@@ -99,7 +99,7 @@ fn told(received: &[Received]) -> Vec<CommunicationHearDirectSpeech> {
 
 #[tokio::test]
 async fn players_see_npcs_as_retail_showed_them() {
-    let [greeter, wanderer] = temporary();
+    let [greeter, wanderer, ..] = temporary();
     let server = server(&[greeter.clone(), wanderer.clone()]);
     let (_player, received) = enter(&server, "Ari").await;
     let objects = appeared(&received);

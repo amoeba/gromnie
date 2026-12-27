@@ -498,20 +498,34 @@ impl D1Store {
             let items = hand_ins::item_parameters(character_id, hand_in);
             let [owners, before, changed] = items.map(JsValue::from);
             let id = JsValue::from_f64(character_id.into());
-            let [mark, change, clean_up, unmark] = hand_ins::hand_in(None);
+            let stamp = hand_in.deal.change().stamp();
+            let quest = stamp.map_or(JsValue::NULL, |stamp| stamp.quest.as_str().into());
+            let numbers = |stamp: Option<Stamp>| match stamp {
+                Some(stamp) => [stamp.times.into(), stamp.stamped_at.into()],
+                None => [JsValue::NULL, JsValue::NULL],
+            };
+            let [old_times, old_time] = numbers(stamp.and_then(|stamp| stamp.before));
+            let [new_times, new_time] = numbers(stamp.map(|stamp| stamp.after));
+            let [mark, record, change, clean_up, unmark] = hand_ins::hand_in(None);
             let bind = |sql, params: &[&JsValue]| {
                 let params: Vec<_> = params.iter().copied().cloned().collect();
                 self.shard.prepare(sql).bind(&params).map_err(err)
             };
             vec![
-                bind(mark, &[&id, &old, &marked, &owners, &before])?,
+                bind(
+                    mark,
+                    &[
+                        &id, &old, &marked, &owners, &before, &quest, &old_times, &old_time,
+                    ],
+                )?,
+                bind(record, &[&id, &marked, &quest, &new_times, &new_time])?,
                 bind(change, &[&id, &marked, &owners, &before, &changed])?,
                 self.shard.prepare(clean_up),
                 bind(unmark, &[&id, &marked, &new])?,
             ]
         };
         let results = self.run_batch(statements).await?;
-        let [marked, moved, ..] = &results[..] else {
+        let [marked, _, moved, ..] = &results[..] else {
             return Err(StoreError::new("a batch returned nothing"));
         };
         let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;

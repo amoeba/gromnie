@@ -46,10 +46,6 @@ impl Connection {
         }
         // The client has to hear of everything in the order of the events' numbers.
         let mut outputs = self.drain_mailbox();
-        if opcode == protocol::GAME_ACTION_ADD_TO_TRADE {
-            // Nobody can change a book once it's offered.
-            outputs.extend(self.finish_started_work().await);
-        }
         let now = (self.now_fn)();
         outputs.extend(match opcode {
             protocol::GAME_ACTION_OPEN_TRADE => self.open_trade(action_data),
@@ -141,6 +137,8 @@ impl Connection {
 
     async fn offer(&mut self, id: u32) -> Result<(), NoOffer> {
         let (character_id, _) = self.actor_identity();
+        // Someone may still be changing it, such as by putting a gift in it.
+        let _locks = self.lock_items(None).await.ok_or(NoOffer::NoTrade)?;
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(NoOffer::NotTheirs)?;
         let item = inventory.carried(id).cloned();
@@ -194,7 +192,12 @@ impl Connection {
                 outputs
             }
             Consent::Complete(swap) => {
-                let result = self.swap(character_id, &swap).await;
+                // Until both know what came of it
+                let locks = self.lock_items(Some(swap.partner)).await;
+                let result = match &locks {
+                    Some(_) => self.swap(character_id, &swap).await,
+                    None => None,
+                };
                 let outcome = match &result {
                     None => "the trade ended first".into(),
                     Some(Ok(_)) => "done".into(),

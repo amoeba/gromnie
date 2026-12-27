@@ -17,7 +17,7 @@ use asheron_rs::gameevents::{
     WritingBookOpen, WritingBookPageDataResponse,
 };
 use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
-use common::items::{APPLE, Test, action, drop_item, flinrala, put, read};
+use common::items::{APPLE, FLOUR, Test, WATER, action, drop_item, flinrala, put, read};
 use common::*;
 use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::protocol::encode_message;
@@ -969,6 +969,53 @@ async fn a_late_page_that_is_being_added_is_finished_before_anything_else() {
     let answer = told(&ari.send(ask_for_page(book, 0)).await);
     assert_eq!(answer[0], Told::Added(book, pages, true));
     assert_eq!(number_of(&answer[1..]), 0);
+}
+
+/// While the server adds it, nothing else can change what the character has. That
+/// includes what the player does next, or what comes of crafting.
+#[tokio::test]
+async fn a_late_page_does_not_block_what_the_player_does_next() {
+    /// Far more often than any of this waits for the store.
+    const POLLS: usize = 100;
+    for is_crafting in [false, true] {
+        let mut has_paused = false;
+        for uses in 0.. {
+            let test = Test::new().await;
+            let book = test.give(BOOK, 1).await;
+            let flour = test.give(FLOUR, 1).await;
+            let water = test.give(WATER, 1).await;
+            let mut ari = test.play().await;
+            let pages = use_up_pages(&test, &mut ari, book).await;
+            if is_crafting {
+                let use_on = GameAction::InventoryUseWithTargetEvent;
+                ari.send(action(use_on, &[flour, water])).await;
+            }
+            test.server.wait(5);
+            keep_current(&test);
+            let pushed = match test.store.pause_after(uses, async { ari.pushed() }) {
+                Err(pushed) => pushed,
+                Ok(_) => panic!("the host waits for it"),
+            };
+            if told(&pushed).contains(&Told::Added(book, pages as u32, true)) {
+                assert!(has_paused, "it never waits for the store");
+                break;
+            }
+            has_paused = true;
+            let mut next: Later<_> = Box::pin(async {
+                match is_crafting {
+                    true => ari.wake().await,
+                    false => ari.send(drop_item(flour)).await,
+                }
+            });
+            let done = (0..POLLS).any(|_| poll_once(&mut next).is_some());
+            assert!(done, "stuck after {uses} uses, crafting: {is_crafting}");
+            drop(next);
+            ari.pushed();
+            assert_eq!(texts(&test, book).await.len(), pages + 1);
+            let items = test.store.inner.list_items(test.ari).await.unwrap();
+            assert!(items.iter().all(|item| item.id != flour), "it's still here");
+        }
+    }
 }
 
 #[tokio::test]

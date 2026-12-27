@@ -699,13 +699,6 @@ impl Client {
             ))));
     }
 
-    /// Nobody offers anything anymore, but the trade stays open.
-    pub(crate) fn clear_trade_items(&mut self) {
-        if let Some(trade) = &mut self.pending_trade {
-            trade.clear();
-        }
-    }
-
     fn follow_trade(&mut self, event: gromnie_events::GameEventMsg) {
         PendingTradeState::follow_game_event(&mut self.pending_trade, &event);
     }
@@ -3008,45 +3001,55 @@ mod tests {
         assert!(ids(&trade.partner_items).is_empty());
     }
 
-    /// When a swap fails, servers may only say that nobody agrees anymore. The items
-    /// are gone from the window then too.
+    /// Retail servers only said that nobody agrees anymore when a swap failed. The retail
+    /// client then empties the window, but remembers the trade until it's reset or closed.
     #[tokio::test]
-    async fn the_server_can_take_everything_out_of_a_trade() {
-        for (event, event_type) in [
+    async fn only_a_reset_takes_everything_out_of_a_trade() {
+        let (mut client, mut event_rx) = trading_client().await;
+        for (id, side) in [
+            (0x8000_0001, TradeSide::Self_),
+            (0x8000_0002, TradeSide::Partner),
+        ] {
+            let added = TradeAddToTrade {
+                object_id: ObjectId(id),
+                side,
+                slot: 0,
+            };
+            client.handle_message(game_event_wire_message(
+                GameEventMessage::TradeAddToTrade(added),
+                GameEventType::TradeAddToTrade,
+            ));
+        }
+        client.handle_message(game_event_wire_message(
+            GameEventMessage::TradeAcceptTrade(TradeAcceptTradeEvent {
+                object_id: ObjectId(0x5000_0002),
+            }),
+            GameEventType::TradeAcceptTrade,
+        ));
+
+        for (event, event_type, left) in [
+            (
+                GameEventMessage::TradeClearTradeAcceptance(TradeClearTradeAcceptance {}),
+                GameEventType::TradeClearTradeAcceptance,
+                (1, 1, true),
+            ),
             (
                 GameEventMessage::TradeResetTrade(TradeResetTradeEvent {
                     object_id: ObjectId(0),
                 }),
                 GameEventType::TradeResetTrade,
-            ),
-            (
-                GameEventMessage::TradeClearTradeAcceptance(TradeClearTradeAcceptance {}),
-                GameEventType::TradeClearTradeAcceptance,
+                (0, 0, false),
             ),
         ] {
-            let (mut client, mut event_rx) = trading_client().await;
-            for (id, side) in [
-                (0x8000_0001, TradeSide::Self_),
-                (0x8000_0002, TradeSide::Partner),
-            ] {
-                let added = TradeAddToTrade {
-                    object_id: ObjectId(id),
-                    side,
-                    slot: 0,
-                };
-                client.handle_message(game_event_wire_message(
-                    GameEventMessage::TradeAddToTrade(added),
-                    GameEventType::TradeAddToTrade,
-                ));
-            }
-            let trade = client.pending_trade().unwrap().accept().contents;
-            assert_eq!((trade.items.count, trade.partner_items.count), (1, 1));
             while event_rx.try_recv().is_ok() {}
-
             client.handle_message(game_event_wire_message(event, event_type.clone()));
             let trade = client.pending_trade().unwrap().accept().contents;
-            let left = (trade.items.count, trade.partner_items.count);
-            assert_eq!(left, (0, 0), "{event_type:?}");
+            let (own, partner) = (trade.items.count, trade.partner_items.count);
+            assert_eq!(
+                (own, partner, trade.partner_accepted),
+                left,
+                "{event_type:?}"
+            );
             assert!(event_rx.try_recv().is_ok(), "scripts hear of it");
         }
     }
@@ -3214,9 +3217,9 @@ mod tests {
                     GameEventMessage::TradeClearTradeAcceptance(TradeClearTradeAcceptance {}),
                     GameEventType::TradeClearTradeAcceptance,
                 ),
-                (0, 0),
+                (0, 1),
             ),
-            (added(0x8000_0001, TradeSide::Self_), (1, 0)),
+            (added(0x8000_0001, TradeSide::Self_), (1, 1)),
             (
                 (
                     GameEventMessage::TradeResetTrade(TradeResetTradeEvent {

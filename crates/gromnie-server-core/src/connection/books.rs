@@ -258,12 +258,25 @@ impl Connection {
     /// If the server has started on what the client waits for, finish that and send
     /// it. Otherwise a page could still be added to a book after the player did
     /// something else with it.
-    pub(super) async fn finish_started_work(&mut self) -> Vec<Vec<u8>> {
+    async fn finish_started_work(&mut self) -> Vec<Vec<u8>> {
         match &mut self.waiting {
             Some(waiting) if waiting.work.is_some() => {
                 let answer = waiting.answer().await;
                 self.finish_waiting_work(answer)
             }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Finish adding a page, if the server has started on that. It locks what the
+    /// character has, but only goes on while the host waits for it in `next_push`. So
+    /// anything else that needs the lock would wait forever.
+    pub(super) async fn finish_started_page(&mut self) -> Vec<Vec<u8>> {
+        match &self.waiting {
+            Some(Waiting {
+                ask: Ask::AddPage(_),
+                ..
+            }) => self.finish_started_work().await,
             _ => Vec::new(),
         }
     }
@@ -371,8 +384,12 @@ impl Connection {
         id: u32,
         is_traded: bool,
     ) -> Option<(u32, Added)> {
+        // Another connection may play the character now, and offer the book.
+        let clock = &*self.now_fn;
+        let _locks = self.world.lock_characters(&[character_id], clock).await;
         let book = self.find_book(character_id, id).await.ok().flatten()?;
         let number = book.pages.len() as u32;
+        let is_traded = is_traded || self.world.is_offered(character_id, id);
         if !book.is_writable || number >= book.max_pages || is_traded {
             return Some((number, Added::Refused));
         }
@@ -489,6 +506,10 @@ impl Connection {
     ///
     /// TODO: Retail had books in which anyone could change every page.
     async fn change_page(&mut self, id: u32, number: i32, change: PageChange<'_>) -> bool {
+        // Otherwise the page could be another one by the time that this is stored.
+        let Some(_locks) = self.lock_items(None).await else {
+            return false;
+        };
         let Some(book) = self.book_to_change(id).await else {
             return false;
         };
@@ -529,6 +550,7 @@ impl Connection {
         self.find_book(character_id, id).await.ok().flatten()
     }
 
+    /// Returns whether it's stored.
     async fn store_page(&self, owner: u32, id: u32, number: u32, change: PageChange<'_>) -> bool {
         match self.store.change_page(owner, id, number, change).await {
             Ok(changed) => changed,

@@ -276,6 +276,12 @@ impl Connection {
             let passage = presence.and_then(|p| p.pass(now, portal));
             return self.build_portal_used(passage).await;
         }
+        if let Some(Used::Npc(npc)) = &used
+            && let Some(reaction) = &npc.used
+        {
+            let answer = self.talk_to(npc, reaction).await;
+            return answer.unwrap_or_else(|reason| self.build_use_done(reason));
+        }
         // In the captures, this nearly always came before what the NPC said.
         let mut outputs = self.build_use_done(WeenieError::None);
         match used {

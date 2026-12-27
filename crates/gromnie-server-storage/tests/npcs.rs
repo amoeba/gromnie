@@ -50,7 +50,7 @@ async fn every_store_has_the_temporary_npcs() {
 #[tokio::test]
 async fn the_operator_can_replace_and_move_npcs() {
     let dir = TempDir::new("replace");
-    let [first, second] = temporary();
+    let [first, second, others @ ..] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -74,14 +74,16 @@ async fn the_operator_can_replace_and_move_npcs() {
         ..mine.clone()
     };
     let moved = NpcRecord { x: 1.0, ..second };
-    assert_eq!(npcs(&dir.open()).await, [mine, moved, copy]);
+    let mut expected = [vec![mine, moved, copy], others.to_vec()].concat();
+    expected.sort_by_key(|npc| npc.id);
+    assert_eq!(npcs(&dir.open()).await, expected);
 }
 
 /// An NPC is a vendor as long as its class has a row, also without any goods.
 #[tokio::test]
 async fn the_operator_decides_what_vendors_sell() {
     let dir = TempDir::new("vendors");
-    let [first, second] = temporary();
+    let [first, second, ..] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -97,7 +99,10 @@ async fn the_operator_decides_what_vendors_sell() {
         .unwrap();
     drop(world);
 
-    let shops = npcs(&dir.open()).await.into_iter().map(|npc| npc.shop);
+    let shops = npcs(&dir.open())
+        .await
+        .into_iter()
+        .filter_map(|npc| npc.shop);
     let changed = ShopRecord {
         sell_rate: 1.5,
         goods: vec![273, 259, 4761, 4746, 4754, 166, 258],
@@ -111,7 +116,7 @@ async fn the_operator_decides_what_vendors_sell() {
         sell_rate: 1.0,
         goods: vec![],
     };
-    assert_eq!(shops.collect::<Vec<_>>(), [Some(changed), Some(empty)]);
+    assert_eq!(shops.collect::<Vec<_>>(), [changed, empty]);
 }
 
 #[test]

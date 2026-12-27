@@ -1031,9 +1031,19 @@ mod tests {
         assert_eq!(runner.timer_manager.active_count(), 1);
     }
 
-    /// Whether it's the script that panics or the host while it runs a call.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_script_that_panics_is_stopped_and_named_in_the_log() {
+        assert_a_panic_only_stops_its_script().await;
+    }
+
+    /// The calls run in a thread of their own then.
+    #[tokio::test]
+    async fn a_script_that_panics_is_also_stopped_on_a_current_thread_runtime() {
+        assert_a_panic_only_stops_its_script().await;
+    }
+
+    /// Whether it's the script that panics or the host while it runs a call.
+    async fn assert_a_panic_only_stops_its_script() {
         for (command, reason) in [
             ("panic", "on_event"),
             ("schedule timer", "timer state poisoned"),
