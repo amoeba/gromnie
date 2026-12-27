@@ -195,7 +195,7 @@ async fn the_operator_decides_which_items_there_are() {
     let mine = PlacementRecord {
         respawn: 60,
         min_delta: Some(5),
-        ..axe.clone()
+        ..axe
     };
     let without_quest = PlacementRecord {
         min_delta: None,
@@ -204,6 +204,7 @@ async fn the_operator_decides_which_items_there_are() {
     let apple = PlacementRecord {
         id: 7,
         class: 258,
+        cell: 0xA9B4_0019,
         x: 100.5,
         y: 100.0,
         z: 0.0,
@@ -211,7 +212,6 @@ async fn the_operator_decides_which_items_there_are() {
         qz: 0.0,
         respawn: 9,
         min_delta: None,
-        ..axe
     };
     let expected = [mine, without_quest, apple];
     assert_eq!(placements(&dir.open()).await, expected);
