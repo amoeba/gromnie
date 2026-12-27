@@ -2,12 +2,13 @@
 //!
 //! They're in the world database, as two tables like those of NPCs:
 //! `monster_definitions` and `monster_placements`. How they attack is in a third one,
-//! `monster_attacks`, and what their corpses hold in a fourth, `monster_drops`. The server
-//! reads them once, so changes need a restart. What happens to a monster is only in
-//! memory: see `world::monsters`.
+//! `monster_attacks`, which spells they cast in `monster_spells`, what their corpses hold in
+//! `monster_drops`, and which textures they have instead of their setup's in
+//! `monster_textures`. The server reads them once, so changes need a restart. What happens
+//! to a monster is only in memory: see `world::monsters`.
 //!
-//! TODO: How they look is one setup in one color: many of retail's also had other textures
-//! and body parts, or held something.
+//! TODO: How they look is one setup in one color: many of retail's also had other body
+//! parts, or held something.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType};
 use serde::Deserialize;
@@ -44,8 +45,12 @@ const MAX_HOME_RADIUS: f32 = 192.0;
 const MAX_ANIMATION_SPEED: f32 = 20.0;
 /// How many ways to attack a monster can have.
 const MAX_ATTACKS: usize = 32;
+/// How many spells it can know.
+const MAX_SPELLS: usize = 32;
 /// How many kinds of items its corpse can hold.
 const MAX_DROPS: usize = 32;
+/// How many textures it can have. Clients are told the number in one byte.
+const MAX_TEXTURES: usize = 255;
 /// The first and the last of the client's commands for attacks without weapons.
 const ATTACKS: [Command; 2] = [Command::AttackHigh1, Command::AttackLow3];
 
@@ -82,6 +87,8 @@ pub struct MonsterRecord {
     pub pierce_resistance: f32,
     /// How good it is at hitting in melee, attributes included.
     pub melee_attack: u32,
+    /// How good it is at War Magic, attributes included.
+    pub war_magic: u32,
     pub strength: u32,
     pub quickness: u32,
     /// How good it is at running, attributes included.
@@ -104,6 +111,9 @@ pub struct MonsterRecord {
     /// The ways in which it attacks, in the order of their commands. Without any, it
     /// doesn't.
     pub attacks: Vec<AttackRecord>,
+    /// What it casts sometimes instead of attacking like that, in the order of their
+    /// numbers. A monster without any attacks doesn't cast either.
+    pub spells: Vec<KnownSpellRecord>,
     /// What its corpse holds, in the order of the classes.
     pub drops: Vec<DropRecord>,
     /// What the client shows when the monster is selected, without the 0x06000000
@@ -122,6 +132,8 @@ pub struct MonsterRecord {
     /// monster in its setup's own colors.
     pub base_palette: u32,
     pub palette: u32,
+    /// In the order of the parts, and then of the old textures.
+    pub textures: Vec<TextureRecord>,
     /// The landblock in the upper half, and the cell in the lower one.
     pub cell: u32,
     /// In meters from the landblock's southwest corner.
@@ -158,6 +170,30 @@ pub struct AttackRecord {
     pub variance: f32,
     /// `DamageType`
     pub kind: u32,
+}
+
+/// A spell that a monster casts, as it's stored: a row of `monster_spells`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct KnownSpellRecord {
+    /// Its number in `spells`. So far, monsters can only cast those that throw a bolt.
+    pub spell: u16,
+    /// How likely the monster casts it whenever it could attack, from 0 to 1. It tries one
+    /// spell after the other.
+    pub chance: f32,
+    /// When the bolt leaves, and when the monster can go on, in seconds.
+    pub lands: f32,
+    pub lasts: f32,
+}
+
+/// A texture of a monster that its setup doesn't have, as it's stored: a row of
+/// `monster_textures`. The IDs are without the 0x05000000 that they start with.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TextureRecord {
+    /// The part of the body that it's on.
+    pub part: u8,
+    /// The one that it replaces.
+    pub old: u32,
+    pub new: u32,
 }
 
 /// What a monster leaves in its corpse, as it's stored: a row of `monster_drops`.
@@ -242,6 +278,16 @@ impl AttackRecord {
     }
 }
 
+impl KnownSpellRecord {
+    /// Whether it makes sense.
+    fn fits(&self) -> bool {
+        (0.0..=1.0).contains(&self.chance)
+            && self.lands >= 0.0
+            && self.lands <= self.lasts
+            && (0.1..=MAX_SWING).contains(&self.lasts)
+    }
+}
+
 /// What a monster has against one kind of damage.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Protection {
@@ -282,6 +328,7 @@ pub(crate) struct Monster {
     slash: Protection,
     pierce: Protection,
     pub(crate) melee_attack: u32,
+    pub(crate) war_magic: u32,
     pub(crate) strength: u32,
     pub(crate) quickness: u32,
     pub(crate) legs: Legs,
@@ -289,6 +336,7 @@ pub(crate) struct Monster {
     pub(crate) falls_for: f32,
     pub(crate) respawn: u32,
     pub(crate) attacks: Vec<Attack>,
+    pub(crate) spells: Vec<KnownSpellRecord>,
     drops: Vec<Drop>,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
@@ -299,6 +347,7 @@ pub(crate) struct Monster {
     pub(crate) scale: f32,
     /// The setup's palette, and the one to use instead.
     pub(crate) colors: Option<[u32; 2]>,
+    pub(crate) textures: Vec<TextureRecord>,
     pub(crate) position: Position,
 }
 
@@ -327,6 +376,9 @@ impl MonsterRecord {
             && (self.home_radius == 0.0
                 || self.walk_speed > 0.0 && self.run_speed > 0.0 && !position.is_indoors())
             && self.attacks.len() <= MAX_ATTACKS
+            && self.spells.len() <= MAX_SPELLS
+            && self.spells.iter().all(KnownSpellRecord::fits)
+            && self.textures.len() <= MAX_TEXTURES
             && (0.0..=MAX_HEIGHT).contains(&self.height)
             && self.drops.len() <= MAX_DROPS
             && self.scale > 0.0
@@ -371,6 +423,7 @@ impl MonsterRecord {
                 resistance: self.pierce_resistance,
             },
             melee_attack: self.melee_attack,
+            war_magic: self.war_magic,
             strength: self.strength,
             quickness: self.quickness,
             legs,
@@ -378,6 +431,7 @@ impl MonsterRecord {
             falls_for: self.falls_for,
             respawn: self.respawn,
             attacks,
+            spells: self.spells,
             drops,
             icon: self.icon,
             setup: self.setup,
@@ -387,6 +441,7 @@ impl MonsterRecord {
             height: self.height,
             scale: self.scale,
             colors: (!colors.contains(&0)).then_some(colors),
+            textures: self.textures,
             position,
         })
     }
@@ -420,7 +475,19 @@ impl MonsterRecord {
 /// some, as they'd be empty without the rest, which was random treasure and sometimes
 /// a Peppermint Stick or a Drudge Charm. Nobody opened the corpse of a Tan Rat there. In
 /// ACE World, those have random treasure too, and sometimes a tail.
-pub fn temporary() -> [MonsterRecord; 2] {
+///
+/// The Mud Golem lives about 1.8 km west-southwest of there, where retail captures show
+/// one. The trees and rocks around it are 13.8 m away or more, and up to 12 m away, the
+/// ground is at most 0.75 m higher or lower. TODO: Its corpse is empty. In ACE World, it
+/// has random treasure, and rarely one of three items.
+///
+/// Its looks are from the captures too, and so is what it does to cast, and how long that
+/// takes, which its motion table has as well. How often it casts is from ACE World: 6% for
+/// this spell. In the captures, 37 of 268 attacks up close were spells, but those were four
+/// kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
+/// quarter of 120 for its focus and self. TODO: The other three are Acid Stream I, Shock Wave
+/// II and Drain Stamina Other I.
+pub fn temporary() -> [MonsterRecord; 3] {
     let [high, medium, low] =
         [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
     let fist = |command: Command, height, target_height, lands, lasts| AttackRecord {
@@ -458,6 +525,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         pierce_armor: 5,
         pierce_resistance: 0.75,
         melee_attack: 58,
+        war_magic: 0,
         strength: 70,
         quickness: 110,
         run: 150,
@@ -474,6 +542,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
             kick,
             fist(Command::AttackMed2, medium, medium, 0.3, 0.9),
         ],
+        spells: Vec::new(),
         drops: vec![DropRecord {
             item: PYREAL,
             least: 1,
@@ -488,6 +557,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 0.95,
         base_palette: 0x0400_0F6C,
         palette: 0x0400_0F71,
+        textures: Vec::new(),
         cell: 0xA8B5_0034,
         x: 150.0,
         y: 84.0,
@@ -542,7 +612,77 @@ pub fn temporary() -> [MonsterRecord; 2] {
         y: 72.0,
         ..drudge.clone()
     };
-    [drudge, rat]
+    let punch = |command, height, lands, lasts| AttackRecord {
+        damage: 15.0,
+        ..fist(command, height, height, lands, lasts)
+    };
+    let mud = |part, old, new| TextureRecord { part, old, new };
+    let limbs = [1, 2, 4, 5, 7, 8, 9, 11, 12].map(|part| mud(part, 0x18BC, 0x18B9));
+    let golem = MonsterRecord {
+        id: 0x7EDE_E102,
+        class: 200,
+        name: "Mud Golem".into(),
+        kind: 13, // Golem
+        level: 8,
+        health: 61,
+        melee_defense: 13,
+        missile_defense: 28,
+        magic_defense: 49,
+        bludgeon_armor: 40,
+        bludgeon_resistance: 0.83,
+        slash_armor: 40,
+        slash_resistance: 0.83,
+        pierce_armor: 40,
+        pierce_resistance: 0.83,
+        melee_attack: 38,
+        war_magic: 60,
+        strength: 80,
+        quickness: 20,
+        run: 30,
+        walk_speed: 1.48,
+        run_speed: 2.5653,
+        radius: 0.7778,
+        awareness: 13.0,
+        stops_at: 1.1,
+        falls_for: 2.133,
+        attacks: vec![
+            punch(Command::AttackHigh1, high, 0.633, 1.667),
+            punch(Command::AttackMed1, medium, 0.7, 1.667),
+            punch(Command::AttackLow1, low, 0.567, 1.867),
+            punch(Command::AttackHigh2, high, 0.7, 1.5),
+            punch(Command::AttackMed2, medium, 0.7, 1.867),
+            punch(Command::AttackMed3, medium, 0.7, 1.433),
+        ],
+        spells: vec![KnownSpellRecord {
+            spell: 64, // Shock Wave I
+            chance: 0.06,
+            lands: 0.433,
+            lasts: 1.033,
+        }],
+        drops: Vec::new(),
+        icon: 0x1224,
+        setup: 0x0200_07CA,
+        motions: 0x0900_0081,
+        sounds: 0x2000_0099,
+        effects: 0x3400_005E,
+        height: 2.085,
+        scale: 1.1,
+        base_palette: 0x0400_0F46,
+        palette: 0x0400_0F46,
+        textures: [mud(0, 0x18BA, 0x18B7), mud(0, 0x18BB, 0x18B8)]
+            .into_iter()
+            .chain(limbs)
+            .collect(),
+        cell: 0xA0B1_0011,
+        x: 56.28,
+        y: 2.994,
+        z: 66.011,
+        qw: 0.7,
+        qz: -0.715,
+        home_radius: 12.0,
+        ..drudge.clone()
+    };
+    [drudge, rat, golem]
 }
 
 impl Monster {
@@ -566,7 +706,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 34] = [
+const DEFINITIONS: [(&str, Column); 35] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -585,6 +725,7 @@ const DEFINITIONS: [(&str, Column); 34] = [
     ("pierce_armor", ANY),
     ("pierce_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
     ("melee_attack", ANY),
+    ("war_magic", ANY),
     ("strength", ANY),
     ("quickness", ANY),
     ("run", ANY),
@@ -630,6 +771,23 @@ const ATTACK_COLUMNS: [(&str, Column); 9] = [
     ("kind", ANY),
 ];
 
+/// The columns of `monster_spells`, apart from `temporary`.
+const SPELL_COLUMNS: [(&str, Column); 5] = [
+    ("class", CLASS),
+    ("spell", Column::Number(0, 0xFFFF)),
+    ("chance", Column::Real(0, 1)),
+    ("lands", Column::Real(0, MAX_SWING as i32)),
+    ("lasts", Column::Real(0, MAX_SWING as i32)),
+];
+
+/// The columns of `monster_textures`, apart from `temporary`.
+const TEXTURE_COLUMNS: [(&str, Column); 4] = [
+    ("class", CLASS),
+    ("part", Column::Number(0, 0xFF)),
+    ("old", Column::Number(0, 0xFF_FFFF)),
+    ("new", Column::Number(0, 0xFF_FFFF)),
+];
+
 /// The columns of `monster_drops`, apart from `temporary`.
 const DROP_COLUMNS: [(&str, Column); 4] = [
     ("class", CLASS),
@@ -659,7 +817,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.stops_at,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -674,6 +832,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.pierce_armor,
             monster.pierce_resistance,
             monster.melee_attack,
+            monster.war_magic,
             monster.strength,
             monster.quickness,
             monster.run,
@@ -705,6 +864,32 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             )
         })
     });
+    let spells = monsters.iter().flat_map(|monster| {
+        monster.spells.iter().map(|known| {
+            let numbers = [known.chance, known.lands, known.lasts];
+            let numbers = numbers.map(|number| format!("{number:?}")).join(", ");
+            format!("{}, {}, {numbers}", monster.class, known.spell)
+        })
+    });
+    let textures = monsters.iter().flat_map(|monster| {
+        let row = |texture: &TextureRecord| {
+            let TextureRecord { part, old, new } = texture;
+            format!("{}, {part}, {old}, {new}", monster.class)
+        };
+        monster.textures.iter().map(row)
+    });
+    let spells = table(
+        &table_name(prefix, "monster_spells"),
+        &SPELL_COLUMNS,
+        2,
+        &spells.collect::<Vec<_>>(),
+    );
+    let textures = table(
+        &table_name(prefix, "monster_textures"),
+        &TEXTURE_COLUMNS,
+        3,
+        &textures.collect::<Vec<_>>(),
+    );
     let drops = monsters.iter().flat_map(|monster| {
         let row = |drop: &DropRecord| {
             let DropRecord { item, least, most } = drop;
@@ -736,16 +921,18 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         1,
         &placements,
     );
-    format!("{definitions} {placements} {attacks} {drops}")
+    format!("{definitions} {placements} {attacks} {spells} {textures} {drops}")
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
 /// that has no definition.
 pub fn list(prefix: Option<&str>) -> String {
-    let [definitions, placements, attacks, drops] = [
+    let [definitions, placements, attacks, spells, textures, drops] = [
         "monster_definitions",
         "monster_placements",
         "monster_attacks",
+        "monster_spells",
+        "monster_textures",
         "monster_drops",
     ]
     .map(|name| table_name(prefix, name));
@@ -767,9 +954,11 @@ pub fn list(prefix: Option<&str>) -> String {
         )
     };
     let attacks = list(&attacks, &ATTACK_COLUMNS, "command, height");
+    let spells = list(&spells, &SPELL_COLUMNS, "spell");
+    let textures = list(&textures, &TEXTURE_COLUMNS, "part, old");
     let drops = list(&drops, &DROP_COLUMNS, "item");
     format!(
-        "SELECT json_object({fields}, 'attacks', {attacks}, 'drops', {drops}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -791,20 +980,25 @@ mod tests {
     /// Rats walked up to 3.2 m/s. The rates are those that retail told clients.
     #[test]
     fn monsters_are_as_fast_as_in_the_captures() {
-        let [drudge, rat] = temporary().map(|record| record.monster().unwrap().legs);
+        let [drudge, rat, golem] = temporary().map(|record| record.monster().unwrap().legs);
         let round = |legs: Legs| {
             let numbers = [legs.run_rate.into(), legs.run_speed, legs.walk_speed];
             numbers.map(|number: f64| (number * 100.0).round() / 100.0)
         };
         assert_eq!(round(drudge), [2.18, 5.43, 0.84]);
         assert_eq!(round(rat), [1.46, 10.65, 3.13]);
+        assert_eq!(round(golem), [1.36, 3.83, 1.63]);
     }
 
     #[test]
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
-        let [good, _] = temporary();
+        let [.., good] = temporary();
+        let good = MonsterRecord {
+            drops: temporary()[0].drops.clone(),
+            ..good
+        };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 45] = [
+        let changes: [fn(&mut MonsterRecord); 51] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -838,7 +1032,7 @@ mod tests {
             |monster| monster.attacks[0].command = 0x1_0062,
             |monster| monster.attacks[0].height = 4,
             |monster| monster.attacks[0].target_height = 0,
-            |monster| monster.attacks[0].lands = 1.5, // After it ended
+            |monster| monster.attacks[0].lands = 1.7, // After it ended
             |monster| monster.attacks[0].lands = f32::NAN,
             |monster| monster.attacks[0].lasts = f32::INFINITY,
             |monster| monster.attacks[0].damage = -1.0,
@@ -846,6 +1040,12 @@ mod tests {
             |monster| monster.attacks[0].kind = 0,
             |monster| monster.attacks[0].kind = 3, // Two kinds at once
             |monster| monster.attacks = vec![monster.attacks[0].clone(); MAX_ATTACKS + 1],
+            |monster| monster.spells[0].chance = -0.1,
+            |monster| monster.spells[0].chance = f32::NAN,
+            |monster| monster.spells[0].lands = 1.1, // After it ended
+            |monster| monster.spells[0].lasts = f32::INFINITY,
+            |monster| monster.spells = vec![monster.spells[0].clone(); MAX_SPELLS + 1],
+            |monster| monster.textures = vec![monster.textures[0].clone(); MAX_TEXTURES + 1],
             |monster| monster.drops[0].least = 0,
             |monster| monster.drops[0].least = monster.drops[0].most + 1,
             |monster| monster.drops[0].most = 0x1_0000, // More than a stack can have
@@ -860,7 +1060,7 @@ mod tests {
 
     #[test]
     fn a_corpse_has_each_amount_equally_often() {
-        let [drudge, rat] = temporary().map(|record| record.monster().unwrap());
+        let [drudge, rat, _] = temporary().map(|record| record.monster().unwrap());
         let coins = |roll: f64| {
             let left = drudge.leaves(|| roll);
             let [NewItem { class, amount }] = left[..] else {

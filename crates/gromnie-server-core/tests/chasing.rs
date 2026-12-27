@@ -19,7 +19,7 @@ use gromnie_server_core::store::MemoryStore;
 /// A drudge that lives 9 m north of where characters enter the world. It always hits, but
 /// its hits do nothing.
 fn drudge() -> MonsterRecord {
-    let [mut drudge, _] = temporary();
+    let [mut drudge, ..] = temporary();
     for attack in &mut drudge.attacks {
         attack.damage = 0.0;
     }

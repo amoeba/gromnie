@@ -23,7 +23,7 @@ use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
-use crate::bolts::CASTER_HEIGHT;
+use crate::bolts::HUMAN;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, damage, free_defense_chance,
     hit_chance, hit_location, natural_resistance, stamina_cost, strength_factor, swing,
@@ -123,7 +123,12 @@ pub(crate) enum Fight {
     Swing(Strike),
     /// A monster swings at a player.
     MonsterSwing(Strike),
-    /// A monster gets ready to fight.
+    /// A monster begins to cast a spell.
+    Casts {
+        monster: u32,
+        state: Snapshot,
+    },
+    /// A monster gets ready to fight, or did cast a spell and stands again.
     Roused {
         monster: u32,
         state: Snapshot,
@@ -286,6 +291,7 @@ impl Fight {
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
             }
             Self::MonsterSwing(Strike { by: monster, .. })
+            | Self::Casts { monster, .. }
             | Self::Roused { monster, .. }
             | Self::SetOut { monster, .. }
             | Self::OnItsWay { monster, .. }
@@ -750,7 +756,7 @@ impl State {
             return Some(Target {
                 name: player.avatar.name.clone(),
                 place: *player.body.position(),
-                height: CASTER_HEIGHT as f32,
+                height: HUMAN.height as f32,
                 melee_defense: player.melee_defense(),
                 missile_defense: player.missile_defense(),
                 magic_defense: player.details.traits.magic_defense,
@@ -1278,7 +1284,7 @@ mod tests {
 
     /// A world with this monster 1 m from a player who's ready to fight.
     async fn ready(change: impl Fn(&mut MonsterRecord)) -> (Arc<World>, Presence, u32) {
-        let [mut monster, _] = temporary();
+        let [mut monster, ..] = temporary();
         monster.cell = Position::HOLTBURG.cell;
         monster.x = Position::HOLTBURG.origin[0] + 1.0;
         monster.y = Position::HOLTBURG.origin[1];
@@ -1570,7 +1576,7 @@ mod tests {
     /// their IDs.
     async fn on_the_way(away: f32) -> (Arc<World>, Presence, [u32; 3]) {
         let monster = |id: u32, distance: f32| {
-            let [monster, _] = temporary();
+            let [monster, ..] = temporary();
             MonsterRecord {
                 id: monster.id + id,
                 cell: Position::HOLTBURG.cell,

@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use gromnie_server_core::monsters::{AttackRecord, DropRecord, MonsterRecord, temporary};
+use gromnie_server_core::monsters::{
+    AttackRecord, DropRecord, KnownSpellRecord, MonsterRecord, temporary,
+};
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
@@ -50,7 +52,7 @@ async fn every_store_has_the_temporary_monsters() {
 #[tokio::test]
 async fn the_operator_can_replace_and_move_monsters() {
     let dir = TempDir::new("replace");
-    let [first, second] = temporary();
+    let [first, second, third] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -74,13 +76,13 @@ async fn the_operator_can_replace_and_move_monsters() {
         ..mine.clone()
     };
     let moved = MonsterRecord { x: 1.0, ..second };
-    assert_eq!(monsters(&dir.open()).await, [mine, moved, copy]);
+    assert_eq!(monsters(&dir.open()).await, [mine, moved, third, copy]);
 }
 
 #[tokio::test]
 async fn the_operator_can_change_how_monsters_attack() {
     let dir = TempDir::new("attacks");
-    let [mut first, mut second] = temporary();
+    let [mut first, mut second, third] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -104,13 +106,13 @@ async fn the_operator_can_change_how_monsters_attack() {
     // A monster without any attacks is fine.
     second.class = 5;
     second.attacks.clear();
-    assert_eq!(monsters(&dir.open()).await, [first, second]);
+    assert_eq!(monsters(&dir.open()).await, [first, second, third]);
 }
 
 #[tokio::test]
 async fn the_operator_can_change_what_monsters_leave() {
     let dir = TempDir::new("drops");
-    let [mut first, mut second] = temporary();
+    let [mut first, mut second, third] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -129,7 +131,35 @@ async fn the_operator_can_change_what_monsters_leave() {
     first.drops[0].most = 9;
     first.drops.insert(0, drop(258, 2));
     second.drops.push(drop(314, 1));
-    assert_eq!(monsters(&dir.open()).await, [first, second]);
+    assert_eq!(monsters(&dir.open()).await, [first, second, third]);
+}
+
+#[tokio::test]
+async fn the_operator_can_change_what_monsters_cast_and_look_like() {
+    let dir = TempDir::new("spells");
+    let [mut first, second, mut third] = temporary();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_definitions SET war_magic = 70, temporary = 0 WHERE class = {1};
+             UPDATE monster_spells SET chance = 0.5, temporary = 0 WHERE class = {1};
+             INSERT INTO monster_spells (class, spell, chance, lands, lasts) VALUES ({0}, 27, 1.0, 0.25, 0.5);
+             UPDATE monster_textures SET new = 7, temporary = 0 WHERE class = {1} AND part = 0 AND old = 0x18BA;",
+            first.class, third.class
+        ))
+        .unwrap();
+    drop(world);
+    first.spells.push(KnownSpellRecord {
+        spell: 27,
+        chance: 1.0,
+        lands: 0.25,
+        lasts: 0.5,
+    });
+    third.war_magic = 70;
+    third.spells[0].chance = 0.5;
+    third.textures[0].new = 7;
+    assert_eq!(monsters(&dir.open()).await, [first, second, third]);
 }
 
 #[test]
@@ -152,6 +182,11 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_attacks SET lasts = 6.0",
         "UPDATE monster_attacks SET damage = -1.0",
         "UPDATE monster_attacks SET variance = 1.1",
+        "UPDATE monster_spells SET spell = 65536",
+        "UPDATE monster_spells SET chance = 1.1",
+        "UPDATE monster_spells SET lasts = 6.0",
+        "UPDATE monster_textures SET part = 256",
+        "UPDATE monster_textures SET new = 0x5000001",
         "UPDATE monster_drops SET least = 0",
         "UPDATE monster_drops SET most = 65536",
     ] {

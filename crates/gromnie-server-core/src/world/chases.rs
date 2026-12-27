@@ -124,6 +124,7 @@ impl Living {
     pub(super) fn settle(&mut self) {
         if self.is_alive() && self.stage.take().is_some() {
             self.monster = self.placed.clone();
+            self.plan = None;
             self.is_roused = false;
         }
     }
@@ -135,7 +136,7 @@ impl Living {
 
 impl State {
     /// Where a player stands whom this monster could run to.
-    fn chased(&self, id: u32, target: u32) -> Option<Position> {
+    pub(super) fn chased(&self, id: u32, target: u32) -> Option<Position> {
         self.may_attack(id, target).ok()?;
         let there = self.sessions.get(&target)?.body.footing();
         let living = self.monsters.get(id)?;
@@ -227,6 +228,7 @@ impl State {
             return;
         };
         living.stage = None;
+        living.plan = None;
         if living.is_roused {
             let (here, state) = (living.monster.position, living.moves(false));
             self.show_fight(&here, None, &Fight::Calmed { monster: id, state });
@@ -279,7 +281,7 @@ impl State {
                 return;
             }
             Course::After { target, .. } if has_arrived => {
-                self.swing_at(id, target, now);
+                self.attack(id, target, now);
                 return;
             }
             Course::Home(_) if !self.noticed_by(id).is_empty() => {
@@ -326,7 +328,7 @@ mod tests {
     /// A world with a drudge that lives this far north of where players enter, and a player
     /// whom it can't kill.
     async fn world(north: f32) -> (Arc<World>, u32, Presence) {
-        let [drudge, _] = temporary();
+        let [drudge, ..] = temporary();
         let [x, y, z] = Position::HOLTBURG.origin;
         let drudge = MonsterRecord {
             cell: Position::HOLTBURG.cell,

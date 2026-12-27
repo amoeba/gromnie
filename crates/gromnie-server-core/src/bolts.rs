@@ -45,13 +45,36 @@ pub(crate) const SPEED: f64 = 15.0;
 /// for arrows.
 const RADIUS: f64 = 0.1;
 
-/// From the setup of human characters (0x02000001 in client_portal.dat): their height,
-/// the radius of the sphere that others bump into, and that of all of them.
+/// How big someone is who throws or shoots something, in meters.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Build {
+    pub(crate) height: f64,
+    /// The radius of the sphere that others bump into, and that of all of them.
+    pub(crate) bump: f64,
+    pub(crate) radius: f64,
+}
+
+/// From the setup of human characters (0x02000001 in client_portal.dat).
 ///
 /// TODO: Other heritages have other setups.
-pub(crate) const CASTER_HEIGHT: f64 = 1.835;
-const CASTER_RADIUS: f64 = 0.48;
-const CASTER_SIZE: f64 = 0.679;
+pub(crate) const HUMAN: Build = Build {
+    height: 1.835,
+    bump: 0.48,
+    radius: 0.679,
+};
+
+impl Build {
+    /// Of someone with this height and radius. In the setups of humans and of the monsters
+    /// here with two feet, the radius is that of a sphere times the square root of 2.
+    pub(crate) fn new(height: f64, radius: f64) -> Self {
+        Self {
+            height,
+            bump: radius * std::f64::consts::FRAC_1_SQRT_2,
+            radius,
+        }
+    }
+}
+
 /// Bolts fly from here to here on a body, as a part of its height: ACE's `ProjHeight`.
 const HEIGHT: f64 = 2.0 / 3.0;
 /// With less than this between the caster and the target, the bolt starts closer to the
@@ -137,16 +160,22 @@ impl Ballistics {
 ///
 /// TODO: Nearly all shots in the captures were at medium height. Here, the others hit the
 /// same place.
-pub(crate) fn path(here: &Position, target: &Position, height: f32, throw: Ballistics) -> Path {
+pub(crate) fn path(
+    here: &Position,
+    build: Build,
+    target: &Position,
+    height: f32,
+    throw: Ballistics,
+) -> Path {
     let [x, y, up] = here.offset_to(target);
     let distance = x.hypot(y);
     // TODO: This takes the target to be as wide as the caster.
-    let between = distance - 2.0 * CASTER_SIZE;
-    let ahead = CASTER_RADIUS + RADIUS;
+    let between = distance - 2.0 * build.radius;
+    let ahead = build.bump + RADIUS;
     let ahead = if between < CLOSE { ahead } else { 2.0 * ahead };
-    let start = here.facing(target).ahead(ahead, CASTER_HEIGHT * HEIGHT);
+    let start = here.facing(target).ahead(ahead, build.height * HEIGHT);
     let [x, y, _] = start.offset_to(target);
-    let up = up + f64::from(height) * HEIGHT - CASTER_HEIGHT * HEIGHT;
+    let up = up + f64::from(height) * HEIGHT - build.height * HEIGHT;
     // It has to go somewhere.
     let flat = x.hypot(y).max(0.01);
     let speed = speed(throw.speed, flat);
@@ -198,7 +227,7 @@ mod tests {
     #[test]
     fn a_bolt_flies_to_the_middle_of_its_target() {
         let [here, there] = north(12.0);
-        let path = path(&here, &there, 1.5, BOLT);
+        let path = path(&here, HUMAN, &there, 1.5, BOLT);
         let lasts = path.lasts as f32;
         let end: [f32; 3] =
             std::array::from_fn(|i| path.start.origin[i] + path.velocity[i] * lasts);
@@ -212,7 +241,7 @@ mod tests {
     fn end_of_arrow(meters: f32, up: f32) -> [f32; 3] {
         let [here, mut there] = north(meters);
         there.origin[2] += up;
-        let path = path(&here, &there, 1.5, ARROW);
+        let path = path(&here, HUMAN, &there, 1.5, ARROW);
         let lasts = path.lasts as f32;
         let mut end: [f32; 3] = std::array::from_fn(|i| {
             path.start.origin[i] + path.velocity[i] * lasts - there.origin[i]
@@ -242,7 +271,7 @@ mod tests {
     fn an_arrow_at_something_too_high_still_flies() {
         let [here, mut there] = north(10.0);
         there.origin[2] += 50.0;
-        let path = path(&here, &there, 1.5, ARROW);
+        let path = path(&here, HUMAN, &there, 1.5, ARROW);
         assert!((0.0..3.0).contains(&path.lasts), "{path:?}");
         assert!(path.velocity[2] > 0.0);
     }
@@ -252,7 +281,7 @@ mod tests {
         for meters in [0.0, 0.3, 0.58, 1.16, 1.9, 2.0] {
             let [here, there] = north(meters);
             for throw in [BOLT, ARROW] {
-                let path = path(&here, &there, 1.0, throw);
+                let path = path(&here, HUMAN, &there, 1.0, throw);
                 assert!((0.0..1.0).contains(&path.lasts), "{meters}: {path:?}");
                 assert!(path.velocity.iter().all(|speed| speed.abs() <= 50.0));
             }

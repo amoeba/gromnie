@@ -144,6 +144,7 @@ impl Living {
         self.health = self.monster.max_health;
         self.fate = Fate::Alive;
         self.stage = None;
+        self.plan = None;
         self.is_roused = false;
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();
@@ -286,7 +287,7 @@ mod tests {
 
     /// A world with a drudge that has 42 health, and with these players.
     async fn world(players: &[u32]) -> (Arc<World>, Vec<Presence>, u32) {
-        let [drudge, _] = temporary();
+        let [drudge, ..] = temporary();
         let id = drudge.id;
         let world = Arc::new(World::new());
         world.load_npcs(&MemoryStore::new()).await.unwrap();
