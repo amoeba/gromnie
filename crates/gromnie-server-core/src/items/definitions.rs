@@ -19,7 +19,7 @@ use asheron_rs::enums::{
 };
 use serde::Deserialize;
 
-use super::store::table;
+use super::store::{quote, table};
 use crate::combat::Damage;
 use crate::stamps;
 use crate::store::StoreError;
@@ -246,13 +246,12 @@ impl Definition {
 
     /// As SQL, in the order of `COLUMNS`.
     fn values(&self) -> String {
-        let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
         let number = |number: Option<u32>| number.map_or("NULL".into(), |n| n.to_string());
         let length = |length: Option<f32>| length.map_or("NULL".into(), |l| format!("{l:?}"));
         let values: [String; COLUMNS.len()] = [
             self.class.to_string(),
-            text(&self.name),
-            self.plural.as_deref().map_or("NULL".into(), text),
+            quote(&self.name),
+            self.plural.as_deref().map_or("NULL".into(), quote),
             self.kind.to_string(),
             self.behavior.to_string(),
             number(self.usable),
@@ -279,10 +278,10 @@ impl Definition {
             length(self.shade),
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
-            self.quest.as_deref().map_or("NULL".into(), text),
+            self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
             number(self.spell.map(Into::into)),
-            self.description.as_deref().map_or("NULL".into(), text),
+            self.description.as_deref().map_or("NULL".into(), quote),
             number(self.damage),
             length(self.damage_variance),
             number(self.damage_type),
