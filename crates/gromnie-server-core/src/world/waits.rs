@@ -77,6 +77,7 @@ impl State {
             return None;
         }
         session.attack = None;
+        session.put_arrow_away();
         let is_delayed = session.fought_within(now, CALM_AFTER);
         let state = if is_delayed {
             session.frozen_until = Some(now + FREEZING_TIME);

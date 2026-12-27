@@ -13,6 +13,7 @@ use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
+use crate::bows;
 use crate::components;
 use crate::experience::CharacterStats;
 use crate::items::starting_items;
@@ -649,7 +650,9 @@ impl Connection {
                 gender: parsed.gender,
             };
             let everyones = starting_items(parsed.heritage_group);
-            let items = [everyones, &components::starting(&stats.skills)].concat();
+            let mages = components::starting(&stats.skills);
+            let archers = bows::starting(parsed.heritage_group, &stats.skills);
+            let items = [everyones, &mages, &archers].concat();
             self.remove_deleted().await; // They could have the name.
             let created =
                 self.store

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    ContainerProperties, CoverageMask, EquipMask, GameEvent, GameMessageGroup, IconHighlight,
-    ItemType, ObjectDescriptionFlag, PhysicsState, Placement, PropertyInstanceId, PropertyInt,
-    S2CMessage, Usable, WeenieError,
+    AmmoType, ContainerProperties, CoverageMask, EquipMask, GameEvent, GameMessageGroup,
+    IconHighlight, ItemType, ObjectDescriptionFlag, ParentLocation, PhysicsState, Placement,
+    PropertyInstanceId, PropertyInt, S2CMessage, Usable, WeenieError,
 };
 use asheron_rs::gameactions::{
     InventoryDropItem, InventoryGetAndWieldItem, InventoryPutItemInContainer,
@@ -32,7 +32,7 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
-use crate::items::{ELSEWHERE, Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
+use crate::items::{ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Spot, WORN, definitions, hand};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
@@ -62,6 +62,7 @@ pub(super) const VALUE: u32 = 0x8;
 const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
 const ICON_EFFECTS: u32 = 0x80;
+const AMMUNITION_TYPE: u32 = 0x100;
 const COMBAT_USE: u32 = 0x200;
 const STRUCTURE: u32 = 0x400;
 const MAX_STRUCTURE: u32 = 0x800;
@@ -194,8 +195,15 @@ pub(super) enum Place {
     /// On the ground, and the number of the message that says so.
     At(movement::Position, u16),
     /// Worn or held by this character in these slots. If it's known where they
-    /// stand, that's with it, and so is the number of the message.
-    On(u32, EquipMask, Option<movement::Position>, u16),
+    /// stand, that's with it, and so is the number of the message. The second to last
+    /// part is where they hold it, if it's in a hand.
+    On(
+        u32,
+        EquipMask,
+        Option<movement::Position>,
+        Option<(ParentLocation, Placement)>,
+        u16,
+    ),
 }
 
 /// What the client needs to know about an item. The fields are those that retail
@@ -214,9 +222,9 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
     match place {
         Place::In(id) => container = Some(ObjectId(id)),
         Place::At(position, number) => (spot, sequence) = (Some(position), number),
-        Place::On(id, at, position, number) => {
+        Place::On(id, at, position, hand, number) => {
             sequence = number;
-            (wielder, slots, held) = (Some(ObjectId(id)), Some(at), hand(at));
+            (wielder, slots, held) = (Some(ObjectId(id)), Some(at), hand);
             spot = position.filter(|_| held.is_some());
         }
     }
@@ -240,6 +248,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(slots.is_some(), SLOTS)
         | when(definition.slots.is_some(), VALID_SLOTS)
         | when(definition.coverage.is_some(), COVERAGE)
+        | when(definition.ammunition_type.is_some(), AMMUNITION_TYPE)
         | when(combat_use.is_some(), COMBAT_USE)
         | when(uses.is_some(), STRUCTURE | MAX_STRUCTURE)
         | when(is_stack, STACK_SIZE | MAX_STACK_SIZE)
@@ -312,7 +321,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             plural_name: definition.plural.clone(),
             items_capacity: definition.items_capacity,
             container_capacity: None,
-            ammunition_type: None,
+            ammunition_type: definition.ammunition_type.map(AmmoType::from_bits_retain),
             value,
             useability: definition.usable.map(Usable::from_bits_retain),
             use_radius: definition.use_radius,
@@ -526,7 +535,7 @@ impl Connection {
             .map(|item| {
                 let contents = burdens(inventory.contents(item.id)).fold(0, u32::saturating_add);
                 let place = match item.worn_in() {
-                    Some(slots) => Place::On(character_id, slots, position, 0),
+                    Some(slots) => Place::On(character_id, slots, position, hand(slots), 0),
                     None => Place::In(container_id(item.container, character_id)),
                 };
                 protocol::encode_message(&describe(item, place, contents))
@@ -1020,18 +1029,43 @@ impl Connection {
         outputs.extend(self.build_item_container(id, 0));
         outputs.extend(self.build_wielder(id, character_id));
         outputs.extend(self.build_item_slots(id, slots));
-        if let Some((location, placement)) = hand(slots) {
-            let payload = protocol::encode_message(&ItemParentEvent {
-                parent_id: ObjectId(character_id),
-                child_id: ObjectId(id),
-                location,
-                placement,
-                object_instance_sequence: INSTANCE_SEQUENCE,
-                child_position_sequence: self.next_item_spot(id),
-            });
-            outputs.extend(self.build_object_message(S2CMessage::ItemParentEvent as u32, &payload));
+        if let Some(hand) = hand(slots) {
+            outputs.extend(self.build_in_hand(id, hand));
         }
         outputs
+    }
+
+    /// The player has an item in this hand now.
+    fn build_in_hand(
+        &mut self,
+        id: u32,
+        (location, placement): (ParentLocation, Placement),
+    ) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&ItemParentEvent {
+            parent_id: ObjectId(character_id),
+            child_id: ObjectId(id),
+            location,
+            placement,
+            object_instance_sequence: INSTANCE_SEQUENCE,
+            child_position_sequence: self.next_item_spot(id),
+        });
+        self.build_object_message(S2CMessage::ItemParentEvent as u32, &payload)
+    }
+
+    /// The player has the next of these arrows ready.
+    pub(super) fn build_nocked(&mut self, arrows: u32) -> Vec<Vec<u8>> {
+        self.flow.nocked = Some(arrows);
+        self.build_in_hand(arrows, NOCKED)
+    }
+
+    /// The player doesn't have these arrows ready anymore. The client may know that
+    /// already. By now, they could lie on the ground, and would vanish there.
+    pub(super) fn build_unnocked(&mut self, arrows: u32) -> Vec<Vec<u8>> {
+        match self.flow.nocked.take_if(|nocked| *nocked == arrows) {
+            Some(_) => self.build_item_taken(arrows),
+            None => Vec::new(),
+        }
     }
 
     /// The player doesn't wear or hold an item anymore. Where it's now comes after
@@ -1042,6 +1076,7 @@ impl Connection {
         if hand(slots).is_some() {
             outputs.extend(self.build_item_taken(id));
         }
+        outputs.extend(self.build_unnocked(id));
         outputs
     }
 
@@ -1107,7 +1142,13 @@ impl Connection {
     /// Show the client an item that someone else has in their hand.
     pub(super) fn build_held_item(&mut self, held: &Held) -> Vec<Vec<u8>> {
         let sequence = self.next_item_spot(held.item.id);
-        let place = Place::On(held.by, held.slots, Some(held.position), sequence);
+        let place = Place::On(
+            held.by,
+            held.slots,
+            Some(held.position),
+            Some(held.hand.clone()),
+            sequence,
+        );
         let payload = protocol::encode_message(&describe(&held.item, place, 0));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }

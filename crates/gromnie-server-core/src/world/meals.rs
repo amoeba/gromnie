@@ -114,7 +114,7 @@ impl Presence {
         };
         let session = state.sessions.get_mut(&self.character);
         let session = session.filter(|session| session.leaves_at.is_none());
-        let fights = session.is_some_and(Session::finish_meal);
+        let fights = session.is_some_and(|session| session.finish_meal(now));
         state.announce(self.character, now);
         fights
     }

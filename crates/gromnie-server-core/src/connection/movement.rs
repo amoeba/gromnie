@@ -81,6 +81,7 @@ fn describe_motion(
         Forward::Run => (Command::RunForward, rate),
         Forward::Back => (Command::WalkForward, -BACKWARDS_SPEED * rate),
         Forward::Pose(pose) => (pose.command(), pose.speed()),
+        Forward::Reload(speed) => (Command::Reload, speed),
         Forward::Dead => (Command::Dead, 1.0),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {
@@ -135,6 +136,7 @@ fn stance_mode(stance: Stance) -> StanceMode {
         Stance::OneHanded => StanceMode::SwordCombat,
         Stance::OneHandedAndShield => StanceMode::SwordShieldCombat,
         Stance::Magic => StanceMode::Magic,
+        Stance::Bow => StanceMode::BowCombat,
     }
 }
 
@@ -349,9 +351,10 @@ impl Connection {
 
     /// Tell the client whether its own character is ready to fight.
     pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
-        // Someone who reads or casts a spell goes on with that.
+        // Someone who reads, casts a spell or reloads goes on with that.
         let motion = match state.motion.forward {
             Some(Forward::Pose(pose)) if pose.is_servers() => state.motion,
+            Some(Forward::Reload(_)) => state.motion,
             _ => state.motion.standing(),
         };
         self.build_own_motion(state, &motion)
