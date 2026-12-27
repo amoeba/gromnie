@@ -2095,14 +2095,14 @@ async fn chat_channels_outlast_a_session() {
     let mut player = server.log_in("player").await;
     let seen = player.enter("player").await;
     assert_eq!(joined(&seen), ["General", "Trade", "LFG", "Roleplay"]);
-    assert!(seen.contains(&Seen::Options(0x200_0F00)));
+    assert!(seen.contains(&Seen::Options(0x294_8F00)));
     player.set_option(LISTEN_TO_GENERAL, false).await;
     drop(player);
 
     let mut player = server.log_in("player").await;
     let seen = player.enter("player").await;
     assert_eq!(joined(&seen), ["Trade", "LFG", "Roleplay"]);
-    assert!(seen.contains(&Seen::Options(0x200_0E00)));
+    assert!(seen.contains(&Seen::Options(0x294_8E00)));
     let mut friend = server.enter("friend").await;
     assert!(!player.hears(&mut friend, GENERAL).await);
     assert!(player.hears(&mut friend, TRADE).await);

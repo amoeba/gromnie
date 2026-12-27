@@ -23,7 +23,8 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
 listed under World entry, Seeing players and System messages. The options to accept
 gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
-`CharacterCharacterOptionsEvent`, which are listed under Chat channels. All other options are only stored. Player trade
+`CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do options that only matter to the client, which
+are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
