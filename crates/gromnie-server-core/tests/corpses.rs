@@ -214,6 +214,21 @@ async fn after_a_kill(drops: &[(u32, u32)]) -> (Test, Player, u32) {
     (test, ari, corpse)
 }
 
+/// How near someone has to be depends on how wide the monster was. This drudge reaches
+/// 0.586 m from its center, a human 0.679 m, and there can be 2 m in between.
+#[tokio::test]
+async fn players_walk_up_to_a_corpse_until_the_client_keeps_it_open() {
+    let (_test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let [x, y, z] = SPAWN;
+    // The corpse is 1 m further north.
+    ari.send(stand_at(1, [x, y - 2.3, z])).await;
+    let received = ari.send(use_object(corpse)).await;
+    assert!(opcodes(&received).contains(&MOTION));
+    assert_eq!(news(&received), []);
+    let received = ari.send(stand_at(2, [x, y - 2.2, z])).await;
+    assert!(matches!(news(&received)[..], [Told::Holds(..), .., DONE]));
+}
+
 #[tokio::test]
 async fn others_have_to_wait_until_the_killer_is_done() {
     let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;

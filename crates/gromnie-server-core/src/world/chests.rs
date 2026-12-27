@@ -89,6 +89,7 @@ impl Chests {
             name: fixture.name.clone(),
             position: fixture.position,
             radius: fixture.kind.use_radius()?,
+            width: fixture.kind.width(),
         })
     }
 

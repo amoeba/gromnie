@@ -111,6 +111,7 @@ impl Hooks {
             name,
             position: placed.fixture.position,
             radius: placed.fixture.kind.use_radius()?,
+            width: placed.fixture.kind.width(),
         })
     }
 

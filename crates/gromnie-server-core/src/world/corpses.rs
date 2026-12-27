@@ -66,6 +66,16 @@ pub(crate) enum Body {
     Player(String, Appearance),
 }
 
+impl Body {
+    /// How far it reaches from its center, in meters.
+    fn width(&self) -> f64 {
+        match self {
+            Self::Monster(monster) => monster.legs.radius,
+            Self::Player(_, appearance) => appearance.width(),
+        }
+    }
+}
+
 impl Corpse {
     pub(crate) fn name(&self) -> String {
         let name = match &self.of {
@@ -143,6 +153,7 @@ impl Corpses {
             name: corpse.name(),
             position: corpse.position,
             radius: USE_RADIUS,
+            width: corpse.of.width(),
         })
     }
 
