@@ -9,7 +9,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, clap_command, log_out_command, pk_lite_command};
+use crate::emotes::{BY_PLAYER, Pose, clap_command, log_out_command, pk_lite_command};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot, Stance,
@@ -287,7 +287,7 @@ impl Connection {
         go: impl FnOnce(&Presence, f64) -> Option<Correction>,
     ) -> Vec<Vec<u8>> {
         // As in ACE
-        if self.turning.is_some() {
+        if self.turning.is_some() || self.reading.is_some() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         let (id, actor_name) = self.actor_identity();
@@ -369,11 +369,17 @@ impl Connection {
 
     /// Tell the client whether its own character is ready to fight.
     pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
-        self.build_own_motion(&state.motion.standing(), state)
+        // Someone who reads goes on with that.
+        let motion = match state.motion.forward {
+            Some(Forward::Pose(Pose::READING)) => state.motion,
+            _ => state.motion.standing(),
+        };
+        self.build_own_motion(state, &motion)
     }
 
-    /// Show the client what the server has its own character do from now on.
-    pub(super) fn build_own_motion(&mut self, motion: &Motion, state: &Snapshot) -> Vec<Vec<u8>> {
+    /// Show the client what the server has its own character do until something else
+    /// follows.
+    pub(super) fn build_own_motion(&mut self, state: &Snapshot, motion: &Motion) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let mut data = describe_motion(motion, Vec::new(), state.sequences.movement, state);
         data.autonomous = 0; // It's the server's doing.

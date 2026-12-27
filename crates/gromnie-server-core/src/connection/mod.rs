@@ -42,6 +42,7 @@ mod monsters;
 mod movement;
 mod npcs;
 mod portals;
+mod scrolls;
 mod shortcuts;
 mod skills;
 mod spells;
@@ -110,6 +111,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps, or the player is asked whether to go on.
     crafting: Option<crafting::Crafting>,
+    /// The scroll that the character reads.
+    reading: Option<scrolls::Reading>,
     /// What to do once the character has walked there.
     errand: Option<errands::Errand>,
     /// The number of the last dialog about that.
@@ -145,6 +148,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            reading: None,
             errand: None,
             last_question: 0,
             meal: None,

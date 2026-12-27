@@ -962,12 +962,12 @@ impl Body {
             Kind::Motion(motion) => {
                 let now_does = self.state.motion;
                 self.eats &= is_late || motion.is_standing();
-                let motion = if self.eats {
-                    now_does // The client was told to eat, or is about to be.
-                } else if self.walks_on && is_late {
-                    motion.standing() // The client starts to walk any moment.
-                } else {
-                    motion
+                // If it's late, the client starts to eat, read or walk any moment.
+                let poses = self.eats || self.reads() && !self.is_taken_over_by(report);
+                let motion = match self.walks_on && is_late {
+                    _ if poses => now_does,
+                    true => motion.standing(),
+                    false => motion,
                 };
                 self.walks_on &= motion.is_standing();
                 let gestures = self.state.sequences.gestures;
@@ -977,7 +977,8 @@ impl Body {
                 };
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
-                let is_known = self.walks_on && self.state.sequences.gestures == gestures;
+                let goes_on = self.walks_on || poses;
+                let is_known = goes_on && self.state.sequences.gestures == gestures;
                 if self.resumes_at.is_none() && !is_known {
                     bump(&mut self.state.sequences.movement);
                     self.has_news = true;
@@ -1282,6 +1283,33 @@ impl Body {
     /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.
     pub(crate) fn start_pk_lite(&mut self, now: f64) -> Snapshot {
         self.gesture_by_server(now, Gestures::enter_pk_lite)
+    }
+
+    /// Stop, and start to read a scroll. Returns what to tell its own client.
+    pub(crate) fn read(&mut self) -> Snapshot {
+        self.stand();
+        self.pose(Some(Forward::Pose(Pose::READING)))
+    }
+
+    /// The character read enough. Returns what to tell its own client, unless the player
+    /// had it do something else meanwhile.
+    pub(crate) fn finish_reading(&mut self) -> Option<Snapshot> {
+        // The client may still read if something else ended that here, such as a portal.
+        let stays = !self.walks_on && self.state.motion.is_standing();
+        (self.reads() || stays).then(|| self.pose(None))
+    }
+
+    fn reads(&self) -> bool {
+        self.state.motion.forward == Some(Forward::Pose(Pose::READING))
+    }
+
+    fn pose(&mut self, forward: Option<Forward>) -> Snapshot {
+        self.state.motion.forward = forward;
+        bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.position);
+        self.needs_position = self.state.sequences.position;
+        self.has_news = true;
+        self.take_control()
     }
 
     /// Have the character make a gesture. If that happens too often, others don't see
@@ -1909,5 +1937,15 @@ mod tests {
             };
             assert_eq!(visibility, before.next(!loaded));
         }
+    }
+
+    /// A portal can take someone away who reads.
+    #[test]
+    fn the_client_hears_that_reading_is_over_after_a_teleport() {
+        let mut body = loaded_body();
+        body.read();
+        body.teleport(0.0, Position::HOLTBURG);
+        let over = body.finish_reading().map(|state| state.motion.forward);
+        assert_eq!(over, Some(None));
     }
 }

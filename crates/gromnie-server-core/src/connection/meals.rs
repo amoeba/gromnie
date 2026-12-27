@@ -134,7 +134,7 @@ impl Connection {
         // The client stops walking for the motion.
         let mut outputs = self.forget_errand();
         if let Some(state) = self.presence.as_ref().and_then(|it| it.eat(now)) {
-            outputs.extend(self.build_own_motion(&state.motion, &state));
+            outputs.extend(self.build_own_motion(&state, &state.motion));
         }
         outputs
     }
@@ -146,7 +146,7 @@ impl Connection {
             Stage::Eats(id) => {
                 let state = self.presence.as_ref().and_then(|it| it.stop_eating(now));
                 let mut outputs =
-                    state.map_or_else(Vec::new, |it| self.build_own_motion(&it.motion, &it));
+                    state.map_or_else(Vec::new, |it| self.build_own_motion(&it, &it.motion));
                 let result = match self.swallow(id).await {
                     Ok(swallowed) => {
                         outputs.extend(swallowed);

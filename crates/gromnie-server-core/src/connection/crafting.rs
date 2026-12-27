@@ -123,6 +123,14 @@ enum Decision<'a> {
 }
 
 impl Connection {
+    /// Whether the character does something that has to be over before anything like it.
+    pub(super) fn is_busy(&self) -> bool {
+        self.crafting.is_some()
+            || self.meal.is_some()
+            || self.turning.is_some()
+            || self.reading.is_some()
+    }
+
     /// Use an item on another. The client waits until it's told that this is done,
     /// so there's always an answer. The maintainer wants no limit on how often,
     /// apart from the clap.
@@ -180,11 +188,6 @@ impl Connection {
             return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
         }
         self.finish_craft(crafting, true).await
-    }
-
-    /// Whether the character is still doing something that takes a while.
-    pub(super) fn is_busy(&self) -> bool {
-        self.crafting.is_some() || self.meal.is_some() || self.turning.is_some()
     }
 
     fn is_ready_to_fight(&self) -> bool {
