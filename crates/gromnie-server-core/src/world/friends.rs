@@ -311,7 +311,7 @@ mod tests {
             CharacterSetup::default(),
             String::new(),
             stats,
-            None,
+            crate::store::Played::default(),
         );
         let friends = friends.iter().map(|id| FriendRecord {
             id: *id,

@@ -10,7 +10,7 @@ use crate::movement::{Position, Snapshot};
 
 // Where they are in `Traits::vitals`.
 const HEALTH: usize = 0;
-const STAMINA: usize = 1;
+pub(super) const STAMINA: usize = 1;
 
 /// Someone who starts to heal.
 #[derive(Debug)]
@@ -188,7 +188,7 @@ impl Presence {
 
 impl State {
     /// Take this much stamina from a character.
-    fn tire(&mut self, now: f64, character: u32, cost: u32) {
+    pub(super) fn tire(&mut self, now: f64, character: u32, cost: u32) {
         let Some(session) = self.sessions.get_mut(&character).filter(|_| cost > 0) else {
             return;
         };

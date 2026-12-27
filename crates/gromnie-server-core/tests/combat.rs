@@ -1411,6 +1411,39 @@ async fn the_dead_do_not_finish_what_they_began() {
     }
 }
 
+/// They come back in their town then, as they weren't attuned yet.
+#[tokio::test]
+async fn whoever_dies_at_the_lifestone_is_not_attuned() {
+    for hears in [true, false] {
+        let store = MemoryStore::new().with_monsters(vec![killer()]);
+        let store = store.with_fixtures(gromnie_server_core::fixtures::temporary());
+        let server = Server::with_store(Arc::new(store));
+        let (mut ari, id) = enter(&server, "ari").await;
+        let next_to_both = [83.5, 10.5, SPAWN[2]];
+        ari.send(stand_at(2, next_to_both)).await;
+        let lifestone = words(&[0x7A9B_404F]);
+        let using = game_action(GameAction::InventoryUseEvent as u32, &lifestone);
+        let mut received = ari.send(using).await;
+        for _ in 0..10 {
+            server.wait(1);
+            server.world.expire(server.now());
+            if hears {
+                received.extend(ari.pushed());
+            }
+        }
+        received.extend(ari.woken().await);
+        assert_eq!(events(&received, SLAIN).len(), 1);
+        let ended = events(&received, GameEvent::ItemUseDone as u32);
+        let ended = ended.iter().map(|it| read::<ItemUseDone>(it).failure_type);
+        let ended: Vec<WeenieError> = ended.collect();
+        assert_eq!(ended, [WeenieError::ActionCancelled], "{hears}");
+        assert_eq!(place(&received, id), Some(SPAWN));
+        ari.send(loaded()).await;
+        let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+        assert_eq!(place(&ari.send(recall).await, id), Some(SPAWN));
+    }
+}
+
 #[tokio::test]
 async fn nobody_deals_with_the_dead() {
     let server = server(&[killer()]);
