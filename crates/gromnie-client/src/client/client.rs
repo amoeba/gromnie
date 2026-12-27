@@ -464,6 +464,13 @@ impl Client {
         let mut remaining_messages = VecDeque::new();
 
         while let Some(msg) = self.outgoing_message_queue.pop_front() {
+            // It may have waited since an earlier message couldn't be sent.
+            if let OutgoingMessageContent::C2S(message) = &msg.content
+                && let C2SMessage::OrderedGameAction { action, .. } = &**message
+                && self.is_outdated_accept(action)
+            {
+                continue;
+            }
             if msg.is_ready() {
                 // Send the message content (logging happens in send_outgoing_message)
                 self.send_outgoing_message(msg.content).await?;
@@ -719,15 +726,23 @@ impl Client {
     /// Drain the direct game action channel and queue each message for sending
     pub fn process_game_actions(&mut self) {
         while let Ok(action) = self.game_action_rx.try_recv() {
-            // What was queued may be about a trade that has changed since.
-            if let GameActionMessage::TradeAcceptTrade(accept) = &action
-                && is_outdated(accept, self.pending_trade.as_ref())
-            {
-                warn!(target: "net", "Not accepting the trade: it has changed or ended");
-                continue;
+            // Checked here as well, so that it doesn't take a sequence number.
+            if !self.is_outdated_accept(&action) {
+                self.queue_game_action(action);
             }
-            self.queue_game_action(action);
         }
+    }
+
+    /// Whether this accepts a trade that has changed since the player agreed.
+    fn is_outdated_accept(&self, action: &GameActionMessage) -> bool {
+        let GameActionMessage::TradeAcceptTrade(accept) = action else {
+            return false;
+        };
+        let outdated = is_outdated(accept, self.pending_trade.as_ref());
+        if outdated {
+            warn!(target: "net", "Not accepting the trade: it has changed or ended");
+        }
+        outdated
     }
 
     fn send_do_movement_command(&mut self, motion: u32, speed: f32, hold_key: u32) {
@@ -3229,6 +3244,78 @@ mod tests {
 
         client.enter_disconnected();
         assert!(!sends(&mut client, current), "the trade is over");
+    }
+
+    /// Fails to send the first packet, and keeps the others.
+    #[derive(Clone, Default)]
+    struct FailsOnce {
+        failed: bool,
+        sent: RecordingTransport,
+    }
+
+    impl ClientTransport for FailsOnce {
+        fn send<'a>(
+            &'a mut self,
+            server: &'a ServerInfo,
+            channel: TransportChannel,
+            bytes: Vec<u8>,
+        ) -> TransportFuture<'a, ()> {
+            if std::mem::replace(&mut self.failed, true) {
+                self.sent.send(server, channel, bytes)
+            } else {
+                Box::pin(async { Err(std::io::Error::other("network down")) })
+            }
+        }
+
+        fn recv<'a>(&'a mut self, buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+            self.sent.recv(buf)
+        }
+    }
+
+    /// When sending fails, what comes after it waits for the next try. The trade can
+    /// change until then.
+    #[tokio::test]
+    async fn an_accept_that_had_to_wait_is_not_sent_for_a_changed_trade() {
+        for changes in [false, true] {
+            let (mut client, _event_rx) = trading_client().await;
+            let transport = FailsOnce::default();
+            client.transport = Box::new(transport.clone());
+            client.session.connection = Some(ConnectionState {
+                cookie: 0,
+                client_id: 1,
+                table: 1,
+                seed: 0,
+                keys: Isaac::new(0),
+                unanswered_since: None,
+            });
+            client.send_chat_say("hello".to_string());
+            let accept = client.pending_trade().unwrap().accept();
+            client
+                .game_action_tx
+                .send(GameActionMessage::TradeAcceptTrade(accept))
+                .unwrap();
+            assert!(client.send_queued().await.is_err());
+
+            if changes {
+                client.handle_message(game_event_wire_message(
+                    GameEventMessage::TradeAddToTrade(TradeAddToTrade {
+                        object_id: ObjectId(0x8000_0001),
+                        side: TradeSide::Partner,
+                        slot: 0,
+                    }),
+                    GameEventType::TradeAddToTrade,
+                ));
+            }
+            client.send_queued().await.unwrap();
+
+            let opcode = (asheron_rs::enums::GameAction::TradeAcceptTrade as u32).to_le_bytes();
+            let sent = transport.sent.0.lock().unwrap();
+            let accepts = sent
+                .iter()
+                .filter(|packet| packet.windows(4).any(|bytes| bytes == opcode))
+                .count();
+            assert_eq!(accepts, usize::from(!changes), "changed: {changes}");
+        }
     }
 
     /// The server doesn't send a close to a player who leaves.
