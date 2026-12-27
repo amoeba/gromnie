@@ -31,6 +31,8 @@ use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
+use gromnie_server_core::rooms::Rooms;
+use gromnie_server_core::rooms::store as room_store;
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
@@ -90,6 +92,11 @@ impl From<CharacterRow> for CharacterRecord {
             delete_at: row.delete_at,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RoomsRow {
+    rooms: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1372,6 +1379,33 @@ impl Store for D1Store {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .world
+                .prepare(room_store::get(None))
+                .bind(&[JsValue::from_f64(landblock.into())])
+                .map_err(err)?;
+            let rows = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<RoomsRow> = rows.results().map_err(err)?;
+            let parts: Vec<String> = rows.into_iter().map(|row| row.rooms).collect();
+            room_store::from_parts(&parts)
+        })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(room_store::exist(None));
+            let has_rooms: Option<f64> = SendFuture::new(stmt.first(Some("has_rooms")))
+                .await
+                .map_err(err)?;
+            Ok(has_rooms == Some(1.0))
         })
     }
 

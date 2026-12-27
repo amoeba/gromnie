@@ -187,8 +187,13 @@ impl Position {
         })
     }
 
-    fn is_indoors(&self) -> bool {
+    pub(crate) fn is_indoors(&self) -> bool {
         self.cell & 0xFFFF >= 0x100
+    }
+
+    /// The landblock as one number, and the cell in it. Indoors, that's a room.
+    pub(crate) fn room(&self) -> (u16, u16) {
+        ((self.cell >> 16) as u16, self.cell as u16)
     }
 
     fn landblock(&self) -> [u32; 2] {

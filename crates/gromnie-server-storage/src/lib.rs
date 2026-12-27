@@ -48,6 +48,8 @@ use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
+use gromnie_server_core::rooms::store as room_store;
+use gromnie_server_core::rooms::{AllRooms, Rooms};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp};
@@ -102,6 +104,12 @@ fn look_tables_as_json(tables: &ImportedLooks) -> Result<look_store::Rows, Store
 pub fn look_tables_as_sql(tables: &ImportedLooks) -> Result<String, StoreError> {
     let statements = look_store::replace(None, &look_tables_as_json(tables)?)?;
     Ok(statements.join("\n") + "\n")
+}
+
+/// SQL that replaces which rooms can be seen from which, for a D1 database, in
+/// parts. SQLite databases have `SqliteStore::set_rooms`.
+pub fn rooms_as_sql(rooms: &AllRooms) -> impl Iterator<Item = String> {
+    room_store::replace(None, rooms).map(|statement| statement + "\n")
 }
 
 /// Attach the database at `path`, and check that it can be written: SQLite
@@ -258,6 +266,17 @@ impl SqliteStore {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
         for statement in statements {
+            transaction.execute_batch(&statement).map_err(err)?;
+        }
+        transaction.commit().map_err(err)
+    }
+
+    /// Replace which rooms can be seen from which, for the operator. A server keeps
+    /// what it has read until it's started again.
+    pub fn set_rooms(&self, rooms: &AllRooms) -> Result<(), StoreError> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for statement in room_store::replace(WORLD, rooms) {
             transaction.execute_batch(&statement).map_err(err)?;
         }
         transaction.commit().map_err(err)
@@ -1339,6 +1358,29 @@ impl Store for SqliteStore {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut query = conn.prepare(&room_store::get(WORLD)).map_err(err)?;
+            let parts = query
+                .query_map([landblock], |row| row.get(0))
+                .map_err(err)?;
+            let parts: Vec<String> = parts.collect::<Result<_, _>>().map_err(err)?;
+            room_store::from_parts(&parts)
+        })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            self.lock()?
+                .query_row(&room_store::exist(WORLD), [], |row| row.get(0))
+                .map_err(err)
         })
     }
 

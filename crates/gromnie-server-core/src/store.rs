@@ -61,6 +61,7 @@ use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
+use crate::rooms::{AllRooms, Rooms};
 use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp};
 
@@ -580,6 +581,16 @@ pub trait Store: Send + Sync + 'static {
         ids: Vec<u32>,
     ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>>;
 
+    /// Which rooms of a landblock can be seen from which. `None` if the operator
+    /// didn't import any for it, which only they can.
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>>;
+
+    /// Whether the operator imported any rooms.
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
     /// an error.
@@ -743,6 +754,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let items = definitions::schema(prefix);
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
+    let rooms = crate::rooms::store::schema(prefix);
     let recipes = recipes::schema(prefix);
     let spells = spells::schema(prefix);
     let npcs = npcs::schema(prefix);
@@ -753,7 +765,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let contracts = contracts::world_schema(prefix);
     let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {contracts} {placements}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {rooms} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {contracts} {placements}"
     )
 }
 
@@ -774,6 +786,7 @@ pub struct MemoryStore {
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
     looks: Arc<Mutex<ImportedLooks>>,
+    rooms: Arc<Mutex<AllRooms>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
     /// By ID.
@@ -851,6 +864,12 @@ impl MemoryStore {
     /// Replace what characters can look like, for the operator.
     pub fn set_look_tables(&self, tables: ImportedLooks) -> Result<(), StoreError> {
         *lock(&self.looks)? = tables;
+        Ok(())
+    }
+
+    /// Replace which rooms can be seen from which, for the operator.
+    pub fn set_rooms(&self, rooms: AllRooms) -> Result<(), StoreError> {
+        *lock(&self.rooms)? = rooms;
         Ok(())
     }
 
@@ -1504,6 +1523,17 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.portals.to_vec()) })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.rooms)?.get(&landblock).cloned()) })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(!lock(&self.rooms)?.is_empty()) })
     }
 
     fn fixtures(

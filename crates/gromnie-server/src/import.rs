@@ -1,28 +1,34 @@
-//! Reading what the server needs from the operator's own `client_portal.dat`.
+//! Reading what the server needs from the files of the operator's own client.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use asheron_rs::dat::reader::{SyncDatFileReader, SyncFileRangeReader};
 use asheron_rs::dat::{
     CharGenLooks, ClothingTable, DatDatabase, DatDatabaseHeader, DatDirectoryEntry, DatFile,
-    DatFileRead, PaletteSet,
+    DatFileRead, EnvCell, PaletteSet,
 };
 use gromnie_server_core::looks::tables::{self, Tables};
+use gromnie_server_core::rooms::{AllRooms, Rooms};
 
 /// What data files start their header with: "BT".
 const DATABASE: u32 = 0x5442;
 /// Which data file it is: ACE's `DatDatabaseType.Portal`.
 const PORTAL: u32 = 1;
+/// The same for `DatDatabaseType.Cell`.
+const CELL: u32 = 2;
 /// What each block of the file starts with: where the next block is.
 const BLOCK_POINTER_SIZE: u32 = size_of::<u32>() as u32;
 /// The file about character creation. Its first 4 bytes are this ID.
 const CHARACTER_GENERATOR: u32 = 0x0E00_0002;
 /// More than any file that's read here has: the largest is about 200 KB.
 const LARGEST_FILE: u32 = 10_000_000;
+/// The numbers of rooms in a landblock. Its other files are about the land.
+const ROOMS: RangeInclusive<u32> = 0x100..=0xFFFD;
 
 /// Refuses to go to the same place twice. asheron-rs goes to each block of the
 /// directories once, and would never finish if they contained themselves.
@@ -49,18 +55,19 @@ impl<R: Seek> Seek for Once<R> {
     }
 }
 
-struct Portal {
+struct DataFile {
     reader: SyncFileRangeReader<File>,
     block_size: usize,
     files: HashMap<u32, DatDirectoryEntry>,
 }
 
-impl Portal {
-    fn open(path: &Path) -> Result<Self, String> {
+impl DataFile {
+    /// `name` is what the client calls this kind of data file.
+    fn open(path: &Path, kind: u32, name: &str) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|err| err.to_string())?;
         let header = DatDatabaseHeader::read(&mut file).map_err(|err| err.to_string())?;
-        if (header.file_type, header.data_set) != (DATABASE, PORTAL) {
-            return Err("it isn't a client_portal.dat".into());
+        if (header.file_type, header.data_set) != (DATABASE, kind) {
+            return Err(format!("it isn't a {name}"));
         }
         // asheron-rs would panic or never finish.
         if header.block_size <= BLOCK_POINTER_SIZE {
@@ -100,7 +107,7 @@ impl Portal {
 
 /// What players can look like.
 pub fn looks(client_portal: &Path) -> Result<Tables, String> {
-    let mut portal = Portal::open(client_portal)?;
+    let mut portal = DataFile::open(client_portal, PORTAL, "client_portal.dat")?;
     let bytes = portal.read(CHARACTER_GENERATOR)?;
     let mut reader = Cursor::new(bytes);
     reader.set_position(4);
@@ -111,6 +118,27 @@ pub fn looks(client_portal: &Path) -> Result<Tables, String> {
         |id| portal.borrow_mut().parse::<PaletteSet>(id),
         |id| portal.borrow_mut().parse::<ClothingTable>(id),
     )
+}
+
+/// Which rooms can be seen from which.
+pub fn rooms(client_cell: &Path) -> Result<AllRooms, String> {
+    let mut cells = DataFile::open(client_cell, CELL, "client_cell_1.dat")?;
+    let ids = cells.files.keys().copied();
+    let mut ids: Vec<u32> = ids.filter(|id| ROOMS.contains(&(id & 0xFFFF))).collect();
+    if ids.is_empty() {
+        return Err("it has no rooms".into());
+    }
+    ids.sort_unstable();
+    let mut all = AllRooms::new();
+    for landblock in ids.chunk_by(|a, b| a >> 16 == b >> 16) {
+        let mut rooms = Vec::new();
+        for id in landblock {
+            let room: EnvCell = cells.parse(*id)?;
+            rooms.push((*id as u16, room.is_seen_outside(), room.visible_cells));
+        }
+        all.insert((landblock[0] >> 16) as u16, Rooms::new(rooms));
+    }
+    Ok(all)
 }
 
 #[cfg(test)]
@@ -141,7 +169,7 @@ mod tests {
     }
 
     /// A data file with these files, by ID.
-    fn data_file(files: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    fn data_file(kind: u32, files: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let mut data = vec![0; 0x400];
         let mut directory = Vec::new();
         add(&mut directory, &[0; ROOT_BRANCHES]);
@@ -156,7 +184,7 @@ mod tests {
         directory.resize(0x6B4, 0);
         let root = add_blocks(&mut data, &directory);
         let mut header = Vec::new();
-        add(&mut header, &[DATABASE, BLOCK_SIZE as u32, 0, PORTAL]);
+        add(&mut header, &[DATABASE, BLOCK_SIZE as u32, 0, kind]);
         add(&mut header, &[0, 0, 0, 0, root]);
         data[0x140..][..header.len()].copy_from_slice(&header);
         data
@@ -216,13 +244,17 @@ mod tests {
         (CHARACTER_GENERATOR, contents)
     }
 
-    fn import(name: &str, data: &[u8]) -> Result<Tables, String> {
+    fn import<T>(
+        name: &str,
+        data: &[u8],
+        read: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         let name = format!("gromnie-import-{name}-{}.dat", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, data).unwrap();
-        let tables = looks(&path);
+        let found = read(&path);
         std::fs::remove_file(path).unwrap();
-        tables
+        found
     }
 
     #[test]
@@ -235,7 +267,7 @@ mod tests {
             palette_set(HAIR_COLORS, &[0x0400_0200]),
             hat(0x0200_0001),
         ];
-        let tables = import("whole", &data_file(&files)).unwrap();
+        let tables = import("whole", &data_file(PORTAL, &files), looks).unwrap();
         let hat = &tables.clothing[&HAT];
         assert_eq!(hat.fits[&0x0200_0001].parts, [(16, 0x0100_0007)]);
         let textures = &hat.fits[&0x0200_0001].textures;
@@ -253,17 +285,60 @@ mod tests {
     #[test]
     fn missing_files_are_named() {
         let files = [character_generator(), palette_set(SKINS, &[1])];
-        let err = import("missing", &data_file(&files)).unwrap_err();
+        let err = import("missing", &data_file(PORTAL, &files), looks).unwrap_err();
         assert!(err.contains("0x0F000002"), "{err}");
     }
 
     #[test]
     fn directories_that_contain_themselves_are_refused() {
-        let mut data = data_file(&[character_generator()]);
+        let mut data = data_file(PORTAL, &[character_generator()]);
         let root = data[0x160..0x164].to_vec();
         let start = u32::from_le_bytes([root[0], root[1], root[2], root[3]]) as usize;
         data[start + 4..start + 8].copy_from_slice(&root); // The first branch
-        let err = import("loop", &data).unwrap_err();
+        let err = import("loop", &data, looks).unwrap_err();
         assert!(err.contains("circles"), "{err}");
+    }
+
+    /// A room with a surface and a portal.
+    fn room(id: u32, flags: u32, sees: &[u16]) -> (u32, Vec<u8>) {
+        let mut contents = Vec::new();
+        add(&mut contents, &[id, flags, id]);
+        contents.extend([1, 1]);
+        contents.extend((sees.len() as u16).to_le_bytes());
+        contents.extend([0; 2 + 4 + 28 + 8]); // Up to the portal
+        contents.extend(sees.iter().flat_map(|room| room.to_le_bytes()));
+        (id, contents)
+    }
+
+    #[test]
+    fn rooms_are_read_from_a_data_file() {
+        let land = (0x0107_FFFF, vec![1, 2, 3]);
+        let files = [
+            room(0x0107_0100, 0, &[0x101, 0x102]),
+            room(0x0107_0101, 1, &[0x100]),
+            land,
+            room(0xA9B4_0100, 0, &[]),
+        ];
+        let all = import("rooms", &data_file(CELL, &files), rooms).unwrap();
+        let first = [
+            (0x100, false, vec![0x101, 0x102]),
+            (0x101, true, vec![0x100]),
+        ];
+        let second = [(0x100, false, vec![])];
+        let expected = [(0x0107, Rooms::new(first)), (0xA9B4, Rooms::new(second))];
+        assert_eq!(all, expected.into());
+    }
+
+    #[test]
+    fn other_data_files_have_no_rooms() {
+        let portal = data_file(PORTAL, &[character_generator()]);
+        let err = import("portal", &portal, rooms).unwrap_err();
+        assert!(err.contains("client_cell_1.dat"), "{err}");
+        let err = import("land", &data_file(CELL, &[(0xFFFF, vec![0])]), rooms).unwrap_err();
+        assert!(err.contains("no rooms"), "{err}");
+        let (id, mut contents) = room(0x0107_0100, 0, &[0x101]);
+        contents.pop();
+        let err = import("short", &data_file(CELL, &[(id, contents)]), rooms).unwrap_err();
+        assert!(err.contains("0x01070100"), "{err}");
     }
 }

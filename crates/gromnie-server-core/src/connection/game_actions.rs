@@ -740,16 +740,15 @@ impl Connection {
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_recall(&name));
+                    outputs.extend(self.handle_recall(&name).await);
                 }
                 opcode @ (GAME_ACTION_MOVEMENT_MOVE_TO_STATE
                 | GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION
                 | GAME_ACTION_MOVEMENT_JUMP) => {
-                    outputs.extend(self.handle_movement(
-                        opcode,
-                        action.sequence,
-                        &action.action_data,
-                    ));
+                    outputs.extend(
+                        self.handle_movement(opcode, action.sequence, &action.action_data)
+                            .await,
+                    );
                 }
                 opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
