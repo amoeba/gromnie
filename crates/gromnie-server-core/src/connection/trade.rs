@@ -422,6 +422,10 @@ impl Connection {
         let mut outputs = self.build_status("The items are being traded...");
         outputs.extend(self.build_new_totals(&swapped.gave, &swapped.got));
         for item in swapped.gave {
+            if let Some(slots) = item.worn_in() {
+                outputs.extend(self.build_taken_off(item.id, slots));
+                self.shed(&item);
+            }
             let kind = container_type(&item);
             outputs.extend(self.build_item_position(item.id, swapped.partner, 0, kind));
         }

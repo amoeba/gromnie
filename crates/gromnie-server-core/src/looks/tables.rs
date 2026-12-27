@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use asheron_rs::dat::{self, CharGenLooks, ClothingTable, GearCG, PaletteSet, SexCG};
-use asheron_rs::enums::HeritageGroup;
+use asheron_rs::enums::{CoverageMask, HeritageGroup};
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use serde::{Deserialize, Serialize};
 
@@ -148,26 +148,33 @@ impl LookTable {
         })
     }
 
-    /// The clothes in `looks`, in the order that they're put on. It leaves out
-    /// those that nobody can choose.
+    /// The clothes in `looks`, without those that nobody can choose. The order says
+    /// nothing: `clothing::dress` puts them in layers, along with what's worn.
     ///
-    /// TODO: this is the order of the creation screen. In retail's world, a
-    /// doublet was below the trousers, because of the priority that its item
-    /// has. That will come with the items.
+    /// They cover what retail's Cloth Cap, Pants, Shirt and Shoes did.
+    /// TODO: other items for the same slots covered something else: in retail's
+    /// world, a doublet was below the trousers.
     pub(crate) fn outfit(&self, looks: &Looks) -> Vec<Worn> {
-        let worn = |choices: &[u32], garment: &Garment| {
+        let shirt = CoverageMask::CHEST_UNDERWEAR
+            | CoverageMask::UPPER_ARMS_UNDERWEAR
+            | CoverageMask::LOWER_ARMS_UNDERWEAR;
+        let trousers = CoverageMask::ABDOMEN_UNDERWEAR
+            | CoverageMask::UPPER_LEGS_UNDERWEAR
+            | CoverageMask::LOWER_LEGS_UNDERWEAR;
+        let worn = |coverage, choices: &[u32], garment: &Garment| {
             let color = garment.palette_template;
             Some(Worn {
+                coverage,
                 clothing_id: *pick(choices, garment.style)?,
                 palette_template: self.clothing_colors.contains(&color).then_some(color)?,
                 hue: garment.hue?,
             })
         };
         [
-            worn(&self.hats, &looks.hat),
-            worn(&self.trousers, &looks.trousers),
-            worn(&self.shirts, &looks.shirt),
-            worn(&self.shoes, &looks.shoes),
+            worn(CoverageMask::HEAD, &self.hats, &looks.hat),
+            worn(trousers, &self.trousers, &looks.trousers),
+            worn(shirt, &self.shirts, &looks.shirt),
+            worn(CoverageMask::FEET, &self.shoes, &looks.shoes),
         ]
         .into_iter()
         .flatten()
@@ -184,7 +191,7 @@ impl LookTable {
         &self,
         looks: &Looks,
         setup: CharacterSetup,
-        worn: &[(Worn, Clothing)],
+        worn: &[(Worn, &Clothing)],
     ) -> Option<Look> {
         let hair = pick(&self.hair_styles, looks.hair_style)?;
         let eyes = pick(&self.eyes, looks.eyes)?.on(hair);
