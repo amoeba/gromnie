@@ -66,6 +66,7 @@ mod spells;
 mod staff;
 mod state;
 mod suicides;
+mod tinkering;
 mod titles;
 mod trade;
 mod training;

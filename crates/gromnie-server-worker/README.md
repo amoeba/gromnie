@@ -146,7 +146,10 @@ whose `own_values` make no sense, but keep it.
 Bags of salvage also have `items`, which is how many items went into them. Their
 `workmanship` is then that of all these items together, and the column `uses` has the
 units, up to 100: `value=1681;material=64;workmanship=6;items=1` with 5 `uses` is
-"Salvage (5)". A bag without `own_values` can't be combined with others.
+"Salvage (5)". A bag without `own_values` can't be combined with others, or used on anything.
+
+Tinkered items also have `tinkers`, which is how often that was done, and `tinkerer`, the
+name of whoever did it last: `armor=150;workmanship=3;tinkers=1;tinkerer=Ari`.
 
 What kinds of items there are is in the `item_definitions` table of the
 `gromnie-world` database. The rows with `temporary` = 1 come with the server,

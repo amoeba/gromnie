@@ -10,7 +10,7 @@ use asheron_rs::enums::MaterialType;
 use super::Definition;
 
 /// These values are its own. The first three replace those of its definition.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     pub value: Option<u32>,
     pub armor: Option<u32>,
@@ -21,11 +21,17 @@ pub struct Values {
     pub workmanship: Option<u32>,
     /// How many items were salvaged for it. Only bags of salvage have this.
     pub items: Option<u32>,
+    /// How often it was tinkered.
+    pub tinkers: Option<u32>,
+    /// The name of the player who did it last.
+    pub tinkerer: Option<Arc<str>>,
 }
 
+const TINKERER: &str = "tinkerer";
+
 impl Values {
-    /// Each with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 6] {
+    /// Each number with the name that it has in the text.
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 7] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
@@ -33,6 +39,7 @@ impl Values {
             ("material", &mut self.material),
             ("workmanship", &mut self.workmanship),
             ("items", &mut self.items),
+            ("tinkers", &mut self.tinkers),
         ]
     }
 
@@ -41,6 +48,12 @@ impl Values {
         let mut values = Self::default();
         for part in text.split(';') {
             let (name, number) = part.split_once('=')?;
+            if name == TINKERER {
+                if number.is_empty() || values.tinkerer.replace(number.into()).is_some() {
+                    return None;
+                }
+                continue;
+            }
             let mut named = values.named().into_iter();
             let (_, value) = named.find(|(other, _)| *other == name)?;
             if value.replace(number.parse().ok()?).is_some() {
@@ -53,7 +66,11 @@ impl Values {
     fn text(mut self) -> String {
         let values = self.named().into_iter();
         let there = values.filter_map(|(name, value)| Some(format!("{name}={}", (*value)?)));
-        there.collect::<Vec<_>>().join(";")
+        let mut there: Vec<_> = there.collect();
+        if let Some(name) = &self.tinkerer {
+            there.push(format!("{TINKERER}={name}"));
+        }
+        there.join(";")
     }
 }
 
@@ -66,12 +83,11 @@ pub struct Own {
 }
 
 impl Own {
-    /// `None` if there are no values.
+    /// `None` if there are no values, or if they couldn't be read again.
     pub fn new(values: Values) -> Option<Self> {
-        (values != Values::default()).then(|| Self {
-            text: values.text().into(),
-            values,
-        })
+        let text = values.clone().text();
+        let own = Self::parse(&text.into())?;
+        (own.values == values).then_some(own)
     }
 
     pub(crate) fn parse(text: &Arc<str>) -> Option<Self> {
@@ -110,5 +126,50 @@ impl Own {
     /// `None` for one that the client doesn't know, too.
     pub(crate) fn material(&self) -> Option<MaterialType> {
         self.values.material?.try_into().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_read_as_they_were_written() {
+        let values = Values {
+            armor: Some(150),
+            tinkers: Some(1),
+            tinkerer: Some("Ari Al'Dun".into()),
+            ..Values::default()
+        };
+        let own = Own::new(values.clone()).unwrap();
+        assert_eq!(&**own.text(), "armor=150;tinkers=1;tinkerer=Ari Al'Dun");
+        assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+    }
+
+    #[test]
+    fn text_that_makes_no_sense_has_no_values() {
+        for text in [
+            "",
+            "tinkerer=",
+            "tinkerer=Ari;tinkerer=Bo",
+            "tinkers=Ari",
+            "tinkers=1;tinkers=2",
+            "color=1",
+        ] {
+            assert_eq!(Own::parse(&text.into()), None, "{text}");
+        }
+        assert_eq!(Own::new(Values::default()), None);
+    }
+
+    /// Nobody can have such a name, but it would hide the item.
+    #[test]
+    fn values_that_could_not_be_read_again_are_refused() {
+        for name in ["", "Ari;armor=9999"] {
+            let values = Values {
+                tinkerer: Some(name.into()),
+                ..Values::default()
+            };
+            assert_eq!(Own::new(values), None, "{name}");
+        }
     }
 }

@@ -68,6 +68,10 @@ pub(crate) struct ItemSequences {
     pub(crate) amount: u8,
     /// Of how often it can still be used.
     pub(crate) uses: u8,
+    /// Of who tinkered it.
+    pub(crate) tinkerer: u8,
+    /// Of its icon.
+    pub(crate) icon: u8,
     /// Of where it is in the world.
     pub(crate) position: u16,
 }

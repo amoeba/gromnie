@@ -1,0 +1,384 @@
+//! Integration tests for tinkering: using a full bag of salvage on an item.
+//!
+//! The messages, their order and their texts are those of four successes and a failure in a
+//! retail capture from Frostfell, and of three refusals in others, all from January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{
+    ConfirmationType, EquipMask, GameAction, GameEvent, MaterialType, PropertyInt, PropertyString,
+    S2CMessage, SkillId, WeenieError,
+};
+use asheron_rs::gameevents::CharacterConfirmationRequest;
+use common::examining::*;
+use common::items::*;
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::own::Values;
+use gromnie_server_core::items::{Definition, NewItem};
+use gromnie_server_core::skills;
+use gromnie_server_core::store::Store;
+
+const BAG: u32 = 20993;
+const GIRTH: u32 = 415;
+const WAR_AXE: u32 = 31769;
+const UST: u32 = 20646;
+/// `UseCraftingChanceOfSuccessDialog` in ACE's `CharacterOption`
+const SHOW_CHANCE: u32 = 0x1A;
+
+/// A full one, from this many items, whose workmanship is this much together
+fn bag(workmanship: u32, items: u32) -> NewItem {
+    let values = Values {
+        value: Some(5000),
+        material: Some(MaterialType::Steel as u32),
+        workmanship: Some(workmanship),
+        items: Some(items),
+        ..Values::default()
+    };
+    special(BAG, values)
+}
+
+fn girth(tinkers: Option<u32>) -> NewItem {
+    let values = Values {
+        value: Some(2030),
+        armor: Some(130),
+        material: Some(MaterialType::Gold as u32),
+        workmanship: Some(3),
+        tinkers,
+        ..Values::default()
+    };
+    special(GIRTH, values)
+}
+
+/// With armor, which clothes don't have here yet
+fn clothes(class: u32) -> NewItem {
+    let values = Values {
+        armor: Some(10),
+        workmanship: Some(3),
+        ..Values::default()
+    };
+    special(class, values)
+}
+
+/// Ari has these, and has trained Armor Tinkering with this in both attributes that count.
+async fn workshop(attributes: u32, items: &[NewItem]) -> (Test, Player, Vec<u32>) {
+    let test = Test::new().await;
+    let mut stats = CharacterStats::new();
+    for attribute in &mut stats.attributes {
+        attribute.innate = attributes;
+    }
+    let tinkering = skills::info(SkillId::ArmorTinkering as u32).unwrap();
+    let price = tinkering.training_cost;
+    stats.train_skill(tinkering, price, 1).unwrap();
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let ids = test.fill(items).await;
+    let ari = test.play().await;
+    (test, ari, ids)
+}
+
+/// Use an item on another, and wait until the clap is over. Returns what comes after it.
+async fn tinker(player: &mut Player, source: u32, target: u32) -> Vec<Received> {
+    let request = action(GameAction::InventoryUseWithTargetEvent, &[source, target]);
+    let started = player.send(request).await;
+    let clap = S2CMessage::MovementSetObjectMovement as u32;
+    assert_eq!(opcodes(&started), [clap]);
+    player.wake().await
+}
+
+/// The same, with the dialog. Returns its number and text.
+async fn ask(player: &mut Player, source: u32, target: u32) -> (u32, String) {
+    let option = action(
+        GameAction::CharacterPlayerOptionChangedEvent,
+        &[SHOW_CHANCE, 1],
+    );
+    assert!(player.send(option).await.is_empty());
+    let received = tinker(player, source, target).await;
+    let asked = event(&received, GameEvent::CharacterConfirmationRequest);
+    let asked: CharacterConfirmationRequest = read(asked);
+    assert_eq!(asked.confirmation_type, ConfirmationType::Craft);
+    (asked.context_id, asked.text)
+}
+
+async fn say_yes(player: &mut Player, number: u32) -> Vec<Told> {
+    let answer = [ConfirmationType::Craft as u32, number, 1];
+    tell(
+        player,
+        action(GameAction::CharacterConfirmationResponse, &answer),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn steel_makes_armor_stronger() {
+    let items = [bag(43, 6), girth(None)];
+    let (test, mut ari, ids) = workshop(1000, &items).await;
+    let [bag, girth] = ids[..] else { panic!() };
+    let before = examine(&mut ari, girth).await;
+    let definitions = test.store.inner.item_definitions(&[GIRTH]).await;
+    let Definition { icon, burden, .. } = definitions.unwrap().remove(0);
+    let text = "Ari successfully applies the Steel Salvage (100) (workmanship 7.17) to the Gold Chainmail Girth.";
+    assert_eq!(
+        told(&tinker(&mut ari, bag, girth).await),
+        [
+            Told::Burden(burden as i32),
+            Told::TinkeredBy(girth, "Ari".into()),
+            Told::Icon(girth, 0x0600_0000 | icon),
+            Told::Crafted(text.into()),
+            Told::Gone(bag),
+            Told::Used(WeenieError::None),
+            Told::Changed(girth, "Chainmail Girth".into(), 2030),
+        ]
+    );
+    assert_eq!(test.has().await, [(girth, 1, 0)]);
+    let mut expected = before;
+    let ints = &mut expected.ints;
+    ints.insert(PropertyInt::ArmorLevel as u32, 150);
+    ints.insert(PropertyInt::NumTimesTinkered as u32, 1);
+    let by = PropertyString::TinkerName as u32;
+    expected.strings.insert(by, "Ari".into());
+    assert_eq!(examine(&mut ari, girth).await, expected);
+}
+
+/// In the capture, that was after a dialog with 96 percent.
+#[tokio::test]
+async fn failing_destroys_both() {
+    let items = [bag(10, 1), girth(Some(9))];
+    let (test, mut ari, ids) = workshop(10, &items).await;
+    let [bag, girth] = ids[..] else { panic!() };
+    let (number, text) = ask(&mut ari, bag, girth).await;
+    assert_eq!(
+        text,
+        "You determine that you have a 0 percent chance to succeed."
+    );
+    assert_eq!(test.has().await, [(bag, 1, 0), (girth, 1, 0)]);
+    let text = "Ari fails to apply the Steel Salvage (100) (workmanship 10.00) to the Gold Chainmail Girth. The target is destroyed.";
+    assert_eq!(
+        say_yes(&mut ari, number).await,
+        [
+            Told::Burden(0),
+            Told::Crafted(text.into()),
+            Told::Gone(bag),
+            Told::Gone(girth),
+            Told::Used(WeenieError::None),
+        ]
+    );
+    assert_eq!(test.has().await, []);
+}
+
+/// The first is in the captures, the other text is from the ACE-World database.
+#[tokio::test]
+async fn it_takes_a_full_bag_and_an_item_with_less_than_10_tinkers() {
+    let steel = Values {
+        material: Some(MaterialType::Steel as u32),
+        workmanship: Some(3),
+        ..Values::default()
+    };
+    let items = [
+        bag(8, 1),
+        girth(Some(10)),
+        NewItem::new(UST, 1),
+        special(GIRTH, steel),
+        girth(Some(9)),
+    ];
+    let (test, mut ari, ids) = workshop(1000, &items).await;
+    let salvage = action(
+        GameAction::InventoryCreateTinkeringTool,
+        &[ids[2], 1, ids[3]],
+    );
+    tell(&mut ari, salvage).await;
+    let not_full = ids[4] + 1;
+    let before = test.has().await;
+    for (bag, girth, text) in [
+        (
+            ids[0],
+            ids[1],
+            "The target item has been tinkered too many times already!",
+        ),
+        (not_full, ids[4], "The material is not complete!"),
+    ] {
+        let refused = WeenieError::YouDoNotPassCraftingRequirements;
+        assert_eq!(
+            told(&tinker(&mut ari, bag, girth).await),
+            [
+                Told::Text(text.into()),
+                Told::Mistake(refused.clone()),
+                Told::Used(refused),
+            ]
+        );
+    }
+    assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn steel_is_only_for_armor_with_workmanship() {
+    let axe = Values {
+        workmanship: Some(5),
+        ..Values::default()
+    };
+    let items = [
+        bag(8, 1),
+        NewItem::new(GIRTH, 1),
+        special(WAR_AXE, axe),
+        bag(8, 1),
+        clothes(SHIRT),
+    ];
+    let (test, mut ari, ids) = workshop(1000, &items).await;
+    let before = test.has().await;
+    for (target, name) in [
+        (ids[1], "Chainmail Girth"),
+        (ids[2], "War Axe"),
+        (ids[3], "Salvage (100)"),
+        (ids[4], "Shirt"),
+    ] {
+        let refused = WeenieError::CraftGeneralErrorNoUiMsg;
+        let text = format!("You cannot use Salvage (100) on {name}.");
+        assert_eq!(
+            told(&tinker(&mut ari, ids[0], target).await),
+            [
+                Told::Status(text),
+                Told::Mistake(refused.clone()),
+                Told::Used(refused),
+            ]
+        );
+    }
+    assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn tinkering_needs_a_trained_skill() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    ari.log_off().await;
+    let untrained = CharacterStats::new();
+    test.store
+        .inner
+        .save_stats(test.ari, &untrained)
+        .await
+        .unwrap();
+    let before = test.has().await;
+    let mut ari = test.play().await;
+    let refused = WeenieError::YouAreNotTrainedInThatTradeSkill;
+    assert_eq!(
+        told(&tinker(&mut ari, ids[0], ids[1]).await),
+        [Told::Mistake(refused.clone()), Told::Used(refused)]
+    );
+    assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn everyone_near_reads_about_it() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    test.server.wait(5);
+    bob.pushed();
+    let own = told(&tinker(&mut ari, ids[0], ids[1]).await);
+    let is_text = |it: &&Told| matches!(it, Told::Crafted(_));
+    let text = own.iter().find(is_text).unwrap();
+    let others = bob.pushed();
+    let clap = S2CMessage::MovementSetObjectMovement as u32;
+    let others: Vec<_> = others.into_iter().filter(|it| it.0 != clap).collect();
+    assert_eq!(told(&others), std::slice::from_ref(text));
+    let again = ari.pushed();
+    assert!(!told(&again).iter().any(|it| is_text(&it)), "{again:?}");
+}
+
+#[tokio::test]
+async fn worn_armor_can_be_tinkered_or_destroyed() {
+    for (attributes, tinkers) in [(1000, None), (10, Some(9))] {
+        let items = [bag(8, 1), girth(tinkers)];
+        let (test, mut ari, ids) = workshop(attributes, &items).await;
+        let [bag, girth] = ids[..] else { panic!() };
+        tell(&mut ari, wear(girth, EquipMask::ABDOMEN)).await;
+        let told = told(&tinker(&mut ari, bag, girth).await);
+        let items = test.store.inner.list_items(test.ari).await.unwrap();
+        if tinkers.is_none() {
+            // It still counts as what the player wears.
+            assert_eq!(told[0], Told::Burden(466));
+            let [item] = &items[..] else {
+                panic!("{items:?}")
+            };
+            let own = item.own.as_deref().unwrap();
+            assert!(own.contains("armor=150"), "{own}");
+            assert_eq!(item.place, EquipMask::ABDOMEN.bits());
+            assert_eq!(examine(&mut ari, girth).await.ints[&28], 150);
+        } else {
+            assert!(told.contains(&Told::Gone(girth)), "{told:?}");
+            assert_eq!(items, []);
+        }
+    }
+}
+
+/// Or it could be another item than the one that the other player agreed to.
+#[tokio::test]
+async fn offered_items_cannot_be_tinkered() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let _bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    let (number, _) = ask(&mut ari, ids[0], ids[1]).await;
+    let open = action(GameAction::TradeOpenTradeNegotiations, &[bo]);
+    tell(&mut ari, open).await;
+    let offer = action(GameAction::TradeAddToTrade, &[ids[1], 0]);
+    assert_eq!(tell(&mut ari, offer).await, [Told::Offers(ids[1])]);
+    let before = test.has().await;
+    assert_eq!(
+        say_yes(&mut ari, number).await,
+        [Told::Used(WeenieError::TradeItemBeingTraded)]
+    );
+    assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn nothing_changes_if_it_cannot_be_stored() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    let list = || async { test.store.inner.list_items(test.ari).await.unwrap() };
+    let before = list().await;
+    let request = action(GameAction::InventoryUseWithTargetEvent, &[ids[0], ids[1]]);
+    ari.send(request).await;
+    test.store.failing_moves.store(true, Ordering::Relaxed);
+    let refused = WeenieError::CraftGeneralErrorUiMsg;
+    assert_eq!(
+        told(&ari.wake().await),
+        [Told::Mistake(refused.clone()), Told::Used(refused)]
+    );
+    test.store.failing_moves.store(false, Ordering::Relaxed);
+    assert_eq!(list().await, before);
+}
+
+/// Retail's text also had that, for "Gold Chainmail Pauldrons inscribed by" someone.
+#[tokio::test]
+async fn the_text_says_who_inscribed_the_item() {
+    let (_test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    ari.send(inscribe(ids[1], "Mine")).await;
+    let told = told(&tinker(&mut ari, ids[0], ids[1]).await);
+    let text = "Ari successfully applies the Steel Salvage (100) (workmanship 8.00) to the Gold Chainmail Girth inscribed by Ari.";
+    assert!(told.contains(&Told::Crafted(text.into())), "{told:?}");
+}
+
+#[tokio::test]
+async fn players_can_say_no() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    let before = test.has().await;
+    let (number, _) = ask(&mut ari, ids[0], ids[1]).await;
+    let answer = [ConfirmationType::Craft as u32, number, 0];
+    let answer = action(GameAction::CharacterConfirmationResponse, &answer);
+    let refused = WeenieError::YouChickenOut;
+    assert_eq!(
+        tell(&mut ari, answer).await,
+        [Told::Mistake(refused.clone()), Told::Used(refused)]
+    );
+    assert_eq!(test.has().await, before);
+}
+
+/// As in ACE, steel also works on clothes that only cover the head, the hands or the feet.
+#[tokio::test]
+async fn steel_makes_caps_stronger() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), clothes(CAP)]).await;
+    tinker(&mut ari, ids[0], ids[1]).await;
+    assert_eq!(test.has().await, [(ids[1], 1, 0)]);
+    let armor = PropertyInt::ArmorLevel as u32;
+    assert_eq!(examine(&mut ari, ids[1]).await.ints[&armor], 30);
+}

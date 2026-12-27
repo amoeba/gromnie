@@ -21,10 +21,12 @@ use super::items::{parse, total_burden};
 use super::waking::time_left;
 use crate::experience::CharacterStats;
 use crate::items::Item;
-use crate::items::deals::NoDeal;
+use crate::items::deals::{Exchange, NoDeal};
 use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::recipes::{Outcome, Recipe, describe};
+use crate::skills::SkillInfo;
+use crate::tinkering;
 use crate::world::Presence;
 use crate::world::examine::roll;
 
@@ -90,10 +92,10 @@ pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
 }
 
 /// What a player wants to use on what, with everything else that they have.
-struct Attempt {
-    inventory: Inventory,
-    source: Item,
-    target: Item,
+pub(super) struct Attempt {
+    pub(super) inventory: Inventory,
+    pub(super) source: Item,
+    pub(super) target: Item,
 }
 
 impl Attempt {
@@ -104,7 +106,7 @@ impl Attempt {
 }
 
 /// Why nothing came of it.
-enum Failure {
+pub(super) enum Failure {
     NoRecipe,
     Untrained,
     TooHeavy,
@@ -112,15 +114,18 @@ enum Failure {
     NoRoom,
     /// Something went wrong, which is in the log if it's the server's fault.
     Failed,
-    /// It isn't known how good the character is.
+    /// The items or the character aren't good enough, and the player reads why.
+    Unfit(&'static str),
+    /// Something isn't known now, such as how good the character is.
     Unknown(WeenieError),
 }
 
 /// What comes after the clap.
-enum Decision<'a> {
+pub(super) enum Decision {
     /// Show the player this chance first.
     Ask(f64),
-    Do(&'a Outcome),
+    /// Whether it works.
+    Try(bool),
 }
 
 impl Connection {
@@ -262,32 +267,40 @@ impl Connection {
         crafting: Crafting,
         is_confirmed: bool,
     ) -> Vec<Vec<u8>> {
-        let attempt = self.attempt(crafting.source, crafting.target).await;
-        let found = match attempt {
-            Ok(attempt) => self.find_recipe(&attempt).await.map(|it| (attempt, it)),
-            Err(reason) => Err(reason),
-        };
-        let (attempt, recipe) = match found {
-            Ok(found) => found,
+        let attempt = match self.attempt(crafting.source, crafting.target).await {
+            Ok(attempt) => attempt,
             Err(reason) => return self.build_use_done(reason),
         };
-        let outcome = match &recipe {
-            Some(recipe) if !attempt.has_enough(recipe) => Err(Failure::Failed),
-            Some(recipe) => match self.decide(recipe, is_confirmed).await {
-                Ok(Decision::Do(outcome)) => Ok(outcome),
-                Ok(Decision::Ask(chance)) => return self.ask(crafting, chance),
-                Err(failure) => Err(failure),
-            },
-            None => Err(Failure::NoRecipe),
+        let done = match tinkering::find(&attempt.source.stack, &attempt.target.stack) {
+            Some(found) => self.tinker(crafting, &attempt, found, is_confirmed).await,
+            None => self.follow_recipe(crafting, &attempt, is_confirmed).await,
         };
-        let crafted = match outcome {
-            Ok(outcome) => self.craft(&attempt, outcome).await,
-            Err(failure) => Err(failure),
+        done.unwrap_or_else(|failure| self.build_craft_failure(&attempt, failure))
+    }
+
+    async fn follow_recipe(
+        &mut self,
+        crafting: Crafting,
+        attempt: &Attempt,
+        is_confirmed: bool,
+    ) -> Result<Vec<Vec<u8>>, Failure> {
+        let recipe = self.find_recipe(attempt).await.map_err(Failure::Unknown)?;
+        let recipe = recipe.ok_or(Failure::NoRecipe)?;
+        if !attempt.has_enough(&recipe) {
+            return Err(Failure::Failed);
+        }
+        let Some(risk) = &recipe.risk else {
+            return self.craft(attempt, &recipe.made).await;
         };
-        let failure = match crafted {
-            Ok(outputs) => return outputs,
-            Err(failure) => failure,
-        };
+        let chance = |level| risk.chance(level);
+        match self.decide(risk.skill, chance, is_confirmed).await? {
+            Decision::Ask(chance) => Ok(self.ask(crafting, chance)),
+            Decision::Try(true) => self.craft(attempt, &recipe.made).await,
+            Decision::Try(false) => self.craft(attempt, &risk.failed).await,
+        }
+    }
+
+    fn build_craft_failure(&mut self, attempt: &Attempt, failure: Failure) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         let reason = match failure {
             Failure::NoRecipe => {
@@ -297,6 +310,10 @@ impl Connection {
                 WeenieError::CraftGeneralErrorNoUiMsg
             }
             Failure::Untrained => WeenieError::YouAreNotTrainedInThatTradeSkill,
+            Failure::Unfit(text) => {
+                outputs.extend(self.build_textbox_string(text));
+                WeenieError::YouDoNotPassCraftingRequirements
+            }
             Failure::Unknown(reason) => return self.build_use_done(reason),
             Failure::TooHeavy => {
                 outputs.extend(self.build_error(WeenieError::YouAreTooEncumbered));
@@ -359,32 +376,25 @@ impl Connection {
     }
 
     /// Whether it works this time.
-    async fn decide<'a>(
+    pub(super) async fn decide(
         &self,
-        recipe: &'a Recipe,
+        skill: &SkillInfo,
+        chance: impl Fn(u32) -> f64,
         is_confirmed: bool,
-    ) -> Result<Decision<'a>, Failure> {
-        let Some(risk) = &recipe.risk else {
-            return Ok(Decision::Do(&recipe.made));
-        };
+    ) -> Result<Decision, Failure> {
         let (character_id, _) = self.actor_identity();
         let stats = self.load_stats(character_id).await;
         let stats = stats.map_err(Failure::Unknown)?;
-        let level = stats.skill_level(risk.skill).ok_or(Failure::Untrained)?;
-        let chance = risk.chance(level);
+        let chance = chance(stats.skill_level(skill).ok_or(Failure::Untrained)?);
         let presence = self.presence.as_ref();
         if !is_confirmed && presence.is_some_and(|it| it.shows_chance()) {
             return Ok(Decision::Ask(chance));
         }
-        let outcome = match roll() < chance {
-            true => &recipe.made,
-            false => &risk.failed,
-        };
-        Ok(Decision::Do(outcome))
+        Ok(Decision::Try(roll() < chance))
     }
 
     /// Show the chance, and wait for the answer.
-    fn ask(&mut self, crafting: Crafting, chance: f64) -> Vec<Vec<u8>> {
+    pub(super) fn ask(&mut self, crafting: Crafting, chance: f64) -> Vec<Vec<u8>> {
         self.last_question = self.last_question.wrapping_add(1);
         let context_id = self.last_question;
         self.crafting = Some(Crafting {
@@ -420,28 +430,7 @@ impl Connection {
                 return Err(Failure::TooHeavy);
             }
         }
-        // Another connection may play the character since the store was busy.
-        let _locks = self.lock_items(None).await.ok_or(Failure::Failed)?;
-        let moved = match self.store.make_deal(character_id, &exchange.deal).await {
-            Ok(Some(moved)) => moved,
-            Ok(None) => {
-                self.log(&format!("OUTDATED_CRAFT of {character_id}"));
-                return Err(Failure::Failed);
-            }
-            Err(err) => {
-                self.log(&format!("STORE_ERROR make_deal({character_id}): {err}"));
-                return Err(Failure::Failed);
-            }
-        };
-        let (mut outputs, old) =
-            self.settle_exchange("Craft", attempt.target.id, inventory, &mut exchange, moved);
-        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
-        if burden != old.burden() {
-            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
-        }
-        if coins != old.coins() {
-            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
-        }
+        let mut outputs = self.store_craft("Craft", attempt, &mut exchange).await?;
         let (gone, left): (Vec<_>, Vec<_>) = exchange
             .taken
             .iter()
@@ -456,6 +445,39 @@ impl Connection {
         outputs.extend(self.build_use_done(WeenieError::None));
         for item in &exchange.given {
             outputs.extend(self.build_given_item(item));
+        }
+        Ok(outputs)
+    }
+
+    /// Change all of it at once. Returns what the client is told about its burden and coins.
+    pub(super) async fn store_craft(
+        &mut self,
+        what: &str,
+        attempt: &Attempt,
+        exchange: &mut Exchange,
+    ) -> Result<Vec<Vec<u8>>, Failure> {
+        let (character_id, _) = self.actor_identity();
+        // Another connection may play the character since the store was busy.
+        let _locks = self.lock_items(None).await.ok_or(Failure::Failed)?;
+        let moved = match self.store.make_deal(character_id, &exchange.deal).await {
+            Ok(Some(moved)) => moved,
+            Ok(None) => {
+                self.log(&format!("OUTDATED_CRAFT of {character_id}"));
+                return Err(Failure::Failed);
+            }
+            Err(err) => {
+                self.log(&format!("STORE_ERROR make_deal({character_id}): {err}"));
+                return Err(Failure::Failed);
+            }
+        };
+        let (mut outputs, old) =
+            self.settle_exchange(what, attempt.target.id, &attempt.inventory, exchange, moved);
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        if burden != old.burden() {
+            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        }
+        if coins != old.coins() {
+            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
         Ok(outputs)
     }
