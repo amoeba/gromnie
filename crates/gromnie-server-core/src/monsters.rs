@@ -21,6 +21,8 @@ use crate::npcs::{
 const MAX_HEALTH: u32 = 1_000_000;
 /// The biggest that a monster can be, compared to its setup.
 const MAX_SCALE: f32 = 10.0;
+/// The most that damage can be multiplied by.
+const MAX_RESISTANCE: f32 = 10.0;
 
 /// A monster as it's stored: a row of `monster_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -35,6 +37,14 @@ pub struct MonsterRecord {
     pub kind: u32,
     pub level: u32,
     pub health: u32,
+    /// How good it is at evading melee attacks, attributes included.
+    pub melee_defense: u32,
+    /// What protects it from bludgeoning, which bare hands do.
+    ///
+    /// TODO: In ACE and probably in retail, each part of the body has its own.
+    pub bludgeon_armor: u32,
+    /// What bludgeoning damage is multiplied by.
+    pub bludgeon_resistance: f32,
     /// What the client shows when the monster is selected, without the 0x06000000
     /// that such IDs start with.
     pub icon: u32,
@@ -69,6 +79,9 @@ pub(crate) struct Monster {
     pub(crate) kind: u32,
     pub(crate) level: u32,
     pub(crate) max_health: u32,
+    pub(crate) melee_defense: u32,
+    pub(crate) bludgeon_armor: u32,
+    pub(crate) bludgeon_resistance: f32,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
     pub(crate) motions: u32,
@@ -90,6 +103,7 @@ impl MonsterRecord {
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
             && is_readable(&self.name)
             && (1..=MAX_HEALTH).contains(&self.health)
+            && (0.0..=MAX_RESISTANCE).contains(&self.bludgeon_resistance)
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
         let colors = [self.base_palette, self.palette];
@@ -100,6 +114,9 @@ impl MonsterRecord {
             kind: self.kind,
             level: self.level,
             max_health: self.health,
+            melee_defense: self.melee_defense,
+            bludgeon_armor: self.bludgeon_armor,
+            bludgeon_resistance: self.bludgeon_resistance,
             icon: self.icon,
             setup: self.setup,
             motions: self.motions,
@@ -114,7 +131,8 @@ impl MonsterRecord {
 
 /// TODO: These are temporary, until there's data for real ones. They stand a few
 /// steps from where new characters arrive in Holtburg, facing that. What they're
-/// like is from retail captures.
+/// like is from retail captures. How well they defend themselves is from ACE World
+/// 0.9.296, with the armor of an average part of the body.
 pub fn temporary() -> [MonsterRecord; 2] {
     let drudge = MonsterRecord {
         id: 0x7EDE_E100,
@@ -123,6 +141,9 @@ pub fn temporary() -> [MonsterRecord; 2] {
         kind: 3, // Drudge
         level: 8,
         health: 42,
+        melee_defense: 72,
+        bludgeon_armor: 6,
+        bludgeon_resistance: 0.66,
         icon: 0x1035,
         setup: 0x0200_07DD,
         motions: 0x0900_0008,
@@ -145,6 +166,9 @@ pub fn temporary() -> [MonsterRecord; 2] {
         kind: 10, // Rat
         level: 8,
         health: 15,
+        melee_defense: 33,
+        bludgeon_armor: 4,
+        bludgeon_resistance: 1.6,
         icon: 0x103B,
         setup: 0x0200_003D,
         motions: 0x0900_000E,
@@ -163,12 +187,18 @@ pub fn temporary() -> [MonsterRecord; 2] {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 13] = [
+const DEFINITIONS: [(&str, Column); 16] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
     ("level", ANY),
     ("health", Column::Number(1, MAX_HEALTH)),
+    ("melee_defense", ANY),
+    ("bludgeon_armor", ANY),
+    (
+        "bludgeon_resistance",
+        Column::Real(0, MAX_RESISTANCE as i32),
+    ),
     ("icon", ANY),
     ("setup", ANY),
     ("motions", ANY),
@@ -193,11 +223,14 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
             monster.health,
+            monster.melee_defense,
+            monster.bludgeon_armor,
+            monster.bludgeon_resistance,
             looks.map(|id| id.to_string()).join(", "),
             monster.scale,
             monster.base_palette,
@@ -262,7 +295,7 @@ mod tests {
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 13] = [
+        let changes: [fn(&mut MonsterRecord); 15] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -272,6 +305,8 @@ mod tests {
             |monster| monster.name = "日本".into(), // Clients can't show it
             |monster| monster.health = 0,
             |monster| monster.health = MAX_HEALTH + 1,
+            |monster| monster.bludgeon_resistance = -1.0,
+            |monster| monster.bludgeon_resistance = f32::NAN,
             |monster| monster.scale = 0.0,
             |monster| monster.scale = f32::NAN,
             |monster| monster.scale = MAX_SCALE + 1.0,

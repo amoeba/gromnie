@@ -3,27 +3,31 @@
 use asheron_rs::enums::{Command, MovementOption, StanceMode};
 use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
 use asheron_rs::types::{
-    InterpretedMotionState, MovementData, MovementDataType0, ObjectId, PackedMotionCommand, Vector3,
+    InterpretedMotionState, LandcellId, MoveToMovementParameters, MovementData, MovementDataType0,
+    MovementDataType6, ObjectId, Origin, PackedMotionCommand, Vector3,
 };
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::emotes::{BY_PLAYER, clap_command, log_out_command};
 use crate::movement::{
-    Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report, Sequences, Sidestep,
-    Snapshot,
+    CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
+    Sequences, Sidestep, Snapshot,
 };
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
+use crate::world::fights::Strike;
 use crate::world::{Avatar, Changes};
 
 /// Factors for walking backwards and sideways, from ACE and the client.
 const BACKWARDS_SPEED: f32 = 0.65;
 const SIDESTEP_SPEED: f32 = 3.12 / 1.25 * 0.5;
 const MAX_SIDESTEP_SPEED: f32 = 3.0;
+/// How fast players turn to what they hit. It's what retail sent.
+const SWING_TURN_SPEED: f32 = 2.25;
 
 fn write_f32s(out: &mut Vec<u8>, values: &[f32]) {
     for value in values {
@@ -59,13 +63,12 @@ fn encode_position(id: u32, position: &Position, sequences: &Sequences) -> Vec<u
 }
 
 /// Clients don't know how fast others run, so the speeds have to include it.
-fn encode_motion(
-    id: u32,
+fn describe_motion(
     motion: &Motion,
     gestures: Vec<PackedMotionCommand>,
     movement: u16,
     state: &Snapshot,
-) -> Vec<u8> {
+) -> MovementDataType0 {
     let rate = if motion.runs { state.run_rate } else { 1.0 };
     let sideways = (SIDESTEP_SPEED * rate).min(MAX_SIDESTEP_SPEED);
     let forward = motion.forward.map(|forward| match forward {
@@ -79,7 +82,11 @@ fn encode_motion(
         Sidestep::Right => (Command::SideStepRight, sideways),
     });
     let turn = motion.turn.map(|speed| (Command::TurnRight, speed));
-    let mut flags = (gestures.len() as u32) << 7;
+    let (stance, style) = match motion.fights {
+        true => (StanceMode::HandCombat, Some(StanceMode::HandCombat)),
+        false => (StanceMode::NonCombat, None),
+    };
+    let mut flags = (gestures.len() as u32) << 7 | u32::from(motion.fights);
     let is_players_doing = gestures
         .iter()
         .all(|it| it.packed_sequence & BY_PLAYER != 0);
@@ -92,32 +99,84 @@ fn encode_motion(
     let (forward_command, forward_speed) = forward.unzip();
     let (sidestep_command, sidestep_speed) = sidestep.unzip();
     let (turn_command, turn_speed) = turn.unzip();
+    MovementDataType0 {
+        object_movement_sequence: movement,
+        object_server_control_sequence: state.sequences.server_control,
+        autonomous: is_players_doing.into(),
+        option_flags: match motion.charging_jump {
+            true => MovementOption::StandingLongJump,
+            false => MovementOption::None,
+        },
+        stance,
+        state: InterpretedMotionState {
+            flags,
+            current_style: style,
+            forward_command,
+            sidestep_command,
+            turn_command,
+            forward_speed,
+            sidestep_speed,
+            turn_speed,
+            commands: gestures,
+        },
+        sticky_object: None,
+    }
+}
+
+fn encode_movement(id: u32, movement_data: MovementData) -> Vec<u8> {
     protocol::encode_message(&MovementSetObjectMovement {
         object_id: ObjectId(id),
         object_instance_sequence: INSTANCE_SEQUENCE,
-        movement_data: MovementData::Type0(MovementDataType0 {
-            object_movement_sequence: movement,
-            object_server_control_sequence: state.sequences.server_control,
-            autonomous: is_players_doing.into(),
-            option_flags: match motion.charging_jump {
-                true => MovementOption::StandingLongJump,
-                false => MovementOption::None,
-            },
-            stance: StanceMode::NonCombat, // There's no other stance.
-            state: InterpretedMotionState {
-                flags,
-                current_style: None,
-                forward_command,
-                sidestep_command,
-                turn_command,
-                forward_speed,
-                sidestep_speed,
-                turn_speed,
-                commands: gestures,
-            },
-            sticky_object: None,
-        }),
+        movement_data,
     })
+}
+
+/// Someone swings, and turns to the target. That's all they do then.
+fn describe_swing(strike: &Strike) -> MovementDataType0 {
+    const TURNS: u32 = 0x40; // The flag for `turn_speed`
+    let state = &strike.state;
+    let command = PackedMotionCommand {
+        command_id: strike.command.clone(),
+        packed_sequence: state.sequences.gestures & !BY_PLAYER,
+        speed: strike.speed,
+    };
+    let movement = state.sequences.movement;
+    let mut data = describe_motion(&state.motion, vec![command], movement, state);
+    data.option_flags = MovementOption::StickToObject;
+    data.state.flags |= TURNS;
+    data.state.turn_speed = Some(SWING_TURN_SPEED);
+    data.sticky_object = Some(ObjectId(strike.target));
+    data
+}
+
+/// Someone walks up to something to hit it. The numbers are what retail sent for
+/// that, apart from how fast they run.
+fn describe_approach(state: &Snapshot, target: u32, at: &Position) -> MovementDataType6 {
+    let [x, y, z] = at.origin;
+    MovementDataType6 {
+        object_movement_sequence: state.sequences.movement,
+        object_server_control_sequence: state.sequences.server_control,
+        autonomous: 0,
+        option_flags: MovementOption::None,
+        stance: StanceMode::HandCombat,
+        target: ObjectId(target),
+        origin: Origin {
+            landcell: LandcellId(at.cell),
+            location: Vector3 { x, y, z },
+        },
+        move_to_params: MoveToMovementParameters {
+            // Flags that ACE names in MovementParams. asheron-rs has no names for
+            // them. This is the value in all of the captures.
+            bitmember: 0x0041_EFF0,
+            distance_to_object: 0.5,
+            min_distance: 0.1,
+            fail_distance: CHARGING_RANGE,
+            animation_speed: 1.5,
+            walk_run_threshold: 15.0,
+            desired_heading: 0.0,
+        },
+        my_run_rate: state.run_rate,
+    }
 }
 
 fn encode_jump(id: u32, jump: &Jump, sequences: &Sequences) -> Vec<u8> {
@@ -239,15 +298,60 @@ impl Connection {
         movement: u16,
         state: &Snapshot,
     ) -> Vec<Vec<u8>> {
-        let payload = encode_motion(id, motion, gestures, movement, state);
+        let motion = describe_motion(motion, gestures, movement, state);
+        self.build_movement(id, MovementData::Type0(motion))
+    }
+
+    fn build_movement(&mut self, id: u32, data: MovementData) -> Vec<Vec<u8>> {
+        let payload = encode_movement(id, data);
         self.build_object_message(OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
+    }
+
+    /// Tell the client whether its own character is ready to fight.
+    pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let motion = state.motion.standing();
+        let mut data = describe_motion(&motion, Vec::new(), state.sequences.movement, state);
+        data.autonomous = 0; // It's the server's doing.
+        self.build_movement(id, MovementData::Type0(data))
+    }
+
+    /// Have the client walk someone up to something.
+    pub(super) fn build_approach(
+        &mut self,
+        by: u32,
+        state: &Snapshot,
+        target: u32,
+        at: &Position,
+    ) -> Vec<Vec<u8>> {
+        let data = describe_approach(state, target, at);
+        self.build_fighter(by, state, MovementData::Type6(data))
+    }
+
+    /// Show the client someone who swings.
+    pub(super) fn build_swing(&mut self, strike: &Strike) -> Vec<Vec<u8>> {
+        let data = describe_swing(strike);
+        self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
+    }
+
+    /// Tell the client how someone moves in a fight. It knows where its own character
+    /// is.
+    fn build_fighter(&mut self, by: u32, state: &Snapshot, data: MovementData) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        if self.actor_identity().0 != by {
+            outputs.extend(self.build_position(by, state));
+        }
+        outputs.extend(self.build_movement(by, data));
+        outputs
     }
 
     /// Show the client that its own character logs off.
     pub(super) fn build_own_log_out(&mut self, id: u32, state: &Snapshot) -> Vec<Vec<u8>> {
-        let number = self.next_own_motion();
-        let log_out = vec![log_out_command(number)];
-        self.build_motion(id, &Motion::default(), log_out, number, state)
+        let Sequences {
+            movement, gestures, ..
+        } = state.sequences;
+        let commands = vec![log_out_command(gestures)];
+        self.build_motion(id, &Motion::default(), commands, movement, state)
     }
 
     /// Clap while crafting. Returns what the client is told. Whatever else the
@@ -259,16 +363,11 @@ impl Connection {
             return Vec::new();
         };
         let (id, _) = self.actor_identity();
-        let number = self.next_own_motion();
-        let clap = vec![clap_command(number)];
-        self.build_motion(id, &state.motion, clap, number, &state)
-    }
-
-    /// The client only hears how its own character moves if that's the server's
-    /// doing, so those have numbers of their own.
-    fn next_own_motion(&mut self) -> u16 {
-        self.flow.own_motions = self.flow.own_motions.wrapping_add(1);
-        self.flow.own_motions
+        let Sequences {
+            movement, gestures, ..
+        } = state.sequences;
+        let clap = vec![clap_command(gestures)];
+        self.build_motion(id, &state.motion, clap, movement, &state)
     }
 
     /// Show the client a character that it doesn't know yet.
@@ -320,7 +419,7 @@ impl Connection {
         if let Some(jump) = jump {
             // According to ACE, a jump out of a run looks wrong unless the
             // character stops first.
-            let still = Motion::default();
+            let still = state.motion.standing();
             let movement = jump.movement_sequence;
             outputs.extend(self.build_motion(id, &still, before, movement, &state));
             let payload = encode_jump(id, &jump, &state.sequences);
@@ -361,10 +460,11 @@ mod tests {
         expected.extend([
             0x66, 0, 0, 0, 7, 0, 0x0D, 0, 0, 0, 0xC0, 0x3F, 0, 0, 0xC0, 0xBF,
         ]);
-        assert_eq!(encode_motion(7, &motion, Vec::new(), 6, &state), expected);
-        assert_eq!(
-            encode_motion(7, &Motion::default(), Vec::new(), 6, &state),
-            still
-        );
+        let encode = |motion: &Motion| {
+            let data = describe_motion(motion, Vec::new(), 6, &state);
+            encode_movement(7, MovementData::Type0(data))
+        };
+        assert_eq!(encode(&motion), expected);
+        assert_eq!(encode(&Motion::default()), still);
     }
 }

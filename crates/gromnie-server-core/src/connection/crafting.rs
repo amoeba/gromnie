@@ -76,6 +76,15 @@ impl Connection {
         if self.crafting.is_some() {
             return self.build_use_done(WeenieError::YoureTooBusy);
         }
+        // As in ACE (`UseObjectOnTarget` in `RecipeManager.cs`). Retail had this error
+        // for using things too.
+        if self
+            .presence
+            .as_ref()
+            .is_some_and(|it| it.is_ready_to_fight())
+        {
+            return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
+        }
         let (source, target) = (request.object_id.0, request.target_id.0);
         if let Err(reason) = self.attempt(source, target).await {
             return self.build_use_done(reason);

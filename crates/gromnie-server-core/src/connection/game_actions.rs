@@ -48,6 +48,9 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_SELL};
+use crate::protocol::{
+    GAME_ACTION_CANCEL_ATTACK, GAME_ACTION_CHANGE_COMBAT_MODE, GAME_ACTION_MELEE_ATTACK,
+};
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::skills::Skills;
 use crate::spells::Spellbook;
@@ -341,8 +344,9 @@ impl Connection {
         self.update_stats(id, change).await.is_some()
     }
 
-    /// Change one option. Only those for chat channels, allegiances, gifts, trades, being
-    /// examined and appearing offline do something. Returns what the client is told.
+    /// Change one option. Only those for chat channels, allegiances, gifts, trades,
+    /// attacks, being examined and appearing offline do something. Returns what the
+    /// client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -359,6 +363,7 @@ impl Connection {
         if self.handle_disclosure_option(action_data).await
             || self.handle_gift_option(option, on).await
             || self.handle_trade_option(option, on).await
+            || self.handle_attack_option(option, on).await
         {
             return Vec::new();
         }
@@ -404,6 +409,7 @@ impl Connection {
         self.set_disclosure_options(first, options).await;
         self.set_gift_option(first).await;
         self.set_trade_option(first).await;
+        self.set_attack_option(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -836,6 +842,13 @@ impl Connection {
                 GAME_ACTION_QUERY_HEALTH => {
                     outputs.extend(self.handle_query_health(&action.action_data));
                 }
+                GAME_ACTION_CHANGE_COMBAT_MODE => {
+                    outputs.extend(self.handle_combat_mode(&action.action_data));
+                }
+                GAME_ACTION_MELEE_ATTACK => {
+                    outputs.extend(self.handle_attack(&action.action_data));
+                }
+                GAME_ACTION_CANCEL_ATTACK => outputs.extend(self.handle_cancel_attack()),
                 opcode @ (GAME_ACTION_BUY | GAME_ACTION_SELL) => {
                     let answer = self.handle_deal(opcode, &action.action_data);
                     outputs.extend(answer.await);
