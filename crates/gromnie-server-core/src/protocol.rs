@@ -133,6 +133,7 @@ pub const GAME_ACTION_CAST_UNTARGETED: u32 = action_opcode!(MagicCastUntargetedS
 pub const GAME_ACTION_MELEE_ATTACK: u32 = action_opcode!(CombatTargetedMeleeAttack);
 pub const GAME_ACTION_CANCEL_ATTACK: u32 = action_opcode!(CombatCancelAttack);
 pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
+pub const GAME_ACTION_NO_LONGER_VIEWING: u32 = action_opcode!(InventoryNoLongerViewingContents);
 pub const GAME_ACTION_USE_ON: u32 = action_opcode!(InventoryUseWithTargetEvent);
 pub const GAME_ACTION_BUY: u32 = action_opcode!(VendorBuy);
 pub const GAME_ACTION_SELL: u32 = action_opcode!(VendorSell);

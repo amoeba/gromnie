@@ -70,7 +70,7 @@ impl Presence {
         let here = *state.sessions.get(&self.character)?.body.position();
         let (target, at, manner, radius) = match goal {
             Goal::Use(id) => {
-                let (at, manner, radius) = self.way_to_use(&here, id)?;
+                let (at, manner, radius) = self.way_to_use(state, &here, id)?;
                 (id, at, manner, radius)
             }
             Goal::PickUp(id) => {
@@ -110,7 +110,15 @@ impl Presence {
     }
 
     /// `None` if there's nothing with this ID that can be used.
-    fn way_to_use(&self, here: &Position, id: u32) -> Option<(Position, Manner, f32)> {
+    fn way_to_use(
+        &self,
+        state: &State,
+        here: &Position,
+        id: u32,
+    ) -> Option<(Position, Manner, f32)> {
+        if let Some(way) = self.way_to_container(state, here, id) {
+            return Some(way);
+        }
         if let Some(portal) = self.portal_in_sight(here, id) {
             return Some((portal.position, Manner::Enter, portals::USE_RADIUS));
         }

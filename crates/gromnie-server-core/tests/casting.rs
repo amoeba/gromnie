@@ -493,6 +493,28 @@ async fn spells_can_kill() {
     mage.ari.wake().await;
     let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
     assert!(stats.total_experience > 1000, "{}", stats.total_experience);
+
+    // It leaves a corpse, which is the caster's to loot.
+    let mut corpses = Vec::new();
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        mage.test.server.world.expire(mage.test.server.now());
+        let created = mage.ari.pushed().into_iter();
+        let created = created.filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+        corpses.extend(created.map(|(_, payload)| read::<ItemCreateObject>(&payload)));
+    }
+    let [corpse] = &corpses[..] else {
+        panic!("{corpses:?}");
+    };
+    assert_eq!(corpse.weenie_description.name, "Corpse of Drudge Skulker");
+    let open = action(GameAction::InventoryUseEvent, &[corpse.object_id.0]);
+    let refusal = "You do not yet have the right to loot the Corpse of Drudge Skulker.";
+    bo.pushed();
+    let refused = answers(&bo.send(open.clone()).await);
+    assert!(refused.contains(&Status(refusal.into())), "{refused:?}");
+    let opened = mage.send(open).await;
+    let contents = Other(GameEvent::ItemOnViewContents as u32);
+    assert_eq!(opened.first(), Some(&contents), "{opened:?}");
 }
 
 #[tokio::test]

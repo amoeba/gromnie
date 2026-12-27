@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
+use super::corpses::Corpse;
 use super::homes::Tenancy;
 use super::{Door, News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
@@ -135,6 +136,7 @@ pub(crate) enum Examined {
     Npc(Arc<Npc>),
     /// The number is its health.
     Monster(Arc<Monster>, u32),
+    Corpse(Arc<Corpse>),
     Portal(Arc<Portal>),
     Fixture(Arc<Fixture>, Door, Tenancy),
 }
@@ -193,6 +195,9 @@ impl Presence {
         if let Some((monster, health)) = state.monsters.in_sight(here, seen, target) {
             return Some(Examined::Monster(monster, health));
         }
+        if let Some(corpse) = self.corpse_in_sight(&state, here, target) {
+            return Some(Examined::Corpse(corpse));
+        }
         let Some(target) = self.player_in_sight(&state, here, target) else {
             return Some(Examined::Nothing);
         };
@@ -212,8 +217,8 @@ impl Presence {
     }
 
     /// An item that the player doesn't carry, but that the client was told about
-    /// and still sees: on the ground, in someone's hand, offered in a trade, or what a
-    /// vendor sells. Everyone in sight of a vendor can open its window, so it
+    /// and still sees: on the ground, in someone's hand, offered in a trade, in the
+    /// container that they look into, or what a vendor sells. Everyone in sight of a vendor can open its window, so it
     /// doesn't matter whether they did.
     pub(crate) fn item_in_sight(&self, id: u32) -> Option<Stack> {
         let state = self.world()?;
@@ -222,6 +227,7 @@ impl Presence {
         lying
             .or_else(|| self.held_in_sight(&state.sessions, &here, id))
             .or_else(|| state.shown_item(self.character, id))
+            .or_else(|| Some(self.item_inside(&state, id)?.stack.clone()))
             .or_else(|| self.good_in_sight(&here, id))
     }
 
