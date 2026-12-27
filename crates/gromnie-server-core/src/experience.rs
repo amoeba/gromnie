@@ -286,6 +286,9 @@ pub struct CharacterStats {
     /// Whether nobody can ask the player to trade.
     #[serde(default)]
     pub ignores_trades: bool,
+    /// Whether others can let the player loot their corpses.
+    #[serde(default)]
+    pub accepts_permits: bool,
     /// Whether the player's client leaves out who defeated which Player Killer.
     #[serde(default)]
     pub ignores_defeats: bool,
