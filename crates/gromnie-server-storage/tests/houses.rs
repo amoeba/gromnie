@@ -21,10 +21,7 @@ fn stores() -> [Box<dyn Store>; 2] {
 
 async fn add_character(store: &dyn Store, account: &str, name: &str) -> u32 {
     let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
-    let apples = [NewItem {
-        class: APPLE,
-        amount: 5,
-    }];
+    let apples = [NewItem::new(APPLE, 5)];
     let added = store.create_character(account, name, setup, 0.0, Some(&stats), &apples);
     match added.await.unwrap() {
         AddCharacter::Added(id) => id,
@@ -102,10 +99,7 @@ async fn only_a_new_owner_empties_the_chest() {
         let store = &*store;
         let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
         assert!(buy(store, ari, HOUSE, NOON).await);
-        let left = [NewItem {
-            class: APPLE,
-            amount: 7,
-        }];
+        let left = [NewItem::new(APPLE, 7)];
         let fill = Move::fill(Vec::new(), &left);
         assert!(store.move_items(CHEST, &fill).await.unwrap().is_some());
         assert!(!buy(store, bo, HOUSE, NOON).await);
@@ -126,10 +120,7 @@ async fn items_of_several_containers_come_at_once() {
         let store = &*store;
         let ari = add(store, "Ari").await;
         for (hook, amount) in [(HOOKS[2], 1), (HOOKS[0], 2)] {
-            let item = NewItem {
-                class: APPLE,
-                amount,
-            };
+            let item = NewItem::new(APPLE, amount);
             let fill = Move::fill(Vec::new(), &[item]);
             assert!(store.move_items(hook, &fill).await.unwrap().is_some());
         }

@@ -928,6 +928,7 @@ impl Store for SqliteStore {
                     container: row.get(3)?,
                     place: row.get(4)?,
                     uses: row.get(5)?,
+                    own: row.get(6)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -951,6 +952,7 @@ impl Store for SqliteStore {
                     container: row.get(4)?,
                     place: row.get(5)?,
                     uses: row.get(6)?,
+                    own: row.get(7)?,
                 };
                 Ok((row.get(0)?, item))
             });
@@ -1001,6 +1003,7 @@ impl Store for SqliteStore {
                     location: row.get(3)?,
                     dropped_at: row.get(4)?,
                     uses: row.get(5)?,
+                    own: row.get(6)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)

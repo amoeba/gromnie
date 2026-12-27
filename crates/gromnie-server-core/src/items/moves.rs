@@ -81,6 +81,8 @@ pub struct ChangedItem {
     pub(crate) theirs: bool,
     /// `Stack::uses`
     pub(crate) uses: Option<u16>,
+    /// `ItemRecord::own`
+    pub(crate) own: Option<Arc<str>>,
 }
 
 /// Another character who takes part in a move, or a container that something is taken
@@ -119,6 +121,7 @@ impl Move {
             place: 0,
             theirs: false,
             uses: None,
+            own: None,
         };
         Self {
             before: Vec::new(),
@@ -140,6 +143,7 @@ impl Move {
             place: old.place,
             theirs: false,
             uses: old.uses,
+            own: None,
         });
         let new = (0..).zip(items).map(|(place, item)| ChangedItem {
             id: None,
@@ -149,6 +153,7 @@ impl Move {
             place,
             theirs: false,
             uses: None,
+            own: item.own.as_ref().map(|own| own.text().clone()),
         });
         Self {
             changed: gone.chain(new).collect(),
@@ -272,6 +277,7 @@ impl Inventory {
             container: ON_GROUND,
             place: item.place,
             uses: item.stack.uses,
+            own: item.stack.own_text(),
         });
         self.items.push(Item {
             container: ON_GROUND,
@@ -352,7 +358,9 @@ impl Inventory {
         let mut new_ids = new_ids.iter().copied();
         for new in &planned.changed {
             let mut known = self.items.iter().chain(others);
-            let known = known.find(|item| item.stack.class() == new.class);
+            // Its definition is that of its class, with its own values.
+            let known = known
+                .find(|item| item.stack.class() == new.class && item.stack.own_text() == new.own);
             let id = new.id.or_else(|| new_ids.next());
             let (Some(known), Some(id), true) = (known, id, new.theirs == theirs) else {
                 continue;
@@ -366,6 +374,7 @@ impl Inventory {
                     definition: known.stack.definition.clone(),
                     amount,
                     uses: new.uses,
+                    own: known.stack.own.clone(),
                 },
                 container: new.container,
                 place: new.place,
@@ -815,6 +824,7 @@ impl Inventory {
                 container,
                 place,
                 uses: new.uses,
+                own: new.own.clone(),
             });
             changed.insert(item.id, new);
             self.items.push(item);
@@ -981,6 +991,7 @@ impl From<&Item> for ChangedItem {
             place: item.place,
             theirs: false,
             uses: item.stack.uses,
+            own: item.stack.own_text(),
         }
     }
 }
@@ -990,7 +1001,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::items::Own;
     use crate::items::definitions::{by_class, temporary};
+    use crate::items::own::Values;
     use crate::items::store::Items;
 
     const OWNER: u32 = 7;
@@ -1094,10 +1107,9 @@ mod tests {
 
     fn filled(new: &[(u32, u16)]) -> Items {
         let mut items = Items::default();
-        let new = new.iter().map(|(class, amount)| NewItem {
-            class: *class,
-            amount: *amount,
-        });
+        let new = new
+            .iter()
+            .map(|(class, amount)| NewItem::new(*class, *amount));
         let planned = Move::fill(Vec::new(), &new.collect::<Vec<_>>());
         items.change(CHEST, &planned).unwrap().unwrap();
         items
@@ -1107,10 +1119,7 @@ mod tests {
     fn a_container_is_filled_and_emptied_at_once() {
         let mut items = filled(&[(APPLE, 5), (APPLE, 5), (DAGGER, 1)]);
         assert_eq!(listed(&items, CHEST), [(APPLE, 5), (APPLE, 5), (DAGGER, 1)]);
-        let bread = NewItem {
-            class: BREAD,
-            amount: 2,
-        };
+        let bread = NewItem::new(BREAD, 2);
         let refill = Move::fill(items.list(CHEST), &[bread]);
         assert!(items.change(CHEST, &refill).unwrap().is_some());
         assert_eq!(listed(&items, CHEST), [(BREAD, 2)]);
@@ -1441,6 +1450,7 @@ mod tests {
             container,
             place: id,
             uses: None,
+            own: None,
         };
         let definitions = by_class(temporary().into());
         let of = |records| Inventory::new(records, &definitions).0;
@@ -1514,6 +1524,7 @@ mod tests {
             container,
             place: id,
             uses: None,
+            own: None,
         };
         let [sack, inner, apple] = [
             record(11, SACK, 0),
@@ -1533,6 +1544,80 @@ mod tests {
         assert_eq!(left_out, [vec![inner], wrong.to_vec()].concat());
         // The store has to compare all of it.
         assert_eq!(inventory.put(13, 11, 0).unwrap().0.before, all);
+    }
+
+    /// A dagger as every other, and one with these values.
+    fn two_daggers(values: Values) -> Inventory {
+        let own = Own::new(values).unwrap();
+        let mut items = Items::default();
+        let new = [
+            NewItem::new(DAGGER, 1),
+            NewItem {
+                own: Some(own),
+                ..NewItem::new(DAGGER, 1)
+            },
+        ];
+        items.change(OWNER, &Move::fill(Vec::new(), &new)).unwrap();
+        has(&items)
+    }
+
+    #[test]
+    fn an_item_has_its_own_values_and_others_of_its_class_do_not() {
+        let inventory = two_daggers(Values {
+            value: Some(5000),
+            damage: Some(30),
+            material: Some(60),
+            workmanship: Some(7),
+            ..Values::default()
+        });
+        let worth = |items: &[Item]| -> Vec<_> {
+            let mut items: Vec<_> = items.iter().collect();
+            items.sort_by_key(|item| item.id);
+            let items = items.into_iter();
+            items
+                .map(|item| {
+                    let weapon = item.stack.definition.any_weapon().unwrap();
+                    let own = item.stack.own.as_ref().map(|own| own.values().workmanship);
+                    (item.stack.value(), weapon.damage.most, own)
+                })
+                .collect()
+        };
+        let expected = [(40, 4.0, None), (5000, 30.0, Some(Some(7)))];
+        assert_eq!(worth(inventory.items()), expected);
+        // Whichever of them moves
+        for item in inventory.items() {
+            let (planned, moved) = inventory.wear(item.id, EquipMask::MELEE_WEAPON).unwrap();
+            assert_eq!(moved.stack, item.stack);
+            assert_eq!(worth(&inventory.after(&planned, &[])), expected);
+        }
+    }
+
+    /// Nobody may lose an item because of what's stored with it.
+    #[test]
+    fn items_whose_own_values_make_no_sense_are_left_out() {
+        let inventory = two_daggers(Values {
+            value: Some(1),
+            ..Values::default()
+        });
+        let known = by_class(temporary().into());
+        for (own, class) in [
+            ("", DAGGER),
+            ("7", DAGGER),
+            ("value=-1", DAGGER),
+            ("value=1.5", DAGGER),
+            ("value=1;value=2", DAGGER),
+            ("value=1;", DAGGER),
+            ("speed=1", DAGGER),
+            ("value=1", APPLE), // Those can be in stacks.
+        ] {
+            let mut records = inventory.records.clone();
+            records[1].own = Some(own.into());
+            records[1].class = class;
+            let (inventory, left_out) = Inventory::new(records.clone(), &known);
+            assert_eq!(left_out, records[1..], "{own}");
+            let planned = inventory.wear(records[0].id, EquipMask::MELEE_WEAPON);
+            assert_eq!(planned.unwrap().0.before, records);
+        }
     }
 
     /// Its owner can still put it anywhere that's theirs.
@@ -1571,6 +1656,7 @@ mod tests {
             container,
             place: id,
             uses: None,
+            own: None,
         };
         let mut all = vec![record(1, SACK, 0), record(2, APPLE, 0)];
         all.extend((10..33).map(|id| record(id, APPLE, 1)));
@@ -1599,6 +1685,7 @@ mod tests {
             container,
             place,
             uses: None,
+            own: None,
         };
         let left = EquipMask::LEFT_RING;
         let worn = vec![record(11, WORN, left.bits()), record(12, 0, 0)];
@@ -1626,6 +1713,7 @@ mod tests {
             container,
             place,
             uses: None,
+            own: None,
         };
         let hand = EquipMask::MELEE_WEAPON;
         let all = vec![
@@ -1650,6 +1738,7 @@ mod tests {
             container,
             place: id,
             uses: None,
+            own: None,
         };
         let all = vec![
             record(1, SACK, 2, 0),
@@ -1671,6 +1760,7 @@ mod tests {
             container: 0,
             place: id,
             uses: None,
+            own: None,
         };
         let all = vec![record(1, 150), record(2, 1)];
         let (inventory, _) = Inventory::new(all, &by_class(temporary().into()));

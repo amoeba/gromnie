@@ -17,6 +17,7 @@ pub mod definitions;
 pub mod inscriptions;
 pub(crate) mod losses;
 pub mod moves;
+pub mod own;
 pub mod placements;
 pub mod store;
 
@@ -27,6 +28,7 @@ use asheron_rs::enums::{EquipMask, HeritageGroup, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 pub use moves::Move;
+pub use own::Own;
 
 pub use crate::movement::Position;
 
@@ -101,6 +103,19 @@ fn needs_same_hand(slots: EquipMask, others: EquipMask) -> bool {
 pub struct NewItem {
     pub class: u32,
     pub amount: u16,
+    /// `Stack::own`
+    pub own: Option<Own>,
+}
+
+impl NewItem {
+    /// As its definition says.
+    pub const fn new(class: u32, amount: u16) -> Self {
+        Self {
+            class,
+            amount,
+            own: None,
+        }
+    }
 }
 
 /// The class of the token that Pathwarden Thorolf takes, and of the key that he gives.
@@ -111,23 +126,11 @@ pub(crate) const PATHWARDEN_KEY: u32 = 33608;
 /// all 111 others whose first login is there had a token, and none of 19 Olthoi.
 ///
 /// TODO: Retail gave each profession its own starting items.
-const STARTING_ITEMS: [NewItem; 4] = [
-    NewItem {
-        class: 258, // Apple
-        amount: 5,
-    },
-    NewItem {
-        class: 259, // Bread
-        amount: 5,
-    },
-    NewItem {
-        class: 273, // Pyreal
-        amount: 100,
-    },
-    NewItem {
-        class: PATHWARDEN_TOKEN,
-        amount: 1,
-    },
+static STARTING_ITEMS: [NewItem; 4] = [
+    NewItem::new(258, 5),   // Apple
+    NewItem::new(259, 5),   // Bread
+    NewItem::new(273, 100), // Pyreal
+    NewItem::new(PATHWARDEN_TOKEN, 1),
 ];
 
 pub(crate) fn starting_items(heritage: u32) -> &'static [NewItem] {
@@ -141,11 +144,15 @@ pub(crate) fn starting_items(heritage: u32) -> &'static [NewItem] {
 /// An item, or a stack of the same.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
+    /// With what's in `own`, so it's right for this item, and maybe not for others of its
+    /// class.
     pub(crate) definition: Arc<Definition>,
     pub(crate) amount: u16,
     /// How often it can still be used. `None` if that's as often as a new one, or if
     /// it isn't that kind of item.
     pub(crate) uses: Option<u16>,
+    /// What makes it different from others of its class. Stacks don't have this.
+    pub(crate) own: Option<Own>,
 }
 
 /// A number as retail wrote it: "1,500".
@@ -164,6 +171,7 @@ impl Stack {
             definition: Arc::new(definition),
             amount,
             uses: None,
+            own: None,
         })
     }
 
@@ -190,6 +198,14 @@ impl Stack {
     pub fn uses(&self) -> Option<(u16, u16)> {
         let max = self.definition.max_uses?;
         Some((self.uses.unwrap_or(max), max))
+    }
+
+    pub(crate) fn workmanship(&self) -> Option<u32> {
+        self.own.as_ref()?.values().workmanship
+    }
+
+    pub(crate) fn own_text(&self) -> Option<Arc<str>> {
+        self.own.as_ref().map(|own| own.text().clone())
     }
 
     /// What one of them is worth.
@@ -260,17 +276,30 @@ pub struct ItemRecord {
     pub place: u32,
     /// `Stack::uses`
     pub uses: Option<u16>,
+    /// `Own`, as it's stored.
+    pub own: Option<Arc<str>>,
 }
 
 impl ItemRecord {
-    /// `None` if there's no definition of it, or more than a client can be told.
+    /// `None` if there's no definition of it, more than a client can be told, or if what's
+    /// different about it makes no sense.
     /// More than `max_stack` are fine: definitions can change, and nobody may
     /// lose an item because of that.
     pub(crate) fn item(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Item> {
+        let definition = definitions.get(&self.class)?;
+        let (own, definition) = match &self.own {
+            Some(text) => {
+                let own = Own::parse(text)?;
+                let definition = own.apply(definition)?;
+                (Some(own), Arc::new(definition))
+            }
+            None => (None, definition.clone()),
+        };
         let stack = Stack {
-            definition: definitions.get(&self.class)?.clone(),
+            definition,
             amount: u16::try_from(self.amount).ok()?,
             uses: self.uses,
+            own,
         };
         Some(Item {
             id: self.id,
@@ -293,6 +322,9 @@ pub struct GroundRow {
     pub dropped_at: f64,
     /// `Stack::uses`
     pub uses: Option<u16>,
+    /// `Own`, as it's stored.
+    #[serde(rename = "own_values")]
+    pub own: Option<String>,
 }
 
 /// Where an item lies on the ground.
@@ -314,6 +346,7 @@ impl GroundRow {
             container: ON_GROUND,
             place: 0,
             uses: self.uses,
+            own: self.own.as_deref().map(Into::into),
         };
         let position = Position::from_text(&self.location)?;
         let spot = Spot {

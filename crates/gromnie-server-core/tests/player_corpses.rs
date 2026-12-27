@@ -10,12 +10,14 @@ use asheron_rs::enums::{
     EquipMask, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage, WeenieError,
 };
 use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesPrivateUpdateInt};
-use common::examining::examine;
+use common::examining::{appraise, examine};
 use common::items::{
-    APPLE, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, stand_at, told, wear,
+    APPLE, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, special, stand_at,
+    told, wear,
 };
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -188,6 +190,39 @@ async fn players_leave_some_of_their_items_in_their_corpse() {
     let gone = news(&pass(&test.server, &mut ari, 8).await);
     assert!(gone.contains(&Told::Vanishes(id)), "{gone:?}");
     assert_eq!(test.store.inner.corpses().await.unwrap(), []);
+}
+
+/// It's the same item in the corpse, and for whoever takes it out.
+#[tokio::test]
+async fn a_lost_item_keeps_its_own_values() {
+    let (test, mut ari) = ari(40).await;
+    let values = Values {
+        value: Some(5000),
+        damage: Some(30),
+        ..Values::default()
+    };
+    let dagger = test.fill(&[special(DAGGER, values)]).await[0];
+    ari.send(wear(dagger, HAND)).await;
+    let id = corpse(&die(&test, &mut ari).await);
+    let own = async |owner| {
+        let items = test.store.inner.list_items(owner).await.unwrap();
+        let items = items.into_iter().map(|it| (it.id, it.own));
+        items.collect::<Vec<_>>()
+    };
+    let expected = [(dagger, Some("value=5000;damage=30".into()))];
+    assert_eq!(own(test.ari).await, []);
+    assert_eq!(own(id).await, expected);
+
+    let opened = ari.send(use_object(id)).await;
+    let created = opened.iter();
+    let created = created.filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+    let mut created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let shown = created.find(|it| it.object_id.0 == dagger).unwrap();
+    assert_eq!(shown.weenie_description.value, Some(5000));
+    ari.send(put(dagger, test.ari, 0)).await;
+    assert_eq!(own(test.ari).await, expected);
+    let info = appraise(&mut ari, dagger).await;
+    assert_eq!(info.weapon_profile.unwrap().damage, 30);
 }
 
 #[tokio::test]

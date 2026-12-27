@@ -5,7 +5,7 @@
 //!
 //! The columns are for what retail servers sent about nearly every kind of
 //! item, or about many, when somebody carried it. What was different
-//! for each item, such as its workmanship, doesn't belong here.
+//! for each item, such as its workmanship, is in `own`.
 //!
 //! TODO: what someone needs to wear or hold it, such as a skill, and what it does
 //! for them.

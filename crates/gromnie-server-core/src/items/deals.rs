@@ -295,6 +295,7 @@ impl Inventory {
                         definition: definition.clone(),
                         amount: one,
                         uses: None,
+                        own: None,
                     },
                     container: 0,
                     place: 0,
@@ -466,6 +467,7 @@ mod tests {
             definition: definition(class),
             amount,
             uses: None,
+            own: None,
         }
     }
 
@@ -609,6 +611,7 @@ mod tests {
             container: 0,
             place: 1,
             uses: None,
+            own: None,
         }];
         let (inventory, _) = Inventory::new(records.clone(), &by_class(temporary().into()));
         let one = [(definition(APPLE), 1)];
@@ -626,6 +629,35 @@ mod tests {
         }));
         let (inventory, _) = Inventory::new(records, &by_class(temporary().into()));
         assert_eq!(inventory.buy(1.0, &one), Err(NoDeal::NoRoom));
+    }
+
+    /// A vendor pays for what an item is worth, whatever others of its class are.
+    #[test]
+    fn an_items_own_value_counts() {
+        let known = by_class(temporary().into());
+        let coins = |own: Option<&str>| {
+            let shield = ItemRecord {
+                id: 1,
+                class: 44, // Buckler
+                amount: 1,
+                container: 0,
+                place: 1,
+                uses: None,
+                own: own.map(Into::into),
+            };
+            let (inventory, _) = Inventory::new(vec![shield], &known);
+            let terms = Terms {
+                kinds: ItemType::ARMOR.bits(),
+                max_value: 10_000,
+                ..terms(1.0)
+            };
+            let sale = inventory.sell(&terms, &[(1, 1)], &definition(PYREAL));
+            sale.unwrap().given[0].stack.amount
+        };
+        let usual = definition(44).value;
+        assert_eq!(coins(None), usual as u16);
+        assert_eq!(coins(Some("armor=1")), usual as u16);
+        assert_eq!(coins(Some("value=697")), 697);
     }
 
     #[test]
@@ -791,12 +823,13 @@ mod tests {
             container: 0,
             place: 1,
             uses: None,
+            own: None,
         };
         let hidden = ItemRecord {
             id: 2,
             class: 12_345,
             container: 1,
-            ..sack
+            ..sack.clone()
         };
         let (inventory, _) = Inventory::new(vec![sack, hidden], &by_class(temporary().into()));
         let sale = inventory.sell(&terms(0.9), &[(1, 1)], &definition(PYREAL));
@@ -896,6 +929,7 @@ mod tests {
             container: 0,
             place: 1,
             uses: None,
+            own: None,
         };
         let definitions = [(APPLE, dear)].into();
         let (inventory, _) = Inventory::new(vec![record], &definitions);

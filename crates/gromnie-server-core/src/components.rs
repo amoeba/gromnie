@@ -84,18 +84,12 @@ pub(crate) fn starting(skills: &Skills) -> Vec<NewItem> {
         return Vec::new();
     };
     let schools = foci.len() as u16; // There are only a few.
-    let one = |class| NewItem { class, amount: 1 };
+    let one = |class| NewItem::new(class, 1);
     let mut items = vec![
         one(TRAINING_WAND),
         one(*first),
-        NewItem {
-            class: LEAD_SCARAB.class,
-            amount: 5 * schools,
-        },
-        NewItem {
-            class: PRISMATIC_TAPER.class,
-            amount: 25 * schools,
-        },
+        NewItem::new(LEAD_SCARAB.class, 5 * schools),
+        NewItem::new(PRISMATIC_TAPER.class, 25 * schools),
     ];
     items.extend(others.iter().copied().map(one));
     items

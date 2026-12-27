@@ -2296,7 +2296,7 @@ async fn worker_d1_uses_up_healing_kits_bit_by_bit() {
     assert_eq!(shard.execute(sql, (id, stats)), Ok(1));
     let sql = "INSERT INTO character_played (character_id, seconds, vitals) VALUES (?1, 0, '1 1 10') ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals";
     assert_eq!(shard.execute(sql, [id]), Ok(1));
-    let sql = "INSERT INTO items (class, amount, owner) VALUES (628, 1, ?1) RETURNING id";
+    let sql = "INSERT INTO items (class, amount, owner, own_values) VALUES (628, 1, ?1, 'value=7') RETURNING id";
     let kit: u32 = shard.query_row(sql, [id], |row| row.get(0)).unwrap();
 
     let (worker, port) = start("again");
@@ -2308,7 +2308,7 @@ async fn worker_d1_uses_up_healing_kits_bit_by_bit() {
     client.send(0xF7B1, &words(&[0, heal, kit, id]));
     client.wait_for(b" Your Handy Healing Kit has 19 uses left.");
     let stored = || {
-        let sql = "SELECT uses, vitals FROM items JOIN character_played ON character_id = owner WHERE id = ?1";
+        let sql = "SELECT uses, vitals FROM items JOIN character_played ON character_id = owner WHERE id = ?1 AND own_values = 'value=7'";
         let row = shard.query_row(sql, [kit], |row| Ok((row.get(0)?, row.get(1)?)));
         row.unwrap()
     };
@@ -2789,6 +2789,7 @@ async fn inventory(file: &Path, owner: u32) -> Inventory {
             container: row.get(3)?,
             place: row.get(4)?,
             uses: row.get(5)?,
+            own: row.get::<_, Option<String>>(6)?.map(Into::into),
         })
     });
     let records: Vec<ItemRecord> = records.unwrap().map(Result::unwrap).collect();
