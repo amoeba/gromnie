@@ -172,6 +172,7 @@ fn check_arrow(object: &ItemCreateObject) {
 fn dummy(meters: f32) -> MonsterRecord {
     let [drudge, _] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
         x: SPAWN[0],
         y: SPAWN[1] + meters,
         qw: 1.0,
