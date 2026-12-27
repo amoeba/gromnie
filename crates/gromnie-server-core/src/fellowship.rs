@@ -137,7 +137,20 @@ pub(crate) enum Event {
         sender: String,
         message: Arc<str>,
     },
+    /// The player with this name can't be invited.
+    NotInvited(NotInvited, String),
     Error(Error),
+}
+
+/// Why someone can't be invited. Retail told the inviter so in a line with their name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NotInvited {
+    /// They don't want any invitations.
+    Unwilling,
+    /// They're in the inviter's own fellowship.
+    OwnFellow,
+    /// They're in another one.
+    OthersFellow,
 }
 
 /// A fellowship as its members see it.
@@ -160,7 +173,6 @@ pub(crate) enum Error {
     Full,
     TargetIsSelf,
     TargetUnavailable,
-    TargetInFellowship,
     TargetNotFellow,
     /// The target has an invitation already, or doesn't want this one.
     TargetBusy,
@@ -197,6 +209,8 @@ struct Invitation {
 #[derive(Default)]
 pub(crate) struct Fellowships {
     online: HashMap<u32, Fellow>,
+    /// Those who are online and can be invited.
+    accepting: HashSet<u32>,
     fellowships: HashMap<u64, Fellowship>,
     /// The fellowship that each member is in.
     membership: HashMap<u32, u64>,
@@ -243,9 +257,20 @@ impl Fellowships {
         outbox
     }
 
-    /// Bring a character into the world.
-    pub(crate) fn enter(&mut self, fellow: Fellow) {
+    /// Bring a character into the world, who may accept invitations.
+    pub(crate) fn enter(&mut self, fellow: Fellow, accepts_invitations: bool) {
+        self.accept_invitations(fellow.id, accepts_invitations);
         self.online.insert(fellow.id, fellow);
+    }
+
+    /// Set whether others can invite a character who is in the world. An invitation that
+    /// they have already stays.
+    pub(crate) fn accept_invitations(&mut self, character: u32, on: bool) {
+        if on {
+            self.accepting.insert(character);
+        } else {
+            self.accepting.remove(&character);
+        }
     }
 
     /// A character has other vitals now.
@@ -354,6 +379,7 @@ impl Fellowships {
         self.invitations.remove(&character);
         let outbox = self.quit(character).unwrap_or_default();
         self.online.remove(&character);
+        self.accepting.remove(&character);
         self.watching.remove(&character);
         self.changed_vitals.remove(&character);
         outbox
@@ -404,8 +430,21 @@ impl Fellowships {
         if !self.online.contains_key(&target) {
             return Err(Error::TargetUnavailable);
         }
-        if self.membership.contains_key(&target) {
-            return Err(Error::TargetInFellowship);
+        // ACE also looks at what they want first.
+        let obstacle = if self.accepting.contains(&target) {
+            self.membership.get(&target).map(|theirs| {
+                if *theirs == id {
+                    NotInvited::OwnFellow
+                } else {
+                    NotInvited::OthersFellow
+                }
+            })
+        } else {
+            Some(NotInvited::Unwilling)
+        };
+        if let Some(obstacle) = obstacle {
+            let event = Event::NotInvited(obstacle, self.name_of(target));
+            return Ok(vec![(actor, event)]);
         }
         if self.invitations.contains_key(&target) || self.cooldowns.contains_key(&(actor, target)) {
             return Err(Error::TargetBusy);
@@ -808,7 +847,7 @@ mod tests {
     fn online(ids: impl IntoIterator<Item = u32>) -> Fellowships {
         let mut fellowships = Fellowships::default();
         for id in ids {
-            fellowships.enter(fellow(id));
+            fellowships.enter(fellow(id), true);
         }
         fellowships
     }
@@ -850,10 +889,11 @@ mod tests {
         let ids: Vec<u32> = (1..=levels.len() as u32).collect();
         let mut f = Fellowships::default();
         for (id, level) in ids.iter().zip(levels) {
-            f.enter(Fellow {
+            let fellow = Fellow {
                 level: *level,
                 ..fellow(*id)
-            });
+            };
+            f.enter(fellow, true);
         }
         f.found(&ids, share_xp);
         f
@@ -931,10 +971,11 @@ mod tests {
         ] {
             let mut f = Fellowships::default();
             for (id, level) in [(1, 20), (2, level)] {
-                f.enter(Fellow {
+                let fellow = Fellow {
                     level,
                     ..fellow(id)
-                });
+                };
+                f.enter(fellow, true);
             }
             f.act(NOW, 1, create("F"));
             assert_eq!(f.shares(1), [(1, 1.0)]);
@@ -1073,7 +1114,7 @@ mod tests {
         let mut f = led_by_1(1..=3, &[2]);
         f.act(NOW, 3, Action::RequestUpdate(true));
         f.leave(3);
-        f.enter(fellow(3));
+        f.enter(fellow(3), true);
         join(&mut f, 1, 3);
         assert_eq!(f.change(NOW, healthier(2, 1)), []);
         f.leave(2);
@@ -1177,12 +1218,32 @@ mod tests {
             (1, 1, Error::TargetIsSelf),
             (2, 3, Error::MustBeLeader),
             (1, 99, Error::TargetUnavailable),
-            (1, 2, Error::TargetInFellowship),
-            (1, 4, Error::TargetInFellowship),
         ] {
             let outbox = f.act(NOW, actor, recruit(target));
             assert_eq!(outbox, error(actor, reason));
         }
+    }
+
+    #[test]
+    fn some_cannot_be_invited() {
+        let mut f = led_by_1(1..=4, &[2]);
+        f.act(NOW, 4, create("Rivals"));
+        f.accept_invitations(3, false);
+        let mut refuses = |target, reason| {
+            let event = Event::NotInvited(reason, fellow(target).name);
+            assert_eq!(f.act(NOW, 1, recruit(target)), [(1, event)]);
+            f.accept_invitations(target, false);
+        };
+        refuses(2, NotInvited::OwnFellow);
+        refuses(3, NotInvited::Unwilling);
+        refuses(4, NotInvited::OthersFellow);
+        // They don't want any now, and that comes first.
+        refuses(2, NotInvited::Unwilling);
+        refuses(4, NotInvited::Unwilling);
+        f.accept_invitations(3, true);
+        invite(&mut f, NOW, 1, 3);
+        f.leave(3);
+        assert!(!f.accepting.contains(&3));
     }
 
     #[test]
@@ -1437,7 +1498,7 @@ mod tests {
             }),
             ("invitee logs in again", |f| {
                 f.leave(3);
-                f.enter(fellow(3));
+                f.enter(fellow(3), true);
                 Vec::new()
             }),
         ];

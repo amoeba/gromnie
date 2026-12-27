@@ -34,15 +34,11 @@ fn all_at_once((first, second): Options) -> Vec<u8> {
 }
 
 /// Retail told all 93 new characters in the captures the same: 0x50C4A54A and 0x02948700.
-/// Two options differ. New characters could not be invited to fellowships, but the server
-/// doesn't know that option yet, and they didn't listen to the Roleplay channel.
+/// One option differs: they didn't listen to the Roleplay channel.
 fn defaults() -> Options {
     let first = CharacterOptions1::from_bits_retain(0x50C4_A54A);
     let second = CharacterOptions2::from_bits_retain(0x0294_8700);
-    (
-        first - CharacterOptions1::IGNORE_FELLOWSHIP_REQUESTS,
-        second | CharacterOptions2::HEAR_ROLEPLAY_CHAT,
-    )
+    (first, second | CharacterOptions2::HEAR_ROLEPLAY_CHAT)
 }
 
 #[tokio::test]
@@ -75,6 +71,13 @@ async fn options_are_kept() {
         // There's no such option.
         (vec![one(0x35, true), one(u32::MAX, true)], changed),
         (vec![one(0x0F, true), one(0x33, false)], defaults()),
+        (
+            vec![one(0x02, false)],
+            (
+                defaults().0 - CharacterOptions1::IGNORE_FELLOWSHIP_REQUESTS,
+                defaults().1,
+            ),
+        ),
         (vec![all_at_once(others)], others),
         (vec![all_at_once(defaults())], defaults()),
     ] {
