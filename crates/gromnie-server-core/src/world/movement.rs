@@ -105,8 +105,8 @@ impl Changes {
 #[derive(Debug)]
 pub(crate) struct Followed {
     pub(crate) correction: Option<Correction>,
-    /// If the character got into a portal.
-    pub(crate) passage: Option<Passage>,
+    /// If the character got into a portal: its ID, and what came of it.
+    pub(crate) passage: Option<(u32, Passage)>,
     /// Whether the player moves the character now, instead of the server.
     pub(crate) takes_over: bool,
 }
@@ -234,7 +234,10 @@ impl Presence {
             jump,
         };
         let portal = self.world.portals.entered_on(&way);
-        let passage = portal.and_then(|portal| state.pass(now, self.character, portal));
+        let passage = portal.and_then(|portal| {
+            let passage = state.pass(now, self.character, portal)?;
+            Some((portal.id, passage))
+        });
         Some(Followed {
             correction,
             passage,

@@ -224,7 +224,8 @@ async fn a_character_comes_back_to_the_cave_that_a_portal_took_it_to() {
     let id = server.add("one", "Ari").await;
     let (mut ari, _) = Traveler::enter(&server, id).await;
     // Even if the client never said that it got there.
-    let received = ari.act(USE, &words(&[cave.id])).await;
+    ari.act(USE, &words(&[cave.id])).await;
+    let received = ari.player.wake().await;
     let there = place(&received);
     assert_eq!(there.0, cave.to_cell);
     ari.disconnect().await;
