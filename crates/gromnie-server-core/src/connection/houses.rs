@@ -31,7 +31,7 @@ use crate::fixtures::{Fixture, Kind};
 use crate::houses::Offer;
 use crate::items::Item;
 use crate::items::moves::Inventory;
-use crate::ownership::{OwnedHouse, Purchase, RentPayment, WAIT};
+use crate::ownership::{Access, OwnedHouse, Purchase, RentPayment, WAIT};
 use crate::protocol;
 use crate::world::Used;
 use crate::world::homes::{Displaced, Home, RentNews, Tenancy};
@@ -142,6 +142,7 @@ impl Connection {
                 bought_at: now,
                 rent_since: now,
                 rent_paid: 0,
+                access: Access::default(),
             },
             residents: characters
                 .iter()

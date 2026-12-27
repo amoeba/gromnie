@@ -6,7 +6,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{ItemRecord, NewItem};
-use gromnie_server_core::ownership::{Purchase, RentPayment, WAIT};
+use gromnie_server_core::ownership::{Access, Purchase, RentPayment, WAIT};
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
 
@@ -220,5 +220,46 @@ async fn a_period_ends_once_and_only_as_it_was_planned() {
         assert!(owned(store).await.is_empty());
         assert!(store.forget_loss(ari).await.unwrap());
         assert!(!store.forget_loss(ari).await.unwrap(), "they were told");
+    }
+}
+
+async fn access(store: &dyn Store) -> Access {
+    store.owned_houses().await.unwrap()[0].access.clone()
+}
+
+#[tokio::test]
+async fn an_owner_decides_who_can_go_in() {
+    for store in stores() {
+        let store = &*store;
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let closed = Access::default();
+        assert_eq!(access(store).await, closed);
+
+        let mut guests = closed.clone();
+        guests.guests.insert(bo, "Bo".into());
+        let mut open = guests.clone();
+        open.is_open = true;
+        let set = async |owner, before: &Access, after: &Access| {
+            let set = store.set_house_access(HOUSE, owner, before, after);
+            set.await.unwrap()
+        };
+        assert!(!set(bo, &closed, &open).await, "not their house");
+        assert_eq!(access(store).await, closed);
+        assert!(set(ari, &closed, &guests).await);
+        assert_eq!(access(store).await, guests);
+        assert!(!set(ari, &closed, &open).await, "it changed since then");
+        assert_eq!(access(store).await, guests);
+        assert!(set(ari, &guests, &open).await);
+        assert_eq!(access(store).await, open);
+
+        // Paying rent doesn't change it, but the next owner starts without guests.
+        let payment = plan_rent(store, ari).await;
+        assert!(store.pay_rent(ari, &payment).await.unwrap());
+        assert_eq!(access(store).await, open);
+        assert_eq!(store.abandon_house(ari).await.unwrap(), Some(HOUSE));
+        assert!(!set(ari, &open, &closed).await, "not theirs anymore");
+        assert!(buy(store, bo, HOUSE, NOON).await);
+        assert_eq!(access(store).await, closed);
     }
 }

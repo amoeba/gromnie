@@ -59,7 +59,7 @@ use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::monsters::{self, MonsterRecord};
 use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
-use crate::ownership::{OwnedHouse, Purchase, Rent, RentPayment, WAIT};
+use crate::ownership::{Access, OwnedHouse, Purchase, Rent, RentPayment, WAIT};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
 use crate::rooms::{AllRooms, Rooms};
@@ -619,6 +619,16 @@ pub trait Store: Send + Sync + 'static {
     fn lose_house<'a>(
         &'a self,
         rent: &'a Rent,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Change who can go into a house. Returns whether it did: not if `owner` doesn't own
+    /// it, or if that isn't as it was `before`.
+    fn set_house_access<'a>(
+        &'a self,
+        house: u32,
+        owner: u32,
+        before: &'a Access,
+        after: &'a Access,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Whether a character lost its house and wasn't told yet. After this, it was.
@@ -1703,6 +1713,7 @@ impl Store for MemoryStore {
                 bought_at: *now,
                 rent_since: *now,
                 rent_paid: 0,
+                access: Access::default(),
             };
             houses.owned.insert(*house, owned);
             Ok(true)
@@ -1756,6 +1767,25 @@ impl Store for MemoryStore {
             houses.owned.remove(&rent.house);
             houses.lost.insert(rent.owner);
             Ok(true)
+        })
+    }
+
+    fn set_house_access<'a>(
+        &'a self,
+        house: u32,
+        owner: u32,
+        before: &'a Access,
+        after: &'a Access,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut houses = lock(&self.houses)?;
+            let found = houses.owned.get_mut(&house);
+            let found = found.filter(|it| it.owner == owner && it.access == *before);
+            let is_current = found.is_some();
+            if let Some(house) = found {
+                house.access = after.clone();
+            }
+            Ok(is_current)
         })
     }
 
