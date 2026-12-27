@@ -16,7 +16,10 @@ use super::{Item, WORN};
 const KEEPS_ALL: u32 = 5;
 /// The same for everything but coins.
 const KEEPS_ITEMS: u32 = 10;
-/// Up to this level, it's one item at most.
+/// Up to this level, it's one item, if they have one to lose. It was in all 37 deaths to
+/// monsters from level 11 to 20 in the captures from the eight servers where not everyone
+/// is a Player Killer. Turbine's text says "possibly one", which is read here as "if they
+/// have any". ACE rolls 0 or 1.
 const LOSES_ONE: u32 = 20;
 /// From this level on, what someone wears or holds can be lost too.
 const LOSES_WORN: u32 = 35;
@@ -64,7 +67,7 @@ pub(crate) fn losses(
     } else if level <= KEEPS_ITEMS {
         0
     } else if level <= LOSES_ONE {
-        up_to(1)
+        1
     } else {
         (level / 20 + up_to(2)).min(MOST)
     };
@@ -223,8 +226,8 @@ mod tests {
             (5, 0, 0, 0),
             (6, 4, 0, 0),
             (10, 4, 0, 0),
-            (11, 4, 0, 1),
-            (20, 4, 0, 1),
+            (11, 4, 1, 1),
+            (20, 4, 1, 1),
             (21, 4, 1, 3),
             (40, 4, 2, 4),
             (126, 4, 6, 8),
@@ -235,6 +238,13 @@ mod tests {
                 assert_eq!((lost.coins, lost.items.len()), (half, count), "{level}");
             }
         }
+    }
+
+    #[test]
+    fn whoever_has_nothing_to_lose_loses_no_item() {
+        let mut worn = item(1, ItemType::ARMOR, 1000);
+        worn.container = WORN;
+        assert_eq!(lost(15, &[worn], 0.999), Losses::default());
     }
 
     /// From the captures: what players had, and what they lost.
@@ -265,14 +275,14 @@ mod tests {
     #[test]
     fn values_vary_a_little() {
         let has = [item(1, ItemType::GEM, 100), item(2, ItemType::ARMOR, 110)];
-        let first = |rolls: [f64; 3]| {
+        let first = |rolls: [f64; 2]| {
             let mut rolls = rolls.into_iter();
             losses(20, false, &has, || rolls.next().unwrap()).items
         };
-        // First how many, and then each item, the most valuable first
-        assert_eq!(first([0.999, 0.5, 0.5]), [2]);
-        assert_eq!(first([0.999, 0.0, 0.999]), [1]);
-        assert_eq!(first([0.999, 0.4, 0.6]), [2]);
+        // For each item, the most valuable first
+        assert_eq!(first([0.5, 0.5]), [2]);
+        assert_eq!(first([0.0, 0.999]), [1]);
+        assert_eq!(first([0.4, 0.6]), [2]);
     }
 
     #[test]
