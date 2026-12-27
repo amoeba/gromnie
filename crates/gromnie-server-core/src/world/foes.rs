@@ -8,6 +8,8 @@
 //! time, and prefers those who are close or hurt it most. Here, it can be anyone in
 //! reach each time.
 
+use std::sync::Arc;
+
 use asheron_rs::enums::AttackHeight;
 
 use super::State;
@@ -50,6 +52,7 @@ impl Living {
         let mut state = Snapshot::at(self.monster.position);
         state.motion.fights = self.is_roused;
         state.sequences.movement = self.motions;
+        state.sequences.position = self.motions;
         state.sequences.gestures = self.motions;
         state
     }
@@ -150,6 +153,8 @@ impl State {
     /// down.
     fn swing_at_someone(&mut self, id: u32, at: f64) {
         let target = pick(&self.in_reach_of(id), roll()).copied();
+        let there = target.and_then(|target| self.sessions.get(&target));
+        let there = there.map(|session| *session.body.position());
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -163,6 +168,11 @@ impl State {
             }
             return;
         };
+        // Clients would move the monster to the player if it stuck to them like in
+        // retail. So it only turns to them.
+        if let Some(there) = there {
+            Arc::make_mut(&mut living.monster).position = here.facing(&there);
+        }
         let speed = swing_speed(living.monster.quickness, UNARMED_TIME);
         let after = |seconds: f64| at + seconds / f64::from(speed);
         let strike = Strike {
@@ -241,8 +251,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use asheron_rs::enums::DamageType;
 
     use super::*;

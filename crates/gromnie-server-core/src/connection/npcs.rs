@@ -64,7 +64,8 @@ pub(super) struct Creature<'a> {
     pub(super) effects: Option<u32>,
     pub(super) scale: Option<f32>,
     pub(super) position: &'a Position,
-    /// The number of its latest motion. Clients ignore those with lower ones.
+    /// The number of its latest motion and position. Clients ignore those with lower
+    /// ones.
     pub(super) motions_before: u16,
     pub(super) state: PhysicsState,
     pub(super) behavior: ObjectDescriptionFlag,
@@ -164,7 +165,7 @@ pub(super) fn describe_creature(creature: Creature) -> ItemCreateObject {
             omega: None,
             default_script: None,
             default_script_intensity: None,
-            object_position_sequence: 0,
+            object_position_sequence: creature.motions_before,
             object_movement_sequence: creature.motions_before,
             object_state_sequence: 0,
             object_vector_sequence: 0,

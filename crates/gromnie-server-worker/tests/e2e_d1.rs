@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags, S2CMessage};
+use asheron_rs::enums::{C2SMessage, GameAction, GameEvent, PacketHeaderFlags, S2CMessage};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -1574,7 +1574,7 @@ async fn worker_d1_shows_fixtures() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// D1 has to store where characters are, and give it back.
+/// D1 has to store where and how characters are, and give it back.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]
 async fn worker_d1_remembers_where_characters_left() {
@@ -1605,16 +1605,28 @@ async fn worker_d1_remembers_where_characters_left() {
     }
     let town = place().unwrap();
     assert!(town.starts_with("2847146009 84 7.1 94.005 "), "{town}");
+    let vitals = || -> String {
+        let sql = "SELECT vitals FROM character_played WHERE character_id = ?1";
+        shard.query_row(sql, [id], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(vitals(), "50 50 50");
     drop(worker);
 
-    let sql =
-        "UPDATE character_played SET place = '23200209 60 -10 12 0 -1' WHERE character_id = ?1";
+    let sql = "UPDATE character_played SET place = '23200209 60 -10 12 0 -1', vitals = '99 43 50' WHERE character_id = ?1";
     assert_eq!(shard.execute(sql, [id]), Ok(1));
     let (worker, port) = start("again");
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", id);
     let origin = [60.0f32, -10.0, 12.0].map(f32::to_le_bytes).concat();
     client.wait_for(&[words(&[23200209]), origin].concat());
+    // Once the character leaves, what it has is stored again. It can't have more than 55
+    // health.
+    client.send(C2SMessage::LoginLogOffCharacter as u32, &[]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while vitals() != "55 43 50" {
+        assert!(Instant::now() < deadline, "{}", vitals());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }

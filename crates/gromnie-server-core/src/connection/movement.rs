@@ -334,9 +334,12 @@ impl Connection {
         self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 
-    /// The same for a monster, which stays where it is.
+    /// The same for a monster. It turns to its target, but stays where it is.
     pub(super) fn build_monster_swing(&mut self, strike: &Strike) -> Vec<Vec<u8>> {
-        self.build_movement(strike.by, MovementData::Type0(describe_swing(strike)))
+        let mut data = describe_swing(strike);
+        data.option_flags = MovementOption::None;
+        data.sticky_object = None;
+        self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 
     /// Show the client a monster that doesn't fight anymore.

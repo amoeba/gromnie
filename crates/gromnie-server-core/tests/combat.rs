@@ -17,9 +17,9 @@ use asheron_rs::gameevents::{
     LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
-    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, MovementSetObjectMovement,
-    QualitiesPrivateUpdateAttribute2nd, QualitiesPrivateUpdateAttribute2ndLevel,
-    QualitiesPrivateUpdateInt,
+    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, MovementPositionEvent,
+    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2nd,
+    QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
@@ -584,9 +584,23 @@ async fn monsters_attack_players_who_come_close() {
     assert_eq!(swing.stance, StanceMode::HandCombat);
     assert_eq!(swing.state.flags, 0xC1);
     assert_eq!(swing.state.turn_speed, Some(2.25));
-    assert_eq!(swing.option_flags, MovementOption::StickToObject);
-    assert_eq!(swing.sticky_object.map(|it| it.0), Some(id));
+    // Unlike in retail, or clients would move it to the player, and it can't walk.
+    assert_eq!(swing.option_flags, MovementOption::None);
+    assert_eq!(swing.sticky_object, None);
+    // Instead, it turns to them: they're in the south.
+    let turns: Vec<MovementPositionEvent> = all(&received, 0xF748);
+    let turns = turns.iter().filter(|it| it.object_id.0 == monster.id);
+    let turns: Vec<_> = turns.map(|it| &it.position).collect();
     let swung = swings(&received, monster.id);
+    assert_eq!(turns.len(), swung.len());
+    let place = &turns[0].origin.location;
+    assert_eq!(
+        [place.x, place.y, place.z],
+        [monster.x, monster.y, monster.z]
+    );
+    let [w, z] = [turns[0].w_quat, turns[0].z_quat].map(Option::unwrap);
+    assert!(w.abs() < 1e-6 && (z.abs() - 1.0).abs() < 1e-6, "{w} {z}");
+    assert!(turns.is_sorted_by(|a, b| a.object_position_sequence < b.object_position_sequence));
     assert!((12..=35).contains(&swung.len()), "{}", swung.len());
     let ways = [
         Command::AttackHigh1,
@@ -673,11 +687,13 @@ async fn monsters_calm_down_once_nobody_is_close() {
     let received = server.log_in("cy").await.enter(cy).await;
     let created: Vec<ItemCreateObject> = all(&received, 0xF745);
     let created = created.iter().find(|it| it.object_id.0 == monster.id);
-    let number = created
-        .unwrap()
-        .physics_description
-        .object_movement_sequence;
+    let created = &created.unwrap().physics_description;
+    let number = created.object_movement_sequence;
     assert_eq!(number, last.object_movement_sequence);
+    assert!(created.object_position_sequence > 0);
+    // It still looks to where the player was.
+    let facing = created.position.as_ref().unwrap().frame.orientation.z;
+    assert!((facing.abs() - 1.0).abs() < 1e-6, "{facing}");
 }
 
 #[tokio::test]
