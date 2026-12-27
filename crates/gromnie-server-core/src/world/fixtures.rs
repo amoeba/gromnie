@@ -9,7 +9,7 @@ use tokio::sync::OnceCell;
 
 use super::chests::Chests;
 use super::homes::{self, Homes};
-use super::view::{Outlook, Shown, Viewer};
+use super::view::{Outlook, Pace, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::chests::Chest;
 use crate::fixtures::{Fixture, Kind};
@@ -116,7 +116,8 @@ impl Fixtures {
         self.0.get()?.get(&id)
     }
 
-    /// What changed in what `viewer` sees, who saw `seen` before.
+    /// What changed in what `viewer` sees, who saw `seen` before. If much is new, some of
+    /// it waits until later, and isn't in `seen` yet.
     pub(super) fn look(
         &self,
         viewer: &Viewer,
@@ -124,8 +125,10 @@ impl Fixtures {
         chests: &Chests,
         homes: &Homes,
         seen: &mut BTreeMap<u32, Seen>,
+        pace: &mut Pace,
     ) -> Vec<Sighting> {
         let mut sightings = Vec::new();
+        let mut new = Vec::new();
         for fixture in self.all() {
             let id = fixture.id;
             let door = doors.of(fixture, chests);
@@ -142,11 +145,17 @@ impl Fixtures {
                     owners: tenancy.owners,
                 },
             };
-            seen.extend(shown.map(|shown| (id, Seen { shown, told: news })));
+            let now = shown.map(|shown| (id, Seen { shown, told: news }));
+            if let Outlook::New | Outlook::Again = outlook {
+                // As if nobody had looked at it, unless its turn comes.
+                seen.extend(before.map(|before| (id, before)));
+                let sighting = Sighting::FixtureAppeared(fixture.clone(), door, tenancy);
+                let distance = viewer.here.distance(&fixture.position);
+                new.push((distance, (now, sighting)));
+                continue;
+            }
+            seen.extend(now);
             match (outlook, before) {
-                (Outlook::New | Outlook::Again, _) => {
-                    sightings.push(Sighting::FixtureAppeared(fixture.clone(), door, tenancy));
-                }
                 (Outlook::Gone, _) => sightings.push(Sighting::Left(id)),
                 (Outlook::Known, Some(Seen { told, .. })) => {
                     if told.turns != news.turns {
@@ -163,6 +172,10 @@ impl Fixtures {
                 }
                 _ => {}
             }
+        }
+        for (now, sighting) in pace.admit(viewer.now, new) {
+            seen.extend(now);
+            sightings.push(sighting);
         }
         sightings
     }
