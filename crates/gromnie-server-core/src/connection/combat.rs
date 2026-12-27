@@ -4,10 +4,12 @@
 //! All of this is what retail servers sent in January 2017.
 
 use asheron_rs::enums::{
-    AttackConditionsMask, CharacterOptions1, ChatFragmentType, CombatMode, DamageType, GameEvent,
-    GameMessageGroup, PropertyInt, S2CMessage, Sound, WeenieError,
+    AttackConditionsMask, AttackHeight, CharacterOptions1, ChatFragmentType, CombatMode,
+    DamageType, GameEvent, GameMessageGroup, PropertyInt, S2CMessage, Sound, WeenieError,
 };
-use asheron_rs::gameactions::{CombatChangeCombatMode, CombatTargetedMeleeAttack};
+use asheron_rs::gameactions::{
+    CombatChangeCombatMode, CombatTargetedMeleeAttack, CombatTargetedMissileAttack,
+};
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleCommenceAttackEvent, CombatHandleDefenderNotificationEvent,
@@ -58,8 +60,7 @@ fn wound_sound(kind: &DamageType) -> Sound {
 }
 
 impl Connection {
-    /// Get ready to fight, or stop that. Crossbows and thrown weapons don't
-    /// work yet.
+    /// Get ready to fight, or stop that. Crossbows and thrown weapons don't work yet.
     /// Returns what the client is told.
     pub(super) fn handle_combat_mode(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(CombatChangeCombatMode { mode }) = parse(action_data) else {
@@ -90,13 +91,34 @@ impl Connection {
         outputs
     }
 
-    pub(super) fn handle_attack(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+    pub(super) fn handle_melee_attack(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let attack: Option<CombatTargetedMeleeAttack> = parse(action_data);
         let Some(attack) = attack else {
             self.log(&format!("UNPARSEABLE_ATTACK size={}", action_data.len()));
             return Vec::new();
         };
-        // As in ACE (`HandleActionTargetedMeleeAttack`)
+        let target = attack.object_id.0;
+        self.attack(CombatMode::MELEE, target, attack.height, attack.power)
+    }
+
+    pub(super) fn handle_missile_attack(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let attack: Option<CombatTargetedMissileAttack> = parse(action_data);
+        let Some(attack) = attack else {
+            self.log(&format!("UNPARSEABLE_SHOT size={}", action_data.len()));
+            return Vec::new();
+        };
+        let target = attack.object_id.0;
+        self.attack(CombatMode::MISSLE, target, attack.height, attack.accuracy)
+    }
+
+    fn attack(
+        &mut self,
+        mode: CombatMode,
+        target: u32,
+        height: AttackHeight,
+        power: f32,
+    ) -> Vec<Vec<u8>> {
+        // As in ACE (`HandleActionTargetedMeleeAttack`, and the same for missiles)
         if self.healing.is_some() || self.praying.is_some() {
             let mut outputs = self.build_error(WeenieError::YoureTooBusy);
             outputs.extend(self.build_fight(Fight::Done(None)));
@@ -105,7 +127,7 @@ impl Connection {
         let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         if let Some(presence) = &self.presence {
-            presence.attack(now, attack.object_id.0, attack.height, attack.power);
+            presence.attack(now, mode, target, height, power);
         }
         outputs.extend(self.drain_mailbox());
         outputs
@@ -200,6 +222,8 @@ impl Connection {
             Fight::Magic(text) => self.build_typed_textbox_string(&text, ChatFragmentType::Magic),
             Fight::Launched(flying) => self.build_launch(&flying),
             Fight::Burst(bolt) => self.build_burst(bolt),
+            Fight::Landed(arrow) => self.build_sound_of(arrow, Sound::Collision, 1.0),
+            Fight::Error(error) => self.build_error(error),
             // The message is the same for everything.
             Fight::BurntOut(bolt) => self.build_player_delete_object(bolt),
             Fight::Killed(message) => self.build_event(

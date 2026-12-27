@@ -61,6 +61,8 @@ pub struct MonsterRecord {
     pub health: u32,
     /// How good it is at evading melee attacks, attributes included.
     pub melee_defense: u32,
+    /// The same for arrows.
+    pub missile_defense: u32,
     /// How good it is at resisting spells
     pub magic_defense: u32,
     /// What protects it from bludgeoning, which bare hands do.
@@ -72,6 +74,9 @@ pub struct MonsterRecord {
     /// The same for slashing.
     pub slash_armor: u32,
     pub slash_resistance: f32,
+    /// The same for piercing, which arrows do.
+    pub pierce_armor: u32,
+    pub pierce_resistance: f32,
     /// How good it is at hitting in melee, attributes included.
     pub melee_attack: u32,
     pub strength: u32,
@@ -246,10 +251,12 @@ pub(crate) struct Monster {
     pub(crate) level: u32,
     pub(crate) max_health: u32,
     pub(crate) melee_defense: u32,
+    pub(crate) missile_defense: u32,
     pub(crate) magic_defense: u32,
     /// Against bludgeoning
     bludgeon: Protection,
     slash: Protection,
+    pierce: Protection,
     pub(crate) melee_attack: u32,
     pub(crate) strength: u32,
     pub(crate) quickness: u32,
@@ -282,6 +289,7 @@ impl MonsterRecord {
             && (1..=MAX_HEALTH).contains(&self.health)
             && (0.0..=MAX_RESISTANCE).contains(&self.bludgeon_resistance)
             && (0.0..=MAX_RESISTANCE).contains(&self.slash_resistance)
+            && (0.0..=MAX_RESISTANCE).contains(&self.pierce_resistance)
             && (0.0..=MAX_FALL).contains(&self.falls_for)
             && self.respawn > 0
             && self.attacks.len() <= MAX_ATTACKS
@@ -304,6 +312,7 @@ impl MonsterRecord {
             level: self.level,
             max_health: self.health,
             melee_defense: self.melee_defense,
+            missile_defense: self.missile_defense,
             magic_defense: self.magic_defense,
             bludgeon: Protection {
                 armor: self.bludgeon_armor as f32,
@@ -312,6 +321,10 @@ impl MonsterRecord {
             slash: Protection {
                 armor: self.slash_armor as f32,
                 resistance: self.slash_resistance,
+            },
+            pierce: Protection {
+                armor: self.pierce_armor as f32,
+                resistance: self.pierce_resistance,
             },
             melee_attack: self.melee_attack,
             strength: self.strength,
@@ -407,11 +420,14 @@ pub fn temporary() -> [MonsterRecord; 2] {
         level: 8,
         health: 42,
         melee_defense: 72,
+        missile_defense: 55,
         magic_defense: 9,
         bludgeon_armor: 6,
         bludgeon_resistance: 0.66,
         slash_armor: 5,
         slash_resistance: 0.86,
+        pierce_armor: 5,
+        pierce_resistance: 0.75,
         melee_attack: 58,
         strength: 70,
         quickness: 110,
@@ -458,11 +474,14 @@ pub fn temporary() -> [MonsterRecord; 2] {
         level: 8,
         health: 15,
         melee_defense: 33,
+        missile_defense: 45,
         magic_defense: 22,
         bludgeon_armor: 4,
         bludgeon_resistance: 1.6,
         slash_armor: 8,
         slash_resistance: 0.6,
+        pierce_armor: 4,
+        pierce_resistance: 1.6,
         melee_attack: 27,
         strength: 15,
         quickness: 20,
@@ -494,10 +513,12 @@ pub fn temporary() -> [MonsterRecord; 2] {
 impl Monster {
     /// What it has against this kind of damage.
     ///
-    /// TODO: Only slashing and bludgeoning have numbers of their own.
+    /// TODO: Only slashing, piercing and bludgeoning have numbers of their own.
     pub(crate) fn protection(&self, kind: DamageType) -> Protection {
         if kind == DamageType::SLASHING {
             self.slash
+        } else if kind == DamageType::PIERCING {
+            self.pierce
         } else {
             self.bludgeon
         }
@@ -510,13 +531,14 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 25] = [
+const DEFINITIONS: [(&str, Column); 28] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
     ("level", ANY),
     ("health", Column::Number(1, MAX_HEALTH)),
     ("melee_defense", ANY),
+    ("missile_defense", ANY),
     ("magic_defense", ANY),
     ("bludgeon_armor", ANY),
     (
@@ -525,6 +547,8 @@ const DEFINITIONS: [(&str, Column); 25] = [
     ),
     ("slash_armor", ANY),
     ("slash_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
+    ("pierce_armor", ANY),
+    ("pierce_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
     ("melee_attack", ANY),
     ("strength", ANY),
     ("quickness", ANY),
@@ -585,17 +609,20 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
             monster.health,
             monster.melee_defense,
+            monster.missile_defense,
             monster.magic_defense,
             monster.bludgeon_armor,
             monster.bludgeon_resistance,
             monster.slash_armor,
             monster.slash_resistance,
+            monster.pierce_armor,
+            monster.pierce_resistance,
             monster.melee_attack,
             monster.strength,
             monster.quickness,
