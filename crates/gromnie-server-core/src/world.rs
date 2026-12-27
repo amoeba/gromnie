@@ -73,6 +73,7 @@ mod portals;
 pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
+pub(crate) mod shots;
 mod staff;
 pub(crate) mod trades;
 mod view;

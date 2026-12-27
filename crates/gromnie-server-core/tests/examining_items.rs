@@ -204,7 +204,8 @@ async fn players_examine_what_vendors_in_sight_sell() {
     assert_eq!(examine(&mut ari, GOODS).await, nothing());
 }
 
-/// Retail sent this about Brogord's Axe, and about a Dagger of the same value.
+/// Retail sent this about Brogord's Axe, a Dagger of the same value and the Training
+/// Shortbow, apart from what the bow is for.
 #[tokio::test]
 async fn examining_a_weapon_shows_how_it_hurts() {
     let test = Test::new().await;
@@ -228,8 +229,22 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         variance: 0.75,
         ..axe.clone()
     };
+    let bow = WeaponProfile {
+        damage_type: DamageType::empty(),
+        speed: 40,
+        skill: SkillId::MissleWeapons,
+        damage: 0,
+        variance: 0.0,
+        modifier: 0.8_f32.into(),
+        max_velocity: 22.5,
+        ..axe.clone()
+    };
     // The axe has a description too. The other parts are numbers and the weapon.
-    for (class, flags, kind, weapon) in [(5027, 0x2D, 3, axe), (DAGGER, 0x25, 6, dagger)] {
+    for (class, flags, kind, weapon) in [
+        (5027, 0x2D, 3, axe),
+        (DAGGER, 0x25, 6, dagger),
+        (12741, 0x25, 8, bow),
+    ] {
         let item = test.give(class, 1).await;
         let info = appraise(&mut ari, item).await;
         assert_eq!(info.flags, flags);

@@ -51,6 +51,8 @@ use worker::{
     wasm_bindgen::JsValue,
 };
 
+use crate::schema::statements;
+
 /// Expected binding names in `wrangler.toml` (`[[d1_databases]]`).
 pub const BINDING_AUTH: &str = "AUTH";
 pub const BINDING_SHARD: &str = "SHARD";
@@ -322,6 +324,22 @@ async fn count(database: &D1Database, sql: String) -> Result<u32, StoreError> {
     found.ok_or_else(|| StoreError::new("a count returned nothing"))
 }
 
+/// Apply a schema completely or not at all: D1 runs a batch as one transaction. It also
+/// counts as one query, of which there's a limit per invocation.
+async fn apply(database: &D1Database, schema: &str) -> Result<(), StoreError> {
+    let statements = statements(schema).into_iter();
+    let batch = statements.map(|sql| database.prepare(sql)).collect();
+    let results = SendFuture::new(database.batch(batch)).await.map_err(err)?;
+    match results.iter().find(|result| !result.success()) {
+        None => Ok(()),
+        Some(failed) => Err(StoreError::new(
+            failed
+                .error()
+                .unwrap_or_else(|| "the batch failed".to_string()),
+        )),
+    }
+}
+
 impl D1Store {
     /// Build a store from the bindings on `env`; `None` if any binding is
     /// missing (callers fall back to in-memory storage in that case).
@@ -346,15 +364,9 @@ impl D1Store {
         }
         let old = count(&self.world, definitions::count_old_tables(None)).await?;
         definitions::check_old_tables(old)?;
-        SendFuture::new(self.auth.exec(&auth_schema(None)))
-            .await
-            .map_err(err)?;
-        SendFuture::new(self.shard.exec(&shard_schema(None)))
-            .await
-            .map_err(err)?;
-        SendFuture::new(self.world.exec(&world_schema(None)))
-            .await
-            .map_err(err)?;
+        apply(&self.auth, &auth_schema(None)).await?;
+        apply(&self.shard, &shard_schema(None)).await?;
+        apply(&self.world, &world_schema(None)).await?;
         shard_sql::check_ids(count(&self.shard, shard_sql::count_wrong_ids(None)).await?)?;
         item_store::check_tables(count(&self.shard, item_store::count_tables(None)).await?)
     }

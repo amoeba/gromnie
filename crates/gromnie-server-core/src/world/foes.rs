@@ -23,6 +23,7 @@ use crate::combat::{
 };
 use crate::monsters::Attack;
 use crate::movement::{Forward, Position, Snapshot, Stance};
+use crate::skills::MELEE_DEFENSE;
 
 /// The longest pause between two swings, in seconds. It's random. ACE has the same
 /// unless a monster has another one, and it fits the captures of Drudge Skulkers: half
@@ -238,7 +239,7 @@ impl State {
         let defense = session.melee_defense();
         let location = hit_location(&attack.target_height, roll());
         let (armor, resistance) = session.protection(&location, attack.kind, &monster.position);
-        self.tire_target(now, target);
+        self.tire_target(now, target, MELEE_DEFENSE);
         if roll() >= hit_chance(monster.melee_attack, defense) {
             self.tell_evaded(target, attacker);
             return;
