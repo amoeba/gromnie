@@ -295,6 +295,24 @@ mod tests {
     }
 
     #[test]
+    fn the_dead_do_not_look_into_corpses() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        let [drudge, _] = crate::monsters::temporary();
+        let mut monster = drudge.monster().unwrap();
+        monster.position = player.position().unwrap();
+        world.lock().leave_corpse(0.0, Arc::new(monster), Some(1));
+        player.look(0.0);
+        let corpse = 0x6000_0000;
+        assert!(player.open(0.0, corpse).is_some());
+        world.expire(0.2);
+        assert!(world.lock().opened.has(corpse));
+        hurt(&world, 0.3, u32::MAX);
+        world.expire(0.4);
+        assert!(!world.lock().opened.has(corpse));
+    }
+
+    #[test]
     fn someone_with_a_lot_of_news_still_hears_that_they_died() {
         let world = Arc::new(World::new());
         let mut player = enter(&world);

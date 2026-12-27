@@ -12,7 +12,8 @@ use std::sync::Arc;
 use asheron_rs::enums::EquipMask;
 
 use super::{
-    Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack, WORN,
+    Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
+    Spot, Stack, WORN,
 };
 use crate::stamps::StampChange;
 
@@ -78,7 +79,8 @@ pub struct ChangedItem {
     pub(crate) uses: Option<u16>,
 }
 
-/// Another character who takes part in a move.
+/// Another character who takes part in a move, or a container that something is taken
+/// out of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipient {
     pub(crate) id: u32,
@@ -123,6 +125,36 @@ impl Move {
         }
     }
 
+    /// Have a container that isn't a character's hold exactly these new items, instead
+    /// of what it had `before`. The container makes this move.
+    pub fn fill(before: Vec<ItemRecord>, items: &[NewItem]) -> Self {
+        let gone = before.iter().map(|old| ChangedItem {
+            id: Some(old.id),
+            class: old.class,
+            amount: 0,
+            container: old.container,
+            place: old.place,
+            theirs: false,
+            uses: old.uses,
+        });
+        let new = (0..).zip(items).map(|(place, item)| ChangedItem {
+            id: None,
+            class: item.class,
+            amount: item.amount.into(),
+            container: 0,
+            place,
+            theirs: false,
+            uses: None,
+        });
+        Self {
+            changed: gone.chain(new).collect(),
+            before,
+            spot: None,
+            to: None,
+            stamp: None,
+        }
+    }
+
     /// The stamp that comes with it.
     pub fn stamp(&self) -> Option<&StampChange> {
         self.stamp.as_ref()
@@ -150,6 +182,8 @@ pub struct Inventory {
     pub(super) items: Vec<Item>,
     /// Where on the ground something can come from or go to.
     spot: Option<Spot>,
+    /// What has the items that are `ELSEWHERE`.
+    from: Option<Recipient>,
     /// The packs that nothing new can go into.
     closed: Vec<u32>,
     /// What can't be spent.
@@ -190,6 +224,7 @@ impl Inventory {
             records,
             items,
             spot: None,
+            from: None,
             closed: Vec::new(),
             kept: Vec::new(),
             stamp: None,
@@ -222,6 +257,19 @@ impl Inventory {
             ..item
         });
         self.spot = Some(spot);
+    }
+
+    /// Also use this item, which is in the container `id`. That isn't the character's,
+    /// and has `contents`.
+    pub fn reach_into(&mut self, id: u32, contents: &Self, item: Item) {
+        self.items.push(Item {
+            container: ELSEWHERE,
+            ..item
+        });
+        self.from = Some(Recipient {
+            id,
+            before: contents.records.clone(),
+        });
     }
 
     /// Stamp the character if they do something with the item on the ground.
@@ -292,11 +340,10 @@ impl Inventory {
         items.find(|item| item.id == id).ok_or(Refusal::NotCarried)
     }
 
-    /// The same, but not if it's on the ground.
+    /// The same, but not if it's on the ground or `ELSEWHERE`.
     pub(crate) fn carried(&self, id: u32) -> Result<&Item, Refusal> {
         let item = self.get(id)?;
-        let is_carried = item.container != ON_GROUND;
-        is_carried.then_some(item).ok_or(Refusal::NotCarried)
+        item.is_carried().then_some(item).ok_or(Refusal::NotCarried)
     }
 
     /// The same, but only if the character can part with it.
@@ -309,11 +356,20 @@ impl Inventory {
     }
 
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
+        // What's left there stays where it was.
+        let stored = |item: ChangedItem| match item.container {
+            ELSEWHERE => ChangedItem {
+                container: 0,
+                theirs: true,
+                ..item
+            },
+            _ => item,
+        };
         Move {
             before: self.records.clone(),
             spot: self.spot,
-            to: None,
-            changed,
+            to: self.from.clone(),
+            changed: changed.into_iter().map(stored).collect(),
             stamp: self.stamp.clone(),
         }
     }
@@ -812,6 +868,103 @@ mod tests {
         fn below(&mut self, limit: u32) -> u32 {
             self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005) + 1;
             ((self.0 >> 33) % u64::from(limit)) as u32
+        }
+    }
+
+    /// What the character has, who reaches for the first item of the container.
+    fn reaches(items: &Items, chest: u32) -> (Inventory, u32) {
+        let (contents, _) = Inventory::new(items.list(chest), &by_class(temporary().into()));
+        let first = contents.items()[0].clone();
+        let (id, mut inventory) = (first.id, has(items));
+        inventory.reach_into(chest, &contents, first);
+        (inventory, id)
+    }
+
+    fn listed(items: &Items, owner: u32) -> Vec<(u32, u32)> {
+        let items = items.list(owner).into_iter();
+        items.map(|item| (item.class, item.amount)).collect()
+    }
+
+    const CHEST: u32 = 0x6000_0000;
+
+    fn filled(new: &[(u32, u16)]) -> Items {
+        let mut items = Items::default();
+        let new = new.iter().map(|(class, amount)| NewItem {
+            class: *class,
+            amount: *amount,
+        });
+        let planned = Move::fill(Vec::new(), &new.collect::<Vec<_>>());
+        items.change(CHEST, &planned).unwrap().unwrap();
+        items
+    }
+
+    #[test]
+    fn a_container_is_filled_and_emptied_at_once() {
+        let mut items = filled(&[(APPLE, 5), (APPLE, 5), (DAGGER, 1)]);
+        assert_eq!(listed(&items, CHEST), [(APPLE, 5), (APPLE, 5), (DAGGER, 1)]);
+        let bread = NewItem {
+            class: BREAD,
+            amount: 2,
+        };
+        let refill = Move::fill(items.list(CHEST), &[bread]);
+        assert!(items.change(CHEST, &refill).unwrap().is_some());
+        assert_eq!(listed(&items, CHEST), [(BREAD, 2)]);
+        // Not if something else happened to it in between
+        assert_eq!(items.change(CHEST, &refill).unwrap(), None);
+        let clear = Move::fill(items.list(CHEST), &[]);
+        assert!(items.change(CHEST, &clear).unwrap().is_some());
+        assert_eq!(listed(&items, CHEST), []);
+    }
+
+    #[test]
+    fn what_someone_takes_out_of_a_container_keeps_its_id() {
+        let mut items = filled(&[(DAGGER, 1), (APPLE, 5)]);
+        let (inventory, dagger) = reaches(&items, CHEST);
+        assert!(!inventory.has(dagger), "not yet");
+        let (planned, position) = inventory.put(dagger, 0, 0).unwrap();
+        assert_eq!(position, 0);
+        assert!(items.change(OWNER, &planned).unwrap().is_some());
+        assert_eq!(items.list(OWNER)[0].id, dagger);
+        assert_eq!(listed(&items, CHEST), [(APPLE, 5)]);
+        assert_eq!(items.change(OWNER, &planned).unwrap(), None, "only once");
+        assert_eq!(listed(&items, OWNER), [(DAGGER, 1)]);
+    }
+
+    #[test]
+    fn someone_can_take_a_part_out_of_a_container() {
+        let mut items = filled(&[(APPLE, 5)]);
+        let (inventory, apples) = reaches(&items, CHEST);
+        let (planned, ..) = inventory.split(apples, 0, 0, 2).unwrap();
+        items.change(OWNER, &planned).unwrap().unwrap();
+        assert_eq!(listed(&items, CHEST), [(APPLE, 3)]);
+        let own = items.list(OWNER)[0].id;
+        for (amount, left) in [(1, vec![(APPLE, 2)]), (2, vec![])] {
+            let (inventory, apples) = reaches(&items, CHEST);
+            let (planned, _) = inventory.merge(apples, own, amount).unwrap();
+            items.change(OWNER, &planned).unwrap().unwrap();
+            assert_eq!(listed(&items, CHEST), left);
+        }
+        assert_eq!(listed(&items, OWNER), [(APPLE, 5)]);
+    }
+
+    #[test]
+    fn what_is_in_a_container_cannot_be_used_like_something_carried() {
+        let mut items = filled(&[(APPLE, 5)]);
+        items.give(OWNER, stack(APPLE, 3)).unwrap();
+        let (inventory, theirs) = reaches(&items, CHEST);
+        let own = items.list(OWNER)[0].id;
+        let spot = Spot {
+            position: crate::movement::Position::HOLTBURG,
+            since: 0.0,
+        };
+        let refused = Some(Refusal::NotCarried);
+        assert_eq!(inventory.merge(own, theirs, 1).err(), refused);
+        assert_eq!(inventory.clone().drop(theirs, spot).err(), refused);
+        assert_eq!(inventory.give(theirs, 1, 8, &has(&items)).err(), refused);
+        // Nothing can be put in there.
+        let full = Some(Refusal::BadContainer);
+        for container in [CHEST, ELSEWHERE] {
+            assert_eq!(inventory.put(own, container, 0).err(), full);
         }
     }
 

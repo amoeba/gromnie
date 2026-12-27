@@ -435,9 +435,9 @@ pub(super) fn reason(refusal: Refusal) -> WeenieError {
     }
 }
 
-/// What the player has, without what's on the ground.
+/// What the player has, without what's on the ground or in something else.
 fn carried(items: &[Item]) -> Vec<Item> {
-    let carried = items.iter().filter(|item| item.container != ON_GROUND);
+    let carried = items.iter().filter(|item| item.is_carried());
     carried.cloned().collect()
 }
 
@@ -612,7 +612,13 @@ impl Connection {
         let mut max_burden = None;
         if request.drops() {
             turn = Some(self.ground(&world, now).await?);
-        } else if !inventory.has(request.item()) {
+        } else if inventory.has(request.item()) {
+            // Nothing else takes part.
+        } else if let Some((from, contents)) = self.reach_into(request.item()).await? {
+            max_burden = Some(self.max_burden(character_id).await?);
+            let item = contents.carried(request.item()).map_err(reason)?.clone();
+            inventory.reach_into(from, &contents, item);
+        } else {
             // Then it can only be on the ground.
             max_burden = Some(self.max_burden(character_id).await?);
             turn = Some(self.ground(&world, now).await?);
@@ -634,7 +640,7 @@ impl Connection {
             }
             inventory.reach_for(item, spot);
         }
-        let from_ground = max_burden.is_some();
+        let from_ground = max_burden.is_some() && turn.is_some();
         // The main pack is 0 for the server, but not for the client. No item is in
         // `ON_GROUND`, which only the server puts them in.
         let container = |ObjectId(id)| match id {
@@ -871,8 +877,9 @@ impl Connection {
         let received = self.presence.as_mut().map(Presence::take_deliveries);
         let received = received.unwrap_or_default();
         let after = carried(&inventory.after(planned, &moved.new_ids));
-        if let Some(presence) = &self.presence {
+        if let Some(presence) = &mut self.presence {
             presence.let_go(&after);
+            presence.take_out(planned);
         }
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())

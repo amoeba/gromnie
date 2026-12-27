@@ -1,0 +1,409 @@
+//! Integration tests for the corpses of monsters, and for looking into containers that
+//! aren't the player's own. The messages are those that retail servers sent in January
+//! 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{
+    AttackHeight, CombatMode, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage,
+    WeenieError,
+};
+use asheron_rs::messages::s2c::ItemCreateObject;
+use common::examining::{Seen, examine};
+use common::items::{
+    DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, merge, put, read, split, stand_at, told, wear,
+};
+use common::*;
+use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
+use gromnie_server_core::store::{MemoryStore, Store};
+
+/// A drudge that stands 1 m north of where characters enter the world. It dies of a
+/// single hit, doesn't fight back, and doesn't come back.
+fn prey() -> MonsterRecord {
+    let [drudge, _] = temporary();
+    MonsterRecord {
+        x: SPAWN[0],
+        y: SPAWN[1] + 1.0,
+        health: 1,
+        melee_defense: 0,
+        attacks: Vec::new(),
+        respawn: 100_000,
+        ..drudge
+    }
+}
+
+async fn world(monsters: Vec<MonsterRecord>) -> Test {
+    Test::with_store(MemoryStore::new().with_monsters(monsters)).await
+}
+
+async fn enter(player: &mut Player) {
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    player.send(action(loaded, &[])).await;
+}
+
+/// Another player, next to where characters enter the world.
+async fn visitor(test: &Test, name: &str) -> (Player, u32) {
+    let id = test.server.add(name, name).await;
+    let mut player = test.server.enter(name, id).await;
+    enter(&mut player).await;
+    (player, id)
+}
+
+fn pass(test: &Test, player: &mut Player, seconds: u64) -> Vec<Received> {
+    let mut received = Vec::new();
+    for _ in 0..seconds {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        received.extend(player.pushed());
+    }
+    received
+}
+
+fn corpses(received: &[Received]) -> Vec<ItemCreateObject> {
+    let created = received
+        .iter()
+        .filter(|(opcode, _)| *opcode == S2CMessage::ItemCreateObject as u32);
+    let created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    created
+        .filter(|it| it.weenie_description.name.starts_with("Corpse of "))
+        .collect()
+}
+
+/// Kill the monster, and wait for its corpse.
+async fn slay(test: &Test, player: &mut Player, id: u32) -> ItemCreateObject {
+    let fight = [CombatMode::MELEE.bits()];
+    player
+        .send(action(GameAction::CombatChangeCombatMode, &fight))
+        .await;
+    let attack = [id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
+    let attack = action(GameAction::CombatTargetedMeleeAttack, &attack);
+    player.send(attack).await;
+    for _ in 0..60 {
+        let mut found = corpses(&pass(test, player, 1));
+        if let Some(corpse) = found.pop() {
+            assert!(found.is_empty());
+            return corpse;
+        }
+    }
+    panic!("there's no corpse");
+}
+
+fn use_object(id: u32) -> Vec<u8> {
+    action(GameAction::InventoryUseEvent, &[id])
+}
+
+/// What the client is told about items and containers, and when it can go on.
+fn news(received: &[Received]) -> Vec<Told> {
+    let relevant = [
+        S2CMessage::ItemCreateObject,
+        S2CMessage::ItemDeleteObject,
+        S2CMessage::QualitiesUpdateInstanceId,
+        S2CMessage::ItemUpdateStackSize,
+        S2CMessage::ItemServerSaysRemove,
+        S2CMessage::InventoryPickupEvent,
+    ]
+    .map(|message| message as u32);
+    let events = [
+        GameEvent::ItemOnViewContents,
+        GameEvent::ItemStopViewingObjectContents,
+        GameEvent::ItemServerSaysContainId,
+        GameEvent::ItemWearItem,
+        GameEvent::ItemUseDone,
+        GameEvent::CommunicationTransientString,
+        GameEvent::CharacterServerSaysAttemptFailed,
+    ]
+    .map(|event| event as u32);
+    let is_relevant = |(opcode, payload): &&Received| match *opcode {
+        GAME_EVENT => {
+            let event = payload[8..12].try_into().unwrap();
+            events.contains(&u32::from_le_bytes(event))
+        }
+        opcode => relevant.contains(&opcode),
+    };
+    let received: Vec<_> = received.iter().filter(is_relevant).cloned().collect();
+    told(&received)
+}
+
+const DONE: Told = Told::Used(WeenieError::None);
+
+#[tokio::test]
+async fn a_player_loots_what_they_killed() {
+    let monster = prey();
+    let test = world(vec![monster.clone()]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, monster.id).await;
+    assert_eq!(corpse.weenie_description.name, "Corpse of Drudge Skulker");
+    let corpse = corpse.object_id.0;
+
+    let opened = news(&ari.send(use_object(corpse)).await);
+    let [Told::Holds(_, inside), Told::New(coins, _, amount), _] = &opened[..] else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(inside, &[*coins]);
+    let (coins, amount) = (*coins, *amount);
+    let expected = [
+        Told::Holds(corpse, vec![coins]),
+        Told::New(coins, corpse, amount),
+        DONE,
+    ];
+    assert_eq!(opened, expected);
+
+    let had = test.has().await;
+    let taken = news(&ari.send(put(coins, test.ari, 0)).await);
+    let expected = [
+        Told::ContainerIs(coins, test.ari),
+        Told::Contains(coins, test.ari, 0),
+    ];
+    assert_eq!(taken, expected);
+    let mut has = had.clone();
+    has.push((coins, amount.into(), 0));
+    has.sort();
+    assert_eq!(test.has().await, has);
+
+    // Using it again closes it, and it's gone soon, as it's empty.
+    let closed = news(&ari.send(use_object(corpse)).await);
+    assert_eq!(closed, [Told::Closes(corpse), DONE]);
+    assert_eq!(news(&pass(&test, &mut ari, 5)), []);
+    assert_eq!(news(&pass(&test, &mut ari, 2)), [Told::Vanishes(corpse)]);
+}
+
+/// The same, but its corpse has exactly these: each class, and how many.
+fn with_drops(drops: &[(u32, u32)]) -> MonsterRecord {
+    let drops = drops.iter().map(|(item, amount)| DropRecord {
+        item: *item,
+        least: *amount,
+        most: *amount,
+    });
+    MonsterRecord {
+        drops: drops.collect(),
+        ..prey()
+    }
+}
+
+/// Open a container. Returns what's in it.
+async fn open(player: &mut Player, id: u32) -> Vec<u32> {
+    let told = news(&player.send(use_object(id)).await);
+    match &told[..] {
+        [Told::Holds(container, items), .., DONE] if *container == id => items.clone(),
+        _ => panic!("{told:?}"),
+    }
+}
+
+fn refused(message: &str) -> [Told; 2] {
+    [Told::Status(message.into()), DONE]
+}
+
+/// Ari, who killed this monster, and its corpse.
+async fn after_a_kill(drops: &[(u32, u32)]) -> (Test, Player, u32) {
+    let monster = with_drops(drops);
+    let id = monster.id;
+    let test = world(vec![monster]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, id).await.object_id.0;
+    (test, ari, corpse)
+}
+
+#[tokio::test]
+async fn others_have_to_wait_until_the_killer_is_done() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let (mut bo, _) = visitor(&test, "bo").await;
+    let not_yet = refused("You do not yet have the right to loot the Corpse of Drudge Skulker.");
+    assert_eq!(news(&bo.send(use_object(corpse)).await), not_yet);
+    let [coins] = open(&mut ari, corpse).await[..] else {
+        panic!("it only has coins");
+    };
+    let in_use = refused("The Corpse of Drudge Skulker is already in use by someone else!");
+    assert_eq!(news(&bo.send(use_object(corpse)).await), in_use);
+    // Nobody can take something from a container that they don't look into.
+    let id = test.store.find("bo").await;
+    let refusal = Told::Refused(coins, WeenieError::IllegalInventoryTransaction);
+    assert_eq!(news(&bo.send(put(coins, id, 0)).await), [refusal]);
+    ari.send(use_object(corpse)).await;
+    assert_eq!(open(&mut bo, corpse).await, [coins]);
+    assert_eq!(news(&bo.send(put(coins, id, 0)).await).len(), 2);
+    let items = test.store.inner.list_items(id).await.unwrap();
+    assert!(items.iter().any(|item| item.id == coins));
+}
+
+#[tokio::test]
+async fn everyone_can_loot_a_corpse_after_two_minutes() {
+    let (test, _ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let (mut bo, _) = visitor(&test, "bo").await;
+    pass(&test, &mut bo, 118);
+    assert_eq!(news(&bo.send(use_object(corpse)).await).len(), 2);
+    pass(&test, &mut bo, 2);
+    assert_eq!(open(&mut bo, corpse).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_corpse_goes_away_with_what_is_in_it() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    open(&mut ari, corpse).await;
+    // Not while somebody looks into it
+    assert_eq!(news(&pass(&test, &mut ari, 310)), []);
+    assert_eq!(test.store.inner.list_items(corpse).await.unwrap().len(), 1);
+    ari.send(use_object(corpse)).await;
+    assert_eq!(news(&pass(&test, &mut ari, 1)), [Told::Vanishes(corpse)]);
+    assert_eq!(news(&ari.send(use_object(corpse)).await), [DONE]);
+
+    // If the store fails, that's done later.
+    let clear = || {
+        test.server
+            .world
+            .clear_ground(&*test.server.store, test.server.now())
+    };
+    test.store.failing.store(true, Ordering::Relaxed);
+    assert!(clear().await.is_err());
+    test.store.failing.store(false, Ordering::Relaxed);
+    test.server.wait(10);
+    clear().await.unwrap();
+    assert_eq!(test.store.inner.list_items(corpse).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn an_empty_corpse_is_gone_soon() {
+    let (test, mut ari, corpse) = after_a_kill(&[]).await;
+    assert_eq!(open(&mut ari, corpse).await, [0; 0]);
+    ari.send(use_object(corpse)).await;
+    let told = news(&pass(&test, &mut ari, 6));
+    assert_eq!(told, [Told::Vanishes(corpse)]);
+}
+
+#[tokio::test]
+async fn players_look_into_one_container_at_a_time() {
+    let test = world(vec![
+        with_drops(&[(PYREAL, 5)]),
+        MonsterRecord {
+            id: prey().id + 5,
+            x: SPAWN[0] + 1.0,
+            y: SPAWN[1],
+            ..with_drops(&[(PYREAL, 6)])
+        },
+    ])
+    .await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let mut corpses = Vec::new();
+    for id in [prey().id, prey().id + 5] {
+        corpses.push(slay(&test, &mut ari, id).await.object_id.0);
+    }
+    let first = open(&mut ari, corpses[0]).await[0];
+    let told = news(&ari.send(use_object(corpses[1])).await);
+    assert_eq!(told[0], Told::Closes(corpses[0]));
+    let Told::Holds(_, inside) = &told[1] else {
+        panic!("{told:?}");
+    };
+    let second = inside[0];
+    let refusal = Told::Refused(first, WeenieError::IllegalInventoryTransaction);
+    assert_eq!(news(&ari.send(put(first, test.ari, 0)).await), [refusal]);
+    assert_eq!(news(&ari.send(put(second, test.ari, 0)).await).len(), 2);
+    // The first one isn't in use anymore.
+    let (mut bo, _) = visitor(&test, "bo").await;
+    assert_eq!(open(&mut bo, corpses[0]).await, [first]);
+}
+
+#[tokio::test]
+async fn whoever_goes_away_leaves_the_corpse_to_others() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let (mut bo, _) = visitor(&test, "bo").await;
+    let closed = action(GameAction::InventoryNoLongerViewingContents, &[corpse]);
+    // Clients say so when they close it by themselves. Others can't.
+    let coins = open(&mut ari, corpse).await;
+    bo.send(closed.clone()).await;
+    assert_eq!(news(&bo.send(use_object(corpse)).await).len(), 2);
+    assert_eq!(news(&ari.send(closed.clone()).await), []);
+    assert_eq!(open(&mut bo, corpse).await, coins);
+    bo.send(closed.clone()).await;
+
+    // Too far to take something, and then out of sight
+    open(&mut ari, corpse).await;
+    let [x, y, z] = SPAWN;
+    ari.send(stand_at(1, [x, y + 30.0, z])).await;
+    let refusal = Told::Refused(coins[0], WeenieError::YouHaveMovedTooFar);
+    assert_eq!(news(&ari.send(put(coins[0], test.ari, 0)).await), [refusal]);
+    assert_eq!(news(&bo.send(use_object(corpse)).await).len(), 2);
+    for step in 1..5u8 {
+        pass(&test, &mut ari, 4);
+        let far = f32::from(step) * 50.0;
+        ari.send(stand_at(1 + u32::from(step), [x - far, y + 30.0, z]))
+            .await;
+    }
+    pass(&test, &mut ari, 4);
+    ari.send(stand_at(6, [x - 210.0, y + 80.0, z])).await;
+    pass(&test, &mut ari, 1);
+    assert_eq!(open(&mut bo, corpse).await, coins);
+
+    // Another client, or none
+    bo.log_off().await;
+    let (mut bo, _) = {
+        let id = test.store.find("bo").await;
+        let mut bo = test.server.enter("bo", id).await;
+        enter(&mut bo).await;
+        (bo, id)
+    };
+    pass(&test, &mut bo, 1);
+    assert_eq!(open(&mut bo, corpse).await, coins);
+}
+
+#[tokio::test]
+async fn players_take_a_part_and_hold_what_they_find() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 50), (DAGGER, 1)]).await;
+    let inside = open(&mut ari, corpse).await;
+    let [coins, dagger] = inside[..] else {
+        panic!("{inside:?}");
+    };
+    let own = test.give(PYREAL, 100).await;
+    let told = news(&ari.send(split(coins, test.ari, 0, 10)).await);
+    assert_eq!(told[0], Told::Size(coins, 40, 40));
+    let told = news(&ari.send(merge(coins, own, 15)).await);
+    assert_eq!(told, [Told::Size(own, 115, 115), Told::Size(coins, 25, 25)]);
+    let told = news(&ari.send(merge(coins, own, 25)).await);
+    assert_eq!(told, [Told::Size(own, 140, 140), Told::Gone(coins)]);
+    let told = news(&ari.send(wear(dagger, HAND)).await);
+    assert_eq!(told[0], Told::Wears(dagger, HAND.bits()));
+    assert_eq!(test.store.inner.list_items(corpse).await.unwrap(), []);
+    let amounts = test.has().await.iter().map(|it| it.1).sum::<u32>();
+    assert_eq!(amounts, 100 + 50 + 1);
+}
+
+#[tokio::test]
+async fn nobody_can_put_something_into_a_corpse() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    open(&mut ari, corpse).await;
+    let own = test.give(DAGGER, 1).await;
+    let refusal = Told::Refused(own, WeenieError::BadContain);
+    assert_eq!(news(&ari.send(put(own, corpse, 0)).await), [refusal]);
+}
+
+#[tokio::test]
+async fn players_can_examine_a_corpse_and_what_is_in_it() {
+    let (_test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let ints = [(PropertyInt::Value, 0), (PropertyInt::EncumbranceVal, 6000)];
+    let killed = [(PropertyString::LongDesc, "Killed by Ari.")];
+    assert_eq!(examine(&mut ari, corpse).await, Seen::new(&ints, &killed));
+    let coins = open(&mut ari, corpse).await[0];
+    let seen = examine(&mut ari, coins).await;
+    assert_eq!(seen.ints[&(PropertyInt::Value as u32)], 5);
+    ari.send(use_object(corpse)).await;
+    assert!(!examine(&mut ari, coins).await.success);
+}
+
+#[tokio::test]
+async fn a_corpse_can_be_opened_again_after_the_store_failed() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let failed = [Told::Used(WeenieError::ActionCancelled)];
+    test.store.failing_moves.store(true, Ordering::Relaxed);
+    assert_eq!(news(&ari.send(use_object(corpse)).await), failed);
+    test.store.failing_moves.store(false, Ordering::Relaxed);
+    // Even if it was stored, and nobody heard about that
+    test.store.lost_moves.store(true, Ordering::Relaxed);
+    assert_eq!(news(&ari.send(use_object(corpse)).await), failed);
+    test.store.lost_moves.store(false, Ordering::Relaxed);
+    assert_eq!(open(&mut ari, corpse).await.len(), 1);
+    assert_eq!(test.store.inner.list_items(corpse).await.unwrap().len(), 1);
+}

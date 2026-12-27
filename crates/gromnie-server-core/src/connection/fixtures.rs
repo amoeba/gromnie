@@ -53,12 +53,16 @@ const DOOR_EFFECTS: u32 = 0x3400_002B;
 const CRYSTAL_SCALE: f32 = 1.2;
 const LIFESTONE_SOUNDS: u32 = 0x2000_0014;
 
-/// How something stands that can be on or off, such as a door.
-fn pose(is_on: bool) -> InterpretedMotionState {
+fn switch(is_on: bool) -> Command {
+    if is_on { Command::On } else { Command::Off }
+}
+
+/// How something stands that doesn't move, such as a door.
+fn pose(command: Command) -> InterpretedMotionState {
     InterpretedMotionState {
         flags: FORWARD_COMMAND,
         current_style: None,
-        forward_command: Some(if is_on { Command::On } else { Command::Off }),
+        forward_command: Some(command),
         sidestep_command: None,
         turn_command: None,
         forward_speed: None,
@@ -70,9 +74,9 @@ fn pose(is_on: bool) -> InterpretedMotionState {
 
 /// The same as an object shows it from the start: the kind of movement, its
 /// options and the stance come first.
-fn encode_pose(is_on: bool) -> PackableList<u8> {
+pub(super) fn encode_pose(command: Command) -> PackableList<u8> {
     let mut list = vec![0, 0, StanceMode::NonCombat as u8, 0];
-    list.extend(protocol::encode_message(&pose(is_on)));
+    list.extend(protocol::encode_message(&pose(command)));
     list.resize(list.len().next_multiple_of(4), 0);
     PackableList {
         count: list.len() as u32,
@@ -134,7 +138,7 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE | EFFECT_TABLE;
             body.state = PhysicsState::REPORT_COLLISION | PhysicsState::HAS_PHYSICS_BSP;
             body.state.set(PhysicsState::ETHEREAL, door.is_open());
-            body.movement_buffer = Some(encode_pose(door.is_open()));
+            body.movement_buffer = Some(encode_pose(switch(door.is_open())));
             body.autonomous = Some(false);
             body.motion_id = Some(DataId(fixture.motions));
             body.sound_id = Some(DataId(DOOR_SOUNDS));
@@ -159,7 +163,7 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
         Kind::Crystal(_) => {
             body.flags |= MOTION_TABLE | MOVEMENT | SCALE;
             body.state |= PhysicsState::ETHEREAL | PhysicsState::GRAVITY;
-            body.movement_buffer = Some(encode_pose(home.is_some()));
+            body.movement_buffer = Some(encode_pose(switch(home.is_some())));
             body.object_movement_sequence = tenancy.changes;
             body.object_server_control_sequence = tenancy.changes;
             body.autonomous = Some(false);
@@ -332,7 +336,7 @@ impl Connection {
                 autonomous: 0,
                 option_flags: MovementOption::None,
                 stance: StanceMode::NonCombat,
-                state: pose(is_on),
+                state: pose(switch(is_on)),
                 sticky_object: None,
             }),
         });
@@ -373,7 +377,7 @@ mod tests {
         assert_eq!(GameEvent::HouseHouseStatus as u32, 0x226);
         assert_eq!(WeenieError::BadParam as u32, 2);
         assert_eq!((Command::On as u32, Command::Off as u32), (0x0B, 0x0C));
-        let open = encode_pose(true);
+        let open = encode_pose(switch(true));
         assert_eq!(open.list, [0, 0, 0x3D, 0, 2, 0, 0, 0, 0x0B, 0, 0, 0]);
     }
 }

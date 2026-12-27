@@ -11,7 +11,7 @@ use gromnie_server_core::items::deals::Terms;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{
-    Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
+    Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, Move,
     NewItem, Position, Spot, Stack,
 };
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Played, Store, StoreError};
@@ -1364,5 +1364,49 @@ async fn pages_go_when_their_item_disappears() {
         let planned = has.merge(apples, more, 1).unwrap().0;
         store.move_items(ari, &planned).await.unwrap().unwrap();
         assert_eq!(has_pages().await, [1, 0, 0, 1]);
+    }
+}
+
+/// Such as a corpse. No character has this ID.
+const CHEST: u32 = 0x6000_0000;
+
+#[tokio::test]
+async fn containers_are_filled_and_looted() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let had = store.list_items(ari).await.unwrap().len();
+        let new = [(APPLE, 5), (APPLE, 5), (DAGGER, 1)];
+        let new = new.map(|(class, amount)| NewItem { class, amount });
+        let fill = Move::fill(Vec::new(), &new);
+        let moved = store.move_items(CHEST, &fill).await.unwrap().unwrap();
+        let [first, second, dagger] = moved.new_ids[..] else {
+            panic!("{moved:?}");
+        };
+        // Not twice
+        assert_eq!(store.move_items(CHEST, &fill).await.unwrap(), None);
+
+        let reach = async |id: u32| {
+            let contents = inventory(&*store, CHEST).await;
+            let mut has = inventory(&*store, ari).await;
+            let item = contents.items().iter().find(|item| item.id == id);
+            has.reach_into(CHEST, &contents, item.unwrap().clone());
+            has
+        };
+        let planned = reach(dagger).await.put(dagger, 0, 0).unwrap().0;
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+        let planned = reach(first).await.split(first, 0, 0, 2).unwrap().0;
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        let has = store.list_items(ari).await.unwrap();
+        assert_eq!(has.len(), had + 2);
+        assert!(has.iter().any(|item| item.id == dagger));
+        let left = store.list_items(CHEST).await.unwrap();
+        let amounts: Vec<_> = left.iter().map(|item| (item.id, item.amount)).collect();
+        assert_eq!(amounts, [(first, 3), (second, 5)]);
+
+        let clear = Move::fill(left, &[]);
+        assert!(store.move_items(CHEST, &clear).await.unwrap().is_some());
+        assert_eq!(store.list_items(CHEST).await.unwrap(), []);
+        assert_eq!(store.list_items(ari).await.unwrap(), has);
     }
 }
