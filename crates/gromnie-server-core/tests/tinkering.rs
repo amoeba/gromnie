@@ -53,6 +53,16 @@ fn girth(tinkers: Option<u32>) -> NewItem {
     special(GIRTH, values)
 }
 
+/// With armor, which clothes don't have here yet
+fn clothes(class: u32) -> NewItem {
+    let values = Values {
+        armor: Some(10),
+        workmanship: Some(3),
+        ..Values::default()
+    };
+    special(class, values)
+}
+
 /// Ari has these, and has trained Armor Tinkering with this in both attributes that count.
 async fn workshop(attributes: u32, items: &[NewItem]) -> (Test, Player, Vec<u32>) {
     let test = Test::new().await;
@@ -213,6 +223,7 @@ async fn steel_is_only_for_armor_with_workmanship() {
         NewItem::new(GIRTH, 1),
         special(WAR_AXE, axe),
         bag(8, 1),
+        clothes(SHIRT),
     ];
     let (test, mut ari, ids) = workshop(1000, &items).await;
     let before = test.has().await;
@@ -220,6 +231,7 @@ async fn steel_is_only_for_armor_with_workmanship() {
         (ids[1], "Chainmail Girth"),
         (ids[2], "War Axe"),
         (ids[3], "Salvage (100)"),
+        (ids[4], "Shirt"),
     ] {
         let refused = WeenieError::CraftGeneralErrorNoUiMsg;
         let text = format!("You cannot use Salvage (100) on {name}.");
@@ -359,4 +371,14 @@ async fn players_can_say_no() {
         [Told::Mistake(refused.clone()), Told::Used(refused)]
     );
     assert_eq!(test.has().await, before);
+}
+
+/// As in ACE, steel also works on clothes that only cover the head, the hands or the feet.
+#[tokio::test]
+async fn steel_makes_caps_stronger() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), clothes(CAP)]).await;
+    tinker(&mut ari, ids[0], ids[1]).await;
+    assert_eq!(test.has().await, [(ids[1], 1, 0)]);
+    let armor = PropertyInt::ArmorLevel as u32;
+    assert_eq!(examine(&mut ari, ids[1]).await.ints[&armor], 30);
 }
