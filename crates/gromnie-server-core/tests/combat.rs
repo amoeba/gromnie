@@ -661,7 +661,11 @@ async fn a_dagger_thrusts_or_slashes() {
         let mut received = ari
             .send(attack(monster.id, AttackHeight::Medium, power))
             .await;
-        for _ in 0..20 {
+        // They may miss for a while.
+        for second in 0..120 {
+            if second >= 20 && !events(&received, HIT).is_empty() {
+                break;
+            }
             received.extend(pass(&test.server, &mut ari, 1));
         }
         let swings = swings(&received, test.ari);

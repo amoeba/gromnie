@@ -228,9 +228,11 @@ pub(crate) fn swing(
 /// Whether someone thrusts with a weapon that does this kind of damage, instead of slashing.
 /// These are ACE's rules (`WorldObjects/WorldObject_Weapon.cs`, `GetAttackType`). In the
 /// captures, those who could do both thrusted with less than 0.3 of the power bar, and
-/// slashed with more than 0.33. That it's always a thrust with a shield is only in ACE.
+/// slashed with more than 0.33. That it's always a thrust with a shield is only in ACE, and
+/// there only for weapons that can strike more than once with a swing, as the Dagger can.
 ///
-/// TODO: Weapons that only thrust. Retail's Dagger struck twice with each swing.
+/// TODO: Weapons that only thrust, and those that strike once with each swing: with a shield,
+/// these slash from 0.33 as well. Retail's Dagger struck twice.
 fn thrusts(weapon: DamageType, stance: Stance, power: f32) -> bool {
     let has_shield = stance == Stance::OneHandedAndShield;
     weapon == SLASHES_AND_PIERCES && (has_shield || power < WEAK)

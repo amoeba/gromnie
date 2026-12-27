@@ -1259,6 +1259,7 @@ mod tests {
     use crate::monsters::{MonsterRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
+    use crate::world::tests::held_dagger;
     use crate::world::{Sighting, World};
 
     /// A world with this monster 1 m from a player who's ready to fight.
@@ -1461,32 +1462,59 @@ mod tests {
         assert_eq!(defense(0), 0);
     }
 
+    /// What a player's swings and hits with the whole power bar are like, while they always
+    /// have this much stamina.
+    async fn hits_with(held: &[Item], stamina: u32) -> (Vec<Command>, Vec<(DamageType, u32)>) {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.hold(held);
+        player.change_stance(0.0, CombatMode::MELEE);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+        let (mut swings, mut hits) = (Vec::new(), Vec::new());
+        for step in 0..500 {
+            {
+                let mut state = world.lock();
+                let details = &mut state.sessions.get_mut(&1).unwrap().details;
+                details.traits.vitals[STAMINA] = stamina;
+            }
+            let now = f64::from(step);
+            world.expire(now);
+            for fight in fights(&mut player, now) {
+                match fight {
+                    Fight::Swing(strike) => swings.push(strike.command),
+                    Fight::Hit { kind, damage, .. } => hits.push((kind, damage)),
+                    _ => {}
+                }
+            }
+        }
+        (swings, hits)
+    }
+
     #[tokio::test]
     async fn the_exhausted_hit_as_with_an_empty_power_bar() {
         for (stamina, most) in [(0, 20), (60, 60)] {
-            let (world, mut player, id) = ready(|_| {}).await;
-            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
-            let mut hits = Vec::new();
-            for step in 0..500 {
-                {
-                    let mut state = world.lock();
-                    let details = &mut state.sessions.get_mut(&1).unwrap().details;
-                    details.traits.vitals[1] = stamina;
-                }
-                let now = f64::from(step);
-                world.expire(now);
-                hits.extend(
-                    fights(&mut player, now)
-                        .iter()
-                        .filter_map(|fight| match fight {
-                            Fight::Hit { damage, .. } => Some(*damage),
-                            _ => None,
-                        }),
-                );
-            }
-            let top = hits.iter().max().copied().unwrap_or_default();
+            let (_, hits) = hits_with(&[], stamina).await;
+            let top = hits.iter().map(|hit| hit.1).max().unwrap_or_default();
             assert!((most / 2..=most).contains(&top), "{top} with {stamina}");
         }
+    }
+
+    /// The kind of damage is that of the swing that everyone saw.
+    #[tokio::test]
+    async fn the_exhausted_still_slash() {
+        let mut tops = Vec::new();
+        for stamina in [0, 60] {
+            let (swings, hits) = hits_with(&[held_dagger()], stamina).await;
+            assert!(!swings.is_empty());
+            assert!(swings.iter().all(|it| *it == Command::SlashHigh));
+            assert!(hits.iter().all(|hit| hit.0 == DamageType::SLASHING));
+            tops.push(hits.iter().map(|hit| hit.1).max().unwrap_or_default());
+        }
+        // The most is a critical hit, whose damage isn't left to chance. An empty power bar
+        // leaves a third of what a full one does.
+        assert!(
+            tops[0] > 0 && tops[1].abs_diff(3 * tops[0]) <= 3,
+            "{tops:?}"
+        );
     }
 
     /// Whether a swing began at `now`, and didn't hit or miss yet.
