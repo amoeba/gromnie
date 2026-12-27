@@ -37,6 +37,7 @@ use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
+mod contracts;
 mod examine;
 pub(crate) mod fights;
 mod fixtures;
@@ -111,6 +112,7 @@ pub struct World {
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
+    contracts: contracts::Known,
     portals: portals::Portals,
     fixtures: fixtures::Fixtures,
 }
@@ -451,6 +453,7 @@ impl Default for World {
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
+            contracts: contracts::Known::default(),
             portals: portals::Portals::default(),
             fixtures: fixtures::Fixtures::default(),
         }

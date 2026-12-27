@@ -112,6 +112,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | NPCs that stand still and speak | Action | `InventoryUseEvent` |
 | NPCs that stand still and speak | Event | `ItemUseDone` |
 | Simple quests | Event | `CommunicationPopUpString` |
+| Contracts | Action | `SocialAbandonContract` |
+| Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
 | Monsters that stand still | Action | `CombatQueryHealth` |
 | Monsters that stand still | Event | `CombatQueryHealthResponse` |
 | Fighting monsters with bare hands | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
@@ -173,8 +175,6 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Death | Action | `InventoryNoLongerViewingContents` |
 | Death | Event | `ItemStopViewingObjectContents` |
 | Death | S2C | `CombatHandlePlayerDeathEvent` |
-| Contracts | Action | `SocialAbandonContract` |
-| Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
 | Housing | Action | `HouseBuyHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | S2C | `HouseUpdateRestrictions` |
 | Housing | Event | `HouseHouseData`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |

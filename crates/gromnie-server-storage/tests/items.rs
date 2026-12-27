@@ -1036,7 +1036,11 @@ fn a_database_from_before_packs_or_the_ground_is_refused() {
 /// Those of earlier versions had no such columns.
 #[test]
 fn a_world_database_without_scripts_is_refused() {
-    let columns = [("npc_emotes", "gift"), ("quest_definitions", "max_solves")];
+    let columns = [
+        ("npc_emotes", "gift"),
+        ("quest_definitions", "max_solves"),
+        ("monster_definitions", "melee_defense"),
+    ];
     for (table, column) in columns {
         let dir = TempDir::new(table);
         drop(dir.open());

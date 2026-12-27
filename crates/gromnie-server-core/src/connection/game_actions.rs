@@ -15,6 +15,7 @@ use crate::experience::CharacterStats;
 use crate::items::STARTING_ITEMS;
 use crate::name::format_character_name;
 use crate::protocol;
+use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
     GAME_ACTION_ACCEPT_TRADE, GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_PAGE,
@@ -802,6 +803,9 @@ impl Connection {
                 }
                 GAME_ACTION_HOUSE_QUERY_HOUSE => outputs.extend(self.handle_query_house()),
                 GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),
+                GAME_ACTION_ABANDON_CONTRACT => {
+                    outputs.extend(self.handle_abandon_contract(&action.action_data).await);
+                }
                 GAME_ACTION_USE_ON => {
                     outputs.extend(self.handle_use_on(&action.action_data).await);
                 }

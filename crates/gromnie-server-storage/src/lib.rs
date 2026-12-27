@@ -26,6 +26,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
@@ -444,7 +445,7 @@ impl SqliteStore {
         if parsed != hand_in.old_stats {
             return Ok(None);
         }
-        let [mark, stamp, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
+        let [mark, stamp, give, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
         let change_stamp = hand_in.deal.change().stamp();
         let quest = change_stamp.map(|stamp| stamp.quest.as_str());
         let had = change_stamp.and_then(|stamp| stamp.before);
@@ -472,6 +473,8 @@ impl SqliteStore {
             new_stamp.map(|stamp| stamp.stamped_at),
         ];
         transaction.execute(&stamp, params).map_err(err)?;
+        let params = (character_id, &marked, hand_in.contract);
+        transaction.execute(&give, params).map_err(err)?;
         let rows: Vec<MovedRow> = {
             let mut stmt = transaction.prepare(&change).map_err(err)?;
             let params = rusqlite::params![character_id, marked, owners, before, changed];
@@ -956,6 +959,36 @@ impl Store for SqliteStore {
         })
     }
 
+    fn tracked(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Tracked, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&contracts::tracked(SHARD)).map_err(err)?;
+            let rows = stmt.query_map([character_id], |row| {
+                Ok(TrackedRow {
+                    contract: row.get(0)?,
+                    quest: row.get(1)?,
+                })
+            });
+            rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn abandon_contract(
+        &self,
+        character_id: u32,
+        contract: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let abandoned = self
+                .lock()?
+                .execute(&contracts::abandon(SHARD), [character_id, contract]);
+            abandoned.map(drop).map_err(err)
+        })
+    }
+
     fn hand_in<'a>(
         &'a self,
         character_id: u32,
@@ -1186,6 +1219,20 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let npcs = rows.iter().filter_map(|npc| serde_json::from_str(npc).ok());
             Ok(npcs.collect())
+        })
+    }
+
+    fn contracts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContractRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&contracts::list(WORLD)).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let contracts = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(contracts.collect())
         })
     }
 

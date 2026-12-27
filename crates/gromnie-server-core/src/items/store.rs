@@ -4,7 +4,7 @@
 //! As in `store::shard_schema`, `prefix` is the alias of an attached SQLite
 //! database, or `None` for D1.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::books::{Page, PageChange};
 use super::inscriptions::Inscription;
@@ -13,6 +13,7 @@ use super::{
     FIRST_ITEM_ID, GROUND, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
     MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, definitions,
 };
+use crate::contracts::Tracked;
 use crate::stamps::Stamp;
 use crate::store::StoreError;
 
@@ -283,6 +284,8 @@ pub(crate) struct Items {
     pages: BTreeMap<u32, Vec<Page>>,
     /// By character and quest.
     stamps: BTreeMap<(u32, String), Stamp>,
+    /// By character and number.
+    contracts: BTreeSet<(u32, u32)>,
 }
 
 impl Items {
@@ -450,10 +453,36 @@ impl Items {
         self.stamps.get(&(character, quest.into())).copied()
     }
 
+    pub(crate) fn tracked(&self, character: u32) -> Tracked {
+        let contracts = self.contracts.iter();
+        let quests = self.stamps.keys();
+        let is_theirs = |other: u32| other == character;
+        Tracked {
+            contracts: contracts
+                .filter(|(other, _)| is_theirs(*other))
+                .map(|(_, contract)| *contract)
+                .collect(),
+            quests: quests
+                .filter(|(other, _)| is_theirs(*other))
+                .map(|(_, quest)| quest.clone())
+                .collect(),
+        }
+    }
+
+    pub(crate) fn give_contract(&mut self, character: u32, contract: u32) {
+        self.contracts.insert((character, contract));
+    }
+
+    pub(crate) fn abandon_contract(&mut self, character: u32, contract: u32) {
+        self.contracts.remove(&(character, contract));
+    }
+
     pub(crate) fn remove_owners(&mut self, owners: &[u32]) {
         self.items.retain(|_, (owner, _)| !owners.contains(owner));
         self.stamps
             .retain(|(character, _), _| !owners.contains(character));
+        self.contracts
+            .retain(|(character, _)| !owners.contains(character));
         self.remove_lost_texts();
     }
 
