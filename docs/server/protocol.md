@@ -29,7 +29,7 @@ also uses the messages about items, and `CommunicationWeenieError`. NPCs also us
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 `ItemDeleteObject` and the messages of Examining players too. Monsters that chase
-use `MovementSetObjectMovement` and `MovementPositionEvent`. Monsters that cast use these
+or pass the time use `MovementSetObjectMovement` and `MovementPositionEvent`. Monsters that cast use these
 two, `CommunicationTextboxString` and the messages of bolts, see below. Monsters that shoot use
 `MovementSetObjectMovement`, `EffectsSoundEvent`, the messages of arrows, see below, and those
 of Wearing and holding items for the bow and arrow in their hands. Fights with
