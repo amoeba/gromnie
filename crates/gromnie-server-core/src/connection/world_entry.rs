@@ -6,8 +6,8 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    ACBaseQualitiesFlags, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyDataId,
-    PropertyInt, PropertyInt64, PropertyString,
+    ACBaseQualitiesFlags, ACQualitiesFlags, CharacterOptions2, ChatFragmentType, GameMessageGroup,
+    PropertyDataId, PropertyInt, PropertyInt64, PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
@@ -23,6 +23,7 @@ use super::items::{content_profile, total_burden, total_coins, worn_items};
 use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
+use super::spells;
 use super::{gifts, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
@@ -153,9 +154,12 @@ pub(crate) fn encode_login_player_description(
     let combat_table = PropertyDataId::CombatTable as u32;
     write_u32s(&mut out, &[combat_table, body.combat_table_id]);
 
-    // Qualities: vector flags, has_health, attributes, skills.
-    let vector_flags = 0x01 | 0x02; // Attribute | Skill
-    write_u32s(&mut out, &[vector_flags, 1]);
+    // Qualities: vector flags, has_health, attributes, skills, spells. Retail
+    // left out an empty spellbook.
+    let spellbook = spells::to_client(&stats.spells);
+    let mut vector_flags = ACQualitiesFlags::ATTRIBUTES | ACQualitiesFlags::SKILLS;
+    vector_flags.set(ACQualitiesFlags::SPELL_BOOK, spellbook.is_some());
+    write_u32s(&mut out, &[vector_flags.bits(), 1]);
 
     // AttributeCache.Full: six attributes + three vitals.
     write_u32s(&mut out, &[0x1FF]);
@@ -175,8 +179,11 @@ pub(crate) fn encode_login_player_description(
     }
 
     write_skill_table(&mut out, stats);
+    if let Some(spellbook) = spellbook {
+        out.extend(spellbook);
+    }
 
-    // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 empty spell lists,
+    // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 spell bars,
     // SpellbookFilters, CharacterOptions2, inventory, and what's worn or held.
     // CharacterOptions2 | SpellbookFilters | SpellLists8, and maybe
     // CharacterOptionDataFlag.Shortcut in ACE, which asheron-rs has no name for
@@ -197,8 +204,8 @@ pub(crate) fn encode_login_player_description(
             out.extend(protocol::encode_message(shortcut));
         }
     }
-    for _ in 0..8 {
-        write_u32s(&mut out, &[0]);
+    for bar in stats.spells.bars() {
+        out.extend(protocol::encode_message(&spells::bar_to_client(bar)));
     }
     let mut options = shown;
     for (channel, _) in OPEN_CHANNELS {
@@ -208,7 +215,8 @@ pub(crate) fn encode_login_player_description(
         );
     }
     options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
-    write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
+    // SpellbookFilters, CharacterOptions2
+    write_u32s(&mut out, &[stats.spells.filter().bits(), options.bits()]);
     let content = content_profile(items.contents(0));
     write_u32s(&mut out, &[content.count]);
     for entry in &content.list {

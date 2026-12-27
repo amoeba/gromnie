@@ -273,6 +273,7 @@ impl Connection {
         exchange: &mut Exchange,
     ) -> Result<(Vec<Vec<u8>>, Load), Refused> {
         let (character_id, _) = self.actor_identity();
+        let _locks = self.lock_items(None).await.ok_or(Refused::Impossible)?;
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {
             Ok(Some(moved)) => moved,
             Ok(None) => {

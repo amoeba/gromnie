@@ -97,15 +97,16 @@ Some items lie in the same place for anyone who finds them. `item_placements`, a
 `gromnie-world`, says which `class` lies where, and how many seconds after someone
 took it another one appears (`respawn`). If the item's definition has a `quest`,
 `quest_definitions` says how many seconds someone has to wait until they can take
-the next one (`min_delta`). An item whose quest isn't in there doesn't appear. The
-server reads these when the first player enters, so changes need a restart. Who
-took what, and when, is in `character_stamps` in the shard database.
+the next one (`min_delta`). `max_solves` is how often someone can ever do the quest,
+or 0 for no limit. Only NPCs respect that so far. An item whose quest isn't in there
+doesn't appear. The server reads these when the first player enters, so changes need a
+restart. Who took what, and when, is in `character_stamps` in the shard database.
 
 ## NPCs
 
 They're in the world database: `npc_definitions` has what they're like and say,
 and `npc_placements` where they stand. The server reads both once, when the first
-player enters, so changes need a restart. The two that are there are temporary: a
+player enters, so changes need a restart. Those that are there are temporary: a
 restart puts them back, unless you set `temporary` to 0 on the rows you change.
 `crates/gromnie-server-core/src/npcs.rs` says what the columns mean.
 
@@ -114,14 +115,30 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
 
-`npc_emotes` says what an NPC does when it gets an item that it wants, by its class.
-Each row is one `step` of that, `delay` seconds after the one before. `category` and
-`action` are the numbers of `EmoteCategory` and `EmoteType` in asheron-rs. So far,
-the category has to be 6, for getting the `item`. The action can be 10, to say `text`
-to the player, or 62, to give them `amount` experience. If one step has
-something else, the server leaves out all for that item and logs it. A vendor can't
-want anything: the client never offers it. `quests` and `character_quests`, which a
-database from before can still have, aren't used anymore.
+`npc_emotes` says what an NPC does, by its class, when it gets an item that it wants
+or when a player uses it. Each row is one `step` of that, `delay` seconds after the
+one before. `category` and `action` are the numbers of `EmoteCategory` and `EmoteType`
+in asheron-rs. These categories work so far:
+
+- 6: it gets the `item`.
+- 7: a player uses it. Without any rows for that, it says its `greeting`.
+- 12 and 13: what it does after it asked about the `quest`. 12 is for players who
+  can't do that now, as they did it already, and 13 for all others.
+
+And these actions:
+
+- 10: say `text` to the player.
+- 18: show `text` as a message of the server, or 68, as a pop-up.
+- 62: give `amount` experience.
+- 3: give `amount` of the item `gift`.
+- 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
+  has to be the last step.
+- 22: stamp the player for the quest in `text`.
+
+If a step can't work, the server leaves out everything that leads to it and logs that
+(`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do any of
+this: the client never offers it items, and using it opens the shop. `quests` and
+`character_quests`, which a database from before can still have, aren't used anymore.
 
 Monsters work the same way, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
@@ -132,6 +149,19 @@ says where the portal leads (`to_cell` and so on), and from which level to which
 players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
+
+## Spells
+
+`spells` in the world database has the spells that players can know. `id` is the
+spell's number in the client, and `skill` the number of its school. New characters
+know those with a `place` above 0, if they trained the school as far as `training`
+says: 2 is trained, 3 is specialized. `place` is also the order on their first spell
+bar. `name` is only for you. Changes apply to the next character that's created.
+
+The spells that are there are temporary, like the NPCs: the server puts them back
+when it starts. To keep a change to one, also set its `temporary` to 0. If new
+characters shouldn't get it, set `place` to 0 as well, as a deleted row comes back.
+`crates/gromnie-server-core/src/spells.rs` says where they come from.
 
 ## Recipes
 
@@ -205,6 +235,7 @@ counts at once.
 ## Test it
 
 ```bash
-GROMNIE_E2E_WORKER=1 cargo test --test e2e_d1 -- --test-threads=1        # wrangler dev
-GROMNIE_E2E_WORKER=workerd cargo test --test e2e_d1 -- --test-threads=1  # workerd
+worker-build --release --panic-unwind  # again after each change
+cargo test --test e2e_d1 -- --ignored --test-threads=1                             # wrangler dev
+GROMNIE_E2E_WORKER=workerd cargo test --test e2e_d1 -- --ignored --test-threads=1  # workerd
 ```

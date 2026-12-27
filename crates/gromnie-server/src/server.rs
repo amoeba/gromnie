@@ -741,7 +741,7 @@ mod tests {
     /// The client doesn't send anything while it waits.
     #[tokio::test]
     async fn an_npc_goes_on_talking_after_a_pause() {
-        let [greeter, flinrala] = npcs::temporary();
+        let [greeter, flinrala, ..] = npcs::temporary();
         let near = NpcRecord {
             cell: greeter.cell,
             x: greeter.x,

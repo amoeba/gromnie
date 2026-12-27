@@ -1033,6 +1033,25 @@ fn a_database_from_before_packs_or_the_ground_is_refused() {
     }
 }
 
+/// Those of earlier versions had no such columns.
+#[test]
+fn a_world_database_without_scripts_is_refused() {
+    let columns = [("npc_emotes", "gift"), ("quest_definitions", "max_solves")];
+    for (table, column) in columns {
+        let dir = TempDir::new(table);
+        drop(dir.open());
+        dir.execute_in(
+            "world.db",
+            &format!("ALTER TABLE {table} DROP COLUMN {column}"),
+        )
+        .unwrap();
+        let Err(error) = SqliteStore::open_file(&dir.0) else {
+            panic!("opened it without {column}");
+        };
+        assert!(error.to_string().contains("world database"), "{error}");
+    }
+}
+
 /// Its definitions have other columns, so this version couldn't use them.
 #[tokio::test]
 async fn a_world_database_with_other_columns_is_refused() {

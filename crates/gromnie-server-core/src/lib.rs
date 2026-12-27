@@ -101,6 +101,7 @@ pub mod recipes;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;
+pub mod spells;
 pub mod squelch;
 pub mod stamps;
 pub mod store;

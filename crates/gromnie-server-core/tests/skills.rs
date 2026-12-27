@@ -25,6 +25,7 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -246,6 +247,10 @@ impl Store for TestStore {
 
     fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
         self.inner.recipes()
+    }
+
+    fn spells(&self) -> StoreFuture<'_, Vec<SpellRecord>> {
+        self.inner.spells()
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
@@ -992,7 +997,7 @@ async fn only_whoever_plays_the_character_now_can_train() {
 }
 
 #[tokio::test]
-async fn whoever_is_replaced_while_the_store_is_busy_cannot_train() {
+async fn whoever_is_replaced_while_the_store_is_busy_trains_first() {
     let store: Arc<TestStore> = Arc::default();
     let world = Arc::default();
     let mut first = Player::connect(&store, &world).await;
@@ -1010,16 +1015,16 @@ async fn whoever_is_replaced_while_the_store_is_busy_cannot_train() {
         *store.pause.lock().unwrap() = Some(barrier.clone());
         let replace = async {
             barrier.wait().await;
-            second.enter().await;
-            // Without this, it would be as if the first one had been in time.
-            second.act(RAISE_SKILL, RUN, 1).await;
-            let stats = store.stats().await;
-            barrier.wait().await;
-            stats
+            // It has to wait until that's stored.
+            tokio::join!(second.enter(), barrier.wait()).0
         };
-        let (seen, before) = tokio::join!(first.act(action, id, amount), replace);
-        assert_eq!(seen, [], "{action:#x}");
-        assert_eq!(store.stats().await, before, "{action:#x}");
+        let (seen, entered) = tokio::join!(first.act(action, id, amount), replace);
+        assert_ne!(seen, [], "{action:#x}");
+        let stats = store.stats().await;
+        let left = Seen::Experience(stats.available_experience as i64);
+        assert!(entered.contains(&left), "{action:#x}");
+        first.act(action, id, amount).await;
+        assert_eq!(store.stats().await, stats, "{action:#x}");
         first = second;
     }
 }

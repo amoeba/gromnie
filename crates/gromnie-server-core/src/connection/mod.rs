@@ -38,6 +38,7 @@ mod npcs;
 mod portals;
 mod shortcuts;
 mod skills;
+mod spells;
 mod staff;
 mod state;
 mod titles;
@@ -294,6 +295,7 @@ impl Connection {
         };
         self.trusts_sender = true;
         self.flow.last_heard = (self.now_fn)();
+        outputs.extend(self.finish_started_page().await);
 
         self.log(&format!(
             "INBOUND phase={} len={}",
@@ -586,7 +588,7 @@ impl Connection {
                         }
                         // Until this is dropped, no character of the account can
                         // be deleted.
-                        let Some(_hold) = self.world.hold(&account) else {
+                        let Some(hold) = self.world.hold(&account, (self.now_fn)()) else {
                             self.log(&format!("ENTER_WORLD_REJECTED account={account}: busy"));
                             outputs.extend(self.build_character_error(
                                 CharacterErrorType::EnterGameCharacterInWorld,
@@ -623,7 +625,8 @@ impl Connection {
                         // Experience gaining: welcome grant on the first world entry
                         // (before building PlayerDescription so it reflects it).
                         let id = parsed_enter.character_id;
-                        let _lock = self.world.lock_friends(id).await;
+                        let clock = &*self.now_fn;
+                        let _lock = self.world.lock_characters(&[id], clock).await;
                         let friends = self.load_friends(id).await;
                         let items = self.load_items(id).await;
                         // Another session can have played the character until
@@ -692,6 +695,16 @@ impl Connection {
                         self.load_npcs().await;
                         self.load_monsters().await;
                         self.load_portals().await;
+                        // From here on, this doesn't wait for anything until the
+                        // character is in the world.
+                        if !hold.is_current() {
+                            self.log(&format!("ENTER_WORLD_REJECTED account={account}: too late"));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

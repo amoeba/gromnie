@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(trade.map(|_| ()), refused);
         assert!(inventory.put(axe, sack, 0).is_ok());
         assert!(inventory.wear(axe, EquipMask::MELEE_WEAPON).is_ok());
-        assert!(inventory.hand_in(axe).is_ok(), "NPCs take them");
+        assert!(inventory.hand_in(Some(axe), &[]).is_ok(), "NPCs take them");
     }
 
     /// It's hidden as long as there's no definition of it, but still needs room.

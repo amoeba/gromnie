@@ -59,6 +59,7 @@ use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
+use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp};
 
 /// How many characters an account can have, as in retail. Deleted ones count
@@ -405,10 +406,10 @@ pub trait Store: Send + Sync + 'static {
         quest: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>>;
 
-    /// Hand an item to an NPC: take it, and replace the stats with those that have
-    /// the reward. All of that has to be atomic, and only happens if the
-    /// character's items and stats are exactly what it was planned with. Otherwise it
-    /// returns `None`.
+    /// Hand an item to an NPC, or get something from one: take the item, add those that
+    /// the NPC gives, stamp the character, and replace the stats with those that have the
+    /// reward. All of that has to be atomic, and only happens if the character's items,
+    /// stats and stamp are exactly what it was planned with. Otherwise it returns `None`.
     fn hand_in<'a>(
         &'a self,
         character_id: u32,
@@ -524,6 +525,11 @@ pub trait Store: Send + Sync + 'static {
     fn recipes(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>>;
+
+    /// All spells that players can know, in the order of their numbers.
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>>;
 
     /// All monsters, in the order of their IDs.
     fn monsters(
@@ -672,10 +678,10 @@ pub fn save_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, recipes, NPCs, monsters, portals, quests, and items that lie in a
+/// there are, recipes, spells, NPCs, monsters, portals, quests, and items that lie in a
 /// place). The default rows are inserted by the schema migration; customize by
 /// updating them afterwards. See `items::definitions`, `items::placements`, `npcs`,
-/// `monsters`, `portals`, `recipes` and `stamps`.
+/// `monsters`, `portals`, `recipes`, `spells` and `stamps`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -685,13 +691,14 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
     let recipes = recipes::schema(prefix);
+    let spells = spells::schema(prefix);
     let npcs = npcs::schema(prefix);
     let monsters = monsters::schema(prefix);
     let portals = portals::schema(prefix);
     let quests = stamps::world_schema(prefix);
     let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {npcs} {monsters} {portals} {quests} {placements}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {quests} {placements}"
     )
 }
 
@@ -1389,6 +1396,12 @@ impl Store for MemoryStore {
             None => recipes::temporary().into(),
         };
         Box::pin(std::future::ready(Ok(recipes)))
+    }
+
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
+        Box::pin(std::future::ready(Ok(spells::temporary().into())))
     }
 
     fn monsters(

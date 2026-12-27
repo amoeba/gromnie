@@ -124,11 +124,9 @@ async fn totals_are_right_if_a_gift_is_stored_after_a_deal() {
     let deal = async { traded(&mut ari, buy(&[(APPLES, 3)])).await };
     let deal = test.store.start_after(4, deal);
     assert_ne!(test.has().await, before);
-    tell(&mut bob, give(test.ari, bread, 4)).await;
-    let told = deal.await;
-    assert_eq!(
-        totals(&told),
-        [&Told::Burden(390), &Told::Coins(79), &Told::Burden(540)]
-    );
-    assert_eq!(hears(&mut ari), []);
+    let gift = tell(&mut bob, give(test.ari, bread, 4));
+    let (told, _, waited) = interrupt(deal, gift).await;
+    assert!(waited);
+    assert_eq!(totals(&told), [&Told::Coins(79), &Told::Burden(400)]);
+    assert_eq!(totals(&hears(&mut ari)), [&Told::Burden(540)]);
 }

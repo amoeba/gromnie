@@ -163,6 +163,10 @@ impl Connection {
             scribe: name,
             text: set.inscription,
         };
+        // Another connection may play the character now, and offer the item.
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
         if let Err(err) = self.store.inscribe(id, &inscription).await {
             self.log(&format!("STORE_ERROR inscribe({id}): {err}"));
         }

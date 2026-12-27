@@ -47,6 +47,7 @@ use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::shard_sql;
+use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -442,13 +443,34 @@ impl SqliteStore {
         if parsed != hand_in.old_stats {
             return Ok(None);
         }
-        let [mark, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
-        let params = rusqlite::params![character_id, old, marked, owners, before];
+        let [mark, stamp, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
+        let change_stamp = hand_in.deal.change().stamp();
+        let quest = change_stamp.map(|stamp| stamp.quest.as_str());
+        let had = change_stamp.and_then(|stamp| stamp.before);
+        let params = rusqlite::params![
+            character_id,
+            old,
+            marked,
+            owners,
+            before,
+            quest,
+            had.map(|stamp| stamp.times),
+            had.map(|stamp| stamp.stamped_at),
+        ];
         let is_marked = transaction
             .query_row(&mark, params, |_| Ok(()))
             .optional()
             .map_err(err)?
             .is_some();
+        let new_stamp = change_stamp.map(|stamp| stamp.after);
+        let params = rusqlite::params![
+            character_id,
+            marked,
+            quest,
+            new_stamp.map(|stamp| stamp.times),
+            new_stamp.map(|stamp| stamp.stamped_at),
+        ];
+        transaction.execute(&stamp, params).map_err(err)?;
         let rows: Vec<MovedRow> = {
             let mut stmt = transaction.prepare(&change).map_err(err)?;
             let params = rusqlite::params![character_id, marked, owners, before, changed];
@@ -1177,6 +1199,20 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let recipes = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(recipes.collect())
+        })
+    }
+
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&spells::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let spells = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(spells.collect())
         })
     }
 

@@ -40,6 +40,7 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -162,6 +163,8 @@ pub struct FlakyStore {
     pub failing_monsters: AtomicBool,
     /// Only for reading the recipes.
     pub failing_recipes: AtomicBool,
+    /// Only for reading the spells.
+    pub failing_spells: AtomicBool,
     /// Only for reading the portals.
     pub failing_portals: AtomicBool,
     /// Only for moving items.
@@ -213,7 +216,7 @@ impl FlakyStore {
         })
     }
 
-    /// It can also get stuck right after a move is stored.
+    /// It can also get stuck right after a move is stored, or pages are read.
     async fn unless_stuck(&self) {
         while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
@@ -234,13 +237,54 @@ impl FlakyStore {
         uses: usize,
         future: impl Future<Output = T> + 'a,
     ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        match self.pause_after(uses, future) {
+            Ok(future) => future,
+            Err(_) => panic!("it doesn't wait"),
+        }
+    }
+
+    /// The same, or what came of it if it didn't have to wait.
+    pub fn pause_after<'a, T>(
+        &self,
+        uses: usize,
+        future: impl Future<Output = T> + 'a,
+    ) -> Result<Pin<Box<dyn Future<Output = T> + 'a>>, T> {
         let mut future = Box::pin(future);
         self.uses_left.store(uses, Ordering::Relaxed);
         self.stuck.store(true, Ordering::Relaxed);
         let mut context = Context::from_waker(Waker::noop());
-        assert!(future.as_mut().poll(&mut context).is_pending());
+        let polled = future.as_mut().poll(&mut context);
         self.stuck.store(false, Ordering::Relaxed);
-        future
+        match polled {
+            Poll::Ready(output) => Err(output),
+            Poll::Pending => Ok(future),
+        }
+    }
+}
+
+pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// What it returns if that takes no waiting.
+pub fn poll_once<T>(future: &mut Later<'_, T>) -> Option<T> {
+    let mut context = Context::from_waker(Waker::noop());
+    // Otherwise tokio makes tests that never wait do that at some point.
+    match pin!(tokio::task::unconstrained(future)).poll(&mut context) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    }
+}
+
+/// Do something else in the middle of `first`, which `FlakyStore::start` returned. If
+/// that has to wait for `first`, it's done after it. Returns what came of both, and
+/// whether it had to wait.
+pub async fn interrupt<T, U>(first: Later<'_, T>, then: impl Future<Output = U>) -> (T, U, bool) {
+    let mut then: Later<U> = Box::pin(then);
+    match poll_once(&mut then) {
+        Some(done) => (first.await, done, false),
+        None => {
+            let (first, then) = tokio::join!(first, then);
+            (first, then, true)
+        }
     }
 }
 
@@ -463,7 +507,11 @@ impl Store for FlakyStore {
         if self.failing_item_pages.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
-        self.unless_failing(self.inner.item_pages(item))
+        Box::pin(async move {
+            let pages = self.unless_failing(self.inner.item_pages(item)).await?;
+            self.unless_stuck().await;
+            Ok(pages)
+        })
     }
 
     fn change_page<'a>(
@@ -557,6 +605,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.recipes())
     }
 
+    fn spells(&self) -> StoreFuture<'_, Vec<SpellRecord>> {
+        if self.failing_spells.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.spells())
+    }
+
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         if self.failing_npcs.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -611,6 +666,7 @@ pub async fn register(store: &dyn Store, account: &str) {
 
 pub struct Server {
     pub store: Arc<dyn Store>,
+    /// In milliseconds
     now: Arc<AtomicU64>,
     pub world: Arc<World>,
 }
@@ -623,22 +679,22 @@ impl Server {
     pub fn with_store(store: Arc<dyn Store>) -> Self {
         Self {
             store,
-            now: Arc::new(AtomicU64::new(1_700_000_000)),
+            now: Arc::new(AtomicU64::new(1_700_000_000_000)),
             world: Arc::new(World::new()),
         }
     }
 
     pub fn now(&self) -> f64 {
-        self.now.load(Ordering::Relaxed) as f64
+        self.now.load(Ordering::Relaxed) as f64 / 1000.0
     }
 
     pub fn wait(&self, seconds: u64) {
-        self.now.fetch_add(seconds, Ordering::Relaxed);
+        self.now.fetch_add(seconds * 1000, Ordering::Relaxed);
     }
 
     /// Set the clock back, as hosts can.
     pub fn set_back(&self, seconds: u64) {
-        self.now.fetch_sub(seconds, Ordering::Relaxed);
+        self.now.fetch_sub(seconds * 1000, Ordering::Relaxed);
     }
 
     /// Give `account` a character, and return its ID.
@@ -666,7 +722,7 @@ impl Server {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let log = logs.clone();
         let conn = Connection::new(
-            move || now.load(Ordering::Relaxed) as f64,
+            move || now.load(Ordering::Relaxed) as f64 / 1000.0,
             move |line| log.lock().unwrap().push(line.to_string()),
             self.store.clone(),
         );
@@ -767,8 +823,8 @@ impl Player {
     /// host waits for. That's now if nothing takes any time.
     pub async fn wake(&mut self) -> Vec<Received> {
         if let Some(time) = self.conn.wakes_in() {
-            let seconds = time.as_secs_f64().ceil() as u64;
-            self.now.fetch_add(seconds, Ordering::Relaxed);
+            let milliseconds = time.as_micros().div_ceil(1000) as u64;
+            self.now.fetch_add(milliseconds, Ordering::Relaxed);
         }
         let pushes = self.conn.wake().await;
         self.read(pushes)
@@ -780,8 +836,8 @@ impl Player {
         if !opcodes(&received).contains(&MOTION) {
             return received; // It's no character, or not this player's.
         }
-        let now = self.now.fetch_add(5, Ordering::Relaxed) + 5;
-        self.world.expire(now as f64);
+        let now = self.now.fetch_add(5000, Ordering::Relaxed) + 5000;
+        self.world.expire(now as f64 / 1000.0);
         self.pushed()
     }
 

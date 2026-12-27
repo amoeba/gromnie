@@ -1,10 +1,11 @@
-//! Handing an item to an NPC who wants it: see `npc_emotes` for what the NPC does
-//! then.
+//! Handing an item to an NPC who wants it, or getting something from one for nothing:
+//! see `npc_emotes` for what the NPC does then.
 //!
-//! Taking the item and giving the experience is one change in the store, before the
-//! NPC says anything. So whatever happens while it talks, nobody gets a reward twice
-//! or loses one. As in retail, there's no limit to how often someone can do it, but
-//! there can be one to how often they get the item: see `stamps`.
+//! Taking the item, stamping the player and giving the reward is one change in the
+//! store, before the NPC says anything. So whatever happens while it talks, nobody gets
+//! a reward twice or loses one. As in retail, there's no limit to how often someone can
+//! hand something in, but there can be one to how often they get the item, and to how
+//! often they do a quest: see `stamps`.
 
 use crate::experience::CharacterStats;
 use crate::items::deals::Deal;
@@ -12,13 +13,14 @@ use crate::items::store::{
     self as items, Moved, MovedRow, change_items, has_all, move_parameters, remove_gone,
 };
 use crate::npcs::table_name;
+use crate::stamps::{has_stamp, record};
 use crate::store::StoreError;
 
-/// Everything that changes when an NPC takes an item, for `Store::hand_in`: all of it
+/// Everything that changes when an NPC takes an item or gives a reward, for `Store::hand_in`: all of it
 /// or nothing, and only if the character has exactly what this was planned with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandIn {
-    /// The item that the NPC takes.
+    /// The item that the NPC takes, the ones that it gives, and the stamp.
     pub deal: Deal,
     pub old_stats: CharacterStats,
     pub stats: CharacterStats,
@@ -32,26 +34,36 @@ pub fn marked(stats: &str) -> String {
 
 /// Statements that have to run in one transaction, in this order. The first replaces
 /// the stats, if everything is still as it was before. The others only do
-/// something after that: changing the items, which returns a `MovedRow` for each,
-/// removing what's gone, and removing the mark from the stats.
+/// something after that: stamping the character, changing the items, which returns a
+/// `MovedRow` for each, removing what's gone, and removing the mark from the stats.
 ///
 /// The mark is there because the new stats alone don't prove anything. Someone who
 /// hands in two items at once gets the same ones for either.
 ///
-/// Parameters: `?1` is the character's ID in all but the third, which has none.
+/// Parameters: `?1` is the character's ID in all but the fourth, which has none.
 ///
-/// 1. The text of the old stats, the marked new ones, and the first two of
-///    `item_parameters`. Returns a row if it did something.
-/// 2. The marked stats, and all three of `item_parameters`.
-/// 4. The marked stats, and the new ones without the mark.
-pub fn hand_in(prefix: Option<&str>) -> [String; 4] {
+/// 1. The text of the old stats, the marked new ones, the first two of
+///    `item_parameters`, the quest, and how often and when in the old stamp. Those last
+///    two are null if there was none, and all three if there's no stamp to give. Returns
+///    a row if it did something.
+/// 2. The marked stats, the quest, and how often and when in the new stamp, or three
+///    nulls.
+/// 3. The marked stats, and all three of `item_parameters`.
+/// 5. The marked stats, and the new ones without the mark.
+pub fn hand_in(prefix: Option<&str>) -> [String; 5] {
     let stats = table_name(prefix, "character_stats");
     let had_all = has_all(prefix, "?4", "?5");
+    let had_stamp = has_stamp(prefix, ["?6", "?7", "?8"]);
     let is_marked =
         format!("EXISTS (SELECT 1 FROM {stats} WHERE character_id = ?1 AND stats = ?2)");
     [
         format!(
-            "UPDATE {stats} SET stats = ?3 WHERE character_id = ?1 AND stats = ?2 AND {had_all} RETURNING character_id"
+            "UPDATE {stats} SET stats = ?3 WHERE character_id = ?1 AND stats = ?2 AND {had_all} AND {had_stamp} RETURNING character_id"
+        ),
+        record(
+            prefix,
+            ["?3", "?4", "?5"],
+            &format!("?3 IS NOT NULL AND {is_marked}"),
         ),
         change_items(prefix, ["?3", "?4", "?5"], &is_marked),
         remove_gone(prefix),
@@ -65,12 +77,15 @@ pub fn item_parameters(character_id: u32, hand_in: &HandIn) -> [String; 3] {
 }
 
 /// What came of `hand_in`: whether its first statement returned a row, and what
-/// the second did. `None` if something wasn't as it was before.
+/// the third did. `None` if something wasn't as it was before.
 pub fn handed_in(
     hand_in: &HandIn,
     is_marked: bool,
     rows: &[MovedRow],
 ) -> Result<Option<Moved>, StoreError> {
+    if !is_marked && rows.is_empty() {
+        return Ok(None);
+    }
     let moved = items::moved(hand_in.deal.change(), rows)?;
     if moved.is_some() != is_marked {
         return Err(StoreError::new("an item was only handed in in part"));
