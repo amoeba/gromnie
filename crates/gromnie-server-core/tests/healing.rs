@@ -11,20 +11,22 @@ use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, GameAction, GameEvent, PropertyInt, S2CMessage,
     SkillId, StanceMode, WeenieError, WeenieErrorWithString,
 };
-use asheron_rs::gameevents::CombatHandleAttackDoneEvent;
+use asheron_rs::gameevents::{CombatHandleAttackDoneEvent, ItemUseDone};
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, ItemCreateObject, MovementSetObjectMovement,
     QualitiesPrivateUpdateAttribute2ndLevel, QualitiesUpdateInt,
 };
 use asheron_rs::types::MovementData;
+use common::allegiance::events;
 use common::items::*;
 use common::vendors::vendor;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::skills;
-use gromnie_server_core::store::{Played, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const KIT: u32 = 628;
 const HEALING: u32 = SkillId::Healing as u32;
@@ -136,7 +138,11 @@ impl Player {
 
 /// Ari, who's this good at healing, has a kit.
 async fn hospital(skill: Skill) -> (Test, u32) {
-    let test = Test::with_npcs(vec![vendor()]).await;
+    hospital_with(MemoryStore::new().with_npcs(vec![vendor()]), skill).await
+}
+
+async fn hospital_with(store: MemoryStore, skill: Skill) -> (Test, u32) {
+    let test = Test::with_store(store).await;
     let kit = test.give(KIT, 1).await;
     let mut stats = CharacterStats::new();
     if skill != Skill::None {
@@ -573,6 +579,37 @@ async fn leaving_ends_the_healing_and_keeps_the_kit() {
     assert_eq!(ari.sleeps(), None);
     assert_eq!(test.uses().await, [(kit, None)]);
     assert_eq!(test.vitals(test.ari).await[0], 10);
+}
+
+#[tokio::test]
+async fn dying_ends_the_healing_and_keeps_the_kit() {
+    let [drudge, _] = monsters::temporary();
+    let drudge = MonsterRecord {
+        x: SPAWN[0],
+        y: SPAWN[1] + 2.0,
+        // Ari is good at evading too.
+        melee_attack: 1_000_000,
+        ..drudge
+    };
+    let store = MemoryStore::new().with_monsters(vec![drudge]);
+    let (test, kit) = hospital_with(store, Skill::Perfect).await;
+    test.hurt(test.ari, [1, 60, 60]).await;
+    let mut ari = test.lie_down().await;
+    ari.send(use_on(kit, test.ari)).await;
+    let mut received = Vec::new();
+    for _ in 0..10 {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        received.extend(ari.pushed());
+    }
+    let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+    assert_eq!(events(&received, died).len(), 1);
+    let ended = events(&received, GameEvent::ItemUseDone as u32);
+    let ended = ended.iter().map(|it| read::<ItemUseDone>(it).failure_type);
+    let ended: Vec<WeenieError> = ended.collect();
+    assert_eq!(ended, [WeenieError::ActionCancelled]);
+    ari.wake().await;
+    assert_eq!(test.uses().await, [(kit, None)]);
 }
 
 /// Otherwise the other player would get less than what they agreed to.

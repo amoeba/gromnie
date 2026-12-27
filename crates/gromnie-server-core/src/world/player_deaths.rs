@@ -390,4 +390,28 @@ mod tests {
         let after = &told[fell.unwrap()..];
         assert!(!after.iter().any(|it| matches!(it, Fight::Stance { .. })));
     }
+
+    #[test]
+    fn nobody_heals_the_dead_or_is_healed_by_them() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(2, "Bo", &stats);
+        let setup = CharacterSetup::default();
+        let place = *world.lock().sessions[&1].body.position();
+        let mut other = world.enter(0.0, fellow, setup, "b".into(), stats, Some(place));
+        other.finish_loading(0.0);
+        other.look(0.0);
+        player.look(0.0);
+        hurt(&world, 0.0, 1);
+        assert!(other.treatment(1).is_some() && player.treatment(1).is_some());
+        assert_eq!(other.refuses_to_heal(1), None);
+        hurt(&world, 0.0, u32::MAX);
+        assert_eq!(other.treatment(1), None);
+        assert_eq!(player.treatment(1), None);
+        assert!(other.refuses_to_heal(1).is_some());
+        assert!(player.refuses_to_heal(1).is_some());
+        assert_eq!(other.heal(0.0, 1, 10, 0), 0);
+        assert_eq!(player.vitals().unwrap()[0], 0);
+    }
 }

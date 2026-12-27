@@ -142,6 +142,7 @@ impl Connection {
         let uses = [
             self.crafting.take().is_some(),
             self.meal.take().is_some(),
+            self.healing.take().is_some(),
             self.reading.take().is_some(),
         ];
         if uses.contains(&true) {
