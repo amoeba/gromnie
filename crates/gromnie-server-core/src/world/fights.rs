@@ -986,8 +986,7 @@ impl State {
         };
         let here = *session.body.position();
         let stance = session.body.state().motion.stance;
-        // As the swing looked, which may have taken the last stamina
-        let kind_of = |weapon: &Weapon| swing_damage(weapon.kind, weapon.attacks, stance, power);
+        let kind_of = |weapon: &Weapon| swing_damage(weapon.kind, weapon.attacks, stance);
         // In the captures, the exhausted hit as with an empty power bar.
         let hit_power = if session.is_exhausted() { 0.0 } else { power };
         let traits = &session.details.traits;

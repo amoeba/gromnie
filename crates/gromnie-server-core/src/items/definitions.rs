@@ -24,7 +24,7 @@ use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW, YUMI};
 use crate::chests::PATHWARDEN_LOCK;
-use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE, THRUSTS_OR_SLASHES};
+use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -299,7 +299,7 @@ impl Definition {
 
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
-    /// TODO: Weapons that only thrust, or strike more than twice at a time, and those that use
+    /// TODO: Weapons that can thrust with a single strike, or strike more than twice at a time, and those that use
     /// Finesse Weapons, which coordination makes stronger instead of strength.
     pub(crate) fn weapon(&self) -> Option<Weapon> {
         let kinds = [
@@ -307,12 +307,7 @@ impl Definition {
             DamageType::BLUDGEONING,
             SLASHES_AND_PIERCES,
         ];
-        let attacks = [
-            SLASHES,
-            THRUSTS_OR_SLASHES,
-            STRIKES_TWICE,
-            THRUSTS_OR_SLASHES | STRIKES_TWICE,
-        ];
+        let attacks = [SLASHES, STRIKES_TWICE];
         let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
         let weapon = self.any_weapon()?;
         let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
