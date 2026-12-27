@@ -58,6 +58,7 @@ fn profile(good: &Good, vendor: u32) -> ItemProfile {
             definition: good.definition.clone(),
             amount: 1,
             uses: None,
+            own: None,
         },
         container: 0,
         place: 0,

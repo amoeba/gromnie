@@ -195,10 +195,7 @@ impl Drop {
     /// `roll` is from 0 to 1, without 1.
     fn item(&self, roll: f64) -> NewItem {
         let kinds = f64::from(self.most - self.least) + 1.0;
-        NewItem {
-            class: self.item,
-            amount: self.least + (roll * kinds) as u16,
-        }
+        NewItem::new(self.item, self.least + (roll * kinds) as u16)
     }
 }
 
@@ -863,11 +860,11 @@ mod tests {
         let [drudge, rat] = temporary().map(|record| record.monster().unwrap());
         let coins = |roll: f64| {
             let left = drudge.leaves(|| roll);
-            let [NewItem { class, amount }] = left[..] else {
+            let [coins] = &left[..] else {
                 panic!("{left:?}");
             };
-            assert_eq!(class, PYREAL);
-            amount
+            assert_eq!(coins.class, PYREAL);
+            coins.amount
         };
         assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [1, 24, 46]);
         assert_eq!(rat.leaves(|| 0.5), []);

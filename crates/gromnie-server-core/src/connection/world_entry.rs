@@ -107,7 +107,7 @@ pub(crate) fn encode_login_player_description(
         // Nobody is a Player Killer Lite when they enter.
         (
             PropertyInt::PlayerKillerStatus as u32,
-            KillerStatus::of(stats).number(),
+            KillerStatus::of(stats, age).number(),
         ),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
@@ -234,6 +234,7 @@ pub(crate) fn encode_login_player_description(
         );
     }
     options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
+    options.set(CharacterOptions2::HEAR_PKDEATH, !stats.ignores_defeats);
     // SpellbookFilters, CharacterOptions2
     write_u32s(&mut out, &[stats.spells.filter().bits(), options.bits()]);
     let content = content_profile(items.contents(0));

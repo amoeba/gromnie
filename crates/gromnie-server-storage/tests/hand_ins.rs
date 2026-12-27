@@ -63,7 +63,7 @@ fn stores() -> [Box<dyn Store>; 2] {
 async fn add(store: &dyn Store, name: &str, amount: u16) -> u32 {
     store.create_account(name, "pw", 0.0).await.unwrap();
     let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
-    let items = [(AXE, 1), (APPLE, amount)].map(|(class, amount)| NewItem { class, amount });
+    let items = [(AXE, 1), (APPLE, amount)].map(|(class, amount)| NewItem::new(class, amount));
     let added = store.create_character(name, name, setup, 0.0, Some(&stats), &items);
     match added.await.unwrap() {
         AddCharacter::Added(id) => id,

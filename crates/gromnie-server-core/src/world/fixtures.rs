@@ -170,7 +170,7 @@ impl Fixtures {
                     }
                     if told.moves != news.moves {
                         sightings.push(match is_altar {
-                            true => Sighting::AltarUsed(id, door.moves),
+                            true => Sighting::AltarUsed(id, door.moves, state.altars.answer(id)),
                             false => Sighting::DoorMoved(id, door),
                         });
                     }

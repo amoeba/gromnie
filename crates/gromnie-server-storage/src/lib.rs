@@ -928,6 +928,7 @@ impl Store for SqliteStore {
                     container: row.get(3)?,
                     place: row.get(4)?,
                     uses: row.get(5)?,
+                    own: row.get(6)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -951,6 +952,7 @@ impl Store for SqliteStore {
                     container: row.get(4)?,
                     place: row.get(5)?,
                     uses: row.get(6)?,
+                    own: row.get(7)?,
                 };
                 Ok((row.get(0)?, item))
             });
@@ -1001,6 +1003,7 @@ impl Store for SqliteStore {
                     location: row.get(3)?,
                     dropped_at: row.get(4)?,
                     uses: row.get(5)?,
+                    own: row.get(6)?,
                 })
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -1562,9 +1565,10 @@ impl Store for SqliteStore {
                     heritage_group: row.get(3)?,
                     gender: row.get(4)?,
                     killer: row.get(5)?,
-                    place: row.get(6)?,
-                    since: row.get(7)?,
-                    until: row.get(8)?,
+                    looter: row.get(6)?,
+                    place: row.get(7)?,
+                    since: row.get(8)?,
+                    until: row.get(9)?,
                 })
             });
             corpses.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -1583,6 +1587,7 @@ impl Store for SqliteStore {
                 corpse.heritage_group,
                 corpse.gender,
                 corpse.killer,
+                corpse.looter,
                 corpse.place,
                 corpse.since,
                 corpse.until,

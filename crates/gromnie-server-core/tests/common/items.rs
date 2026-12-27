@@ -28,7 +28,8 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::{GiveItem, Stack};
+use gromnie_server_core::items::own::{Own, Values};
+use gromnie_server_core::items::{GiveItem, Move, NewItem, Stack};
 use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::protocol::encode_message;
@@ -54,6 +55,14 @@ pub const SHIRT: u32 = 130;
 pub const PANTS: u32 = 127;
 
 pub const COOKING: u32 = SkillId::Cooking as u32;
+
+/// One with these values of its own.
+pub fn special(class: u32, values: Values) -> NewItem {
+    NewItem {
+        own: Some(Own::new(values).unwrap()),
+        ..NewItem::new(class, 1)
+    }
+}
 
 pub struct Test {
     pub server: Server,
@@ -98,6 +107,15 @@ impl Test {
 
     pub async fn give(&self, class: u32, amount: u32) -> u32 {
         self.give_to("Ari", class, amount).await
+    }
+
+    /// Ari has these instead of everything else. Returns their IDs.
+    pub async fn fill(&self, items: &[NewItem]) -> Vec<u32> {
+        let store = &self.store.inner;
+        let before = store.list_items(self.ari).await.unwrap();
+        let fill = Move::fill(before, items);
+        let moved = store.move_items(self.ari, &fill).await.unwrap();
+        moved.unwrap().new_ids
     }
 
     /// Ari cooks so well that nothing goes wrong.
