@@ -168,15 +168,16 @@ impl Connection {
 
     fn begin_gesture(&mut self, cast: Cast) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
-        let begun = self
-            .presence
-            .as_ref()
-            .and_then(|it| it.begin_cast(now, &cast));
-        let Some(state) = begun else {
-            return self.build_use_done(WeenieError::ActionCancelled);
+        let begun = self.presence.as_ref().map(|it| it.begin_cast(now, &cast));
+        let state = match begun {
+            Some(Ok(state)) => state,
+            Some(Err(refusal)) => return self.build_refused_cast(&cast, refusal),
+            None => return self.build_use_done(WeenieError::ActionCancelled),
         };
+        // The gesture ends a walk that began while the character turned.
+        let mut outputs = self.forget_errand();
         let (id, name) = self.actor_identity();
-        let mut outputs = self.build_spell_words(id, &name, &cast.spell.words);
+        outputs.extend(self.build_spell_words(id, &name, &cast.spell.words));
         outputs.extend(self.build_own_motion(&state, &state.motion));
         self.casting = Some(Casting {
             ends_at: now + f64::from(cast.spell.lands),

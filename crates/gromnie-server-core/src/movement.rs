@@ -1285,6 +1285,11 @@ impl Body {
         self.pose(Some(Forward::Pose(pose)))
     }
 
+    /// The character has turned to this.
+    pub(crate) fn face(&mut self, other: &Position) {
+        self.state.position = self.state.position.facing(other);
+    }
+
     /// Turn to something. Returns what to tell its own client, and what to tell others.
     pub(crate) fn turn_to(&mut self) -> [Snapshot; 2] {
         self.stand_for_fight();

@@ -14,7 +14,8 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
-    ItemCreateObject, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
+    ItemCreateObject, MovementPositionEvent, MovementSetObjectMovement,
+    QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::types::MovementData;
 use common::items::*;
@@ -178,6 +179,7 @@ impl Mage {
         let test = Test::with_store(store).await;
         test.store.inner.save_stats(test.ari, &stats).await.unwrap();
         let wand = test.give(WAND, 1).await;
+        test.give(APPLE, 1).await;
         let mut ari = test.play().await;
         ari.send(loaded()).await;
         // New characters don't look exactly north.
@@ -423,6 +425,68 @@ async fn casters_turn_to_the_target_first() {
     let quarter = std::f64::consts::FRAC_PI_2 / 1.5;
     let told = mage.wait(quarter).await;
     assert!(matches!(told[..], [Words(..), Gesture(..)]), "{told:?}");
+}
+
+/// A drudge to the south, which takes a half turn.
+fn behind() -> MonsterRecord {
+    MonsterRecord {
+        y: SPAWN[1] - 2.0,
+        ..dummy()
+    }
+}
+
+/// The client may not have said yet that it turned.
+#[tokio::test]
+async fn others_do_not_see_the_caster_turn_back() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    bo.pushed();
+    mage.ari.wake().await;
+    let place = S2CMessage::MovementPositionEvent as u32;
+    let told = bo.pushed();
+    let place: MovementPositionEvent = read(only(&told, place));
+    let z = place.position.z_quat.unwrap();
+    assert!(z.abs() > 0.999, "{z}");
+}
+
+#[tokio::test]
+async fn casters_can_change_their_mind_while_they_turn() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    let unprepared = [
+        Error(WeenieError::YouAreUnpreparedToCastASpell),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(answers(&mage.ari.wake().await), unprepared);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+/// The gesture stops the walk, so the client hears that it's over.
+#[tokio::test]
+async fn a_spell_ends_a_walk_that_began_during_the_turn() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let items = mage.test.has().await;
+    let (item, ..) = items.into_iter().find(|it| it.0 != mage.wand).unwrap();
+    mage.send(drop_item(item)).await;
+    let [x, y, z] = SPAWN;
+    mage.send(stand_at(2, [x + 6.0, y, z])).await;
+    mage.ari.pushed();
+    let turns = [Turns(mage.me, monster.id)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, turns);
+    let walks = mage.ari.send(put(item, mage.me, 0)).await;
+    let motion = S2CMessage::MovementSetObjectMovement as u32;
+    assert_eq!(opcodes(&walks), [motion]);
+    let told = answers(&mage.ari.wake().await);
+    let failed = GameEvent::CharacterServerSaysAttemptFailed as u32;
+    assert!(
+        matches!(told[..], [Other(event), Words(..), Gesture(..)] if event == failed),
+        "{told:?}"
+    );
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use asheron_rs::enums::WeenieError;
 
 use super::examine::roll;
 use super::fights::Fight;
-use super::{Presence, State};
+use super::{Presence, Session, State};
 use crate::combat::hit_chance;
 use crate::emotes::Pose;
 use crate::movement::{Snapshot, Stance};
@@ -82,15 +82,8 @@ impl Presence {
     pub(crate) fn aim(&self, cast: &Cast) -> Result<f64, Refusal> {
         let state = self.world().ok_or(WeenieError::ActionCancelled)?;
         let session = state.sessions.get(&self.character);
-        let session = session.filter(|session| session.leaves_at.is_none());
         let session = session.ok_or(WeenieError::ActionCancelled)?;
-        let body = session.body.state();
-        if body.motion.stance != Stance::Magic || body.hidden {
-            return Err(WeenieError::YouAreUnpreparedToCastASpell.into());
-        }
-        if body.jump.is_some() {
-            return Err(WeenieError::YouCantDoThatWhileInTheAir.into());
-        }
+        session.check_magic()?;
         let angle = self.angle_to_target(&state, cast)?;
         if session.details.traits.vitals[MANA] < cast.cost() {
             return Err(WeenieError::YouDontHaveEnoughManaToCast.into());
@@ -161,10 +154,17 @@ impl Presence {
     }
 
     /// Say the words of a spell, and begin its gesture. Returns how the character moves,
-    /// for its own client.
-    pub(crate) fn begin_cast(&self, now: f64, cast: &Cast) -> Option<Snapshot> {
-        let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
+    /// for its own client. A lot can have happened while it turned.
+    pub(crate) fn begin_cast(&self, now: f64, cast: &Cast) -> Result<Snapshot, Refusal> {
+        let mut state = self.world().ok_or(WeenieError::ActionCancelled)?;
+        let target = state.monsters.place(cast.target);
+        let session = state.sessions.get_mut(&self.character);
+        let session = session.ok_or(WeenieError::ActionCancelled)?;
+        session.check_magic()?;
+        if let Some(target) = target {
+            // Its client may not have said so yet.
+            session.body.face(&target);
+        }
         let here = *session.body.position();
         let words = Fight::Words {
             by: self.character,
@@ -174,7 +174,7 @@ impl Presence {
         let body = session.body.start_pose(cast.pose);
         state.show_fight(&here, Some(self.character), &words);
         state.announce(self.character, now);
-        Some(body)
+        Ok(body)
     }
 
     /// The gesture got to where the spell works. This takes the mana in any case. `None`
@@ -254,6 +254,22 @@ impl Presence {
 
 fn effect(on: u32, script: i32, speed: f32) -> Fight {
     Fight::Effect { on, script, speed }
+}
+
+impl Session {
+    /// Whether the character can cast spells now.
+    fn check_magic(&self) -> Result<(), WeenieError> {
+        let body = self.body.state();
+        if self.leaves_at.is_some() {
+            Err(WeenieError::ActionCancelled)
+        } else if body.motion.stance != Stance::Magic || body.hidden {
+            Err(WeenieError::YouAreUnpreparedToCastASpell)
+        } else if body.jump.is_some() {
+            Err(WeenieError::YouCantDoThatWhileInTheAir)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl State {
