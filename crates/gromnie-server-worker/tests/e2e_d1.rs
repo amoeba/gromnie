@@ -717,13 +717,15 @@ impl SkillClient {
 }
 
 #[tokio::test]
-async fn worker_d1_stores_skills() {
+async fn worker_d1_stores_skills_and_spells() {
     if !gate() {
         return;
     }
 
     const HEALING: usize = 21;
+    const WAR_MAGIC: usize = 34;
     const COOKING: u32 = 39;
+    const FLAME_BOLT: u32 = 27;
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-skills",
         std::process::id()
@@ -740,6 +742,7 @@ async fn worker_d1_stores_skills() {
     let client = SkillClient::connect(port);
     let mut classes = [0; 55];
     classes[HEALING] = 2;
+    classes[WAR_MAGIC] = 2;
     let creation = [
         string_bytes("worker-skills"),
         words(&[1, 1, 1]),
@@ -754,18 +757,29 @@ async fn worker_d1_stores_skills() {
     client.send(0xF656, &creation.concat());
     client.wait_for(&words(&[0xF643, 1, FIRST_ID])); // Created
     client.enter(FIRST_ID);
-    // 52 credits, and one for level 2. Healing was 6, and Cooking is 4.
+    // 52 credits, and one for level 2. Healing was 6, War Magic 16, and Cooking is 4.
     let train = words(&[0, 0x47, COOKING, 4]);
     client.send(0xF7B1, &train);
-    client.wait_for(b"Cooking trained. You now have 43 credits available.");
+    client.wait_for(b"Cooking trained. You now have 27 credits available.");
+    // Take the first spell off the first bar.
+    client.send(0xF7B1, &words(&[0, 0x1E4, FLAME_BOLT, 0]));
+    // The answer to this comes after that.
+    client.send(0xF7B1, &train);
+    client.wait_for(b"Failed to train Cooking! You now have 27 credits available.");
     drop(worker);
 
-    // Both are still there after a restart. Entering gave no level this time.
+    // All of it is still there after a restart. Entering gave no level this time.
     let (worker, port) = start("second");
     let client = SkillClient::connect(port);
-    client.enter(FIRST_ID);
+    client.send(0xF7C8, &[]);
+    client.wait_for(&0xF7DFu32.to_le_bytes());
+    let who = [words(&[FIRST_ID]), string_bytes("worker-skills")];
+    client.send(0xF657, &who.concat());
+    // The first spell bar: Force Bolt, Frost Bolt and Shock Wave.
+    client.wait_for(&words(&[3, 86, 28, 64]));
+    client.wait_for(b"Welcome to gromnie.");
     client.send(0xF7B1, &train);
-    client.wait_for(b"Failed to train Cooking! You now have 43 credits available.");
+    client.wait_for(b"Failed to train Cooking! You now have 27 credits available.");
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
