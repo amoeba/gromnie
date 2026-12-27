@@ -26,7 +26,7 @@ use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, damage, free_defense_chance,
     hit_chance, hit_location, natural_resistance, stamina_cost, strength_factor, swing,
-    swing_speed,
+    swing_damage, swing_speed,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
@@ -846,7 +846,8 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
         };
-        let weapon_time = session.weapon().map_or(UNARMED_TIME, |weapon| weapon.time);
+        let weapon = session.weapon();
+        let weapon_time = weapon.as_ref().map_or(UNARMED_TIME, |weapon| weapon.time);
         let Some(attack) = &mut session.attack else {
             return false;
         };
@@ -882,6 +883,7 @@ impl State {
         }
         let swing = swing(
             state.motion.stance,
+            weapon.map(|weapon| weapon.kind),
             &attack.order.height,
             attack.order.power,
         );
@@ -950,8 +952,11 @@ impl State {
             return;
         };
         let here = *session.body.position();
+        let stance = session.body.state().motion.stance;
+        // As the swing looked, which may have taken the last stamina
+        let kind_of = |weapon: DamageType| swing_damage(weapon, stance, power);
         // In the captures, the exhausted hit as with an empty power bar.
-        let power = if session.is_exhausted() { 0.0 } else { power };
+        let hit_power = if session.is_exhausted() { 0.0 } else { power };
         let traits = &session.details.traits;
         let weapon = session.weapon();
         let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
@@ -966,7 +971,7 @@ impl State {
                     most,
                     ..weapon.damage
                 },
-                weapon.kind,
+                kind_of(weapon.kind),
             )
         });
         let attempt = Attempt {
@@ -977,7 +982,7 @@ impl State {
             is_missile: false,
             weapon: whole,
             kind,
-            power,
+            power: hit_power,
             attribute: strength_factor(strength),
             from: here,
         };
