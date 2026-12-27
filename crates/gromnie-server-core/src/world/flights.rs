@@ -12,7 +12,6 @@ use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
 use crate::bolts::{BOLT, Ballistics, Bolt, Path, path};
-use crate::bows::ARROW;
 use crate::combat::splatter;
 use crate::items::{Definition, LAST_ITEM_ID};
 use crate::movement::Position;
@@ -101,7 +100,7 @@ impl Load {
     fn ballistics(&self) -> Ballistics {
         match self {
             Self::Bolt(_) => BOLT,
-            Self::Arrow(_) => ARROW,
+            Self::Arrow(shot) => shot.ballistics,
         }
     }
 }

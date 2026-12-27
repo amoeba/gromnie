@@ -26,17 +26,19 @@ pub(crate) const STANDING_TIME: f64 = 0.739;
 /// In m/s²: `PhysicsGlobals.Gravity` in ACE. It fits the captures.
 const GRAVITY: f64 = 9.8;
 
-/// How arrows fly from a Training Shortbow. The speed is `MaximumVelocity` in ACE World
-/// 0.9.296.
-///
-/// TODO: Other bows are faster or slower.
-pub(crate) const ARROW: Ballistics = Ballistics {
-    speed: 22.5,
-    gravity: GRAVITY,
-};
-/// How far away targets can be, in meters (`GetMaxMissileRange` in ACE's
+/// How arrows fly from a bow that shoots this fast, in m/s.
+pub(crate) fn ballistics(missile_speed: f32) -> Ballistics {
+    Ballistics {
+        speed: missile_speed.into(),
+        gravity: GRAVITY,
+    }
+}
+
+/// How far away the targets of such a bow can be, in meters (`GetMaxMissileRange` in ACE's
 /// `Creature_Missile.cs`).
-pub(crate) const RANGE: f32 = (ARROW.speed * ARROW.speed / GRAVITY) as f32;
+pub(crate) fn range(bow: Ballistics) -> f32 {
+    (bow.speed * bow.speed / bow.gravity) as f32
+}
 
 /// How far up or down someone aims, in steps of 15 degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]

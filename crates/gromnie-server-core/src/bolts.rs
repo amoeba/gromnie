@@ -163,7 +163,12 @@ pub(crate) fn path(here: &Position, target: &Position, height: f32, throw: Balli
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bows::ARROW;
+
+    /// From a Training Shortbow
+    const ARROW: Ballistics = Ballistics {
+        speed: 22.5,
+        gravity: 9.8,
+    };
 
     /// This far to the north of Holtburg's start.
     fn north(meters: f32) -> [Position; 2] {

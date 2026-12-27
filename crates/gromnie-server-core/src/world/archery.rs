@@ -6,7 +6,8 @@ use asheron_rs::enums::EquipMask;
 
 use super::fights::{Fight, is_due, since};
 use super::{Session, State};
-use crate::bows::{RAISING_TIME, reload};
+use crate::bolts::Ballistics;
+use crate::bows::{RAISING_TIME, ballistics, reload};
 use crate::items::Item;
 use crate::movement::Stance;
 use crate::skills::QUICKNESS;
@@ -41,6 +42,12 @@ impl Session {
         let kind = self.bow()?.stack.definition.ammunition_type?;
         let ammunition = self.worn_in(EquipMask::AMMUNITION)?;
         (ammunition.stack.definition.ammunition_type == Some(kind)).then_some(ammunition)
+    }
+
+    /// How arrows fly from the bow. `None` if there's no bow, or if it can't shoot.
+    pub(super) fn ballistics(&self) -> Option<Ballistics> {
+        let speed = self.bow()?.stack.definition.missile_speed;
+        speed.filter(|speed| *speed > 0.0).map(ballistics)
     }
 
     pub(super) fn lacks_arrows(&self) -> bool {

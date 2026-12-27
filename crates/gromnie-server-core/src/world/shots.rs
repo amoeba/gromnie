@@ -15,8 +15,8 @@ use super::casting::{FACING, TURNING_SPEED};
 use super::fights::{Attempt, Fight, Stage, is_due, since};
 use super::flights::Load;
 use super::{Presence, State};
-use crate::bolts::path;
-use crate::bows::{ARROW, Aim, RANGE, STANDING_TIME, effective_skill, reload};
+use crate::bolts::{Ballistics, path};
+use crate::bows::{Aim, STANDING_TIME, effective_skill, range, reload};
 use crate::combat::{Damage, coordination_factor};
 use crate::items::Definition;
 use crate::movement::{Forward, Position};
@@ -38,6 +38,7 @@ pub(super) struct Shot {
     /// What the archer's coordination multiplies it by.
     factor: f32,
     pub(super) arrow: Arc<Definition>,
+    pub(super) ballistics: Ballistics,
 }
 
 impl Shot {
@@ -72,7 +73,8 @@ impl State {
             session.take_next(at);
             return None;
         };
-        if !here.is_in_range(&found.place, RANGE) {
+        let range = session.ballistics().map_or(0.0, range);
+        if !here.is_in_range(&found.place, range) {
             let attack = session.attack.as_ref();
             if attack.is_some_and(|attack| attack.next.is_some()) {
                 session.take_next(at);
@@ -137,6 +139,10 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
+        let Some(ballistics) = session.ballistics() else {
+            session.give_up();
+            return;
+        };
         let is_ready = session.body.state().jump.is_none() && session.nocked().is_some();
         let Some(attack) = session.attack.as_mut() else {
             return;
@@ -151,7 +157,7 @@ impl State {
             attack.stage = Stage::Turning(now);
             return;
         }
-        let way = path(session.body.position(), &there, height, ARROW);
+        let way = path(session.body.position(), &there, height, ballistics);
         let aim = Aim::along(way.velocity);
         attack.stage = Stage::Aiming(at + aim.seconds());
         session.give_up_protection();
@@ -192,7 +198,8 @@ impl Presence {
             .may_attack(self.character, attack.order.target)
             .is_ok();
         let session = state.sessions.get_mut(&self.character)?;
-        let arrows = session.nocked().filter(|_| is_possible);
+        let arrows = session.nocked();
+        let arrows = arrows.filter(|_| is_possible && session.ballistics().is_some());
         // The target can be gone by now.
         let Some(arrows) = arrows.filter(|_| session.leaves_at.is_none()) else {
             session.give_up_shot();
@@ -219,9 +226,12 @@ impl Presence {
             return;
         };
         let order = attack.order.clone();
-        let bow = session.bow().and_then(|it| it.stack.definition.weapon_time);
+        let bow = session.bow().map(|it| it.stack.definition.clone());
+        let time = bow.as_ref().and_then(|bow| bow.weapon_time);
+        let factor = bow.and_then(|bow| bow.damage_factor).unwrap_or(1.0);
+        let bow = time.zip(session.ballistics());
         let arrow = session.arrows().map(|it| it.stack.definition.clone());
-        let Some(((left, time), arrow)) = left.zip(bow).zip(arrow) else {
+        let Some(((left, (time, ballistics)), arrow)) = left.zip(bow).zip(arrow) else {
             session.give_up_shot();
             return;
         };
@@ -237,13 +247,14 @@ impl Presence {
             height: order.height,
             skill: effective_skill(traits.missile_weapons, accuracy),
             damage: Damage {
-                // As with melee weapons
-                most: (damage.most + traits.weapon_damage).max(0.0),
+                // Spells count before the bow: `MaxDamage` in ACE's `BaseDamageMod.cs`.
+                most: (damage.most + traits.weapon_damage).max(0.0) * factor,
                 ..damage
             },
             kind,
             factor: coordination_factor(traits.attributes[COORDINATION]),
             arrow,
+            ballistics,
         });
         let (speed, seconds) = reload(traits.attributes[QUICKNESS], time);
         let is_ready_at = since(at, now) + seconds;
@@ -427,9 +438,7 @@ mod tests {
             pauses(&world)
         });
         let pause = pause.unwrap();
-        world
-            .lock()
-            .teleport(pause, 2, here.ahead(f64::from(RANGE) + 5.0, 0.0));
+        world.lock().teleport(pause, 2, here.ahead(60.0, 0.0));
         target.finish_loading(pause);
         attack(pause, 3);
         let aimed = steps(pause).find(|now| {
@@ -484,6 +493,61 @@ mod tests {
             before - health(&world)
         };
         assert!(lost(1000.0) > 10 * lost(0.0));
+    }
+
+    /// Change the archer's bow.
+    fn change_bow(world: &World, change: impl FnOnce(&mut Definition)) {
+        let mut state = world.lock();
+        let held = &mut state.sessions.get_mut(&1).unwrap().held;
+        let bow = held.iter_mut().find(|it| it.id != ARROWS).unwrap();
+        change(Arc::make_mut(&mut bow.stack.definition));
+    }
+
+    #[test]
+    fn bows_change_the_damage_of_their_arrows() {
+        let lost = |factor| {
+            let (world, archer, _target) = aiming();
+            change_bow(&world, |bow| bow.damage_factor = factor);
+            archer.draw_arrow(SHOT);
+            archer.release(SHOT, Some(7));
+            let before = health(&world);
+            world.expire(LATER);
+            before - health(&world)
+        };
+        assert!(lost(Some(100.0)) > 10 * lost(None));
+        assert!(lost(None) > lost(Some(0.0)));
+    }
+
+    #[test]
+    fn faster_bows_shoot_faster() {
+        let lasts = |speed| {
+            let (world, mut archer, _target) = aiming();
+            change_bow(&world, |bow| bow.missile_speed = Some(speed));
+            archer.draw_arrow(SHOT);
+            archer.release(SHOT, Some(7));
+            let fights = fights(&mut archer, SHOT);
+            let mut launched = fights.iter().filter_map(|it| match it {
+                Fight::Launched(flying) => Some(flying.path.lasts),
+                _ => None,
+            });
+            launched.next().unwrap()
+        };
+        assert!(lasts(45.0) < 0.6 * lasts(22.5));
+    }
+
+    /// Only a mistake in the database can make one.
+    #[test]
+    fn a_bow_without_a_speed_does_not_shoot() {
+        for speed in [None, Some(0.0)] {
+            let (world, mut archer, _target) = aiming();
+            change_bow(&world, |bow| bow.missile_speed = speed);
+            assert_eq!(archer.draw_arrow(SHOT), None);
+            let fights = fights(&mut archer, SHOT);
+            let cancelled = Fight::Done(Some(WeenieError::ActionCancelled));
+            assert!(fights.contains(&cancelled), "{fights:?}");
+            archer.attack(LATER, CombatMode::MISSLE, 2, AttackHeight::Medium, 0.0);
+            assert_eq!(archer.next_shot(LATER), None);
+        }
     }
 
     #[test]
