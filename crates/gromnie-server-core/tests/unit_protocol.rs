@@ -271,6 +271,7 @@ fn parse_char_gen_result_extracts_heritage_gender_and_setup() {
     }
     payload.extend_from_slice(&0u32.to_le_bytes()); // empty skills
     payload.extend_from_slice(&string_bytes("Shade"));
+    payload.extend_from_slice(&[0; 4 * 4]); // Town, admin, envoy, checksum
 
     let parsed = protocol::ParsedCharGenResult::parse(&payload).unwrap();
     assert_eq!(parsed.account, "setup-account");

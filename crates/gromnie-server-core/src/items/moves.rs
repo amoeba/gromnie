@@ -884,7 +884,7 @@ mod tests {
         items.give(OWNER, stack(APPLE, 9)).unwrap();
         items.give(OWNER, stack(BREAD, 3)).unwrap();
         let spot = Spot {
-            position: crate::movement::Position::SPAWN,
+            position: crate::movement::Position::HOLTBURG,
             since: 1.0,
         };
         for step in 0..3 {
@@ -1119,7 +1119,7 @@ mod tests {
         let inventory = has(&items);
         let [sack, axe] = [0, 1].map(|index| inventory.items()[index].id);
         let spot = Spot {
-            position: crate::movement::Position::SPAWN,
+            position: crate::movement::Position::HOLTBURG,
             since: 1.0,
         };
         let nobody = Inventory::default();

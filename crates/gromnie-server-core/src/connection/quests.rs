@@ -126,8 +126,8 @@ impl Connection {
         };
         self.show_stats(&completion.stats);
         let what = format!("Quest {}", quest.id);
-        let settled = self.settle_exchange(&what, npc.id, &inventory, &mut exchange, moved);
-        let (mut outputs, old) = settled.await;
+        let (mut outputs, old) =
+            self.settle_exchange(&what, npc.id, &inventory, &mut exchange, moved);
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         outputs.extend(self.build_shown(&npc, &item.name, id));

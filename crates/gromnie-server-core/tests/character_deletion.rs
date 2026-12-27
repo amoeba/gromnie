@@ -46,6 +46,7 @@ fn create(account: &str, name: &str) -> Vec<u8> {
     payload.extend(55u32.to_le_bytes());
     payload.extend([0; 55 * 4]); // Skills
     payload.extend(string_bytes(name));
+    payload.extend([0; 4 * 4]); // Town, admin, envoy, checksum
     message(CREATE, &payload)
 }
 

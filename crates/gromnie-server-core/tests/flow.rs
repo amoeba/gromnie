@@ -175,6 +175,7 @@ fn chargen_payload_with_setup(
     payload.extend_from_slice(&55u32.to_le_bytes());
     payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
+    payload.extend_from_slice(&[0; 4 * 4]); // Town, admin, envoy, checksum
     payload
 }
 
@@ -1131,7 +1132,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
     );
     assert_eq!(
         obj.physics_description.position.unwrap().landcell.0,
-        0xEDEE_0025
+        0xA9B4_0019
     );
     assert_eq!(obj.physics_description.object_instance_sequence, 1);
 
@@ -1146,7 +1147,7 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
         .expect("MovementPositionEvent reply");
     let payload = protocol::parse_fragment(position_packet).unwrap().2;
     assert_eq!(&payload[4..8], &0x4u32.to_le_bytes(), "grounded flag");
-    assert_eq!(&payload[8..12], &0xEDEE_0025u32.to_le_bytes());
+    assert_eq!(&payload[8..12], &0xA9B4_0019u32.to_le_bytes());
     assert_eq!(
         u16::from_le_bytes(payload[40..42].try_into().unwrap()),
         obj.physics_description.object_instance_sequence,
@@ -1537,8 +1538,8 @@ impl Store for FlakyStore {
         self.inner.get_sanctions(account)
     }
 
-    fn moderate<'a>(&'a self, record: &'a Record) -> StoreFuture<'a, ()> {
-        self.inner.moderate(record)
+    fn moderate<'a>(&'a self, role: Role, record: &'a Record) -> StoreFuture<'a, bool> {
+        self.inner.moderate(role, record)
     }
 
     fn add_report<'a>(&'a self, report: &'a Report) -> StoreFuture<'a, ()> {
@@ -1576,7 +1577,12 @@ async fn failing_to_load_stats_does_not_overwrite_them() {
     squelch.extend_from_slice(&1u32.to_le_bytes());
     let payload = ordered_game_action_payload(0x58, squelch);
     let replies = t.handle(&c2s_fragment(0xF7B1, &payload)).await;
-    assert_eq!(t.codes(&replies), vec![0xF7E0]);
+    let replies = messages(&replies);
+    let [(0xF7E0, body)] = &replies[..] else {
+        panic!("not one line of text: {replies:x?}");
+    };
+    let answer = string_bytes("Couldn't look up that player. Try again.");
+    assert!(body.starts_with(&answer), "{body:x?}");
     assert_eq!(store.inner.get_stats(FIRST_ID).await.unwrap(), saved);
 
     // Entering the world.

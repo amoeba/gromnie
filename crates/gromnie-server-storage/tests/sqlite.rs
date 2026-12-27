@@ -316,6 +316,15 @@ fn older_characters_load_without_looks() {
     assert_eq!(stats.looks, None);
 }
 
+#[test]
+fn older_characters_load_without_a_starting_town() {
+    let mut old = serde_json::to_value(CharacterStats::new()).unwrap();
+    let town = old.as_object_mut().unwrap().remove("starting_town");
+    assert_eq!(town, Some("Holtburg".into()));
+    let stats: CharacterStats = serde_json::from_value(old).unwrap();
+    assert_eq!(stats, CharacterStats::new());
+}
+
 #[tokio::test]
 async fn titles_are_stored_and_older_characters_have_none() {
     let mut old = serde_json::to_value(CharacterStats::new()).unwrap();

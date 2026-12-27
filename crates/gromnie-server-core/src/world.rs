@@ -533,8 +533,9 @@ impl World {
     ) -> Presence {
         let appearance = appearance.into();
         let setup = appearance.setup;
+        let home = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
-        let mut body = Body::enter(now);
+        let mut body = Body::enter(now, home);
         body.run_rate = stats.run_rate();
         let character = fellow.id;
         let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
@@ -599,7 +600,7 @@ impl World {
         );
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
-        state.tell_near([Position::SPAWN; 2], Some(character));
+        state.tell_near([home; 2], Some(character));
         state.watch.note(character);
         drop(state);
         Presence {
@@ -1446,7 +1447,7 @@ mod tests {
 
         let far = crate::movement::Position {
             cell: 0x0101_0025,
-            ..crate::movement::Position::SPAWN
+            ..crate::movement::Position::HOLTBURG
         };
         {
             let mut state = world.lock();

@@ -207,6 +207,9 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
         );
     }
 
+    // Before the server starts, which would keep running if this fails.
+    build(&["-p", "gromnie-client-driver", "--target", DRIVER_TARGET])?;
+
     let running = match Session::load() {
         Ok(session) if session.server_running()? => Some(session),
         // The server is gone, so its clients are no use.
@@ -235,8 +238,6 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
         }
         None => start_server(&args)?,
     };
-    build(&["-p", "gromnie-client-driver", "--target", DRIVER_TARGET])?;
-
     let mut client = Client {
         player: player.to_owned(),
         port: session.port,
@@ -382,14 +383,9 @@ impl Client {
     /// Launches the client in a new clone of a Wine prefix, up to the
     /// character screen.
     fn launch(&mut self, source: &Path, client_path: &str) -> Result<()> {
-        let prefix = self.prefix()?;
-        if prefix.exists() {
-            fs::remove_dir_all(&prefix)?;
-        }
         fs::create_dir_all(dir()?.join("prefixes"))?;
-        // `-c` shares the files' disk space until one side changes them.
-        output(Command::new("cp").args(["-cRp"]).arg(source).arg(&prefix))
-            .context("couldn't clone the Wine prefix")?;
+        let prefix = self.prefix()?;
+        clone_prefix(source, &prefix)?;
 
         spawn(
             Command::new("alembic")
@@ -433,7 +429,7 @@ impl Client {
 
     /// Ends everything in the client's Wine prefix, which is only ever a clone.
     fn stop(&self) -> Result<()> {
-        if !self.prefix()?.exists() {
+        if !is_clone(&self.prefix()?) {
             return Ok(());
         }
         output(self.wine()?.args(["wineboot", "--kill"]))?;
@@ -557,7 +553,7 @@ impl Client {
     }
 
     fn screenshot(&self, path: &Path) -> Result<()> {
-        self.picture()?.save(path)?;
+        save_png(&self.picture()?, path)?;
         println!("{}", path.display());
         Ok(())
     }
@@ -598,6 +594,32 @@ impl Client {
         sleep(Duration::from_secs(1));
         Ok(())
     }
+}
+
+/// Replaces whatever is at `prefix` with a clone of `source`.
+fn clone_prefix(source: &Path, prefix: &Path) -> Result<()> {
+    // `cp` would only copy the link if it's one.
+    let source = fs::canonicalize(source)?;
+    if prefix.is_symlink() {
+        fs::remove_file(prefix)?;
+    } else if prefix.exists() {
+        fs::remove_dir_all(prefix)?;
+    }
+    // `-c` shares the files' disk space until one side changes them.
+    output(Command::new("cp").args(["-cRp"]).arg(source).arg(prefix))
+        .context("couldn't clone the Wine prefix")?;
+    Ok(())
+}
+
+/// Whether there's a clone. Older versions could leave a link to your own prefix
+/// there instead, in which nothing may be stopped.
+fn is_clone(prefix: &Path) -> bool {
+    prefix.is_dir() && !prefix.is_symlink()
+}
+
+fn save_png(picture: &RgbaImage, path: &Path) -> Result<()> {
+    // Otherwise, the format depends on the name.
+    Ok(picture.save_with_format(path, image::ImageFormat::Png)?)
 }
 
 fn build(args: &[&str]) -> Result<()> {
@@ -664,4 +686,60 @@ fn wait_for_log(text: &str, times: usize, timeout: Duration) -> Result<()> {
     wait_for(&format!("the server to log {text:?}"), timeout, || {
         Ok((count_in_log(text)? >= times).then_some(()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let name = format!("gromnie-xtask-{tag}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// If it was only another link to it, the harness would run in your own
+    /// prefix, and `stop` would end your client.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_linked_prefix_is_cloned_and_not_linked() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("prefixes");
+        let [own, link, clone] = ["own", "link", "clone"].map(|name| dir.join(name));
+        fs::create_dir_all(own.join("dosdevices")).unwrap();
+        fs::create_dir(own.join("drive_c")).unwrap();
+        fs::write(own.join("system.reg"), "own").unwrap();
+        symlink("../drive_c", own.join("dosdevices/c:")).unwrap();
+        symlink(&own, &link).unwrap();
+        // As older versions left it.
+        symlink(&own, &clone).unwrap();
+        assert!(!is_clone(&clone));
+
+        // Again over a clone, as every start does.
+        for _ in 0..2 {
+            clone_prefix(&link, &clone).unwrap();
+            assert!(is_clone(&clone));
+            assert!(clone.join("dosdevices/c:").is_symlink());
+            fs::write(clone.join("system.reg"), "changed").unwrap();
+            assert_eq!(fs::read_to_string(own.join("system.reg")).unwrap(), "own");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_screenshot_is_a_png_whatever_its_name() {
+        let dir = temp_dir("screenshots");
+        let picture = RgbaImage::new(2, 1);
+        for name in ["shot.png", "shot", "shot.jpg"] {
+            let path = dir.join(name);
+            save_png(&picture, &path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            let format = image::guess_format(&bytes).unwrap();
+            assert_eq!(format, image::ImageFormat::Png, "{name}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

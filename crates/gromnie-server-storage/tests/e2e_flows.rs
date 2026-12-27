@@ -90,7 +90,7 @@ fn enter_world_payload(character_id: u32, account: &str) -> Vec<u8> {
     v
 }
 
-fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
+fn chargen_payload(account: &str, name: &str, town: u32) -> Vec<u8> {
     // ACE-format fallback (standard parse fails first, ACE fallback reads the name).
     let mut payload = string_bytes(account);
     for value in [1u32, 1, 1] {
@@ -108,6 +108,8 @@ fn chargen_payload(account: &str, name: &str) -> Vec<u8> {
     payload.extend_from_slice(&55u32.to_le_bytes());
     payload.extend_from_slice(&[0; 55 * 4]); // No skills
     payload.extend_from_slice(&string_bytes(name));
+    payload.extend_from_slice(&town.to_le_bytes());
+    payload.extend_from_slice(&[0; 3 * 4]); // Admin, envoy, checksum
     payload
 }
 
@@ -304,7 +306,10 @@ async fn character_creation_roster_and_persistence_across_connections() {
 
         // Character creation via the ACE fallback path.
         let replies = t
-            .handle(&c2s_fragment(0xF656, &chargen_payload(&account, "Newling")))
+            .handle(&c2s_fragment(
+                0xF656,
+                &chargen_payload(&account, "Newling", 0),
+            ))
             .await;
         assert_eq!(
             t.codes(&replies),
@@ -372,6 +377,40 @@ async fn file_backed_account_survives_restart() {
         assert!(!t.log_contains("LOGIN_FAILED"));
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn characters_still_start_in_their_town_after_a_restart() {
+    let dir = std::env::temp_dir().join("gromnie-e2e-town");
+    let _ = std::fs::remove_dir_all(&dir);
+    let account = "e2e-town";
+    let connect = || async {
+        let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
+        store.migrate().unwrap();
+        let mut t = TestConn::new(Arc::new(store));
+        t.handle(&login_request_datagram(account, "pw")).await;
+        t.handle(&connect_response_datagram(1)).await;
+        t.handle(&c2s_fragment(0xF7E6, &[])).await;
+        t
+    };
+
+    let mut t = connect().await;
+    let sanamar = chargen_payload(account, "Newling", 3);
+    t.handle(&c2s_fragment(0xF656, &sanamar)).await;
+    drop(t);
+
+    let mut t = connect().await;
+    t.handle(&c2s_fragment(0xF7C8, &[])).await;
+    let enter = enter_world_payload(FIRST_ID, account);
+    let replies = t.handle(&c2s_fragment(0xF657, &enter)).await;
+    let cell = 0x33D9_0008_u32.to_le_bytes();
+    assert!(
+        replies
+            .iter()
+            .any(|reply| reply.windows(4).any(|part| part == cell)),
+        "not in Sanamar"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
