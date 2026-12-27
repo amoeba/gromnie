@@ -1,6 +1,6 @@
-//! What takes a character some time: an NPC goes on talking after a pause, and a
-//! craft is done after a clap, and someone who doesn't get to where they walk stops. A
-//! host waits for that, as there are no timers here.
+//! What takes a character some time: an NPC goes on talking after a pause, a craft is
+//! done after a clap, and food after it's eaten, and someone who doesn't get to where
+//! they walk stops. A host waits for that, as there are no timers here.
 
 use std::time::Duration;
 
@@ -12,18 +12,15 @@ impl Connection {
     pub fn wakes_in(&self) -> Option<Duration> {
         let now = (self.now_fn)();
         let craft = self.crafting.as_ref().and_then(|it| it.time_left(now));
+        let meal = self.meal.as_ref().map(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let earned = self.earned_in(now);
-        talks
-            .chain(craft)
-            .chain(turning)
-            .chain(reading)
-            .chain(errand)
-            .chain(earned)
-            .min()
+        let actions = craft.into_iter().chain(meal).chain(turning);
+        let actions = actions.chain(reading).chain(errand).chain(earned);
+        talks.chain(actions).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -32,6 +29,7 @@ impl Connection {
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
+        outputs.extend(self.hear_of_death());
         let now = (self.now_fn)();
         let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
         if let Some(reading) = reading {
@@ -43,6 +41,13 @@ impl Connection {
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         if errand.is_some_and(|left| left.is_zero()) {
             outputs.extend(self.settle_errand().await);
+            return outputs;
+        }
+        if let Some(meal) = self.meal.take_if(|it| it.time_left(now).is_zero()) {
+            // Another connection may play the character now.
+            if self.is_in_world() {
+                outputs.extend(self.go_on_eating(meal, now).await);
+            }
             return outputs;
         }
         let craft = self

@@ -563,6 +563,32 @@ async fn others_see_someone_stop_who_is_turning_into_a_player_killer_lite() {
     assert!(stops(&bob.pushed(), test.ari));
 }
 
+/// Food is used right away, wherever the character was going.
+#[tokio::test]
+async fn eating_ends_the_walk() {
+    let far = npc(20.0);
+    let id = far.id;
+    let test = Test::with_npcs(vec![far]).await;
+    let apples = test.give(APPLE, 2).await;
+    for mode in [CombatMode::NON_COMBAT, CombatMode::MELEE] {
+        let mut ari = test.play().await;
+        let loaded = GameAction::CharacterLoginCompleteNotification;
+        ari.send(action(loaded, &[])).await;
+        ari.send(action(GameAction::CombatChangeCombatMode, &[mode.bits()]))
+            .await;
+        ari.pushed();
+        walk(&ari.send(use_it(id)).await, test.ari);
+        let eats = ari.send(use_it(apples)).await;
+        // This is the answer about the NPC.
+        assert_eq!(without_motions(eats), [CANCELLED, DONE], "{mode:?}");
+        // Nothing is left to wait for once the meal is over.
+        while ari.conn.wakes_in().is_some() {
+            ari.wake().await;
+        }
+        assert!(told(&ari.pushed()).is_empty());
+    }
+}
+
 /// Someone else, this far north, whom the player can see.
 async fn someone(test: &Test, ari: &mut Player, meters: f32) -> (u32, Player) {
     let bo = test.server.add("bob", "Bo").await;

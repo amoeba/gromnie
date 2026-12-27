@@ -18,7 +18,7 @@ use asheron_rs::gameevents::{
     CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
     CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
     CombatHandleVictimNotificationEventSelf, CombatQueryHealthResponse, CommunicationWeenieError,
-    LoginPlayerDescription,
+    ItemUseDone, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
@@ -1358,4 +1358,53 @@ async fn the_dead_hold_on_to_their_weapon() {
         )
         .is_empty()
     );
+}
+
+/// The Scroll of Harm Other, and the Potion of Healing.
+const SCROLL: u32 = 1554;
+const POTION: u32 = 377;
+
+/// Whatever takes some time ends when the player dies, and nothing is used up.
+#[tokio::test]
+async fn the_dead_do_not_finish_what_they_began() {
+    // Whether the client hears about the death before the time is up
+    for (class, hears) in [
+        (SCROLL, true),
+        (SCROLL, false),
+        (POTION, true),
+        (POTION, false),
+    ] {
+        let monster = killer();
+        let store = MemoryStore::new().with_monsters(vec![monster]);
+        let test = Test::with_store(store).await;
+        let item = test.give(class, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        let using = game_action(GameAction::InventoryUseEvent as u32, &words(&[item]));
+        ari.send(using).await;
+        let mut received = Vec::new();
+        for _ in 0..10 {
+            test.server.wait(1);
+            test.server.world.expire(test.server.now());
+            if hears {
+                received.extend(ari.pushed());
+            }
+        }
+        received.extend(ari.woken().await);
+        ari.send(loaded()).await;
+        for _ in 0..5 {
+            received.extend(pass(&test.server, &mut ari, 1));
+            received.extend(ari.woken().await);
+        }
+        assert_eq!(events(&received, SLAIN).len(), 1);
+        let ended = events(&received, GameEvent::ItemUseDone as u32);
+        let ended = ended.iter().map(|it| read::<ItemUseDone>(it).failure_type);
+        let ended: Vec<WeenieError> = ended.collect();
+        assert_eq!(ended, [WeenieError::ActionCancelled], "{class} {hears}");
+        let motion = free_motions(&received, test.ari).pop().unwrap();
+        assert_eq!(motion.stance, StanceMode::NonCombat);
+        assert_eq!(motion.state.forward_command, None);
+        assert_eq!(test.has().await, [(item, 1, 0)], "{class} {hears}");
+    }
 }

@@ -134,6 +134,10 @@ pub(crate) fn temporary() -> ShopRecord {
             4761, // Flour
             4746, // Water
             4754, // Baking Pan
+            // Retail's healers sold these.
+            377, // Potion of Healing
+            378, // Stamina Potion
+            379, // Mana Potion
         ],
     }
 }

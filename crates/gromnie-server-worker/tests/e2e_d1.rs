@@ -1904,6 +1904,49 @@ async fn worker_d1_makes_deals_with_vendors() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// Food is used up and restores something at once.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_uses_up_food_for_what_it_restores() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-food",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("food", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let (player, _, id) = enter(port, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    drop((player, worker));
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "INSERT INTO character_played (character_id, seconds, vitals) VALUES (?1, 0, '50 1 50') ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals";
+    assert_eq!(shard.execute(sql, [id]), Ok(1));
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+    client.send(0xF7B1, &words(&[0, loaded]));
+    let eat = GameAction::InventoryUseEvent as u32;
+    client.send(0xF7B1, &words(&[0, eat, 0x8000_0000]));
+    client.wait_for(b"The Apple restores 4 points of your stamina.");
+
+    // The character is still in the world, so nothing else has stored them.
+    let sql = "SELECT vitals FROM character_played WHERE character_id = ?1";
+    let vitals: String = shard.query_row(sql, [id], |row| row.get(0)).unwrap();
+    assert_eq!(vitals, "50 5 50");
+    wait_for_items(&file, &[(258, 4), (259, 5), (273, 100)]).await;
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// The recipes are in the world database, and what they make in the shard one.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]

@@ -27,7 +27,7 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
-use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::experience::{CharacterStats, VITALS_COUNT};
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
 use gromnie_server_core::items::Position;
@@ -57,7 +57,8 @@ use gromnie_server_core::stamps::{self, Stamp};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
     FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
-    auth_schema, old_accounts_sql, save_played_sql, shard_schema, world_schema,
+    auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema, vitals_text,
+    world_schema,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
@@ -394,11 +395,23 @@ impl SqliteStore {
     }
 
     /// Change what a character has, completely or not at all.
-    fn change_items(&self, character_id: u32, planned: &Move) -> Result<Option<Moved>, StoreError> {
+    /// `vitals` are those that the character has after it, if it changes them.
+    fn change_items(
+        &self,
+        character_id: u32,
+        planned: &Move,
+        vitals: Option<[u32; VITALS_COUNT]>,
+    ) -> Result<Option<Moved>, StoreError> {
         let params = item_store::move_parameters(character_id, planned);
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
         let [mut change, clean_up] = item_store::move_items(SHARD);
+        if let Some(vitals) = vitals {
+            let [owners, before, _] = &params;
+            let save = save_vitals_sql(SHARD);
+            let params = (character_id, vitals_text(vitals), owners, before);
+            transaction.execute(&save, params).map_err(err)?;
+        }
         let rows: Vec<MovedRow> = {
             let [owners, before, changed] = params;
             let mut params: Vec<SqlValue> = Vec::new();
@@ -964,7 +977,7 @@ impl Store for SqliteStore {
         character_id: u32,
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.change_items(character_id, planned) })
+        Box::pin(async move { self.change_items(character_id, planned, None) })
     }
 
     fn make_deal<'a>(
@@ -972,7 +985,7 @@ impl Store for SqliteStore {
         character_id: u32,
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.change_items(character_id, deal.change()) })
+        Box::pin(async move { self.change_items(character_id, deal.change(), deal.vitals()) })
     }
 
     fn item_placements(

@@ -4,6 +4,7 @@ use asheron_rs::types::PackedMotionCommand;
 
 use super::{Passage, Presence, Session, State, VANISHING_TIME};
 use crate::appearance::body_for;
+use crate::emotes::Pose;
 use crate::movement::{Correction, Motion, Position, Report, Sequences, Snapshot, Visibility};
 use crate::portals::Way;
 
@@ -269,17 +270,17 @@ impl Presence {
             return None;
         }
         session.stop_fighting();
-        let body = session.body.read();
+        let body = session.body.pose(Pose::READING);
         state.announce(self.character, now);
         Some(body)
     }
 
-    /// Stop reading. Returns the same as `read`, unless the character does something else
-    /// already.
-    pub(crate) fn finish_reading(&self, now: f64) -> Option<Snapshot> {
+    /// Stop eating or reading. Returns how the character moves, for its own client,
+    /// unless it does something else already.
+    pub(crate) fn end_pose(&self, now: f64) -> Option<Snapshot> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        let body = session.body.finish_reading()?;
+        let body = session.body.end_pose()?;
         state.announce(self.character, now);
         Some(body)
     }

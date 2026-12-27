@@ -58,7 +58,10 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 chance first uses the same messages as the one to accept gifts, and
 `LoginPlayerDescription`. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that give a
-contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Player Killer
+contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
+uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
+`CommunicationWeenieError`, `EffectsSoundEvent` and
+`QualitiesPrivateUpdateAttribute2ndLevel`. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
 `LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
@@ -170,9 +173,8 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-Food, potions, healing kits, lifestones, and monsters
-that move aren't in this table: as far as is known, they only need messages from the
-other tables. Whoever builds one adds what else it needs.
+Healing kits, lifestones, and monsters that move aren't in this table: as far as is
+known, they only need messages from the other tables. Whoever builds one adds what else it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

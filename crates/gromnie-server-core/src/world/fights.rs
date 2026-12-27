@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, WeenieError,
+    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, Sound, WeenieError,
 };
 
 use super::errands::Manner;
@@ -163,6 +163,11 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
+    /// Someone near makes a sound, such as when they eat.
+    Sound {
+        by: u32,
+        sound: Sound,
+    },
 }
 
 /// Someone swings at something.
@@ -188,7 +193,10 @@ impl Fight {
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
-            Self::Struck { target, .. } | Self::Health { target, .. } | Self::Shielded(target) => {
+            Self::Struck { target, .. }
+            | Self::Health { target, .. }
+            | Self::Shielded(target)
+            | Self::Sound { by: target, .. } => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
             }
@@ -306,6 +314,13 @@ impl Session {
         }
     }
 
+    /// How the character stands in this mode. `Peace` if it can't fight like that.
+    fn stance_for(&self, mode: CombatMode) -> Stance {
+        let held = Some(self.stance_with_held());
+        let held = held.filter(|stance| stance.mode() == mode);
+        held.unwrap_or(Stance::Peace)
+    }
+
     /// The weapon that the character holds, if it's one to fight with.
     fn weapon(&self) -> Option<Weapon> {
         let mut held = self.held.iter();
@@ -313,8 +328,30 @@ impl Session {
     }
 
     fn change_stance(&mut self, stance: Stance, is_forced: bool) {
+        // Whoever just died doesn't get up for it.
+        if self.is_falling() {
+            return;
+        }
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
+    }
+
+    /// Put the hands down for a while. The client stays in its mode.
+    pub(super) fn rest(&mut self) {
+        self.give_up();
+        self.change_stance(Stance::Peace, false);
+    }
+
+    /// Get ready to fight again after a meal, if the player still wants that and can.
+    /// Returns whether they are.
+    pub(super) fn finish_meal(&mut self) -> bool {
+        let mode = self.mode_after_meal.take();
+        let mode = mode.unwrap_or(CombatMode::NON_COMBAT);
+        let stance = self.stance_for(mode);
+        if mode != CombatMode::NON_COMBAT {
+            self.change_stance(stance, stance.mode() != mode);
+        }
+        stance.fights()
     }
 
     /// Stop attacking at once. The next swing is no sooner than after the whole one.
@@ -667,9 +704,11 @@ impl Presence {
     /// the `mode` that the client asked for, they stay at peace.
     pub(crate) fn change_stance(&self, now: f64, mode: CombatMode) {
         self.in_fight(|session| {
-            let held = Some(session.stance_with_held());
-            let stance = held.filter(|stance| stance.mode() == mode);
-            let stance = stance.unwrap_or(Stance::Peace);
+            if session.mode_after_meal.is_some() {
+                session.mode_after_meal = Some(mode);
+                return;
+            }
+            let stance = session.stance_for(mode);
             if !stance.fights() {
                 session.give_up();
             }

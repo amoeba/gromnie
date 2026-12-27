@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use super::moves::{ChangedItem, Inventory};
 use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
+use crate::experience::VITALS_COUNT;
 use crate::recipes::Outcome;
 
 /// The class of coins, each of which is worth 1. Nothing else counts as money.
@@ -45,13 +46,31 @@ pub struct Terms {
 
 /// A planned deal.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Deal(Move);
+pub struct Deal {
+    change: Move,
+    vitals: Option<[u32; VITALS_COUNT]>,
+}
 
 impl Deal {
     /// What changes, for `Store::make_deal`. Unlike other moves, this one changes
     /// how many items there are.
     pub fn change(&self) -> &Move {
-        &self.0
+        &self.change
+    }
+
+    /// The vitals that the character has after it, if it changes them: what they eat
+    /// is used up and restores them at once.
+    pub fn vitals(&self) -> Option<[u32; VITALS_COUNT]> {
+        self.vitals
+    }
+
+    /// The same deal, but the character has these vitals after it. Only `Store::make_deal`
+    /// stores them.
+    pub fn restoring(self, vitals: [u32; VITALS_COUNT]) -> Self {
+        Self {
+            vitals: Some(vitals),
+            ..self
+        }
     }
 }
 
@@ -290,7 +309,10 @@ impl Inventory {
             ..item.into()
         }));
         Ok(Exchange {
-            deal: Deal(self.plan(changed)),
+            deal: Deal {
+                change: self.plan(changed),
+                vitals: None,
+            },
             taken,
             given,
         })

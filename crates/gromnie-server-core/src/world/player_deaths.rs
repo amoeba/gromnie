@@ -121,6 +121,7 @@ impl State {
         let name = &session.avatar.name;
         let death = describe_death(name, blow.name, blow.kind, blow.is_critical, roll());
         session.give_up();
+        session.mode_after_meal = None;
         session.life = Life::Falling(now + FALLING_TIME);
         let state = session.body.fall();
         session.tell_own(Fight::OwnVital(0, 0));
@@ -186,6 +187,14 @@ impl State {
 }
 
 impl Presence {
+    /// Whether the character died since the last look.
+    pub(crate) fn has_news_of_death(&self) -> bool {
+        let state = self.world();
+        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
+        let is_death = |fight: &Fight| matches!(fight, Fight::Fell(_));
+        session.is_some_and(|session| session.fights.iter().any(is_death))
+    }
+
     /// Whether the character just died, and can't do anything until it's back.
     pub(crate) fn is_falling(&self) -> bool {
         let state = self.world();
@@ -202,7 +211,7 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
-    use crate::movement::Position;
+    use crate::movement::{Forward, Position};
     use crate::store::Played;
     use crate::world::fights::MAX_WAITING;
     use crate::world::{Sighting, World};
@@ -360,5 +369,25 @@ mod tests {
         let ended = fights(&mut player, 2.0);
         assert!(ended.contains(&Fight::Unprotected { by_acting: true }));
         assert!(!world.lock().is_shielded(1));
+    }
+
+    #[test]
+    fn nothing_gets_someone_up_who_fell() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        player.halt(0.5);
+        player.stay_calm(0.5);
+        assert!(player.eat(0.5).is_none());
+        assert!(!player.end_meal(0.5));
+        assert_eq!(player.vitals_with(0, 10), None);
+        assert_eq!(player.restore(0.5, 0, 10), None);
+        assert_eq!(player.vitals().unwrap()[0], 0);
+        let state = *world.lock().sessions[&1].body.state();
+        assert_eq!(state.motion.forward, Some(Forward::Dead));
+        let told = fights(&mut player, 0.5);
+        let fell = told.iter().position(|it| matches!(it, Fight::Fell(_)));
+        let after = &told[fell.unwrap()..];
+        assert!(!after.iter().any(|it| matches!(it, Fight::Stance { .. })));
     }
 }
