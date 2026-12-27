@@ -7,8 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, PropertyString, S2CMessage,
-    StanceMode, WeenieError,
+    C2SMessage, ChatFragmentType, CombatMode, Command, GameAction, GameEvent, PropertyString,
+    S2CMessage, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{ItemUseDone, MagicUpdateSpell};
 use asheron_rs::messages::s2c::{
@@ -259,6 +259,66 @@ async fn others_see_someone_read() {
     assert_eq!(forward(bob.pushed()), [Some(Command::Reading)]);
     ari.wake().await;
     assert_eq!(forward(bob.pushed()), [None]);
+}
+
+/// Walk 250 m to the east, which is out of sight.
+async fn walk_away(test: &Test, player: &mut Player) {
+    for distance in (50..=250).step_by(50) {
+        test.server.wait(10);
+        let x = 84 + distance;
+        let (block, x) = (x / 192, x % 192);
+        let cell = (0xA9 + block) << 24 | 0xB4_0000 | (x / 24 * 8 + 1);
+        let position = GameAction::MovementAutonomousPosition as u32;
+        let mut data = [distance, position, cell].map(u32::to_le_bytes).concat();
+        for value in [x as f32, 7.1, 94.005, 1.0, 0.0, 0.0, 0.0] {
+            data.extend(value.to_le_bytes());
+        }
+        for value in [1, 0, 0, 0, 1, 0] {
+            data.extend(u16::to_le_bytes(value));
+        }
+        let action = message(C2SMessage::OrderedGameAction as u32, &data);
+        player.send(action).await;
+    }
+}
+
+#[tokio::test]
+async fn everyone_near_sees_someone_learn() {
+    let test = Test::new().await;
+    let scrolls = [test.give(SCROLL, 1).await, test.give(SCROLL, 1).await];
+    let mut ari = play(&test).await;
+    let mut others = Vec::new();
+    for (account, name) in [("near", "Near"), ("far", "Far")] {
+        let id = test.server.add(account, name).await;
+        let mut player = test.server.enter(account, id).await;
+        let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+        player.send(game_action(loaded, &[])).await;
+        others.push(player);
+    }
+    let [near, far] = &mut others[..] else {
+        unreachable!()
+    };
+    walk_away(&test, far).await;
+    for player in [&mut ari, &mut *near, &mut *far] {
+        player.pushed();
+    }
+    let effects = |received: Vec<Received>| {
+        let is_effect = |it: &&Received| it.0 == S2CMessage::EffectsPlayScriptType as u32;
+        let effects = received.iter().filter(is_effect).map(|(_, payload)| {
+            let effect: EffectsPlayScriptType = read(payload);
+            (effect.object_id.0, effect.script_type, effect.speed)
+        });
+        effects.collect::<Vec<_>>()
+    };
+    let purple = [(test.ari, 0x1C, 1.0)];
+    // The second scroll teaches nothing new.
+    for (scroll, expected) in [(scrolls[0], &purple[..]), (scrolls[1], &[])] {
+        ari.send(use_it(scroll)).await;
+        let mut received = ari.wake().await;
+        received.extend(ari.pushed());
+        assert_eq!(effects(received), expected);
+        assert_eq!(effects(near.pushed()), expected);
+        assert_eq!(effects(far.pushed()), []);
+    }
 }
 
 #[tokio::test]
