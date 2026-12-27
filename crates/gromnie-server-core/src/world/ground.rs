@@ -97,7 +97,7 @@ pub(super) struct Ground {
 
 impl Ground {
     /// Returns the item's token.
-    fn put(&mut self, item: Item, spot: Spot) -> u64 {
+    pub(super) fn put(&mut self, item: Item, spot: Spot) -> u64 {
         self.last_token += 1;
         let id = item.id;
         let lying = Lying {

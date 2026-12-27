@@ -835,6 +835,8 @@ struct Seen {
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
     shown: Option<Shown>,
+    /// Whether the client had dropped it, the last time that the player looked.
+    is_forgotten: bool,
 }
 
 impl Presence {
@@ -1151,7 +1153,14 @@ impl Presence {
             let outlook = body.map(|body| viewer.look(&body.position, &mut seen.shown));
             let is_near = !matches!(outlook, None | Some(Outlook::Gone | Outlook::Unseen));
             match (body, seen.gone_at) {
-                (Some(_), None) if outlook == Some(Outlook::Forgotten) => true,
+                (Some(_), None) if outlook == Some(Outlook::Forgotten) => {
+                    // This doesn't look at them until they're back, but someone else
+                    // may get the item before.
+                    let held = std::mem::take(&mut seen.held);
+                    sightings.extend(held.into_keys().map(Sighting::PutAway));
+                    seen.is_forgotten = true;
+                    true
+                }
                 (Some(_), None) if outlook == Some(Outlook::Again) => {
                     if let Some(session) = session {
                         let (gone, _) = holding::look(session, &mut seen.held);
@@ -1235,6 +1244,7 @@ impl Presence {
                 held: Default::default(),
                 gone_at: None,
                 shown: Some(shown),
+                is_forgotten: false,
             };
             held.extend(holding::look(session, &mut seen.held).1);
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
@@ -1306,7 +1316,7 @@ impl Presence {
     /// Whether the client knows this character, and that it's near.
     pub(crate) fn sees(&self, character: u32) -> bool {
         let seen = self.seen.get(&character);
-        seen.is_some_and(|seen| seen.gone_at.is_none())
+        seen.is_some_and(|seen| seen.gone_at.is_none() && !seen.is_forgotten)
     }
 
     /// Wait for the next event. It's safe to cancel this. Returns `None` if
@@ -1619,25 +1629,68 @@ mod tests {
         assert_eq!(names(&watcher.look(0.0)), ["2147483649 from Player 2"]);
     }
 
-    /// A client that still has someone ignores what's numbered like something that
-    /// it was told before.
-    #[tokio::test]
-    async fn telling_a_client_about_someone_again_goes_on_counting() {
+    /// A world with a room 0x100, from which 0x101 can be seen but not 0x102.
+    async fn in_two_rooms() -> Arc<World> {
         let store = crate::store::MemoryStore::new();
         let rooms = [(0x100, false, vec![0x101]), (0x102, false, vec![])];
         let rooms = crate::rooms::Rooms::new(rooms);
         store.set_rooms([(0x0107, rooms)].into()).unwrap();
         let world = Arc::new(World::new());
         world.load_rooms(&store, 0x0107, 0.0).await.unwrap();
+        world
+    }
+
+    fn in_room(room: u32) -> Position {
+        Position::new(0x0107_0000 | room, [0.0; 3], [1.0, 0.0, 0.0, 0.0]).unwrap()
+    }
+
+    fn go(world: &World, id: u32, now: f64, room: u32) {
+        let mut state = world.lock();
+        let body = &mut state.sessions.get_mut(&id).unwrap().body;
+        body.teleport(now, in_room(room));
+        body.finish_loading();
+    }
+
+    /// The item can turn up elsewhere while its holder is out of view.
+    #[tokio::test]
+    async fn someone_who_is_forgotten_does_not_keep_what_they_held() {
+        let world = in_two_rooms().await;
+        let mut watcher = enter(&world, fellow(1), 0);
+        let holder = enter(&world, fellow(2), 0);
+        let mut item = held_dagger();
+        go(&world, 1, 0.0, 0x100);
+        go(&world, 2, 0.0, 0x101);
+        holder.hold(std::slice::from_ref(&item));
+        let seen = names(&watcher.look(0.0));
+        assert_eq!(seen, ["+2", "2 holds 2147483649"]);
+
+        go(&world, 2, 1.0, 0x102);
+        watcher.look(1.0);
+        assert!(watcher.sees(2));
+        assert_eq!(names(&watcher.look(30.0)), ["2147483649 is put away"]);
+        assert!(!watcher.sees(2));
+        holder.hold(&[]);
+        (item.container, item.place) = (crate::items::ON_GROUND, 0);
+        let position = in_room(0x101);
+        let spot = crate::items::Spot {
+            position,
+            since: 30.0,
+        };
+        world.lock().ground.put(item, spot);
+        assert_eq!(names(&watcher.look(31.0)), ["+80000001"]);
+        go(&world, 2, 32.0, 0x101);
+        assert_eq!(names(&watcher.look(32.0)), ["+2"]);
+        assert!(watcher.sees(2));
+    }
+
+    /// A client that still has someone ignores what's numbered like something that
+    /// it was told before.
+    #[tokio::test]
+    async fn telling_a_client_about_someone_again_goes_on_counting() {
+        let world = in_two_rooms().await;
         let mut watcher = enter(&world, fellow(1), 0);
         let _other = enter(&world, fellow(2), 0);
-        let go = |id: u32, now: f64, room: u32| {
-            let place = Position::new(0x0107_0000 | room, [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
-            let mut state = world.lock();
-            let body = &mut state.sessions.get_mut(&id).unwrap().body;
-            body.teleport(now, place.unwrap());
-            body.finish_loading();
-        };
+        let go = |id: u32, now: f64, room: u32| go(&world, id, now, room);
         let numbers = |sightings: Vec<Sighting>| -> Vec<Option<(bool, u16)>> {
             let number = |sighting| match sighting {
                 Sighting::Appeared(..) => Some(None),
@@ -1669,8 +1722,7 @@ mod tests {
         {
             let mut state = world.lock();
             let body = &mut state.sessions.get_mut(&2).unwrap().body;
-            let place = Position::new(0x0107_0101, [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
-            body.teleport(60.0, place.unwrap());
+            body.teleport(60.0, in_room(0x101));
         }
         let seen = numbers(watcher.look(61.0));
         assert_eq!(seen, [None, Some((true, 3))]);
