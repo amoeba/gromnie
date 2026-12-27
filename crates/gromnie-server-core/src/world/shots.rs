@@ -199,12 +199,17 @@ impl Presence {
             .is_ok();
         let session = state.sessions.get_mut(&self.character)?;
         let arrows = session.nocked();
-        let arrows = arrows.filter(|_| is_possible && session.ballistics().is_some());
-        // The target can be gone by now.
+        let arrows = arrows.filter(|_| session.ballistics().is_some());
         let Some(arrows) = arrows.filter(|_| session.leaves_at.is_none()) else {
             session.give_up_shot();
             return None;
         };
+        // The target can be gone by now.
+        if !is_possible {
+            session.take_next(at);
+            session.stop_aiming();
+            return None;
+        }
         session.attack.as_mut()?.stage = Stage::Releasing(at);
         Some(arrows)
     }
@@ -449,6 +454,33 @@ mod tests {
         assert!(aimed.is_some(), "{fights:?}");
         let state = world.lock();
         assert_eq!(state.sessions[&1].attack.as_ref().unwrap().order.target, 3);
+    }
+
+    #[test]
+    fn archers_go_on_with_the_next_target_if_one_dies_while_they_aim() {
+        let (world, mut archer, _target) = aiming();
+        let near = enter(&world, 3);
+        let here = *world.lock().sessions[&1].body.position();
+        {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&3).unwrap();
+            session.avatar.killer_status = KillerStatus::Lite;
+            state.teleport(READY, 3, here.ahead(5.0, 0.0));
+        }
+        near.finish_loading(READY);
+        archer.look(READY);
+        archer.attack(READY, CombatMode::MISSLE, 3, AttackHeight::Medium, 0.0);
+        kill(&world, 2);
+        assert_eq!(archer.draw_arrow(SHOT), None);
+        {
+            let state = world.lock();
+            let session = &state.sessions[&1];
+            assert_eq!(session.attack.as_ref().map(|it| it.order.target), Some(3));
+            assert_eq!(session.body.state().motion.forward, None);
+            assert_eq!(session.nocked(), Some(ARROWS));
+        }
+        world.expire(SHOT + 0.1);
+        assert!(archer.next_shot(SHOT + 0.1).is_some());
     }
 
     /// While the store takes its time

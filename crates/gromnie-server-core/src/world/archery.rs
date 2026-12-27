@@ -88,6 +88,10 @@ impl Session {
     /// Stop aiming, and keep the arrow.
     pub(super) fn give_up_shot(&mut self) {
         self.give_up();
+        self.stop_aiming();
+    }
+
+    pub(super) fn stop_aiming(&mut self) {
         if let Some(state) = self.body.end_reload() {
             self.tell_own(Fight::Stance {
                 state,
