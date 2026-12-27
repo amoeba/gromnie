@@ -121,19 +121,22 @@ fn units(level: u32, workmanship: u32) -> u32 {
     units.try_into().unwrap_or(u32::MAX)
 }
 
-/// What one item adds to the value of a bag. ACE and GDLE divide by 387 instead, and get
-/// 2.5 times as much. This is what fits all 86 items that someone with 281 salvaged in a
-/// row on Frostfell, and one with 140 on Darktide.
-fn value(level: u32, value: u32) -> u32 {
-    let value = 1 + u128::from(level) * u128::from(value) * 31 / 30_000;
+/// What items add to the value of a bag, if they're worth this much together. ACE and GDLE
+/// divide by 387 instead, and get 2.5 times as much. This is what fits all 86 items that
+/// someone with 281 salvaged in a row on Frostfell, one with 140 on Darktide, and all 131
+/// requests with several items that were checked. Rounding each item doesn't fit those.
+fn value(level: u32, together: u64) -> u32 {
+    let value = 1 + u128::from(level) * u128::from(together) * 31 / 30_000;
     value.try_into().unwrap_or(u32::MAX)
 }
 
-/// Salvage these, of the same material, into one bag that can have up to `most` units. In
-/// the captures, the rest was lost if bags had more together.
+/// Salvage these, of the same material, into one bag that can have up to `most` units. The
+/// rest is lost, as in the captures, also if items are added to a bag: there was only ever
+/// one bag, even after it was full, and the whole value counted. ACE fills another bag with
+/// the rest from items. No capture shows items alone that gave more than 100 units: that they
+/// also make only one bag is inferred.
 ///
-/// TODO: undecided: what happens to the rest from items that weren't in bags. ACE fills
-/// another bag with it. ACE also chooses the skill for each item, not for all together.
+/// TODO: ACE also chooses the skill for each item, not for all together.
 pub(crate) fn salvage(parts: &[Part], skills: &Skills, most: u16) -> Salvage {
     let (bags, items): (Vec<&Part>, Vec<&Part>) =
         parts.iter().partition(|part| part.salvaged.is_some());
@@ -149,10 +152,14 @@ pub(crate) fn salvage(parts: &[Part], skills: &Skills, most: u16) -> Salvage {
     let units = sum(in_bags.map(|(units, _)| units))
         .saturating_add(by_salvaging.max(by_tinkering))
         .min(most.into());
-    let worth = parts.iter().map(|part| match part.salvaged {
-        Some(_) => part.value,
-        None => value(skills.salvaging, part.value),
-    });
+    let of_items = match items().len() {
+        0 => 0,
+        _ => value(
+            skills.salvaging,
+            items().map(|it| u64::from(it.value)).sum(),
+        ),
+    };
+    let worth = bags.iter().map(|bag| bag.value).chain([of_items]);
     let all_items = parts.iter().map(|part| part.salvaged.map_or(1, |it| it.1));
     Salvage {
         skill,
@@ -220,6 +227,33 @@ mod tests {
             let bag = units_and_value(&[item(value, workmanship)], &skills(281, 0));
             assert_eq!(bag, (units, worth), "{value}");
         }
+    }
+
+    /// What several items added at once, from the captures: the values are added up before
+    /// they're rounded, the units after.
+    #[test]
+    fn several_items_are_worth_what_they_are_in_retail() {
+        for (level, values, worth) in [
+            (77, &[4394, 4130, 994][..], 758),
+            (77, &[3206, 3163, 11_400, 3884], 1723),
+            (89, &[2254, 3280], 509),
+            (89, &[1568, 157, 1092, 90], 268),
+            (140, &[4652, 9039, 8454], 3204),
+        ] {
+            let items: Vec<_> = values.iter().map(|value| item(*value, 5)).collect();
+            assert_eq!(units_and_value(&items, &skills(level, 0)).1, worth);
+        }
+        let units = units_and_value(&[item(2254, 5), item(3280, 5)], &skills(89, 0)).0;
+        assert_eq!(units, 2 * 3);
+    }
+
+    /// Someone added these to a bag of 99 units: one bag of 100 came out, and the whole value
+    /// counted.
+    #[test]
+    fn a_full_bag_takes_the_value_of_more_items() {
+        let parts = [bag(5033, 0, 99, 1), item(2254, 5), item(3280, 5)];
+        let worth = units_and_value(&parts, &skills(89, 0));
+        assert_eq!(worth, (100, 5033 + 509));
     }
 
     /// Bags from the captures, too

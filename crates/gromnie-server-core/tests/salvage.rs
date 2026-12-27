@@ -165,7 +165,7 @@ async fn bags_are_combined_and_hold_at_most_100_units() {
         Told::Salvaged(SALVAGING, vec![], results)
     );
     let bag = created(&received).weenie_description;
-    assert_eq!((&*bag.name, bag.value), ("Salvage (100)", Some(19 * 2_894)));
+    assert_eq!((&*bag.name, bag.value), ("Salvage (100)", Some(54_974)));
 
     ari.send(salvage(ust, &[last])).await;
     let second = first + 1;
@@ -184,7 +184,7 @@ async fn bags_are_combined_and_hold_at_most_100_units() {
         ]
     );
     let bag = created(&received).weenie_description;
-    let value = 19 * 2_894 + 435;
+    let value = 54_974 + 435;
     assert_eq!((&*bag.name, bag.value), ("Salvage (100)", Some(value)));
     assert_eq!(bag.workmanship, Some(average as f32));
     let info = examine(&mut ari, both).await;
