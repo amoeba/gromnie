@@ -91,6 +91,9 @@ impl World {
     /// can play. If the old change is stored after all, the new client doesn't know. It
     /// can't lose or duplicate anything, as the store refuses changes to items that
     /// aren't as they were.
+    ///
+    /// TODO: the locks of the second kind have no such limit. If the store doesn't
+    /// answer to someone who drops something, nobody can enter the world anymore.
     pub(crate) async fn lock_characters(
         &self,
         characters: &[u32],
