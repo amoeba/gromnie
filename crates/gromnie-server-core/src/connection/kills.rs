@@ -12,10 +12,13 @@ use crate::experience::CharacterStats;
 const RETRY_AFTER: f64 = 5.0;
 
 impl Connection {
-    /// How long until there's experience to store, if there is any.
+    /// How long until there's experience to store, if there is any. While the character
+    /// logs off, that's up to `store_log_off`. It can hold the character's lock, and
+    /// doesn't go on while this connection waits for that.
     pub(super) fn earned_in(&self, now: f64) -> Option<Duration> {
         let has_earned = self.presence.as_ref().is_some_and(|it| it.has_earned());
-        has_earned.then(|| time_left(self.earning_waits_until, now, RETRY_AFTER))
+        let is_mine = has_earned && self.logging_off.is_none();
+        is_mine.then(|| time_left(self.earning_waits_until, now, RETRY_AFTER))
     }
 
     /// Store what the character earned, if it's time for that. Returns what the client

@@ -1081,3 +1081,22 @@ async fn a_kill_during_a_talk_is_no_reason_to_reach_a_level_again() {
     let ints = all::<QualitiesPrivateUpdateInt>(&received, INT);
     assert!(ints.iter().all(|it| it.key != PropertyInt::Level));
 }
+
+/// The work of logging off stores it, and holds the character's lock for that. If this
+/// connection waited for that lock too, it'd wait forever.
+#[tokio::test]
+async fn nobody_waits_for_their_experience_while_they_log_off() {
+    let (store, server, mut ari, id) = unpaid().await;
+    store.failing_saves.store(false, Ordering::Relaxed);
+    store.hanging_stats.store(true, Ordering::Relaxed);
+    server.wait(5);
+    ari.start_log_off().await;
+    ari.pushed();
+    assert_eq!(ari.conn.wakes_in(), None);
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(pin!(ari.conn.wake()).poll(&mut context).is_ready());
+    store.hanging_stats.store(false, Ordering::Relaxed);
+    ari.pushed();
+    let stats = server.store.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 2000);
+}
