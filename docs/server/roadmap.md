@@ -7,6 +7,10 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 ## Loot
 
+**Random loot is planned for a later phase of the project** (the maintainer's decision of
+2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, and phase 6 comes after 5, so
+don't start any of them until the maintainer says so. The recommendations in them are for when that time comes.
+
 Written on 2026-12-27.
 
 Where a claim is from:
@@ -52,16 +56,14 @@ so T is right only where they agree with it.
 
 ### Where we are
 
-"In work" means that it isn't on `main` yet.
-
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | Each monster always leaves the same rows of `monster_drops`; only amounts are random (`monsters.rs`, `leaves`) | Chances, trophies |
-| Random treasure | See above | None. In work: two captured items that every Drudge Skulker leaves (#410) | All of it |
+| Random treasure | See above | None, only two captured items that every Drudge Skulker leaves (#410) | All of it |
 | Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 1 to 46 from a Drudge Skulker, every time. Retail's had some in 14 of 107 corpses (C): 12 of 66 in the count for `monsters.rs`, 2 of 41 in this one, on other servers | Too many coins |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Fellows may open each other's kills if the fellowship shares loot. They read about it when someone joins (208 times, C) | Nothing: a TODO in `may_loot` | All of it |
-| Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). In work: `/permit` (#411) | |
+| Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
 | Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | Undecided |
@@ -79,7 +81,8 @@ sharing loot. New messages are only needed for items' mana.
 ### Phases
 
 Each one is useful alone. The last column marks those that need a decision by the maintainer,
-mostly because they touch something that `mechanics.md` calls undecided.
+mostly because random loot is for later, or because they touch something else that
+`mechanics.md` calls undecided.
 
 | # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
@@ -124,8 +127,8 @@ mostly because they touch something that `mechanics.md` calls undecided.
   About ten items. The roll itself, which 4 and 5 use too.
 - **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: nothing here
   has mana, and splitting peas is a recipe that we don't have.
-- **To decide:** is random treasure in? `mechanics.md` says two things: it's still to do for Corpses of
-  monsters, but undecided under Advanced crafting. *Recommended: in, for tier 1, as T has the numbers.*
+- **To decide:** when to start with random loot, which is for later, and with which tiers.
+  *Recommended: only tier 1, as T has the numbers.*
 
 #### 4. Random plain items, tier 1
 
@@ -158,8 +161,8 @@ mostly because they touch something that `mechanics.md` calls undecided.
 - **Data:** the treasure type and the time for refilling of a chest class, tier 2 for the tables of
   3 and 4, and the chests' places.
 - **Leaves out:** chests that also give things of quests, and those of casinos.
-- **To decide:** are open chests in? They're listed as still to do, but filling them is random
-  loot. *Recommended: yes, those in the Cave of Alabree.*
+- **To decide:** which chests, as filling them is random loot, which is for later.
+  *Recommended: those in the Cave of Alabree.*
 
 #### 6. Picking locks
 
@@ -207,7 +210,7 @@ written rows for a corpse with three items. Cloudflare's free plan has 100,000 a
 5,000 corpses. Size isn't a problem. What could be is the script that fills the world database,
 which was too long for D1 once before. That's one more reason for a dozen classes instead of hundreds.
 
-### What to leave out altogether
+### What these phases leave out
 
 | What | Why |
 | --- | --- |
