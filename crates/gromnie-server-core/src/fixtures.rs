@@ -421,7 +421,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
         text: "Using this altar will convert you into one of Bael'Zharon's Chosen, a Player Killer, freeing you from the protection of Asheron's magic.  This means that you can attack others freed in this manner, and they can attack you.  Be warned: returning to Asheron's protection is difficult.".into(),
         motions: 0x0900_002E,
         burden: 50,
-        cell: 0x018A_0296,
+        cell: 0x018A_02BE,
         x: 13.4576,
         y: -50.9505,
         z: 6.005,
@@ -434,7 +434,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
         text: "Using this altar will let you become one of Asheron's Favored again, a Non-Player Killer protected by Asheron himself -- but to complete the process, you may not have killed anyone for 15 minutes beforehand.".into(),
         motions: 0x0900_002D,
         burden: 100,
-        cell: 0x018A_0296,
+        cell: 0x018A_02BE,
         x: 9.04588,
         y: -46.2924,
         z: 6.005,
@@ -445,7 +445,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
     fixtures.push(FixtureRecord {
         id: 0x7018_A0D7,
         motions: 0x0900_0026,
-        cell: 0x018A_0261,
+        cell: 0x018A_0289,
         x: 130.0,
         y: -80.0,
         z: 0.005,
@@ -575,5 +575,25 @@ mod tests {
             ..crystal
         };
         assert_eq!(without.fixture(&items), None);
+    }
+
+    /// The last client's `client_cell_1.dat` has other numbers for the rooms of Hotel Swank
+    /// than ACE-World. These are the only rooms there that contain the coordinates. ACE
+    /// looks them up in the same way (`WorldObject.AdjustDungeonCells`). With the wrong
+    /// ones, players see nothing at all.
+    #[test]
+    fn everything_in_hotel_swank_is_in_the_room_that_clients_have_there() {
+        let fixtures = temporary().into_iter().map(|it| (it.id, it.cell));
+        let mut rooms: Vec<_> = fixtures.filter(|(_, cell)| cell >> 16 == 0x018A).collect();
+        let [_, _, way_in, way_out] = crate::portals::temporary();
+        rooms.extend([(way_in.id, way_in.to_cell), (way_out.id, way_out.cell)]);
+        let expected = [
+            (0x7018_A0D7, 0x018A_0289), // The lifestone
+            (0x7018_A10B, 0x018A_02BE), // The altars
+            (0x7018_A10C, 0x018A_02BE),
+            (0x7A9B_4F00, 0x018A_0273), // Where players arrive
+            (0x7018_A0F0, 0x018A_029C), // The way out
+        ];
+        assert_eq!(rooms, expected);
     }
 }

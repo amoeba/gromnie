@@ -191,7 +191,8 @@ fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f6
 /// Everything about them is from retail captures of January 2017.
 ///
 /// Then the way into Hotel Swank, where altars make players Player Killers, and out of it.
-/// These aren't in the captures, but in ACE-World, except for the way in: nobody knows
+/// These aren't in the captures, but in ACE-World, except for the rooms' numbers, which are the
+/// last client's (see the test in `fixtures`), and for the way in: nobody knows
 /// where it stood, so the place in Holtburg is this server's own choice.
 ///
 /// TODO: These are temporary, until there's data for all of them.
@@ -249,7 +250,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         min_level: 0,
         max_level: 0,
         setup: 0x0200_01B3,
-        to_cell: 0x018A_024F,
+        to_cell: 0x018A_0273,
         to_x: 120.0,
         to_y: -79.9,
         to_z: 0.0,
@@ -273,7 +274,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         to_z: 108.0,
         to_qw: -0.95882,
         to_qz: -0.284015,
-        cell: 0x018A_0274,
+        cell: 0x018A_029C,
         x: 136.464,
         y: -96.3597,
         z: 0.004999,
