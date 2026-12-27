@@ -539,14 +539,14 @@ impl Client {
     fn enter_world_at(&self, x: u16, y: u16) -> Result<()> {
         let entering = format!("LOGIN_SEND_ENTER_WORLD received account={} ", self.player);
         let entered = count_in_log(&entering)?;
+        let loading = format!("WORLD_LOADED account={} ", self.player);
+        let loaded = count_in_log(&loading)?;
         self.click(x, y, false, 1)?;
         wait_for_log(&entering, entered + 1, Duration::from_secs(20))
             .context("couldn't enter the world. Take a screenshot to see why")?;
-        // The client grows its window for the world, then loads it.
-        wait_for("the world to load", Duration::from_secs(60), || {
-            Ok((self.window()?.width > 800).then_some(()))
-        })?;
-        sleep(Duration::from_secs(5));
+        // What's typed before that gets lost.
+        wait_for_log(&loading, loaded + 1, Duration::from_secs(120))
+            .context("the world didn't load. Take a screenshot to see why")?;
         println!("In the world.");
         Ok(())
     }

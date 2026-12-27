@@ -4,9 +4,11 @@
 //! request: `cargo test -p xtask --test client_harness -- --ignored`
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 fn client(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
@@ -43,6 +45,16 @@ fn png_size(path: &PathBuf) -> (u32, u32) {
     (number(16), number(20))
 }
 
+/// The client sends what was typed a moment later.
+fn wait_for_log(dir: &Path, text: &str) {
+    let log = dir.join("server.log");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fs::read_to_string(&log).unwrap().contains(text) {
+        assert!(Instant::now() < deadline, "the server didn't log {text:?}");
+        sleep(Duration::from_millis(250));
+    }
+}
+
 #[test]
 #[ignore = "launches the real game client"]
 fn a_player_can_be_driven_from_login_to_chat() {
@@ -60,16 +72,17 @@ fn a_player_can_be_driven_from_login_to_chat() {
     // One image pixel is one click coordinate, so the title bar is cropped off.
     assert_eq!(png_size(&shot), (1024, 768));
 
-    let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Harness (1342177281): hello from the harness"));
+    wait_for_log(
+        &dir,
+        "Talk from Harness (1342177281): hello from the harness",
+    );
 
     // The character is still there after a restart.
     client(&["stop"]);
     client(&["start"]);
     client(&["enter-world"]);
     client(&["chat", "back again"]);
-    let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Harness (1342177281): back again"));
+    wait_for_log(&dir, "Talk from Harness (1342177281): back again");
 }
 
 #[test]
@@ -90,15 +103,13 @@ fn two_players_can_be_driven_at_once() {
         client(&["screenshot", shot.to_str().unwrap(), "--as", name]);
         assert_eq!(png_size(&shot), (1024, 768));
     }
-    let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Ann (1342177281): hello from ann"));
-    assert!(log.contains("Talk from Bob (1342177282): hello from bob"));
+    wait_for_log(&dir, "Talk from Ann (1342177281): hello from ann");
+    wait_for_log(&dir, "Talk from Bob (1342177282): hello from bob");
 
     // Stopping one leaves the other and the server alone.
     client(&["stop", "--as", "ann"]);
     client(&["chat", "still here", "--as", "bob"]);
-    let log = fs::read_to_string(dir.join("server.log")).unwrap();
-    assert!(log.contains("Talk from Bob (1342177282): still here"));
+    wait_for_log(&dir, "Talk from Bob (1342177282): still here");
 }
 
 /// Stand-ins for the programs that `start` needs. This cargo has its target
