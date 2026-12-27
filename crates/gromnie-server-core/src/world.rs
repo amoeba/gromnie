@@ -71,6 +71,7 @@ mod regeneration;
 mod staff;
 pub(crate) mod trades;
 mod view;
+pub(crate) mod waits;
 
 pub(crate) use examine::Examined;
 pub(crate) use fixtures::Door;
@@ -283,7 +284,7 @@ pub(crate) enum TellError {
 pub(crate) enum Sighting {
     /// The player had to leave a house.
     Displaced(homes::Displaced),
-    /// The player's own character isn't hidden anymore.
+    /// The player's own character isn't hidden anymore, or isn't frozen.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
@@ -469,6 +470,10 @@ struct Session {
     /// When the character is gone, if it's logging off. Its connection may be
     /// gone already.
     leaves_at: Option<f64>,
+    /// Until then, it stands frozen before that, as it was in a fight with another player.
+    frozen_until: Option<f64>,
+    /// When another player last hit it, or the other way around.
+    fought_at: Option<f64>,
     /// When the character last went through a portal.
     passed_portal_at: Option<f64>,
     /// The server took the character somewhere else, and its client doesn't know yet.
@@ -795,6 +800,8 @@ impl World {
                 shows_chance: stats.shows_chance,
                 has_allegiance_news: false,
                 leaves_at: None,
+                frozen_until: None,
+                fought_at: None,
                 passed_portal_at: None,
                 displaced: None,
                 life: Default::default(),
@@ -939,8 +946,9 @@ impl State {
 
     /// Take those out of the world who asked for it long enough ago.
     fn finish_leaving(&mut self, now: f64) {
+        self.thaw(now);
         // It's never further ahead, unless the clock was set back.
-        let is_due = |at: f64| at <= now || at > now + LEAVING_TIME;
+        let is_due = |at: f64| at <= now || at > now + waits::FREEZING_TIME + LEAVING_TIME;
         let due =
             |(id, session): (&u32, &Session)| session.leaves_at.is_some_and(is_due).then_some(*id);
         let mut gone: Vec<u32> = self.sessions.iter().filter_map(due).collect();
@@ -1046,28 +1054,6 @@ impl Presence {
             .as_mut()
             .and_then(|s| s.sessions.get_mut(&self.character));
         session.is_some_and(|session| session.leaves_at.is_none() && session.clock.advance(now))
-    }
-
-    /// Start to log off. The character is gone after `LEAVING_TIME`, even if
-    /// this is dropped, and time doesn't count as played anymore. Returns what
-    /// to tell the client, unless the character was leaving already or another
-    /// connection plays it now.
-    pub(crate) fn log_off(&self, now: f64) -> Option<(Option<Visibility>, Snapshot)> {
-        let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
-        if session.leaves_at.is_some() {
-            return None;
-        }
-        session.leaves_at = Some(now + LEAVING_TIME);
-        session.attack = None;
-        let own = session.body.log_out();
-        let shown = session.body.take_visibility();
-        // What was played and not stored counts when the character comes back.
-        let seconds = std::mem::take(&mut session.clock).take();
-        state.keep_played(self.character, Played::for_seconds(seconds));
-        state.end_trade(self.character);
-        state.announce(self.character, now);
-        Some((shown, own))
     }
 
     /// Leave the world at once, even while logging off.
@@ -1400,7 +1386,7 @@ impl Presence {
                     // someone else may get the item before.
                     let held = std::mem::take(&mut seen.held);
                     sightings.extend(held.into_keys().map(Sighting::PutAway));
-                    let hidden = seen.visibility.next(true);
+                    let hidden = seen.visibility.next(true, false);
                     sightings.push(Sighting::Vanished(*id, hidden));
                     seen.gone_at = Some(now + VANISHING_TIME);
                     true
@@ -1440,6 +1426,7 @@ impl Presence {
                 told: Changes::on_arrival(&body).told(),
                 visibility: Visibility {
                     hidden: body.hidden,
+                    frozen: body.frozen,
                     number: 0,
                 },
                 killer_status: session.avatar.killer_status,

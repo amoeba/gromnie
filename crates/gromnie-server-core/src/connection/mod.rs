@@ -684,6 +684,16 @@ impl Connection {
                         let id = parsed_enter.character_id;
                         let clock = &*self.now_fn;
                         let _lock = self.world.lock_characters(&[id], clock).await;
+                        if self.world.keeps_out((self.now_fn)(), id) {
+                            self.log(&format!(
+                                "ENTER_WORLD_REJECTED account={account}: still there after a fight"
+                            ));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
                         let friends = self.load_friends(id).await;
                         let items = self.load_items(id).await;
                         let tracker = self.load_tracker(id).await;

@@ -516,21 +516,26 @@ pub(crate) struct Jump {
     pub(crate) needs_position: u16,
 }
 
-/// What a client is told about whether a character is hidden. Each client gets
+/// What a client is told about whether a character is hidden or can't move. Each client gets
 /// its own numbers, as not all of them are told every time. They ignore
 /// anything that isn't newer than the last.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Visibility {
     pub(crate) hidden: bool,
+    pub(crate) frozen: bool,
     /// 0 is for how the character first appears.
     pub(crate) number: u16,
 }
 
 impl Visibility {
     /// What to tell the client next.
-    pub(crate) fn next(self, hidden: bool) -> Self {
+    pub(crate) fn next(self, hidden: bool, frozen: bool) -> Self {
         let number = self.number.wrapping_add(1);
-        Self { hidden, number }
+        Self {
+            hidden,
+            frozen,
+            number,
+        }
     }
 }
 
@@ -547,6 +552,9 @@ pub(crate) struct Snapshot {
     /// Whether others can't see the character, as its client is still loading.
     /// Clients show an effect when this begins, and when it ends.
     pub(crate) hidden: bool,
+    /// Whether clients keep the character from moving, as it logs off after a fight with
+    /// another player.
+    pub(crate) frozen: bool,
     pub(crate) gestures: Gestures,
     pub(crate) sequences: Sequences,
 }
@@ -576,6 +584,7 @@ impl Snapshot {
             run_rate: 1.0,
             jump: None,
             hidden: false,
+            frozen: false,
             gestures: Gestures::default(),
             sequences: Sequences::default(),
         }
@@ -866,7 +875,8 @@ pub(crate) struct Body {
     has_loaded: bool,
     /// How many more times it can be hidden from others.
     flashes: Budget,
-    /// Whether to tell the client that its character isn't hidden anymore.
+    /// Whether to tell the client that its character isn't hidden anymore, or that it's
+    /// frozen now or not anymore.
     owes_visibility: bool,
     /// Since when others haven't been told where it is, because it jumps.
     hidden_since: Option<f64>,
@@ -912,6 +922,7 @@ impl Body {
             own_actions: 0,
             own_visibility: Visibility {
                 hidden: true,
+                frozen: false,
                 number: 0,
             },
             answers: Budget::new(ANSWER_RATE, ANSWER_BURST),
@@ -1328,7 +1339,7 @@ impl Body {
     /// Tell the client that it was teleported. It needs a new number for the
     /// state each time, or it would ignore that.
     fn teleported(&mut self) -> Correction {
-        self.own_visibility = self.own_visibility.next(self.loading);
+        self.own_visibility = self.own_visibility.next(self.loading, self.state.frozen);
         Correction::Teleport {
             state: self.own_state(),
             visibility: self.own_visibility,
@@ -1365,6 +1376,7 @@ impl Body {
     /// client.
     pub(crate) fn fall(&mut self) -> Snapshot {
         self.stop();
+        self.thaw();
         self.poses = false;
         self.state.motion.forward = Some(Forward::Dead);
         self.take_control()
@@ -1445,12 +1457,30 @@ impl Body {
         self.take_control()
     }
 
+    /// Stop, and stay like that until `log_out` or `fall`. Someone who was hidden shows.
+    /// Returns what to tell its own client.
+    pub(crate) fn freeze(&mut self) -> Snapshot {
+        if self.loading {
+            self.show();
+        }
+        self.state.motion.stance = Stance::Peace;
+        self.stop();
+        self.state.frozen = true;
+        self.owes_visibility = true;
+        self.take_control()
+    }
+
+    fn thaw(&mut self) {
+        self.owes_visibility |= std::mem::take(&mut self.state.frozen);
+    }
+
     /// Stop, and start the animation for logging off. Someone who was hidden
     /// shows. Returns what to tell its own client.
     pub(crate) fn log_out(&mut self) -> Snapshot {
         if self.loading {
             self.show();
         }
+        self.thaw();
         self.state.motion.stance = Stance::Peace;
         self.stop();
         self.state.gestures.log_out();
@@ -1460,16 +1490,16 @@ impl Body {
     }
 
     /// Whether the client has to be told that its character isn't hidden
-    /// anymore.
+    /// anymore, or about being frozen.
     pub(crate) fn owes_visibility(&self) -> bool {
         self.owes_visibility
     }
 
     /// What to tell the client, if it has to be told that its character isn't
-    /// hidden anymore. After this, it doesn't.
+    /// hidden anymore, or about being frozen. After this, it doesn't.
     pub(crate) fn take_visibility(&mut self) -> Option<Visibility> {
         std::mem::take(&mut self.owes_visibility).then(|| {
-            self.own_visibility = self.own_visibility.next(false);
+            self.own_visibility = self.own_visibility.next(false, self.state.frozen);
             self.own_visibility
         })
     }
@@ -2086,7 +2116,11 @@ mod tests {
     fn a_character_is_hidden_until_its_client_has_loaded() {
         let mut body = Body::enter(100.0, Position::HOLTBURG, Position::HOLTBURG);
         assert!(body.state().hidden);
-        let told = |hidden, number| Visibility { hidden, number };
+        let told = |hidden, number| Visibility {
+            hidden,
+            frozen: false,
+            number,
+        };
         assert_eq!(body.finish_loading(), Some(told(false, 1)));
         assert!(!body.state().hidden);
         assert_eq!(body.finish_loading(), None);
@@ -2140,7 +2174,7 @@ mod tests {
             let Some(Correction::Teleport { visibility, .. }) = correction else {
                 panic!("{correction:?}");
             };
-            assert_eq!(visibility, before.next(!loaded));
+            assert_eq!(visibility, before.next(!loaded, false));
         }
     }
 }

@@ -119,6 +119,7 @@ impl State {
         *health -= taken;
         let is_fatal = *health == 0;
         let vitals = session.details.traits.vitals;
+        self.note_fight(now, blow.by, id);
         if is_fatal {
             self.fell(now, id, blow);
         }
@@ -139,6 +140,7 @@ impl State {
         session.give_up();
         session.mode_after_meal = None;
         session.life = Life::Falling(now + FALLING_TIME);
+        session.stop_waiting(now + FALLING_TIME);
         let died = Death {
             name,
             appearance: session.avatar.appearance.clone(),

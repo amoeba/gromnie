@@ -231,6 +231,7 @@ impl Connection {
                 ));
                 outputs
             }
+            Fight::LogsOff(log_off) => self.build_log_off(&log_off),
             Fight::Fell(Fall { message, state }) => {
                 let mut outputs = self.build_event(
                     GameEvent::CombatHandleVictimNotificationEventSelf,
