@@ -177,6 +177,7 @@ impl Ground {
     /// before.
     pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Seen>) -> Changed {
         let mut gone = Vec::new();
+        let mut again = Vec::new();
         seen.retain(|id, seen| {
             let lying = self.items.get(id);
             let lying = lying.filter(|lying| lying.token == seen.token);
@@ -187,8 +188,11 @@ impl Ground {
                 outlook
             });
             match outlook {
-                // The client doesn't have it, so it's as new as the others.
-                Some(Outlook::Again) => false,
+                // It's as new as the others.
+                Some(Outlook::Again) => {
+                    again.push(*id);
+                    false
+                }
                 None | Some(Outlook::Gone) => {
                     gone.push(*id);
                     false
@@ -217,6 +221,8 @@ impl Ground {
             (lying.item.clone(), lying.spot.position)
         });
         let new = new.collect();
+        // The client may still have those that don't fit anymore.
+        gone.extend(again.into_iter().filter(|id| !seen.contains_key(id)));
         Changed { gone, new }
     }
 }
@@ -586,6 +592,28 @@ mod tests {
         assert_eq!(changed.gone, [7]);
         assert_eq!(changed.new[0].0.id, 200);
         assert_eq!(seen.len(), MAX_SEEN);
+    }
+
+    /// The client may still have it, so it has to hear that it's gone.
+    #[tokio::test]
+    async fn an_item_that_no_longer_fits_when_it_comes_back_is_gone() {
+        use super::super::tests::{in_room, in_two_rooms};
+        let world = in_two_rooms().await;
+        let mut ground = Ground::default();
+        let mut far = in_room(0x101);
+        far.origin[0] = 5.0;
+        ground.put(item(1000), at(far, 0.0));
+        let mut seen = BTreeMap::new();
+        let mut look = |ground: &Ground, now: f64, room: u32| {
+            let changed = ground.look(&world.viewer(in_room(room), now), &mut seen);
+            (changed.gone, changed.new.len())
+        };
+        assert_eq!(look(&ground, 0.0, 0x100), (vec![], 1));
+        assert_eq!(look(&ground, 1.0, 0x102), (vec![], 0));
+        for id in 0..MAX_SEEN as u32 {
+            ground.put(item(id), at(in_room(0x101), 1.0));
+        }
+        assert_eq!(look(&ground, 23.0, 0x100), (vec![1000], MAX_SEEN));
     }
 
     /// Right after someone's turn, another player can have theirs, before the

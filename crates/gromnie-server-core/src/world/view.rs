@@ -106,6 +106,12 @@ impl Viewer {
             // The client may have dropped what only seemed to be in view.
             let is_uncertain = by_rooms.is_some() && !before.by_rooms;
             let again = is_uncertain || before.is_forgotten(self.now);
+            // Nothing is shown from as far away as it stays in sight. The client may
+            // still have it.
+            if again && by_rooms.is_none() && !self.here.can_see(there, false) {
+                *shown = None;
+                return Outlook::Gone;
+            }
             *before = Shown {
                 by_rooms: by_rooms.is_some(),
                 hidden_since: None,

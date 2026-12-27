@@ -1676,7 +1676,7 @@ mod tests {
     }
 
     /// A world with a room 0x100, from which 0x101 can be seen but not 0x102.
-    async fn in_two_rooms() -> Arc<World> {
+    pub(super) async fn in_two_rooms() -> Arc<World> {
         let store = crate::store::MemoryStore::new();
         let rooms = [(0x100, false, vec![0x101]), (0x102, false, vec![])];
         let rooms = crate::rooms::Rooms::new(rooms);
@@ -1686,7 +1686,7 @@ mod tests {
         world
     }
 
-    fn in_room(room: u32) -> Position {
+    pub(super) fn in_room(room: u32) -> Position {
         Position::new(0x0107_0000 | room, [0.0; 3], [1.0, 0.0, 0.0, 0.0]).unwrap()
     }
 
@@ -1773,6 +1773,30 @@ mod tests {
         assert_eq!(fights_at(1.0), 2);
         assert_eq!(fights_at(2.0), 2, "the client still has both");
         assert_eq!(fights_at(30.0), 0);
+    }
+
+    /// Nobody is shown from as far away as they stay in sight. The client may still
+    /// have them, so it has to hear that they're gone.
+    #[tokio::test]
+    async fn someone_who_is_too_far_away_to_be_shown_again_is_gone() {
+        let world = in_two_rooms().await;
+        let mut watcher = enter(&world, fellow(1), 0);
+        let _other = enter(&world, fellow(2), 0);
+        let mut look = |now: f64, room: u32, cell: u32, y: f32| {
+            go(&world, 1, now, room);
+            let place = [190.0, y, 0.0];
+            let place = Position::new(0x0107_0000 | cell, place, [1.0, 0.0, 0.0, 0.0]);
+            let mut state = world.lock();
+            let body = &mut state.sessions.get_mut(&2).unwrap().body;
+            body.teleport(now, place.unwrap());
+            body.finish_loading();
+            drop(state);
+            names(&watcher.look(now))
+        };
+        assert_eq!(look(0.0, 0x1, 0x39, 1.0), ["+2"]);
+        look(1.0, 0x100, 0x39, 1.0);
+        assert_eq!(look(23.0, 0x1, 0x3B, 60.0), ["-2"], "at 199 m");
+        assert_eq!(look(24.0, 0x1, 0x39, 1.0), ["+2"]);
     }
 
     #[tokio::test]
