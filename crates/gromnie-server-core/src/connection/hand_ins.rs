@@ -43,7 +43,7 @@ pub(crate) struct Talk {
     next_at: f64,
     /// The player's stats after the last reward, from this NPC or another one. Without
     /// a reward, nobody needs them.
-    last: CharacterStats,
+    pub(super) last: CharacterStats,
     /// The player's `granted_level` before the first reward that isn't told in full.
     pub(super) granted: u32,
 }

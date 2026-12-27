@@ -1080,6 +1080,11 @@ async fn a_kill_during_a_talk_is_no_reason_to_reach_a_level_again() {
     assert_eq!(experience(&received), [3000]);
     let ints = all::<QualitiesPrivateUpdateInt>(&received, INT);
     assert!(ints.iter().all(|it| it.key != PropertyInt::Level));
+
+    // The NPC doesn't forget the kill if the store fails now.
+    test.store.failing_reads.store(true, Ordering::Relaxed);
+    test.server.wait(60);
+    assert_eq!(experience(&ari.woken().await), [5000]);
 }
 
 /// The work of logging off stores it, and holds the character's lock for that. If this

@@ -44,6 +44,9 @@ impl Connection {
             return Vec::new();
         };
         self.show_stats(&stats);
+        for talk in &mut self.flow.talks {
+            talk.last = stats.clone();
+        }
         // What an NPC gave is stored already, but the client may not know about it yet.
         let untold = self.flow.talks.iter().map(Talk::untold).sum();
         // That can have lifted them over a level that they were granted.
