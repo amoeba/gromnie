@@ -156,6 +156,13 @@ impl State {
 }
 
 impl World {
+    /// Whether someone plays this character who isn't about to leave.
+    pub(crate) fn is_played(&self, character: u32) -> bool {
+        let state = self.lock();
+        let session = state.sessions.get(&character);
+        session.is_some_and(|session| session.leaves_at.is_none())
+    }
+
     /// Take the experience that a character earned in fights and that isn't stored.
     pub(crate) fn take_earned(&self, character: u32) -> u64 {
         self.lock().earned.remove(&character).unwrap_or_default()

@@ -54,9 +54,13 @@ impl Connection {
         self.build_gain(gained, old_level, &told)
     }
 
-    /// Store what the character `id` earned before it left, without telling anyone.
+    /// Store what the character `id` earned before it left, without telling anyone. If
+    /// another connection plays it by now, that's up to that one.
     pub(super) async fn save_earned(&self, id: u32) {
         let _locks = self.world.lock_characters(&[id], &*self.now_fn).await;
+        if self.world.is_played(id) {
+            return;
+        }
         let earned = self.world.take_earned(id);
         if earned == 0 {
             return;

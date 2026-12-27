@@ -78,7 +78,6 @@ impl Connection {
         self.count_time();
         let played = self.take_played();
         let (id, _) = self.actor_identity();
-        let was_theirs = self.is_in_world();
         // This comes before saving, since others should see it at once even if
         // the store is slow.
         if let Some(presence) = self.presence.take() {
@@ -91,9 +90,7 @@ impl Connection {
             logging_off.store().await;
         }
         // This comes last, as the work before it can hold the character's lock.
-        if was_theirs {
-            self.save_earned(id).await;
-        }
+        self.save_earned(id).await;
     }
 
     fn forget_character(&mut self) {
@@ -121,10 +118,9 @@ impl Connection {
         self.turning = None;
         self.count_time();
         let played = self.take_played();
-        let was_theirs = self.is_in_world();
         let now = (self.now_fn)();
         let started = self.presence.as_ref().and_then(|it| it.log_off(now));
-        let work = self.store_log_off(id, played, was_theirs);
+        let work = self.store_log_off(id, played);
         let Some((shown, state)) = started else {
             // Another connection plays the character now.
             let roster = work.await;
@@ -150,22 +146,17 @@ impl Connection {
     }
 
     /// Store how long the character `id` was played and where, and get the roster. This
-    /// doesn't borrow the connection, which can go on in the meantime. If the character
-    /// `was_theirs` until now, what it earned is stored too. Otherwise that's up to
-    /// whoever plays it.
+    /// doesn't borrow the connection, which can go on in the meantime.
     fn store_log_off(
         &self,
         id: u32,
         played: Option<Played>,
-        was_theirs: bool,
     ) -> impl Future<Output = Roster> + Send + 'static {
         let mut helper = self.helper();
         let account = self.flow.account.clone().unwrap_or_default();
         async move {
             helper.save_played(id, played).await;
-            if was_theirs {
-                helper.save_earned(id).await;
-            }
+            helper.save_earned(id).await;
             let payloads = helper.encode_roster(&account).await.map_err(|err| {
                 helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
             });

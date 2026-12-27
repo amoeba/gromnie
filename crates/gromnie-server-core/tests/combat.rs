@@ -1101,3 +1101,19 @@ async fn nobody_waits_for_their_experience_while_they_log_off() {
     let stats = server.store.get_stats(id).await.unwrap().unwrap();
     assert_eq!(stats.total_experience, 2000);
 }
+
+/// The same if the new client comes while the old one is about to store it.
+#[tokio::test]
+async fn a_client_that_leaves_slowly_leaves_experience_to_the_next_one() {
+    let (store, server, mut old, id) = unpaid().await;
+    let mut new = server.log_in("ari").await;
+    store.failing_saves.store(false, Ordering::Relaxed);
+    store.hanging.store(true, Ordering::Relaxed);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut closed = pin!(old.conn.close());
+    assert!(closed.as_mut().poll(&mut context).is_pending());
+    store.hanging.store(false, Ordering::Relaxed);
+    new.enter(id).await;
+    closed.await;
+    assert_eq!(experience(&new.woken().await), [2000]);
+}
