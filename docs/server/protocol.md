@@ -48,7 +48,8 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
 `CommunicationWeenieError`, and the messages of Carrying items. Items also use `ItemAppraise`
-and `ItemSetAppraiseInfo`, which are listed under Examining players. Player Killer
+and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that give a
+contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
 `LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
