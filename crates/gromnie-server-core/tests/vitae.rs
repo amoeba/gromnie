@@ -303,9 +303,17 @@ async fn deaths_count_once_while_the_store_fails() {
     let [fallen, back] = die(&test, &mut ari).await;
     assert_eq!(fallen, [Deaths(1), DeathLevel(5), Pool(0), Vitae(5)]);
     assert_eq!(back, []);
-    assert_eq!(stats(&test).await.deaths.count, 0);
+    // Something else made them reach another level in the meantime.
+    let mut stored = stats(&test).await;
+    assert_eq!(stored.deaths.count, 0);
+    stored.level = 6;
+    test.store
+        .inner
+        .save_stats(test.ari, &stored)
+        .await
+        .unwrap();
     test.store.failing_saves.store(false, Ordering::Relaxed);
-    assert_eq!(told(&pass(&test, &mut ari, 10).await), []);
+    assert_eq!(told(&pass(&test, &mut ari, 10).await), [DeathLevel(6)]);
     let stored = stats(&test).await;
     assert_eq!((stored.deaths.count, stored.enchantments.vitae()), (1, 5));
     let earned = told(&ari.send(use_npc(&little)).await);

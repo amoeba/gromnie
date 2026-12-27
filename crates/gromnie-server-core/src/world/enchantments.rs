@@ -1,6 +1,7 @@
 //! What a character can do now, with its enchantments and what it lost by dying, and
 //! monsters that a spell made weaker. `connection::enchantments` stores the former.
 
+use super::deaths::Earned;
 use super::fights::Fight;
 use super::monsters::Living;
 use super::{Presence, State};
@@ -61,7 +62,7 @@ impl State {
         id: u32,
         change: impl FnOnce(&mut CharacterStats),
     ) {
-        let has_died = self.earned.get(&id).is_some_and(|it| it.has_died);
+        let has_died = self.earned.get(&id).is_some_and(Earned::has_died);
         let session = self.sessions.get_mut(&id);
         let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
             return;
@@ -96,13 +97,11 @@ impl Presence {
     pub(crate) fn set_stats(&self, now: f64, stats: &CharacterStats) {
         if let Some(mut state) = self.world() {
             let earned = state.earned.get(&self.character);
-            let deaths = earned.map_or(0, |earned| earned.deaths);
+            let earned = earned.cloned().unwrap_or_default();
             state.change_stats(now, self.character, |known| {
                 *known = stats.clone();
                 // The store doesn't know about these yet.
-                for _ in 0..deaths {
-                    known.weaken();
-                }
+                earned.weaken(known);
             });
         }
     }
@@ -188,7 +187,7 @@ mod tests {
         player.set_stats(0.0, &stats);
         let known = |world: &World| world.lock().sessions[&1].details.traits.melee_defense;
         assert_eq!(known(&world), melee_defense + 10);
-        world.lock().earned.entry(1).or_default().has_died = true;
+        world.lock().earned.entry(1).or_default().die(false);
         player.set_stats(0.0, &stats);
         assert_eq!(known(&world), melee_defense);
     }
@@ -199,7 +198,9 @@ mod tests {
         let (world, player) = player();
         let mut stats = CharacterStats::new();
         stats.level = 5;
-        world.lock().earned.entry(1).or_default().deaths = 2;
+        for _ in 0..2 {
+            world.lock().earned.entry(1).or_default().die(true);
+        }
         for _ in 0..2 {
             player.set_stats(0.0, &stats);
             let known = world.lock().sessions[&1].details.stats.clone();

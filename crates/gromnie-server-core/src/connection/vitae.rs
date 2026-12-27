@@ -47,9 +47,11 @@ impl Connection {
         }
         let before = std::mem::replace(&mut self.flow.toll, toll);
         let mut outputs = Vec::new();
-        if toll.deaths.pool != before.deaths.pool {
-            let [.., (key, value)] = properties(&toll.deaths);
-            outputs.extend(self.build_item_total(key, value));
+        let known = properties(&before.deaths);
+        for (property, known) in properties(&toll.deaths).into_iter().zip(known) {
+            if property != known {
+                outputs.extend(self.build_item_total(property.0, property.1));
+            }
         }
         if toll.vitae != before.vitae {
             outputs.extend(self.build_vitae(toll.vitae));
@@ -95,7 +97,7 @@ impl Connection {
     }
 }
 
-/// What the client gets about the character's deaths. The last one is the pool.
+/// What the client gets about the character's deaths.
 pub(super) fn properties(deaths: &Deaths) -> [(PropertyInt, i32); 3] {
     [
         (PropertyInt::NumDeaths, deaths.count),

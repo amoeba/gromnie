@@ -122,6 +122,9 @@ impl State {
         if is_fatal {
             self.fell(now, id, blow);
         }
+        // Dying can take some of the others too.
+        let session = self.sessions.get(&id);
+        let vitals = session.map_or(vitals, |it| it.details.traits.vitals);
         let outbox = self.fellowships.set_vitals(now, id, vitals);
         self.deliver(outbox);
         Hurt { taken, is_fatal }
@@ -162,15 +165,12 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
-        let earned = self.earned.entry(id).or_default();
-        // This ends its spells.
-        earned.has_died = true;
-        // Player Killers Lite lose nothing to each other.
+        self.earned.entry(id).or_default().die(!is_beaten);
+        // This ends its spells too. Player Killers Lite lose nothing else to each other.
         if is_beaten {
             self.change_stats(now, id, |_| {});
             return;
         }
-        earned.deaths = earned.deaths.saturating_add(1);
         self.change_stats(now, id, CharacterStats::weaken);
         self.deaths.insert(id, died);
         if let Some(session) = self.sessions.get_mut(&id) {
@@ -327,6 +327,21 @@ mod tests {
             is_critical: false,
         };
         world.lock().hurt_player(now, 1, damage, &blow)
+    }
+
+    #[test]
+    fn fellows_never_see_more_than_the_highest_vitals() {
+        let world = Arc::new(World::new());
+        let _player = enter(&world);
+        if let Some(session) = world.lock().sessions.get_mut(&1) {
+            let traits = &mut session.details.traits;
+            traits.vitals = traits.max_vitals;
+        }
+        hurt(&world, 0.0, 1000);
+        let state = world.lock();
+        let traits = &state.sessions[&1].details.traits;
+        assert_eq!(traits.vitals[1], traits.max_vitals[1]);
+        assert_eq!(state.fellowships.vitals_of(1), Some(traits.vitals));
     }
 
     fn fights(player: &mut Presence, now: f64) -> Vec<Fight> {
