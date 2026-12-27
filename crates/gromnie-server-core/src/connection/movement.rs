@@ -279,8 +279,8 @@ impl Connection {
         outputs
     }
 
-    /// Take the character to the last lifestone that it used, or to the town where it
-    /// started. Returns what the client is told.
+    /// Take the character to the town where it started, instead of a place that isn't in
+    /// the world. Returns what the client is told.
     pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         self.recall_with(name, Presence::recall).await
     }

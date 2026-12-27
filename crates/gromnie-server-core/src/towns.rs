@@ -3,7 +3,7 @@
 //! Retail had everyone but the Olthoi go through a dungeon first, the Training
 //! Academy. These are the places where players came out of it.
 //!
-//! Recalls also lead there, for characters who never used a lifestone.
+//! Recalls also lead there, except `/lifestone` for those who used one.
 
 use serde::{Deserialize, Serialize};
 

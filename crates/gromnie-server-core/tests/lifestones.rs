@@ -349,3 +349,21 @@ async fn whoever_uses_it_stops_fighting() {
     let begins = told(&ari.act(USE, &[LIFESTONE]).await);
     assert!(begins.contains(&Attunes(ari.id)), "{begins:?}");
 }
+
+/// Retail had other places for these. The server doesn't, so they lead to the start.
+#[tokio::test]
+async fn other_recalls_do_not_lead_to_it() {
+    for recall in [
+        GameAction::CharacterTeleToMarketplace,
+        GameAction::CharacterTeleToPKArena,
+        GameAction::CharacterTeleToPKLArena,
+        GameAction::HouseTeleToHouse,
+        GameAction::HouseTeleToMansion,
+    ] {
+        let town = Town::new();
+        let (mut ari, _) = town.visit("Ari", NEAR, 9).await;
+        ari.attune().await;
+        let led = told(&ari.act(recall, &[]).await);
+        assert_eq!(led, [At(HOLTBURG, START)]);
+    }
+}

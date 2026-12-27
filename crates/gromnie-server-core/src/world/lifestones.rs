@@ -5,12 +5,20 @@ use asheron_rs::enums::WeenieError;
 use super::fights::Fight;
 use super::{News, Presence};
 use crate::fixtures::Fixture;
-use crate::movement::{Position, Snapshot};
+use crate::movement::{Correction, Position, Snapshot};
 
 /// The place of stamina among a character's vitals.
 const STAMINA: usize = 1;
 
 impl Presence {
+    /// Take the character to where it comes back after dying. Returns the same as
+    /// `recall`.
+    pub(crate) fn recall_to_lifestone(&self, now: f64) -> Option<Correction> {
+        let mut state = self.world()?;
+        let place = state.sessions.get(&self.character)?.body.comes_back_to();
+        state.teleport(now, self.character, place)
+    }
+
     /// Start to use a lifestone. Everyone near sees and hears that. Someone who's ready to
     /// fight stops that first, as in ACE. Returns what to tell their own client about the
     /// motion, or `None` if they can't do it now.

@@ -28,7 +28,7 @@ A mechanic that isn't listed is **undecided**.
 | Fellowships | Create, recruit, dismiss, quit, leader, openness, chat; members who join and vitals that are raised show up for the others | |
 | Attribute training | Spend experience on attributes and vitals | |
 | Movement | Walking, running, sidestepping, turning and jumping, seen by others who are near. The server checks that what clients report is plausible, then passes it on. It doesn't simulate it, so it can't stop players from walking through walls. It tells clients which of their positions it accepted, up to 5 times a second, or they'd hold their character back after 50 m. Others see everyone run as fast as their Run skill allows | |
-| Recall commands | `/house recall` goes to the crystal of the account's house, if it has one. All others, `/lifestone` among them, go to where the character used a [lifestone](#lifestones) last, or to the town where it started if it never did | Retail's 15 seconds before the teleport, with their animation and text, and the half of the mana that `/lifestone` cost |
+| Recall commands | `/house recall` goes to the crystal of the account's house, if it has one. `/lifestone` goes to where the character used a [lifestone](#lifestones) last. All others go to the town where it started, and so do these two if there's no house or no such place | Retail's 15 seconds before the teleport, with their animation and text, and the half of the mana that `/lifestone` cost |
 | Lifestones | Players see Holtburg's [lifestone](#lifestones), on the radar too, can examine it, and use it to have `/lifestone` lead back there, across logins | Coming back there after dying, which is part of [Death](#in-but-not-built-yet). Undecided: other lifestones |
 | Teleport and training effects | Only these and those of fights, chosen by the server. Characters are hidden, with the effect for that, from entering the world or recalling until their client has loaded; those left behind see them vanish. Raising an attribute, vital or skill makes a sound for the player, and at the maximum, fireworks that others who are near see too. Logging off has none, as retail only had an animation for it: see Logout animation | |
 | Logout animation | A character that logs off, or whose player loses the connection, plays the animation for that and leaves the world after 5 seconds. After closing the client, it first stands still for up to 30 seconds, as anyone could have sent that goodbye. Until then, the player can only talk in local chat. Boots, bans and logging in again with the character end it at once | Find out if retail allowed anything besides local chat, such as emotes and tells |
@@ -121,10 +121,9 @@ from 204 uses in retail captures of January 2017, unless it says otherwise.
 - **Using it:** the player walks up to 2 m from it, and kneels. Everyone near sees
   that and hears the stone. 5.7 seconds later, the player reads that their spirit is
   attuned, and has half of their stamina left, rounded down. It costs nothing else.
-- **What it's for:** the server stores where the player stood. `/lifestone` and the
-  other recalls lead there from then on, and so will death. Using it again replaces the
-  place. Those who never used one go to the town where they started. Alcott says the
-  same about it.
+- **What it's for:** the server stores where the player stood. `/lifestone` leads there from
+  then on, and so will death. Using it again replaces the place. Those who never used one
+  go to the town where they started. Alcott says the same about it.
 - **When it doesn't work:** for someone who's more than 5 m away by the end, as in ACE,
   or who's busy with something else. Nobody in the captures tried either. Someone who's
   ready to fight stops that first, also as in ACE.

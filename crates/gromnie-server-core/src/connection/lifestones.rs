@@ -11,6 +11,7 @@ use super::Connection;
 use super::waking::time_left;
 use crate::fixtures::Fixture;
 use crate::movement::Position;
+use crate::world::Presence;
 
 /// How long it takes, in seconds. In the captures, it was 5.69 (the median of 200).
 const ATTUNING_TIME: f64 = 5.7;
@@ -30,6 +31,12 @@ impl Attuning {
 }
 
 impl Connection {
+    /// Take the character to where it used a lifestone last, or to the town where it
+    /// started. Returns what the client is told.
+    pub(super) async fn handle_lifestone_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+        self.recall_with(name, Presence::recall_to_lifestone).await
+    }
+
     pub(super) fn start_attuning(&mut self, now: f64, lifestone: &Fixture) -> Vec<Vec<u8>> {
         let started = match self.is_busy() {
             true => None,

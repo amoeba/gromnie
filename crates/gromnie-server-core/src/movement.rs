@@ -886,8 +886,12 @@ impl Body {
         self.ground
     }
 
-    /// Where it comes back after dying, and where recalls take it: to the last lifestone
-    /// that it used, or to the town where it started.
+    pub(crate) fn town(&self) -> Position {
+        self.town
+    }
+
+    /// Where it comes back after dying, and where `/lifestone` takes it: to the last
+    /// lifestone that it used, or to the town where it started.
     pub(crate) fn comes_back_to(&self) -> Position {
         self.lifestone.unwrap_or(self.town)
     }
