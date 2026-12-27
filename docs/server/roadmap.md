@@ -58,7 +58,7 @@ so T is right only where they agree with it.
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | Each monster always leaves the same rows of `monster_drops`; only amounts are random (`monsters.rs`, `leaves`) | Chances, trophies |
 | Random treasure | See above | None. In work: two captured items that every Drudge Skulker leaves (#410) | All of it |
-| Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 1 to 46 from a Drudge Skulker, every time. Retail's had some in 2 of 41 corpses (C) | Too many coins |
+| Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 1 to 46 from a Drudge Skulker, every time. Retail's had some in 14 of 107 corpses (C): 12 of 66 in the count for `monsters.rs`, 2 of 41 in this one, on other servers | Too many coins |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Fellows may open each other's kills if the fellowship shares loot. They read about it when someone joins (208 times, C) | Nothing: a TODO in `may_loot` | All of it |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). In work: `/permit` (#411) | |
@@ -78,12 +78,13 @@ sharing loot. New messages are only needed for items' mana.
 
 ### Phases
 
-Each one is useful alone. "Bryce" marks those that need his decision first, as they touch
-something that `mechanics.md` calls undecided or doesn't list.
+Each one is useful alone. "Bryce" marks those that need his decision, mostly because they touch
+something that `mechanics.md` calls undecided.
+
 
 | # | Phase | Size | Needs | Bryce |
 | --- | --- | --- | --- | --- |
-| 1 | Drops with a chance | Small, 1 PR | #410 | |
+| 1 | Drops with a chance | Small, 1 PR | #410 | Yes, coins only |
 | 2 | Sharing loot in a fellowship | Small, 1 PR | | |
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
@@ -97,11 +98,12 @@ something that `mechanics.md` calls undecided or doesn't list.
 - **Players notice:** a Drudge Skulker sometimes leaves a Peppermint Stick, an Academy Stamp or
   a Drudge Charm, and a Tan Rat its tail. Coins aren't in every corpse anymore.
 - **Evidence:** the chances are ACE World's: 10, 3 and 2 of 100, and 15 for the tail. In the
-  captures, 3 of 41 Skulkers had a Peppermint Stick. Missing: enough corpses of each monster to
-  check the rare ones.
+  captures, 3 of 41 Skulkers had a Peppermint Stick. Coins: 14 of 107 (C), while T and A make it 8 of 100. Missing: enough corpses of
+  each monster to check the rare ones.
 - **Data:** a column for the chance in `monster_drops`, and up to four items.
 - **Leaves out:** what trophies are for, such as NPCs who collect them.
-- **To decide:** nothing. "Quest items" are listed as still to do.
+- **To decide:** how often there are coins, until phase 3 replaces that. *Recommended: 14 of 107, as
+  captured.* The rest is listed as still to do ("quest items").
 
 #### 2. Sharing loot in a fellowship
 
