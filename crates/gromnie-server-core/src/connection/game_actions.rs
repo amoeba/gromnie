@@ -15,7 +15,7 @@ use super::world_entry::{
 };
 use crate::components;
 use crate::experience::CharacterStats;
-use crate::items::STARTING_ITEMS;
+use crate::items::starting_items;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
@@ -647,7 +647,8 @@ impl Connection {
                 heritage_group: parsed.heritage_group,
                 gender: parsed.gender,
             };
-            let items = [&STARTING_ITEMS[..], &components::starting(&stats.skills)].concat();
+            let everyones = starting_items(parsed.heritage_group);
+            let items = [everyones, &components::starting(&stats.skills)].concat();
             self.remove_deleted().await; // They could have the name.
             let created =
                 self.store

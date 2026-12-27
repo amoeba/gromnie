@@ -48,7 +48,7 @@ impl Healing {
 }
 
 /// As in "for 1 Health point" and "has 19 uses left".
-fn count(number: u32, what: &str) -> String {
+pub(super) fn count(number: u32, what: &str) -> String {
     let ending = if number == 1 { "" } else { "s" };
     format!("{number} {what}{ending}")
 }

@@ -8,7 +8,9 @@
 //!
 //! `Use` and `Give` set them off. The last emote of a set can ask whether the player
 //! did a quest (`InqQuest`). If they did, and can't do it again, the NPC goes on with
-//! its set `QuestSuccess` for that quest, or else with `QuestFailure`.
+//! its set `QuestSuccess` for that quest, or else with `QuestFailure`. What it asks can
+//! have an `@` and more text after the name of the quest, to go on with other sets than
+//! if it asked elsewhere.
 //!
 //! TODO: In retail, NPCs also turned to the player before they said something, and
 //! moved while they did. Other emotes asked other things, or spoke to everyone near.
@@ -24,10 +26,11 @@ use serde::Deserialize;
 use crate::contracts::{Contract, Contracts};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
-use crate::items::{Definition, Stack};
+use crate::items::{Definition, PATHWARDEN_KEY, PATHWARDEN_TOKEN, Stack};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::stamps::{
-    BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST, Quest, temporary_limit, temporary_wait,
+    BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST, Quest, TOKEN_QUEST, temporary_limit,
+    temporary_wait,
 };
 
 /// The longest pause before one, in seconds. This and the next two are only there so
@@ -37,6 +40,8 @@ const MAX_DELAY: i32 = 60;
 const MAX_STEPS: usize = 20;
 /// The most quests that it asks about, one after the other.
 const MAX_TESTS: usize = 5;
+/// The most quests that it stamps in a row, which is all that the store can change at once.
+const MAX_STAMPS: usize = 2;
 
 /// The longest time that an NPC can take, in seconds.
 pub(crate) const MAX_DURATION: f64 = MAX_DELAY as f64 * MAX_STEPS as f64;
@@ -56,7 +61,8 @@ pub struct EmoteRecord {
     pub action: u32,
     /// How many seconds it comes after the one before.
     pub delay: f32,
-    /// What the player reads, or the name of the quest that it asks about or stamps.
+    /// What the player reads, or the name of the quest that it asks about or stamps. When
+    /// it asks, that's also what the sets are for that it goes on with.
     pub text: String,
     /// The class of the item that it gives, or 0.
     pub gift: u32,
@@ -146,11 +152,16 @@ pub(crate) fn experience(steps: &[Step]) -> u64 {
     given.sum()
 }
 
+/// The name of the quest in what an NPC asks, as in ACE (`QuestManager.GetQuestName`).
+fn quest_name(text: &str) -> &str {
+    text.split_once('@').map_or(text, |(name, _)| name)
+}
+
 impl EmoteRecord {
     /// The quest that it names, if there's one.
     fn quest(&self) -> Option<Quest> {
         Some(Quest {
-            name: self.text.clone(),
+            name: quest_name(&self.text).into(),
             wait: self.min_delta?,
             max_solves: self.max_solves?,
         })
@@ -191,12 +202,13 @@ impl EmoteRecord {
 }
 
 /// How much an NPC can still do in a row.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Room {
     steps: usize,
     tests: usize,
-    stamps: usize,
     contracts: usize,
+    /// The quests that it stamped already.
+    stamped: Vec<String>,
 }
 
 struct Sets<'a> {
@@ -227,19 +239,26 @@ impl Sets<'_> {
             let steps = steps.iter();
             steps.filter(|step| is_one(&step.action)).count()
         };
-        let stamps = count(|action| matches!(action, Action::Stamp(_)));
         let contracts = count(|action| matches!(action, Action::Contract(_)));
         room.steps = room.steps.checked_sub(steps.len())?;
-        // TODO: Only one of each for now, which is all that the store can change at once.
-        room.stamps = room.stamps.checked_sub(stamps)?;
+        for step in &steps {
+            if let Action::Stamp(quest) = &step.action {
+                if room.stamped.len() >= MAX_STAMPS || room.stamped.contains(&quest.name) {
+                    return None;
+                }
+                room.stamped.push(quest.name.clone());
+            }
+        }
+        // TODO: Only one for now, which is all that the store can change at once.
         room.contracts = room.contracts.checked_sub(contracts)?;
         let Some(test) = test else {
             return Some(Reaction { steps, test: None });
         };
         room.tests = room.tests.checked_sub(1)?;
         let quest = test.quest().filter(|_| test.delay == 0.0)?;
-        let mut follow =
-            |category: EmoteCategory| self.reaction((category as u32, 0, quest.name.clone()), room);
+        let mut follow = |category: EmoteCategory| {
+            self.reaction((category as u32, 0, test.text.clone()), room.clone())
+        };
         let done = follow(EmoteCategory::QuestSuccessEmoteCategory)?;
         let open = follow(EmoteCategory::QuestFailureEmoteCategory)?;
         let test = Test { quest, done, open };
@@ -272,8 +291,8 @@ pub(crate) fn reactions(
     let room = Room {
         steps: MAX_STEPS,
         tests: MAX_TESTS,
-        stamps: 1,
         contracts: 1,
+        stamped: Vec::new(),
     };
     let mut all = Reactions::default();
     let [given, used] = [
@@ -288,7 +307,7 @@ pub(crate) fn reactions(
         if !is_start {
             continue;
         }
-        match sets.reaction(key.clone(), room) {
+        match sets.reaction(key.clone(), room.clone()) {
             Some(reaction) if *category == used => all.used = Some(reaction),
             Some(reaction) => all.wants.push(Wanted {
                 item: *item,
@@ -348,11 +367,12 @@ fn pop_up(text: &str) -> EmoteRecord {
     with_text(EmoteType::PopUpEmoteType, text)
 }
 
-fn about_quest(action: EmoteType, quest: &str) -> EmoteRecord {
+fn about_quest(action: EmoteType, text: &str) -> EmoteRecord {
+    let quest = quest_name(text);
     EmoteRecord {
         min_delta: temporary_wait(quest),
         max_solves: temporary_limit(quest),
-        ..with_text(action, quest)
+        ..with_text(action, text)
     }
 }
 
@@ -362,6 +382,15 @@ fn ask(quest: &str) -> EmoteRecord {
 
 fn stamp(quest: &str) -> EmoteRecord {
     about_quest(EmoteType::StampQuestEmoteType, quest)
+}
+
+fn gift(class: u32, amount: u32) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::GiveEmoteType as u32,
+        gift: class,
+        amount,
+        ..Default::default()
+    }
 }
 
 fn give_contract(contract: ContractId) -> EmoteRecord {
@@ -504,8 +533,6 @@ pub(crate) fn alcott() -> Vec<EmoteRecord> {
     let see_thorolf = tell(
         "Make sure you stop by Pathwarden Thorolf over at 42.2N, 33.6E before you go off to make a name for yourself.",
     );
-    // TODO: In retail, he only said this after Thorolf had got the player's token, but
-    // there are no tokens yet.
     let farewell =
         tell("I wish you the best of luck in the world of Dereth. May the light shine on you.");
     all_of([
@@ -513,23 +540,16 @@ pub(crate) fn alcott() -> Vec<EmoteRecord> {
         set(open(LIFESTONE_QUEST), welcome),
         set(done(LIFESTONE_QUEST), vec![(0.0, ask(BARTENDER_QUEST))]),
         set(open(BARTENDER_QUEST), see_buckminster),
-        set(done(BARTENDER_QUEST), vec![(0.0, ask(PATHWARDEN_QUEST))]),
-        set(open(PATHWARDEN_QUEST), vec![(0.0, see_thorolf)]),
-        set(done(PATHWARDEN_QUEST), vec![(0.0, farewell)]),
+        set(done(BARTENDER_QUEST), vec![(0.0, ask(TOKEN_QUEST))]),
+        set(open(TOKEN_QUEST), vec![(0.0, see_thorolf)]),
+        set(done(TOKEN_QUEST), vec![(0.0, farewell)]),
     ])
 }
 
 /// Those of Buckminster, whom 17 players heard in the captures.
 ///
-/// TODO: In ACE's data, he also sends those to Alcott who haven't seen him, and says
-/// something else once Thorolf has got the player's token.
+/// TODO: In ACE's data, he also sends those to Alcott who haven't seen him.
 pub(crate) fn buckminster() -> Vec<EmoteRecord> {
-    let coins = EmoteRecord {
-        action: EmoteType::GiveEmoteType as u32,
-        gift: PYREAL,
-        amount: 500,
-        ..Default::default()
-    };
     let welcome = vec![
         (
             0.0,
@@ -557,7 +577,7 @@ pub(crate) fn buckminster() -> Vec<EmoteRecord> {
         (0.0, give_contract(ContractId::Contract189FindThePathwarden)),
         (0.0, stamp(BARTENDER_QUEST)),
         (0.5, reward(9_300)),
-        (0.0, coins),
+        (0.0, gift(PYREAL, 500)),
         (
             0.0,
             pop_up(
@@ -568,41 +588,105 @@ pub(crate) fn buckminster() -> Vec<EmoteRecord> {
     ];
     // In ACE's data, he repeats this line. The text is that of the captures.
     let again = vec![(0.0, tell(SEE_PATHWARDEN))];
+    // 16 players heard this one.
+    let armor = vec![(
+        0.0,
+        tell(
+            "That Pathwarden Armor is pretty tough stuff, I hope it keeps you safe out there. Best of luck friend.",
+        ),
+    )];
     all_of([
         set(USED, vec![(0.0, ask(BARTENDER_QUEST))]),
         set(open(BARTENDER_QUEST), welcome),
-        set(done(BARTENDER_QUEST), again),
+        set(done(BARTENDER_QUEST), vec![(0.0, ask(TOKEN_QUEST))]),
+        set(open(TOKEN_QUEST), again),
+        set(done(TOKEN_QUEST), armor),
     ])
 }
 
-/// Those of Pathwarden Thorolf, whom 13 players sent by Buckminster heard in the
-/// captures, and 13 others.
+/// What Thorolf asks when he gets the token. The rest of the name is ACE's.
+const MET_WITH_TOKEN: &str = "PathwardenFound1111@TokenTurnIn";
+const SENT_WITH_TOKEN: &str = "BartenderFound1111@TokenTurnIn";
+
+/// Those of Pathwarden Thorolf. In the captures, 13 players sent by Buckminster used him,
+/// and 13 others, and 24 gave him their token.
 ///
-/// TODO: He also asked for a Pathwarden Token, which players don't have yet, and gave
-/// a key to a chest with armor for it. To those who had met him, he only spoke about
-/// that. Until there are tokens, he repeats his first line instead.
+/// TODO: He also took back armor from his chest, for salvage or the key to another chest.
 pub(crate) fn thorolf() -> Vec<EmoteRecord> {
-    let sent = || tell("So Buckminster sent you huh?");
-    let welcome = vec![
-        (0.0, sent()),
-        (1.0, reward(12_500)),
+    let chat = || {
+        pop_up(
+            "Don't forget to talk with your fellow adventurers. Simply type /cg before your message in chat to talk with the whole server.",
+        )
+    };
+    let sent = vec![
+        (0.0, tell("So Buckminster sent you huh?")),
+        (
+            1.0,
+            tell(
+                "I'll tell you what. You give me that Pathwarden Token you've got in your main pack and I'll give you a key to this pretty chest. Won't get a better deal than that.",
+            ),
+        ),
         (0.0, stamp(PATHWARDEN_QUEST)),
+        (0.0, reward(12_500)),
+        (0.0, chat()),
+    ];
+    let not_sent = vec![
         (
             0.0,
-            pop_up(
-                "Don't forget to talk with your fellow adventurers. Simply type /cg before your message in chat to talk with the whole server.",
+            tell(
+                "You may want to visit Buckminster in the tavern at 42.2N 33.7E, he will help you find your way in Dereth.",
+            ),
+        ),
+        (
+            1.0,
+            tell(
+                "However, if you just want to jump right in, hand me the Pathwarden Token from your backpack and I'll give you a key to this nice chest over here.",
             ),
         ),
     ];
-    let see_buckminster = tell(
-        "You may want to visit Buckminster in the tavern at 42.2N 33.7E, he will help you find your way in Dereth.",
-    );
+    let hand_me = tell("Simply hand me that token and I'll give you a key to the chest beside me.");
+    let hope = tell("I hope that armor treats you well, Dereth can be a dangerous place.");
+    let welcome = || {
+        [
+            (
+                0.0,
+                tell(
+                    "Welcome to Dereth!  I can see by this token that you are newly arrived from our home on Ispar.  We, the Pathwardens, are dedicated to helping all new arrivals with their starting equipment. Take this key. It can be used to open this chest you see behind me. The chest contains a full suit of armor that should help you until you can outfit yourself with quest equipment or treasure. Be warned, however, the chest will only open for you once, and it will re-lock upon closing, so make sure you take everything you want from the chest at once.  You should have at least seven empty spaces in your inventory when you use the key.",
+                ),
+            ),
+            (0.0, gift(PATHWARDEN_KEY, 1)),
+        ]
+    };
+    let outgrown = || {
+        tell(
+            "Once you have outgrown a piece of Pathwarden armor, you can bring it back to me to receive some other useful items.",
+        )
+    };
+    let mut met = welcome().to_vec();
+    met.extend([(0.0, outgrown()), (0.0, stamp(TOKEN_QUEST))]);
+    let mut new = welcome().to_vec();
+    new.extend([
+        (0.0, stamp(PATHWARDEN_QUEST)),
+        (0.0, outgrown()),
+        (0.0, stamp(TOKEN_QUEST)),
+        (0.0, reward(12_500)),
+        (0.0, chat()),
+        (0.0, ask(SENT_WITH_TOKEN)),
+    ]);
+    let see_buckminster = tell("Don't forget to visit Buckminster in the tavern at 42.2N 33.7E.");
+    let given = (EmoteCategory::GiveEmoteCategory, PATHWARDEN_TOKEN, "");
     all_of([
-        set(USED, vec![(0.0, ask(PATHWARDEN_QUEST))]),
-        set(done(PATHWARDEN_QUEST), vec![(0.0, sent())]),
+        set(USED, vec![(0.0, ask(TOKEN_QUEST))]),
+        set(done(TOKEN_QUEST), vec![(0.0, hope)]),
+        set(open(TOKEN_QUEST), vec![(0.0, ask(PATHWARDEN_QUEST))]),
+        set(done(PATHWARDEN_QUEST), vec![(0.0, hand_me)]),
         set(open(PATHWARDEN_QUEST), vec![(0.0, ask(BARTENDER_QUEST))]),
-        set(done(BARTENDER_QUEST), welcome),
-        set(open(BARTENDER_QUEST), vec![(0.0, see_buckminster)]),
+        set(done(BARTENDER_QUEST), sent),
+        set(open(BARTENDER_QUEST), not_sent),
+        set(given, vec![(0.0, ask(MET_WITH_TOKEN))]),
+        set(done(MET_WITH_TOKEN), met),
+        set(open(MET_WITH_TOKEN), new),
+        set(open(SENT_WITH_TOKEN), vec![(0.0, see_buckminster)]),
     ])
 }
 
@@ -656,8 +740,10 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
         EmoteType::StampQuestEmoteType as u32,
     ];
     let [asks, stamps] = about_quests;
+    // As `quest_name`
+    let quest = "substr(e.text, 1, instr(e.text || '@', '@') - 1)";
     format!(
-        "json((SELECT json_group_array(json(emote)) FROM (SELECT json_object({fields}, 'min_delta', q.min_delta, 'max_solves', q.max_solves) AS emote FROM {emotes} e LEFT JOIN {quests} q ON e.action IN ({asks}, {stamps}) AND q.name = e.text WHERE e.npc = {class} ORDER BY e.category, e.item, e.quest, e.step)))"
+        "json((SELECT json_group_array(json(emote)) FROM (SELECT json_object({fields}, 'min_delta', q.min_delta, 'max_solves', q.max_solves) AS emote FROM {emotes} e LEFT JOIN {quests} q ON e.action IN ({asks}, {stamps}) AND q.name = {quest} WHERE e.npc = {class} ORDER BY e.category, e.item, e.quest, e.step)))"
     )
 }
 
@@ -706,9 +792,14 @@ mod tests {
 
     #[test]
     fn all_of_what_newcomers_hear_can_be_used() {
-        for emotes in [alcott(), buckminster(), thorolf()] {
+        for (emotes, wants) in [
+            (alcott(), &[][..]),
+            (buckminster(), &[]),
+            (thorolf(), &[PATHWARDEN_TOKEN]),
+        ] {
             let all = all(emotes);
-            assert_eq!((all.wants, all.unusable), (vec![], vec![]));
+            let items: Vec<_> = all.wants.iter().map(|wanted| wanted.item).collect();
+            assert_eq!((&items[..], all.unusable), (wants, vec![]));
             assert!(all.used.unwrap().test.is_some());
         }
     }
@@ -795,7 +886,10 @@ mod tests {
     #[test]
     fn a_question_without_an_answer_ends_the_talk() {
         let done = EmoteCategory::QuestSuccessEmoteCategory as u32;
-        let all = used(|emotes| emotes.retain(|emote| emote.category != done));
+        // Without what only follows from those
+        let all = used(|emotes| {
+            emotes.retain(|emote| emote.category != done && emote.quest != TOKEN_QUEST);
+        });
         assert_eq!(all.unusable, []);
         assert_eq!(all.used.unwrap().test.unwrap().done, Reaction::default());
     }

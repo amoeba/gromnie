@@ -570,9 +570,15 @@ async fn character_creation_sends_roster() {
         t.codes(&replies),
         vec![
             0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
-            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0x2CF, 0x2CF
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0xF745, 0x2CF,
+            0x2CF
         ]
     );
+    let has_token = messages(&replies).iter().any(|(opcode, payload)| {
+        *opcode == asheron_rs::enums::S2CMessage::ItemCreateObject as u32
+            && payload.windows(16).any(|name| name == b"Pathwarden Token")
+    });
+    assert!(has_token, "one of the starting items");
 }
 
 /// As in ACE's `starterGear.json`. Retail's new characters had as many scarabs and tapers
@@ -594,7 +600,7 @@ async fn new_mages_start_with_what_their_spells_need() {
     assert_eq!(t.codes(&replies), [0xF643, 0xF658]);
     let items = store.list_items(FIRST_ID).await.unwrap();
     let items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
-    let everyones = [(258, 5), (259, 5), (273, 100)];
+    let everyones = [(258, 5), (259, 5), (273, 100), (33613, 1)];
     // A wand, both foci, scarabs and tapers
     let mages = [(12748, 1), (15270, 1), (691, 10), (20631, 50), (15271, 1)];
     assert_eq!(items, [&everyones[..], &mages[..]].concat());
