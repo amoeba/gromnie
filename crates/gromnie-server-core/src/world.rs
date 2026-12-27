@@ -1790,7 +1790,7 @@ mod tests {
         assert_eq!(names(&new.look(0.0)), ["+1"]);
     }
 
-    fn held_dagger() -> Item {
+    pub(in crate::world) fn held_dagger() -> Item {
         let mut definitions = crate::items::definitions::temporary().into_iter();
         let dagger = definitions.find(|kind| kind.name == "Dagger").unwrap();
         Item {
