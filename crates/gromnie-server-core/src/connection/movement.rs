@@ -175,6 +175,8 @@ fn describe_approach(
         Manner::Attack => (0x0041_EFF0, 0.5, 0.1, CHARGING_RANGE, 1.5),
         Manner::Use(radius) => (0x0041_EE4F, radius, 0.0, f32::MAX, 1.0),
         Manner::Enter => (0x0041_EA4F, portals::USE_RADIUS, 0.0, f32::MAX, 1.0),
+        Manner::Give => (0x0041_EE4F, ITEM_RADIUS, 0.0, 100.0, 1.0),
+        Manner::Trade => (0x0041_EE4F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::PickUp => (0x0041_EE0F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
     };
     MovementDataType6 {

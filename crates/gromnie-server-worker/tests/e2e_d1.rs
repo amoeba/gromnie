@@ -2070,12 +2070,13 @@ async fn worker_d1_hands_in_items_once() {
     become_state([Some(5), Some(1000)]).await;
     drop(worker);
 
-    // Flinrala stands next to new characters and wants apples, until she has one.
+    // Flinrala stands 2 m from new characters, so nobody has to walk to her, and wants
+    // apples, until she has one.
     // Buckminster is there too.
     let [greeter, flinrala, _, buckminster, _] = npcs::temporary();
     let world = format!(
         "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
-        greeter.cell, greeter.x, greeter.y, flinrala.id, buckminster.id
+        greeter.cell, 84.0, 9.1, flinrala.id, buckminster.id
     );
     // Not through wrangler, which can't change workerd's databases.
     let world_file = file_with(&persist, "npc_placements").expect("a world database");

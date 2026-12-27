@@ -12,6 +12,7 @@ use asheron_rs::types::{ContentProfile, ObjectId, PackableList};
 use asheron_rs::writers::ACWritable;
 
 use super::Connection;
+use super::errands::Task;
 use super::items::{container_id, container_type, parse, total_burden};
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Refusal};
@@ -48,7 +49,7 @@ impl Connection {
         let mut outputs = self.drain_mailbox();
         let now = (self.now_fn)();
         outputs.extend(match opcode {
-            protocol::GAME_ACTION_OPEN_TRADE => self.open_trade(action_data),
+            protocol::GAME_ACTION_OPEN_TRADE => self.open_trade(action_data).await,
             protocol::GAME_ACTION_ADD_TO_TRADE => self.offer_item(action_data).await,
             protocol::GAME_ACTION_ACCEPT_TRADE => self.accept_trade(action_data).await,
             _ => {
@@ -70,29 +71,45 @@ impl Connection {
         self.log(&format!("UNPARSEABLE_TRADE size={}", action_data.len()));
     }
 
-    fn open_trade(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+    async fn open_trade(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(request) = parse::<TradeOpenTradeNegotiations>(action_data) else {
             self.log_unparseable_trade(action_data);
             return Vec::new();
         };
         let now = (self.now_fn)();
+        let allowed = self.presence.as_ref().map(|it| it.allow_trade(now));
+        match allowed {
+            None => Vec::new(),
+            Some(Err(reason)) => self.build_no_trade(reason),
+            Some(Ok(())) => self.go_and_do(Task::Trade(request.object_id.0)).await,
+        }
+    }
+
+    /// The same, once the character is near enough.
+    pub(super) fn do_open_trade(&mut self, now: f64, with: u32) -> Vec<Vec<u8>> {
         let Some(presence) = &self.presence else {
             return Vec::new();
         };
-        let started = presence.start_trade(now, request.object_id.0);
+        let started = presence.start_trade(now, with);
         let (id, name) = self.actor_identity();
         self.log(&format!(
-            "Trade of {name} ({id}) with {:?}: {started:?}",
-            request.object_id
+            "Trade of {name} ({id}) with {with:#x}: {started:?}"
         ));
+        match started {
+            Ok(()) => self.drain_mailbox(),
+            Err(reason) => self.build_no_trade(reason),
+        }
+    }
+
+    fn build_no_trade(&mut self, reason: NoTrade) -> Vec<Vec<u8>> {
         // Apart from the distance, retail said all of these.
-        let text = match started {
-            Ok(()) | Err(NoTrade::Unknown) => return Vec::new(),
-            Err(NoTrade::TooOften) => "You must wait a while before trading again".into(),
-            Err(NoTrade::AlreadyTrading) => "You are already trading".into(),
-            Err(NoTrade::Busy(name)) => format!("{name} is already trading"),
-            Err(NoTrade::Ignored(name)) => format!("{name} is not accepting trade requests"),
-            Err(NoTrade::TooFar(name)) => format!("{name} is too far away to trade"),
+        let text = match reason {
+            NoTrade::Unknown => return Vec::new(),
+            NoTrade::TooOften => "You must wait a while before trading again".into(),
+            NoTrade::AlreadyTrading => "You are already trading".into(),
+            NoTrade::Busy(name) => format!("{name} is already trading"),
+            NoTrade::Ignored(name) => format!("{name} is not accepting trade requests"),
+            NoTrade::TooFar(name) => format!("{name} is too far away to trade"),
         };
         self.build_status(&text)
     }
