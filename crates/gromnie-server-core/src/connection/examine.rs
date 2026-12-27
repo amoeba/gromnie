@@ -31,8 +31,11 @@ const BOOL_PROPERTIES: u32 = 0x0002;
 const FLOAT_PROPERTIES: u32 = 0x0004;
 const STRING_PROPERTIES: u32 = 0x0008;
 pub(super) const SPELL_BOOK: u32 = 0x0010;
+pub(super) const WEAPON_PROFILE: u32 = 0x0020;
 pub(super) const ARMOR_PROFILE: u32 = 0x0080;
 const CREATURE_PROFILE: u32 = 0x0100;
+/// Which numbers of a weapon spells change.
+pub(super) const WEAPON_HIGHLIGHT: u32 = 0x0800;
 /// The creature's profile has more than its health: the mask for that in
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
 const SHOW_ATTRIBUTES: u32 = 0x8;
