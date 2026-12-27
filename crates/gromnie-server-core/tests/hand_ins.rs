@@ -5,8 +5,9 @@
 mod common;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use asheron_rs::enums::{EmoteType, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{EmoteType, S2CMessage, WeenieError, WeenieErrorWithString};
 use common::items::*;
 use common::trading::{offer, open};
 use common::*;
@@ -42,9 +43,13 @@ impl Test {
     }
 
     /// What the player hears after this many more seconds.
-    fn after(&self, seconds: u64, player: &mut Player) -> Vec<Told> {
+    async fn after(&self, seconds: u64, player: &mut Player) -> Vec<Told> {
         self.server.wait(seconds);
-        told(&player.pushed())
+        let mut received = player.pushed();
+        while player.conn.wakes_in() == Some(Duration::ZERO) {
+            received.extend(player.wake().await);
+        }
+        told(&received)
     }
 }
 
@@ -85,10 +90,10 @@ async fn flinrala_takes_the_axe_and_gives_a_reward() {
     assert!(test.has().await.is_empty());
     assert_eq!(test.experience().await, 16_000);
 
-    assert!(test.after(0, &mut ari).is_empty());
+    assert!(test.after(0, &mut ari).await.is_empty());
     let second = says("I'm sorry ... I just miss him still ...");
-    assert_eq!(test.after(1, &mut ari), [second]);
-    let received = test.after(1, &mut ari);
+    assert_eq!(test.after(1, &mut ari).await, [second]);
+    let received = test.after(1, &mut ari).await;
     let last = "No, no, I'm okay ... Allow me to reward you. It's the least I can do, really.";
     assert_eq!(
         received[..3],
@@ -98,7 +103,7 @@ async fn flinrala_takes_the_axe_and_gives_a_reward() {
         received.last(),
         Some(&text("You've earned 15,000 experience."))
     );
-    assert!(test.after(100, &mut ari).is_empty());
+    assert!(test.after(100, &mut ari).await.is_empty());
 }
 
 #[tokio::test]
@@ -116,11 +121,11 @@ async fn flinrala_goes_on_after_the_reward_for_the_letter() {
         other => panic!("{other:?}"),
     };
     assert_eq!(line(&received[4]), "What's this? A lett");
-    let received = test.after(1, &mut ari);
+    let received = test.after(1, &mut ari).await;
     assert_eq!(line(&received[0]), "No, no, I'll be alr");
     let earned = text("You've earned 15,000 experience.");
     assert_eq!(received.last(), Some(&earned));
-    let received = test.after(1, &mut ari);
+    let received = test.after(1, &mut ari).await;
     assert_eq!(received.len(), 1, "{received:?}");
     assert_eq!(line(&received[0]), "You have been so ki");
 }
@@ -142,7 +147,7 @@ async fn an_npc_takes_as_many_as_someone_brings() {
             ]
         );
         assert_eq!(test.has().await, [(apples, left as u32, 0)]);
-        assert_eq!(test.after(1, &mut ari).len(), 3);
+        assert_eq!(test.after(1, &mut ari).await.len(), 3);
     }
     assert_eq!(test.experience().await, 1400);
 }
@@ -176,7 +181,7 @@ async fn a_clock_that_is_set_back_does_not_keep_an_npc_busy() {
     let (test, mut ari, apples) = ready(wanting(APPLE, 200)).await;
     tell(&mut ari, give(flinrala().id, apples, 1)).await;
     test.server.set_back(3600);
-    assert_eq!(test.after(0, &mut ari).len(), 3);
+    assert_eq!(test.after(0, &mut ari).await.len(), 3);
     // Ari's own limit doesn't know that the clock went back.
     let bo = test.server.add("bob", "Bo").await;
     let theirs = test.give_to("Bo", APPLE, 1).await;
@@ -191,10 +196,10 @@ async fn someone_who_leaves_keeps_the_reward() {
     let (test, mut ari, apples) = ready(wanting(APPLE, 200)).await;
     tell(&mut ari, give(flinrala().id, apples, 1)).await;
     ari.log_off().await;
-    assert!(test.after(10, &mut ari).is_empty());
+    assert!(test.after(10, &mut ari).await.is_empty());
     let mut ari = test.play().await;
     ari.pushed();
-    assert!(test.after(10, &mut ari).is_empty());
+    assert!(test.after(10, &mut ari).await.is_empty());
     assert_eq!(test.experience().await, 1200);
 }
 
@@ -208,7 +213,7 @@ async fn the_client_hears_what_is_left_of_the_experience() {
     let saved = test.store.inner.save_stats(test.ari, &stats).await;
     saved.unwrap();
     assert_eq!(
-        test.after(1, &mut ari),
+        test.after(1, &mut ari).await,
         [
             Told::Experience(1200),
             Told::Unspent(1050),
@@ -223,7 +228,7 @@ async fn the_reward_is_shown_even_if_the_store_fails_by_then() {
     tell(&mut ari, give(flinrala().id, apples, 1)).await;
     test.store.failing.store(true, Ordering::Relaxed);
     assert_eq!(
-        test.after(1, &mut ari),
+        test.after(1, &mut ari).await,
         [
             Told::Experience(1200),
             Told::Unspent(1200),
@@ -240,7 +245,7 @@ async fn experience_can_raise_the_level() {
     assert_eq!(stats.level, 3);
     let credits = stats.available_skill_credits(1);
     assert_eq!(
-        test.after(1, &mut ari),
+        test.after(1, &mut ari).await,
         [
             Told::Experience(2777),
             Told::Unspent(2777),
@@ -270,14 +275,14 @@ async fn several_rewards_are_shown_one_after_the_other() {
         assert_eq!(test.experience().await, 2777);
         test.store.failing.store(is_failing, Ordering::Relaxed);
         assert_eq!(
-            test.after(1, &mut ari),
+            test.after(1, &mut ari).await,
             [
                 Told::Experience(1200),
                 Told::Unspent(1200),
                 text("You've earned 200 experience."),
             ]
         );
-        let received = test.after(1, &mut ari);
+        let received = test.after(1, &mut ari).await;
         assert_eq!(
             received[..3],
             [Told::Experience(2777), Told::Unspent(2777), Told::Level(3)]
@@ -307,14 +312,40 @@ async fn rewards_of_two_npcs_are_shown_one_after_the_other() {
             }
             assert_eq!(test.experience().await, 2777);
             test.store.failing.store(is_failing, Ordering::Relaxed);
-            let received = test.after(1, &mut ari);
+            let received = test.after(1, &mut ari).await;
             assert_eq!(received[..2], [Told::Experience(1200), Told::Unspent(1200)]);
             assert_eq!(received.len(), 3, "{received:?}");
-            let received = test.after(1, &mut ari);
+            let received = test.after(1, &mut ari).await;
             assert_eq!(received[..2], [Told::Experience(2777), Told::Unspent(2777)]);
             assert_eq!(received[2], Told::Level(3));
         }
     }
+}
+
+/// Hosts stop waiting for what others do several times a second, so an NPC can't use
+/// the store there.
+#[tokio::test]
+async fn a_slow_store_does_not_hold_up_what_others_do() {
+    let (test, mut ari, apples) = ready(wanting(APPLE, 200)).await;
+    let npc = flinrala().id;
+    tell(&mut ari, give(npc, apples, 1)).await;
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(1)));
+    // It's too early.
+    assert!(ari.conn.wake().await.is_empty());
+
+    test.server.wait(1);
+    let bo = test.server.add("bob", "Bo").await;
+    let _bob = test.server.enter("bob", bo).await;
+    test.store.hanging_reads.store(true, Ordering::Relaxed);
+    let is_bo = |(opcode, _): &Received| *opcode == S2CMessage::ItemCreateObject as u32;
+    assert!(ari.pushed().iter().any(is_bo));
+    test.store.hanging_reads.store(false, Ordering::Relaxed);
+
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::ZERO));
+    let wake = ari.wake();
+    let received = test.store.start(wake).await;
+    assert_eq!(told(&received).len(), 3);
+    assert_eq!(ari.conn.wakes_in(), None);
 }
 
 /// The pauses start when the item is stored, however long that takes.
@@ -335,9 +366,9 @@ async fn a_slow_store_does_not_shorten_the_pauses() {
     assert_eq!(tell(&mut bob, give(npc.id, theirs, 1)).await, refused);
     let received = told(&waiting.await);
     assert_eq!(received.last(), Some(&Told::Says(npc.id, "Thanks!".into())));
-    assert!(test.after(0, &mut ari).is_empty());
+    assert!(test.after(0, &mut ari).await.is_empty());
     assert_eq!(tell(&mut bob, give(npc.id, theirs, 1)).await, refused);
-    assert_eq!(test.after(1, &mut ari).len(), 3);
+    assert_eq!(test.after(1, &mut ari).await.len(), 3);
     let received = tell(&mut bob, give(npc.id, theirs, 1)).await;
     assert!(received.contains(&Told::Gone(theirs)), "{received:?}");
 }
@@ -374,14 +405,14 @@ async fn nobody_reaches_a_level_that_they_have() {
     saved.unwrap();
     tell(&mut ari, give(npc.id, apples, 1)).await;
     assert_eq!(
-        test.after(1, &mut ari),
+        test.after(1, &mut ari).await,
         [
             Told::Experience(2777),
             Told::Unspent(2777),
             text("You've earned 1,777 experience.")
         ]
     );
-    let received = test.after(1, &mut ari);
+    let received = test.after(1, &mut ari).await;
     assert_eq!(received[2], Told::Level(4), "{received:?}");
     let earned = text("You've earned 2,920 experience.");
     assert_eq!(received.last(), Some(&earned));
@@ -473,7 +504,7 @@ async fn nothing_changes_if_the_store_fails() {
         );
         flag.store(false, Ordering::Relaxed);
         test.is_as_before(apples).await;
-        assert!(test.after(10, &mut ari).is_empty());
+        assert!(test.after(10, &mut ari).await.is_empty());
     }
     // The NPC isn't busy because of that.
     let received = tell(&mut ari, give(flinrala().id, apples, 1)).await;

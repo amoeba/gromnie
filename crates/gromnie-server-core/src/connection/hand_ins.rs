@@ -4,12 +4,11 @@
 //! which was half of the 16,080 times that players gave an NPC something in the
 //! captures. In the other one, the client first hears that the item stays where it is.
 //!
-//! What the NPC does then comes with pauses. There's no timer for that: a host looks
-//! for what's due whenever it calls `Connection::next_push`, which it has to do
-//! often enough while `Connection::is_listening`.
+//! What the NPC does then comes with pauses: see `Connection::wakes_in`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use asheron_rs::enums::{
     ChatFragmentType, PropertyInt, PropertyInt64, WeenieError, WeenieErrorWithString,
@@ -19,6 +18,7 @@ use asheron_rs::gameactions::InventoryGiveObjectRequest;
 use super::Connection;
 use super::gifts::NoGift;
 use super::items::{container_type, reason};
+use super::waking::time_left;
 use crate::experience::CharacterStats;
 use crate::hand_ins::HandIn;
 use crate::items::deals::NoDeal;
@@ -69,20 +69,13 @@ impl Talk {
         experience(&self.steps)
     }
 
-    fn is_due(&self, now: f64) -> bool {
-        // If the clock went back a lot, there's no use in waiting for it.
-        let left = self.next_at - now;
-        !(left > 0.0 && left <= MAX_DURATION)
+    /// How long until the next step.
+    pub(super) fn time_left(&self, now: f64) -> Duration {
+        time_left(self.next_at, now, MAX_DURATION)
     }
 }
 
 impl Connection {
-    /// Whether an NPC still has something to say to the player, so that a host has to
-    /// call `next_push` again every `UPKEEP_INTERVAL`.
-    pub fn is_listening(&self) -> bool {
-        !self.flow.talks.is_empty()
-    }
-
     /// Give an NPC an item that it wants. Returns what the client is told. If the NPC
     /// doesn't take it, nothing changes.
     pub(super) async fn give_to_npc(
@@ -201,15 +194,14 @@ impl Connection {
     }
 
     /// The next thing that an NPC does and that's due now, or nothing.
-    ///
-    /// It's safe to cancel this.
     pub(super) async fn go_on_talking(&mut self) -> Vec<Vec<u8>> {
         loop {
             if !self.has_character() {
                 self.flow.talks.clear();
             }
             let now = (self.now_fn)();
-            let due = self.flow.talks.iter().position(|talk| talk.is_due(now));
+            let mut talks = self.flow.talks.iter();
+            let due = talks.position(|talk| talk.time_left(now).is_zero());
             let Some(index) = due else {
                 return Vec::new();
             };
@@ -223,7 +215,6 @@ impl Connection {
                 }
                 _ => None,
             };
-            // No more awaiting from here on, or cancelling would lose the step.
             let outputs = self.do_step(index, current);
             if !outputs.is_empty() {
                 return outputs;
