@@ -154,6 +154,8 @@ pub struct FlakyStore {
     pub failing_clothing: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
+    /// Whether reading them only works on the third try.
+    pub slow_items: AtomicBool,
     /// Only for reading the NPCs.
     pub failing_npcs: AtomicBool,
     /// Only for reading the monsters.
@@ -409,7 +411,13 @@ impl Store for FlakyStore {
         }
         let strays = self.stray_items.lock().unwrap().clone();
         let items = self.unless_failing(self.inner.list_items(id));
-        Box::pin(async move { Ok([items.await?, strays].concat()) })
+        let tries = 3 * usize::from(self.slow_items.load(Ordering::Relaxed));
+        Box::pin(async move {
+            for _ in 1..tries {
+                tokio::task::yield_now().await;
+            }
+            Ok([items.await?, strays].concat())
+        })
     }
 
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
