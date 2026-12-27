@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use asheron_rs::enums::WeenieError;
+use asheron_rs::gameactions::InventoryGiveObjectRequest;
 
 use super::Connection;
 use super::items::Request;
@@ -29,6 +30,8 @@ const STANDING: f64 = 2.0;
 pub(super) enum Task {
     Use(u32),
     Move(Request),
+    Give(InventoryGiveObjectRequest),
+    Trade(u32),
 }
 
 impl Task {
@@ -36,6 +39,8 @@ impl Task {
         match self {
             Self::Use(target) => Goal::Use(*target),
             Self::Move(request) => Goal::PickUp(request.item()),
+            Self::Give(request) => Goal::Give(request.target_id.0),
+            Self::Trade(with) => Goal::Trade(*with),
         }
     }
 }
@@ -102,6 +107,8 @@ impl Connection {
         match task {
             Task::Use(target) => self.use_object(now, target).await,
             Task::Move(request) => self.do_item_move(request).await,
+            Task::Give(request) => self.do_gift(request).await,
+            Task::Trade(with) => self.do_open_trade(now, with),
         }
     }
 
@@ -157,6 +164,14 @@ impl Connection {
         let goal = self.errand.as_ref().map(|errand| errand.task.goal());
         let progress = goal.and_then(|goal| self.progress_to(goal));
         if !progress.is_some_and(|it| it.is_in_reach) {
+            let now = (self.now_fn)();
+            // Whoever they go to can have walked away.
+            if let (Some(_), Some(errand)) = (progress, &mut self.errand)
+                && !time_left(errand.ends_at, now, LONGEST).is_zero()
+            {
+                errand.note(now, progress);
+                return Vec::new();
+            }
             return self.stop_errand(WeenieError::CantGetThere);
         }
         let Some(Errand { task, .. }) = self.errand.take() else {
@@ -195,7 +210,7 @@ impl Connection {
         self.drain_mailbox()
     }
 
-    /// In the captures, uses that didn't happen also ended with these reasons.
+    /// In the captures, whatever didn't happen also ended with these reasons.
     fn build_undone(&mut self, task: &Task, reason: WeenieError) -> Vec<Vec<u8>> {
         match task {
             Task::Use(_) => {
@@ -204,6 +219,8 @@ impl Connection {
                 outputs
             }
             Task::Move(request) => self.build_item_refusal(request.item(), reason),
+            Task::Give(request) => self.build_item_refusal(request.object_id.0, reason),
+            Task::Trade(_) => self.build_error(reason),
         }
     }
 }

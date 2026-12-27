@@ -231,21 +231,25 @@ async fn both_have_to_be_near() {
     let apples = test.give(APPLE, 5).await;
     let [x, y, z] = SPAWN;
     let steps = [
-        (x + 6.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (24.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (-36.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (-96.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (x + 6.0, Some(WeenieError::CantGetThere)),
+        (24.0, Some(WeenieError::CantGetThere)),
+        (-36.0, Some(WeenieError::CantGetThere)),
+        (-96.0, Some(WeenieError::CantGetThere)),
         (-133.0, Some(WeenieError::NoObject)), // Out of sight
-        (-84.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (-24.0, Some(WeenieError::YouHaveMovedTooFar)),
-        (36.0, Some(WeenieError::YouHaveMovedTooFar)),
+        (-84.0, Some(WeenieError::CantGetThere)),
+        (-24.0, Some(WeenieError::CantGetThere)),
+        (36.0, Some(WeenieError::CantGetThere)),
         (x - 4.0, None),
     ];
     for (number, (x, refused)) in steps.into_iter().enumerate() {
         test.server.wait(10);
         bob.send(stand_at(number as u32 + 1, [x, y, z])).await;
         alice.pushed();
-        let told = tell(&mut alice, give(bo, apples, 1)).await;
+        let request = give(bo, apples, 1);
+        let told = match refused {
+            Some(WeenieError::NoObject) => tell(&mut alice, request).await,
+            _ => tell_from_afar(&mut alice, request).await,
+        };
         match refused {
             Some(reason) => assert_eq!(told, [Told::Refused(apples, reason)], "{x}"),
             None => assert_eq!(told.len(), 3, "{told:?}"),

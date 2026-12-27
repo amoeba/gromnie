@@ -5,6 +5,7 @@
 
 use super::{Delivery, News, Presence, Session, State, squelch};
 use crate::items::Item;
+use crate::movement::Position;
 
 /// Someone who's near enough to be given something.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +59,17 @@ impl Presence {
         })
     }
 
+    /// Another player whom someone at `here` sees, and who isn't leaving.
+    pub(super) fn partner_in_sight<'a>(
+        &self,
+        state: &'a State,
+        here: &Position,
+        id: u32,
+    ) -> Option<&'a Session> {
+        let session = self.player_in_sight(state, here, id)?;
+        session.leaves_at.is_none().then_some(session)
+    }
+
     /// Another player who's near enough to deal with.
     pub(super) fn neighbor<'a>(
         &self,
@@ -66,12 +78,7 @@ impl Presence {
     ) -> Result<&'a Session, NoRecipient> {
         let giver = state.sessions.get(&self.character);
         let here = giver.ok_or(NoRecipient::Unknown)?.body.position();
-        let known = self.seen.get(&id);
-        let session = state.sessions.get(&id).filter(|session| {
-            known.is_some_and(|seen| seen.token == session.token && seen.gone_at.is_none())
-                && session.leaves_at.is_none()
-                && here.can_see(session.body.position(), true)
-        });
+        let session = self.partner_in_sight(state, here, id);
         let session = session.ok_or(NoRecipient::Unknown)?;
         if !here.can_reach(session.body.position()) {
             return Err(NoRecipient::TooFar(session.avatar.name.clone()));

@@ -11,7 +11,8 @@ use crate::portals;
 /// How close players have to be to NPCs to use them, in meters. It's what retail
 /// said for most of them.
 pub(crate) const NPC_RADIUS: f32 = 3.0;
-/// The same for picking something up. Retail walked players this close to any item.
+/// The same for picking something up, and for giving something to someone or trading
+/// with them. Retail walked players this close to anything and anyone.
 pub(crate) const ITEM_RADIUS: f32 = 0.6;
 
 /// What a player needs to be near for something.
@@ -21,6 +22,10 @@ pub(crate) enum Goal {
     Use(u32),
     /// To pick up this item
     PickUp(u32),
+    /// To give something to this NPC or player
+    Give(u32),
+    /// To trade with this player
+    Trade(u32),
 }
 
 /// Why someone walks up to something. The client gets other numbers for each.
@@ -32,6 +37,8 @@ pub(crate) enum Manner {
     /// They want to go through this portal.
     Enter,
     PickUp,
+    Give,
+    Trade,
 }
 
 /// How far someone got.
@@ -65,6 +72,15 @@ impl Presence {
                 let at = self.lying_in_sight(state, id)?.position;
                 (id, at, Manner::PickUp, ITEM_RADIUS)
             }
+            Goal::Give(id) => {
+                let npc = self.npc_in_sight(&here, id).map(|npc| npc.position);
+                let at = npc.or_else(|| self.place_of(state, &here, id))?;
+                (id, at, Manner::Give, ITEM_RADIUS)
+            }
+            Goal::Trade(id) => {
+                let at = self.place_of(state, &here, id)?;
+                (id, at, Manner::Trade, ITEM_RADIUS)
+            }
         };
         Some(Way {
             target,
@@ -76,6 +92,12 @@ impl Presence {
                 is_in_reach: here.can_reach(&at),
             },
         })
+    }
+
+    /// Where a player is whom this one could deal with.
+    fn place_of(&self, state: &State, here: &Position, id: u32) -> Option<Position> {
+        let partner = self.partner_in_sight(state, here, id)?;
+        Some(*partner.body.position())
     }
 
     /// `None` if there's nothing with this ID that can be used.

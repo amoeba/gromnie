@@ -314,8 +314,6 @@ impl State {
 
 impl Presence {
     /// Start to trade with another player. Both are told.
-    ///
-    /// TODO: In retail, the character went there first.
     pub(crate) fn start_trade(&self, now: f64, with: u32) -> Result<(), NoTrade> {
         let mut state = self.world().ok_or(NoTrade::Unknown)?;
         let state = &mut *state;

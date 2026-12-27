@@ -159,11 +159,11 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 Walking up to things has none either. The server sends `MovementSetObjectMovement`, and
 goes by the reports under Movement to find out when someone arrives. The answers are
 those for what the player wanted: `ItemUseDone`, after `CommunicationWeenieError` if it
-didn't happen, or `CharacterServerSaysAttemptFailed`.
+didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error.
 
 ## In scope, not supported yet
 
-Food, potions, healing kits, lifestones, the rest of walking up to things, and monsters
+Food, potions, healing kits, lifestones, and monsters
 that move aren't in this table: as far as is known, they only need messages from the
 other tables. Whoever builds one adds what else it needs.
 

@@ -4,6 +4,7 @@ use asheron_rs::enums::{CharacterOptions1, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
 
 use super::Connection;
+use super::errands::Task;
 use super::items::{container_id, container_type, parse, reason, total_burden};
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING, encode_weenie_error_with_string,
@@ -41,7 +42,6 @@ impl From<NoRecipient> for NoGift {
     fn from(reason: NoRecipient) -> Self {
         Self::Reason(match reason {
             NoRecipient::Unknown => WeenieError::NoObject,
-            // TODO: In retail, the character went there first.
             NoRecipient::TooFar(_) => WeenieError::YouHaveMovedTooFar,
         })
     }
@@ -64,6 +64,13 @@ impl Connection {
         }
         let (character_id, name) = self.actor_identity();
         self.log(&format!("Gift of {name} ({character_id}): {request:?}"));
+        self.go_and_do(Task::Give(request)).await
+    }
+
+    /// The same, once the character is near enough.
+    pub(super) async fn do_gift(&mut self, request: InventoryGiveObjectRequest) -> Vec<Vec<u8>> {
+        let id = request.object_id.0;
+        let (character_id, name) = self.actor_identity();
         let is_npc = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&request.target_id.0);
         let given = if is_npc {
             self.give_to_npc(request).await
