@@ -7,7 +7,8 @@ use std::io::Cursor;
 
 use asheron_rs::enums::{
     ACBaseQualitiesFlags, ACQualitiesFlags, CharacterOptions2, ChatFragmentType, GameMessageGroup,
-    ObjectDescriptionFlag, PropertyDataId, PropertyInt, PropertyInt64, PropertyString,
+    ObjectDescriptionFlag, PropertyBool, PropertyDataId, PropertyInt, PropertyInt64,
+    PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
@@ -127,6 +128,7 @@ pub(crate) fn encode_login_player_description(
     ];
     let property_flags = ACBaseQualitiesFlags::PROPERTY_INT
         | ACBaseQualitiesFlags::PROPERTY_INT64
+        | ACBaseQualitiesFlags::PROPERTY_BOOL
         | ACBaseQualitiesFlags::PROPERTY_STRING
         | ACBaseQualitiesFlags::PROPERTY_DATA_ID;
 
@@ -147,6 +149,14 @@ pub(crate) fn encode_login_player_description(
         out.extend_from_slice(&key.to_le_bytes());
         out.extend_from_slice(&value.to_le_bytes());
     }
+
+    // Bool property table. Without this, the client doesn't cast anything unless the
+    // player has the components. ACE tells it the same if it needs none.
+    // TODO: Components.
+    push_u16(&mut out, 1);
+    push_u16(&mut out, 32);
+    let components = PropertyBool::SpellComponentsRequired as u32;
+    write_u32s(&mut out, &[components, u32::from(false)]);
 
     // String property table (Name)
     push_u16(&mut out, 1);
