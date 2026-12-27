@@ -26,6 +26,10 @@ const HEARING_RANGE: f64 = 96.0;
 /// the server walks a player to within 2 m. This one doesn't walk anyone, and
 /// it can be behind on where they are.
 const REACH: f64 = 5.0;
+/// How far someone who becomes a Player Killer Lite can be from where they started, in
+/// meters. It's GDLE's limit for recalls (`SetupRecall` in `UseManager.cpp`). In the
+/// retail captures, 3.68 m was near enough and 5.67 m wasn't.
+const TURNING_RANGE: f64 = 5.0;
 /// How close a player has to be to a monster to hit it, in meters. It's ACE's
 /// `StickyDistance` (`Player_Melee.cs`), but between their centers.
 const STRIKING_RANGE: f64 = 4.0;
@@ -242,6 +246,12 @@ impl Position {
 
     pub(crate) fn can_reach(&self, other: &Self) -> bool {
         self.is_within(REACH, other)
+    }
+
+    /// Whether someone who became a Player Killer Lite here was near enough to where
+    /// they started.
+    pub(crate) fn is_still_at(&self, start: &Self) -> bool {
+        self.is_within(TURNING_RANGE, start)
     }
 
     pub(crate) fn can_strike(&self, other: &Self) -> bool {
@@ -1121,11 +1131,21 @@ impl Body {
         self.has_news |= std::mem::take(&mut self.state.hidden);
     }
 
-    /// Clap while crafting. If that happens too often, others don't see each time.
-    /// Returns what to tell its own client.
+    /// Clap while crafting. Returns the same as `gesture_by_server`.
     pub(crate) fn clap(&mut self, now: f64) -> Snapshot {
+        self.gesture_by_server(now, Gestures::clap)
+    }
+
+    /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.
+    pub(crate) fn start_pk_lite(&mut self, now: f64) -> Snapshot {
+        self.gesture_by_server(now, Gestures::enter_pk_lite)
+    }
+
+    /// Have the character make a gesture. If that happens too often, others don't see
+    /// each time. Returns what to tell its own client.
+    fn gesture_by_server(&mut self, now: f64, add: fn(&mut Gestures)) -> Snapshot {
         if self.gestures.spend(now, 1.0) {
-            self.state.gestures.clap();
+            add(&mut self.state.gestures);
             self.state.sequences.gestures = self.state.gestures.count();
             bump(&mut self.state.sequences.movement);
             self.has_news = true;

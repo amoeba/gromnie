@@ -48,7 +48,10 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
 `CommunicationWeenieError`, and the messages of Carrying items. Items also use `ItemAppraise`
-and `ItemSetAppraiseInfo`, which are listed under Examining players.
+and `ItemSetAppraiseInfo`, which are listed under Examining players. Player Killer
+Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
+`CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
+`LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -113,6 +116,7 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Monsters that stand still | Event | `CombatQueryHealthResponse` |
 | Fighting monsters with bare hands | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
 | Fighting monsters with bare hands | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent` |
+| Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Basic crafting | Action | `InventoryUseWithTargetEvent` |
@@ -166,7 +170,6 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
-| PvP | Action | `CharacterEnterPKLite` |
 | Death | Action | `InventoryNoLongerViewingContents` |
 | Death | Event | `ItemStopViewingObjectContents` |
 | Death | S2C | `CombatHandlePlayerDeathEvent` |

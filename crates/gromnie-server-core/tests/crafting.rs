@@ -659,6 +659,27 @@ async fn nobody_starts_another_craft_while_they_clap() {
 }
 
 #[tokio::test]
+async fn nobody_crafts_while_they_become_a_killer() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    ari.send(action(GameAction::CharacterLoginCompleteNotification, &[]))
+        .await;
+    let pk_lite = || action(GameAction::CharacterEnterPKLite, &[]);
+    let busy = [Failed(WeenieError::YoureTooBusy)];
+    assert_eq!(read_answers(&ari.send(pk_lite()).await), busy);
+    assert_eq!(read_answers(&ari.wake().await).len(), 6);
+    assert_eq!(ari.conn.wakes_in(), None, "only the craft was going on");
+
+    let has = test.has().await;
+    ari.send(pk_lite()).await;
+    let left = ari.conn.wakes_in();
+    assert_eq!(left, Some(Duration::from_secs(15)));
+    let refused = ari.send(use_on(flour, water)).await;
+    assert_eq!(read_answers(&refused), [Done(WeenieError::YoureTooBusy)]);
+    assert_eq!(ari.conn.wakes_in(), left);
+    assert_eq!(test.has().await, has);
+}
+
+#[tokio::test]
 async fn items_that_are_gone_after_the_clap_are_not_used() {
     let (test, mut ari, [flour, water]) = clapping().await;
     ari.send(drop_item(water)).await;
