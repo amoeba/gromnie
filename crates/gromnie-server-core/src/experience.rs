@@ -284,6 +284,10 @@ pub struct CharacterStats {
     /// Whether the character only swings once each time that the player attacks.
     #[serde(default)]
     pub attacks_once: bool,
+    /// Whether the player sees the chance before crafting something that can fail, and
+    /// can still say no. Like retail's new characters, they don't at first.
+    #[serde(default)]
+    pub shows_chance: bool,
     /// The shortcut bar.
     #[serde(default)]
     pub shortcuts: Shortcuts,

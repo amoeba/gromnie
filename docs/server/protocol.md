@@ -121,7 +121,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
-| Basic crafting | Action | `InventoryUseWithTargetEvent` |
+| Basic crafting | Action | `InventoryUseWithTargetEvent`, `CharacterConfirmationResponse` |
+| Basic crafting | Event | `CharacterConfirmationRequest` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Signs, doors and empty houses | Action | `HouseQueryHouse` |

@@ -9,8 +9,14 @@ mod common;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use asheron_rs::enums::{CombatMode, Command, GameAction, GameEvent, S2CMessage, WeenieError};
-use asheron_rs::gameevents::{CommunicationTransientString, CommunicationWeenieError, ItemUseDone};
+use asheron_rs::enums::{
+    CharacterOptions1, CombatMode, Command, ConfirmationType, GameAction, GameEvent, S2CMessage,
+    WeenieError,
+};
+use asheron_rs::gameevents::{
+    CharacterConfirmationRequest, CommunicationTransientString, CommunicationWeenieError,
+    ItemUseDone,
+};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::MovementData;
 use common::items::*;
@@ -19,9 +25,15 @@ use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::store::{MemoryStore, Store};
 
+/// The number of the option to see the chance first, from ACE's `CharacterOption`
+/// (`UseCraftingChanceOfSuccessDialog`).
+const SHOW_CHANCE: u32 = 0x1A;
+
 /// What the client is told after using an item on another.
 #[derive(Clone, Debug, PartialEq)]
 enum Answer {
+    /// The dialog with the chance: its number and text.
+    Asks(u32, String),
     /// This character claps, for the nth time.
     Claps(u32, u16),
     /// The red text over the world.
@@ -52,6 +64,11 @@ fn read_answers(received: &[Received]) -> Vec<Answer> {
             if event == GameEvent::ItemUseDone as u32 {
                 return Done(read::<ItemUseDone>(payload).failure_type);
             }
+            if event == GameEvent::CharacterConfirmationRequest as u32 {
+                let request: CharacterConfirmationRequest = read(payload);
+                assert_eq!(request.confirmation_type, ConfirmationType::Craft);
+                return Asks(request.context_id, request.text);
+            }
             if event == GameEvent::CommunicationTransientString as u32 {
                 return Because(read::<CommunicationTransientString>(payload).message);
             }
@@ -75,6 +92,17 @@ async fn craft(player: &mut Player, source: u32, target: u32) -> Vec<Answer> {
     read_answers(&received)
 }
 
+/// Nobody else is there. As in `Test::new`.
+fn quiet() -> MemoryStore {
+    MemoryStore::new().with_npcs(Vec::new())
+}
+
+async fn kitchen(store: MemoryStore) -> Test {
+    let test = Test::with_store(store).await;
+    test.learn_cooking().await;
+    test
+}
+
 /// What the client is told if there's no recipe.
 fn cannot(me: u32, claps: u16, source: &str, target: &str) -> Vec<Answer> {
     vec![
@@ -87,7 +115,7 @@ fn cannot(me: u32, claps: u16, source: &str, target: &str) -> Vec<Answer> {
 
 #[tokio::test]
 async fn flour_on_water_makes_dough() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 3).await;
     let water = test.give(WATER, 2).await;
     let me = test.ari;
@@ -132,7 +160,7 @@ async fn flour_on_water_makes_dough() {
 
 #[tokio::test]
 async fn baking_dough_makes_bread_and_keeps_the_pan() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let pan = test.give(BAKING_PAN, 1).await;
     let dough = test.give(DOUGH, 1).await;
     let mut ari = test.play().await;
@@ -155,7 +183,7 @@ async fn baking_dough_makes_bread_and_keeps_the_pan() {
 
 #[tokio::test]
 async fn dough_on_an_apple_makes_a_pie() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let sack = test.give(SACK, 1).await;
     let dough = test.give(DOUGH, 1).await;
     let apples = test.give(APPLE, 4).await;
@@ -184,7 +212,7 @@ async fn dough_on_an_apple_makes_a_pie() {
 /// Retail did the same with a baking pan and cake batter.
 #[tokio::test]
 async fn recipes_only_work_one_way_around() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let pan = test.give(BAKING_PAN, 1).await;
     let dough = test.give(DOUGH, 2).await;
     let flour = test.give(FLOUR, 2).await;
@@ -202,7 +230,7 @@ async fn recipes_only_work_one_way_around() {
 
 #[tokio::test]
 async fn only_what_the_player_carries_can_be_used() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let bo = test.server.add("bob", "Bo").await;
     let flour = test.give(FLOUR, 3).await;
     let water = test.give(WATER, 3).await;
@@ -232,7 +260,7 @@ async fn only_what_the_player_carries_can_be_used() {
 /// Someone else counts on getting them.
 #[tokio::test]
 async fn items_offered_in_a_trade_cannot_be_used() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let bo = test.server.add("bob", "Bo").await;
     let flour = test.give(FLOUR, 3).await;
     let water = test.give(WATER, 3).await;
@@ -267,6 +295,7 @@ async fn armed(daggers: u16) -> (Test, [Player; 2], [u32; 2]) {
         result: APPLE_PIE,
         amount: 1,
         text: "You cut it.".into(),
+        ..Default::default()
     };
     let store = MemoryStore::new().with_recipes(vec![recipe]);
     let test = Test::with_store(store).await;
@@ -355,6 +384,7 @@ async fn attuned_items_can_be_used_up() {
         result: APPLE_PIE,
         amount: 1,
         text: "You wrap it.".into(),
+        ..Default::default()
     };
     let recipes = vec![recipe(LETTER, APPLE), recipe(APPLE, LETTER)];
     let test = Test::with_store(MemoryStore::new().with_recipes(recipes)).await;
@@ -382,7 +412,7 @@ fn failed(me: u32, claps: u16) -> Vec<Answer> {
 
 #[tokio::test]
 async fn the_result_needs_room_and_what_is_used_up_makes_some() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 2).await;
     let water = test.give(WATER, 2).await;
     for _ in 0..100 {
@@ -410,7 +440,7 @@ async fn the_result_needs_room_and_what_is_used_up_makes_some() {
 async fn nobody_makes_more_than_they_can_carry() {
     let [dough, ..] = recipes::temporary();
     let heavier = RecipeRecord { amount: 3, ..dough };
-    let test = Test::with_store(MemoryStore::new().with_recipes(vec![heavier])).await;
+    let test = kitchen(MemoryStore::new().with_recipes(vec![heavier])).await;
     let flour = test.give(FLOUR, 45).await;
     let water = test.give(WATER, 44).await;
     let bread = test.give(BREAD, 1).await;
@@ -435,7 +465,7 @@ async fn nobody_makes_more_than_they_can_carry() {
 
 #[tokio::test]
 async fn nothing_is_used_up_if_the_result_cannot_be_stored() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 1).await;
     let water = test.give(WATER, 1).await;
     let mut ari = test.play().await;
@@ -455,7 +485,7 @@ async fn nothing_is_used_up_if_the_result_cannot_be_stored() {
 /// The recipes are read when they're first needed.
 #[tokio::test]
 async fn recipes_that_cannot_be_read_are_read_later() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 1).await;
     let water = test.give(WATER, 1).await;
     let mut ari = test.play().await;
@@ -475,7 +505,7 @@ async fn recipes_that_make_no_sense_are_left_out() {
         ..dough
     };
     let store = MemoryStore::new().with_recipes(vec![bad, bread, pie]);
-    let test = Test::with_store(store).await;
+    let test = kitchen(store).await;
     let flour = test.give(FLOUR, 1).await;
     let water = test.give(WATER, 1).await;
     let mut ari = test.play().await;
@@ -488,7 +518,7 @@ async fn recipes_that_make_no_sense_are_left_out() {
 /// The maintainer wants no other limit than the clap.
 #[tokio::test]
 async fn players_can_craft_all_the_time() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 90).await;
     let water = test.give(WATER, 90).await;
     let mut ari = test.play().await;
@@ -502,7 +532,7 @@ async fn players_can_craft_all_the_time() {
 /// Each clap brings back one move and one use, so crafting mustn't take them.
 #[tokio::test]
 async fn crafting_does_not_count_towards_other_limits() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 9).await;
     let water = test.give(WATER, 9).await;
     let mut ari = test.play().await;
@@ -536,7 +566,7 @@ async fn crafting_does_not_count_towards_other_limits() {
 
 #[tokio::test]
 async fn others_see_the_clap() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let bo = test.server.add("bob", "Bo").await;
     let flour = test.give(FLOUR, 2).await;
     let water = test.give(WATER, 1).await;
@@ -561,7 +591,7 @@ fn motion(received: &[Received]) -> MovementSetObjectMovement {
 /// to be higher.
 #[tokio::test]
 async fn the_logout_animation_comes_after_the_claps() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 2).await;
     let mut ari = test.play().await;
     let clap = motion(&ari.send(use_on(flour, flour)).await);
@@ -580,7 +610,7 @@ async fn the_logout_animation_comes_after_the_claps() {
 
 /// A player with 3 flour and 3 water, who claps.
 async fn clapping() -> (Test, Player, [u32; 2]) {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let items = [test.give(FLOUR, 3).await, test.give(WATER, 3).await];
     let mut ari = test.play().await;
     let received = ari.send(use_on(items[0], items[1])).await;
@@ -622,7 +652,7 @@ async fn an_npc_can_talk_while_someone_claps() {
     let mut npc = wanting(APPLE, 200);
     npc.emotes[1].delay = 2.0;
     for is_talk_first in [false, true] {
-        let test = Test::with_npcs(vec![npc.clone()]).await;
+        let test = kitchen(MemoryStore::new().with_npcs(vec![npc.clone()])).await;
         let apple = test.give(APPLE, 1).await;
         let items = [test.give(FLOUR, 3).await, test.give(WATER, 3).await];
         let mut ari = test.play().await;
@@ -755,7 +785,7 @@ async fn fight(player: &mut Player, mode: CombatMode) -> Vec<Received> {
 /// As in ACE (`RecipeManager.UseObjectOnTarget`).
 #[tokio::test]
 async fn nobody_crafts_while_ready_to_fight() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 3).await;
     let water = test.give(WATER, 2).await;
     let mut ari = test.play().await;
@@ -772,7 +802,7 @@ async fn nobody_crafts_while_ready_to_fight() {
 /// The client ignores motions with old numbers.
 #[tokio::test]
 async fn claps_and_changes_of_stance_share_their_numbers() {
-    let test = Test::new().await;
+    let test = kitchen(quiet()).await;
     let flour = test.give(FLOUR, 3).await;
     let mut ari = test.play().await;
     let number = |received: &[Received]| match motion(received).movement_data {
@@ -783,4 +813,331 @@ async fn claps_and_changes_of_stance_share_their_numbers() {
     let calm = number(&fight(&mut ari, CombatMode::NON_COMBAT).await);
     let clap = number(&ari.send(use_on(flour, flour)).await);
     assert_eq!([ready, calm, clap], [1, 2, 3]);
+}
+
+/// The three recipes, but nobody is good enough for them.
+fn too_hard() -> MemoryStore {
+    let recipes = recipes::temporary().map(|recipe| RecipeRecord {
+        difficulty: 1_000_000,
+        ..recipe
+    });
+    quiet().with_recipes(recipes.into())
+}
+
+/// In the captures, this also came after the clap.
+#[tokio::test]
+async fn recipes_need_a_trained_skill() {
+    let test = Test::new().await;
+    let flour = test.give(FLOUR, 3).await;
+    let water = test.give(WATER, 2).await;
+    let mut ari = test.play().await;
+    for option in [false, true] {
+        show_chance(&mut ari, option).await;
+        let answer = craft(&mut ari, flour, water).await;
+        let refusal = [
+            Failed(WeenieError::YouAreNotTrainedInThatTradeSkill),
+            Done(WeenieError::YouAreNotTrainedInThatTradeSkill),
+        ];
+        assert_eq!(answer[1..], refusal);
+    }
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 2, 0)]);
+}
+
+/// The order is that of the 24 times that players failed to make arrows and the like in
+/// the captures.
+#[tokio::test]
+async fn failing_uses_up_what_the_recipe_says_and_makes_nothing() {
+    let test = kitchen(too_hard()).await;
+    let flour = test.give(FLOUR, 2).await;
+    let water = test.give(WATER, 1).await;
+    let pan = test.give(BAKING_PAN, 1).await;
+    let dough = test.give(DOUGH, 1).await;
+    let me = test.ari;
+    let mut ari = test.play().await;
+    assert_eq!(
+        craft(&mut ari, flour, water).await,
+        [
+            Claps(me, 1),
+            Item(Told::Burden(50 + 150 + 50)),
+            Item(Told::Size(flour, 1, 3)),
+            Item(Told::Text("You fail to make dough, inconceivable.".into())),
+            Item(Told::Gone(water)),
+            Done(WeenieError::None),
+        ]
+    );
+    // The pan stays.
+    assert_eq!(
+        craft(&mut ari, pan, dough).await,
+        [
+            Claps(me, 2),
+            Item(Told::Burden(50 + 150)),
+            Item(Told::Text("You fail to make Bread.".into())),
+            Item(Told::Gone(dough)),
+            Done(WeenieError::None),
+        ]
+    );
+    assert_eq!(test.has().await, [(flour, 1, 0), (pan, 1, 0)]);
+}
+
+#[tokio::test]
+async fn failing_needs_no_room() {
+    let test = kitchen(too_hard()).await;
+    let flour = test.give(FLOUR, 2).await;
+    let water = test.give(WATER, 2).await;
+    for _ in 0..100 {
+        test.give(BREAD, 1).await;
+    }
+    let mut ari = test.play().await;
+    let told = craft(&mut ari, flour, water).await;
+    assert_eq!(told.last(), Some(&Done(WeenieError::None)), "{told:?}");
+    assert_eq!(test.has().await[..2], [(flour, 1, 0), (water, 1, 0)]);
+}
+
+/// Nothing is used up without knowing how good the character is.
+#[tokio::test]
+async fn a_skill_that_cannot_be_read_does_not_count_as_a_failure() {
+    let (test, mut ari, [flour, water]) = clapping().await;
+    test.store.failing_reads.store(true, Ordering::Relaxed);
+    let done = [Done(WeenieError::ActionCancelled)];
+    assert_eq!(read_answers(&ari.wake().await), done);
+    test.store.failing_reads.store(false, Ordering::Relaxed);
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+}
+
+async fn show_chance(player: &mut Player, on: bool) {
+    let option = action(
+        GameAction::CharacterPlayerOptionChangedEvent,
+        &[SHOW_CHANCE, on.into()],
+    );
+    assert!(player.send(option).await.is_empty());
+}
+
+/// Say yes or no in the dialog with this number.
+async fn answer(player: &mut Player, number: u32, yes: bool) -> Vec<Answer> {
+    let answer = [ConfirmationType::Craft as u32, number, yes.into()];
+    let answer = action(GameAction::CharacterConfirmationResponse, &answer);
+    read_answers(&player.send(answer).await)
+}
+
+/// A player with 3 flour and 3 water, who's asked whether to use one on the other.
+/// Also returns the dialog's number.
+async fn asked(store: MemoryStore) -> (Test, Player, [u32; 2], u32) {
+    let test = kitchen(store).await;
+    let items = [test.give(FLOUR, 3).await, test.give(WATER, 3).await];
+    let mut ari = test.play().await;
+    show_chance(&mut ari, true).await;
+    let number = ask(&mut ari, items, 100).await;
+    (test, ari, items, number)
+}
+
+/// Craft, up to the dialog with this chance. Returns its number.
+async fn ask(player: &mut Player, [source, target]: [u32; 2], percent: u8) -> u32 {
+    let told = craft(player, source, target).await;
+    let [Claps(..), Asks(number, text)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    let expected = format!("You determine that you have a {percent} percent chance to succeed.");
+    assert_eq!(*text, expected);
+    *number
+}
+
+/// In the 609 dialogs in the captures, "use done" only came after the answer.
+#[tokio::test]
+async fn players_can_see_the_chance_first() {
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+    assert_eq!(ari.conn.wakes_in(), None);
+    let dough = water + 1;
+    assert_eq!(
+        answer(&mut ari, number, true).await,
+        [
+            Item(Told::Burden(5 * 50)),
+            Item(Told::Size(flour, 2, 6)),
+            Item(Told::Size(water, 2, 4)),
+            Item(Told::Text("You make dough.".into())),
+            Done(WeenieError::None),
+            Item(Told::New(dough, test.ari, 1)),
+        ]
+    );
+    // It only counts once.
+    assert_eq!(answer(&mut ari, number, true).await, []);
+    let after = [(flour, 2, 0), (water, 2, 0), (dough, 1, 0)];
+    assert_eq!(test.has().await, after);
+}
+
+#[tokio::test]
+async fn players_can_say_no() {
+    let (test, mut ari, items, number) = asked(quiet()).await;
+    let refusal = [
+        Failed(WeenieError::YouChickenOut),
+        Done(WeenieError::YouChickenOut),
+    ];
+    assert_eq!(answer(&mut ari, number, false).await, refusal);
+    assert_eq!(answer(&mut ari, number, true).await, []);
+    assert_eq!(test.has().await, [(items[0], 3, 0), (items[1], 3, 0)]);
+    // An answer to the first dialog doesn't count for the second.
+    let second = ask(&mut ari, items, 100).await;
+    assert_ne!(second, number);
+    assert_eq!(answer(&mut ari, number, true).await, []);
+    assert_eq!(answer(&mut ari, second, true).await.len(), 6);
+}
+
+#[tokio::test]
+async fn crafts_can_fail_after_the_dialog() {
+    let test = kitchen(too_hard()).await;
+    let items = [test.give(FLOUR, 1).await, test.give(WATER, 1).await];
+    let mut ari = test.play().await;
+    show_chance(&mut ari, true).await;
+    let number = ask(&mut ari, items, 0).await;
+    let told = answer(&mut ari, number, true).await;
+    let text = Item(Told::Text("You fail to make dough, inconceivable.".into()));
+    assert!(told.contains(&text), "{told:?}");
+    assert_eq!(test.has().await, []);
+}
+
+/// ACE only shows it for recipes with a difficulty.
+#[tokio::test]
+async fn nobody_is_asked_about_what_always_works() {
+    let easy = recipes::temporary().map(|recipe| {
+        [(0, 5), (COOKING, 0)].map(|(skill, difficulty)| RecipeRecord {
+            skill,
+            difficulty,
+            ..recipe.clone()
+        })
+    });
+    let [easy, ..] = easy;
+    for recipe in easy {
+        // This character has no Cooking.
+        let test = Test::with_store(quiet().with_recipes(vec![recipe])).await;
+        let items = [test.give(FLOUR, 1).await, test.give(WATER, 1).await];
+        let mut ari = test.play().await;
+        show_chance(&mut ari, true).await;
+        let told = craft(&mut ari, items[0], items[1]).await;
+        assert!(told.contains(&Item(Told::Text("You make dough.".into()))));
+    }
+}
+
+/// Retail said this to all 16 uses while a dialog was open.
+#[tokio::test]
+async fn nobody_does_something_else_while_they_are_asked() {
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    let refused = ari.send(use_on(flour, water)).await;
+    assert_eq!(read_answers(&refused), [Done(WeenieError::YoureTooBusy)]);
+    let pk_lite = action(GameAction::CharacterEnterPKLite, &[]);
+    let busy = [Failed(WeenieError::YoureTooBusy)];
+    assert_eq!(read_answers(&ari.send(pk_lite).await), busy);
+    assert!(ari.wake().await.is_empty());
+    assert_eq!(answer(&mut ari, number, true).await.len(), 6);
+    assert_eq!(test.has().await.len(), 3);
+}
+
+#[tokio::test]
+async fn answers_that_make_no_sense_are_ignored() {
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    let craft = ConfirmationType::Craft as u32;
+    for numbers in [
+        &[][..],
+        &[craft],
+        &[craft, number],
+        &[craft, number + 1, 1],
+        &[craft, number.wrapping_sub(1), 0],
+        &[ConfirmationType::YesNo as u32, number, 1],
+        &[99, number, 1],
+    ] {
+        let answer = action(GameAction::CharacterConfirmationResponse, numbers);
+        let told = ari.send(answer).await;
+        assert!(told.is_empty(), "{numbers:?}: {told:?}");
+    }
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+    assert_eq!(answer(&mut ari, number, true).await.len(), 6);
+}
+
+/// A lot can change while the dialog is open.
+#[tokio::test]
+async fn everything_is_checked_again_after_the_answer() {
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    ari.send(drop_item(water)).await;
+    let nothing = [Done(WeenieError::None)];
+    assert_eq!(answer(&mut ari, number, true).await, nothing);
+    assert_eq!(test.has().await, [(flour, 3, 0)]);
+
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    bob.send(action(GameAction::TradeOpenTradeNegotiations, &[test.ari]))
+        .await;
+    ari.pushed();
+    ari.send(action(GameAction::TradeAddToTrade, &[flour, 0]))
+        .await;
+    let refusal = [Done(WeenieError::TradeItemBeingTraded)];
+    assert_eq!(answer(&mut ari, number, true).await, refusal);
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+
+    // As in ACE, which checks it again
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    fight(&mut ari, CombatMode::MELEE).await;
+    let refusal = [Done(WeenieError::YouMustBeInPeaceModeToTrade)];
+    assert_eq!(answer(&mut ari, number, true).await, refusal);
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+}
+
+#[tokio::test]
+async fn an_answer_does_not_count_after_leaving() {
+    let (test, mut ari, items, number) = asked(quiet()).await;
+    let before = [(items[0], 3, 0), (items[1], 3, 0)];
+    ari.log_off().await;
+    assert_eq!(answer(&mut ari, number, true).await, []);
+    ari.enter(test.ari).await;
+    assert_eq!(answer(&mut ari, number, true).await, []);
+    assert_eq!(test.has().await, before);
+    // The option is remembered, and that dialog has another number.
+    assert_ne!(ask(&mut ari, items, 100).await, number);
+
+    // Another connection plays the character now.
+    let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+    let _second = test.play().await;
+    answer(&mut ari, number, true).await;
+    assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+}
+
+/// Clients also send all options at once.
+#[tokio::test]
+async fn the_dialog_can_be_turned_off_with_all_options() {
+    let (_test, mut ari, items, number) = asked(quiet()).await;
+    answer(&mut ari, number, false).await;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    ari.send(action(loaded, &[])).await;
+    let mut all = async |first: CharacterOptions1| {
+        // Flags for the second set of options, the first set, no spells, and the
+        // second set
+        let options = [0x40, first.bits(), 0, 0];
+        let options = action(GameAction::CharacterCharacterOptionsEvent, &options);
+        ari.send(options).await;
+        craft(&mut ari, items[0], items[1]).await.len()
+    };
+    assert_eq!(all(CharacterOptions1::empty()).await, 7);
+    assert_eq!(all(CharacterOptions1::USE_CRAFT_SUCCESS_DIALOG).await, 2);
+}
+
+/// The client shows the option as it was. It sends all of them when it quits.
+#[tokio::test]
+async fn clients_know_whether_they_show_the_chance() {
+    let test = Test::new().await;
+    let flag = CharacterOptions1::USE_CRAFT_SUCCESS_DIALOG.bits();
+    for (on, expected) in [(true, flag), (false, 0)] {
+        let mut ari = test.play().await;
+        show_chance(&mut ari, on).await;
+        ari.log_off().await;
+        let entered = ari.enter(test.ari).await;
+        let kind = GameEvent::LoginPlayerDescription as u32;
+        let is_description = |(opcode, payload): &&Received| {
+            *opcode == GAME_EVENT && payload[8..12] == kind.to_le_bytes()
+        };
+        let (_, description) = entered.iter().find(is_description).unwrap();
+        // The other options, empty lists and filters come after it.
+        let start = description.len() - 12 - 4 - 9 * 4;
+        let shown = u32::from_le_bytes(description[start..start + 4].try_into().unwrap());
+        assert_eq!(shown & flag, expected);
+        ari.log_off().await;
+    }
 }

@@ -38,7 +38,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
 mod contracts;
-mod examine;
+pub(crate) mod examine;
 pub(crate) mod fights;
 mod fixtures;
 mod friends;

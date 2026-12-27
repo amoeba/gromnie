@@ -147,6 +147,7 @@ async fn clothes_that_a_recipe_uses_up_come_off() {
         result: APPLE,
         amount: 1,
         text: "It's stained.".into(),
+        ..Default::default()
     };
     let items = MemoryStore::new().with_recipes(vec![recipe]);
     let items = common::items::Test::with_store(items).await;

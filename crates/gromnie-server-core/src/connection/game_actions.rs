@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::Connection;
 use super::allegiance::parse_action;
+use super::crafting;
 use super::friends::APPEAR_OFFLINE;
 use super::staff;
 use super::world_entry::{
@@ -348,8 +349,8 @@ impl Connection {
     }
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
-    /// attacks, being examined and appearing offline do something. Returns what the
-    /// client is told.
+    /// attacks, crafting, being examined and appearing offline do something. Returns
+    /// what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -367,6 +368,7 @@ impl Connection {
             || self.handle_gift_option(option, on).await
             || self.handle_trade_option(option, on).await
             || self.handle_attack_option(option, on).await
+            || self.handle_craft_option(option, on).await
         {
             return Vec::new();
         }
@@ -413,6 +415,7 @@ impl Connection {
         self.set_gift_option(first).await;
         self.set_trade_option(first).await;
         self.set_attack_option(first).await;
+        self.set_craft_option(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -708,6 +711,11 @@ impl Connection {
             }
             if let Some(action) = staff::parse_action(action.action_opcode, &action.action_data) {
                 outputs.extend(self.handle_staff_action(action).await);
+                return;
+            }
+            if let Some(answer) = crafting::parse_answer(action.action_opcode, &action.action_data)
+            {
+                outputs.extend(self.handle_craft_answer(&answer).await);
                 return;
             }
             match action.action_opcode {

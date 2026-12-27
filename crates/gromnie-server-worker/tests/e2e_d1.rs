@@ -1745,17 +1745,28 @@ async fn worker_d1_makes_deals_with_vendors() {
 async fn worker_d1_makes_things_out_of_items() {
     require_worker();
 
-    let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-crafting",
         std::process::id()
     ));
-    let mut worker = WorkerGuard::new("crafting", udp, http, &persist, "crafting");
-    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("crafting", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, udp) = start("crafting-new");
     let player = enter(udp, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
     wait_for_placed_items(&file).await;
-    drop(player);
+    drop((player, worker));
+    // This character can't cook, and nothing should fail by chance.
+    let world = file_with(&persist, "recipes").expect("a world database");
+    let world = rusqlite::Connection::open(&world).unwrap();
+    let sql = "UPDATE recipes SET skill = 0, temporary = 0";
+    assert_eq!(world.execute(sql, []), Ok(3));
+    drop(world);
+    let (worker, udp) = start("crafting");
     let owner: u32 = rusqlite::Connection::open(&file)
         .unwrap()
         .query_row(

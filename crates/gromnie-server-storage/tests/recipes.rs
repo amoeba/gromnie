@@ -57,8 +57,8 @@ async fn the_operator_can_replace_and_add_recipes() {
             "UPDATE recipes SET amount = 4, text = 'It''s mine now.', temporary = 0
                  WHERE source = {} AND target = {};
              UPDATE recipes SET text = 'This one is not.' WHERE source = {};
-             INSERT INTO recipes (source, target, source_used, target_used, result, amount, text)
-                 VALUES (1, 2, 3, 0, 4, 5, 'Mine too.');",
+             INSERT INTO recipes (source, target, source_used, target_used, result, amount, text, skill, difficulty, failed_source_used, failed_target_used, failed_text)
+                 VALUES (1, 2, 3, 0, 4, 5, 'Mine too.', 38, 250, 0, 6, 'It''s gone.');",
             dough.source, dough.target, bread.source
         ))
         .unwrap();
@@ -72,6 +72,11 @@ async fn the_operator_can_replace_and_add_recipes() {
         result: 4,
         amount: 5,
         text: "Mine too.".into(),
+        skill: 38,
+        difficulty: 250,
+        failed_source_used: 0,
+        failed_target_used: 6,
+        failed_text: "It's gone.".into(),
     };
     let mine = RecipeRecord {
         amount: 4,
@@ -95,6 +100,11 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE recipes SET amount = 0",
         "UPDATE recipes SET text = ''",
         "UPDATE recipes SET text = x'00'",
+        "UPDATE recipes SET skill = -1",
+        "UPDATE recipes SET difficulty = 4294967296",
+        "UPDATE recipes SET failed_source_used = 65536",
+        "UPDATE recipes SET failed_target_used = -1",
+        "UPDATE recipes SET failed_text = x'00'",
         "INSERT INTO recipes SELECT * FROM recipes",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
