@@ -19,6 +19,7 @@ use asheron_rs::types::{
 use super::Connection;
 use super::errands::Task;
 use crate::appearance::body_for;
+use crate::fixtures::Kind;
 use crate::looks::tables::plain_description;
 use crate::movement::{INSTANCE_SEQUENCE, Position};
 use crate::npcs::Npc;
@@ -302,6 +303,9 @@ impl Connection {
             return answer.unwrap_or_else(|reason| self.build_use_done(reason));
         }
         if let Some(Used::Fixture(fixture)) = &used {
+            if let Kind::Crystal(_) = &fixture.kind {
+                self.settle_rents().await;
+            }
             return self.use_fixture(now, fixture);
         }
         // In the captures, this nearly always came before what the NPC said.

@@ -174,6 +174,7 @@ impl Connection {
                 self.start_waiting_work();
                 Vec::new()
             }
+            News::Rent(news) => self.build_rent_news(news),
             News::Offered { from, gift } => {
                 self.build_textbox_string(&format!("{from} tries to give you {gift}."))
             }

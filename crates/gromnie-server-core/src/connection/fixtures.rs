@@ -242,10 +242,21 @@ pub(super) fn describe_examined(
     }
 }
 
-pub(super) fn payments(costs: &[Cost], is_paid: bool) -> PackableList<HousePayment> {
-    let list = costs.iter().map(|cost| HousePayment {
+pub(super) fn price(costs: &[Cost], is_paid: bool) -> PackableList<HousePayment> {
+    let costs = costs.iter();
+    payments(costs.map(|cost| (cost, if is_paid { cost.amount } else { 0 })))
+}
+
+/// The rent, and how much of it is paid.
+pub(super) fn rent(offer: &Offer, home: Option<&Home>) -> PackableList<HousePayment> {
+    let paid = home.map_or(0, |home| home.house.rent_paid);
+    payments(std::iter::once((&offer.rent, paid)))
+}
+
+fn payments<'a>(costs: impl Iterator<Item = (&'a Cost, u32)>) -> PackableList<HousePayment> {
+    let list = costs.map(|(cost, paid)| HousePayment {
         required: cost.amount,
-        paid: if is_paid { cost.amount } else { 0 },
+        paid,
         weenie_class_id: cost.item,
         name: cost.name.clone(),
         plural_name: cost.plural.clone().unwrap_or_default(),
@@ -272,8 +283,8 @@ pub(super) fn profile(crystal: u32, offer: &Offer, home: Option<&Home>) -> House
             maintenance_free: false,
             type_: offer.kind.clone(),
             owner_name: home.map_or(String::new(), |home| home.house.owner_name.clone()),
-            buy: payments(&offer.price, home.is_some()),
-            rent: payments(&offer.rent, false),
+            buy: price(&offer.price, home.is_some()),
+            rent: rent(offer, home),
         },
     }
 }

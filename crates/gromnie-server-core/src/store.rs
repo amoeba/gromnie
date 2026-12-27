@@ -59,7 +59,7 @@ use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::monsters::{self, MonsterRecord};
 use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
-use crate::ownership::{OwnedHouse, Purchase, WAIT};
+use crate::ownership::{OwnedHouse, Purchase, Rent, RentPayment, WAIT};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
 use crate::rooms::{AllRooms, Rooms};
@@ -597,6 +597,37 @@ pub trait Store: Send + Sync + 'static {
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>>;
 
+    /// Pay rent, completely or not at all. Returns whether it did: not if the rent isn't
+    /// as it was planned with anymore, or the payer's items aren't. All of that has to be
+    /// atomic. Whoever pays doesn't have to own the house.
+    fn pay_rent<'a>(
+        &'a self,
+        payer: u32,
+        payment: &'a RentPayment,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Start the next period of a house's rent at this time, in seconds. Returns whether
+    /// it did: not if the rent isn't like this anymore.
+    fn collect_rent<'a>(
+        &'a self,
+        rent: &'a Rent,
+        next: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Take a house away. Returns whether it did: not if the rent isn't like this
+    /// anymore. If `is_news`, `forget_loss` finds it once.
+    fn lose_house<'a>(
+        &'a self,
+        rent: &'a Rent,
+        is_news: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Whether a character lost its house and wasn't told yet. After this, it was.
+    fn forget_loss(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+
     /// What characters of a heritage and gender can look like. `None` if the
     /// operator didn't import that, which only they can.
     fn look_table(
@@ -854,6 +885,16 @@ struct Houses {
     owned: BTreeMap<u32, OwnedHouse>,
     /// When each account last bought one.
     purchases: HashMap<String, u32>,
+    /// Who lost theirs and doesn't know yet.
+    lost: HashSet<u32>,
+}
+
+impl Houses {
+    /// The house with this rent, unless something changed.
+    fn current(&mut self, rent: &Rent) -> Option<&mut OwnedHouse> {
+        let house = self.owned.get_mut(&rent.house)?;
+        (house.rent() == *rent).then_some(house)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1651,10 +1692,72 @@ impl Store for MemoryStore {
                 owner_name: buyer.name.clone(),
                 account: buyer.account.clone(),
                 bought_at: *now,
+                rent_since: *now,
+                rent_paid: 0,
             };
             houses.owned.insert(*house, owned);
             Ok(true)
         })
+    }
+
+    fn pay_rent<'a>(
+        &'a self,
+        payer: u32,
+        payment: &'a RentPayment,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut items = lock(&self.items)?;
+            let mut houses = lock(&self.houses)?;
+            let Some(house) = houses.current(&payment.rent) else {
+                return Ok(false);
+            };
+            if items.change(payer, payment.deal.change())?.is_none() {
+                return Ok(false);
+            }
+            house.rent_paid = payment.paid;
+            Ok(true)
+        })
+    }
+
+    fn collect_rent<'a>(
+        &'a self,
+        rent: &'a Rent,
+        next: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut houses = lock(&self.houses)?;
+            let house = houses.current(rent);
+            let is_current = house.is_some();
+            if let Some(house) = house {
+                (house.rent_since, house.rent_paid) = (next, 0);
+            }
+            Ok(is_current)
+        })
+    }
+
+    fn lose_house<'a>(
+        &'a self,
+        rent: &'a Rent,
+        is_news: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut houses = lock(&self.houses)?;
+            if houses.current(rent).is_none() {
+                return Ok(false);
+            }
+            houses.owned.remove(&rent.house);
+            if is_news {
+                houses.lost.insert(rent.owner);
+            }
+            Ok(true)
+        })
+    }
+
+    fn forget_loss(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.houses)?.lost.remove(&character_id)) })
     }
 
     fn abandon_house(

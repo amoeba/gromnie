@@ -356,10 +356,35 @@ impl Inventory {
         self.exchange(taken, &[])
     }
 
+    /// Pay up to this many of a class, for nothing in return here, as `spend` does.
+    /// Returns how many it was, too.
+    pub fn spend_up_to(
+        &self,
+        offered: &[u32],
+        class: u32,
+        max: u32,
+    ) -> Result<(Exchange, u32), NoDeal> {
+        let usable = self.usable(class, |id| offered.contains(&id));
+        let has: u32 = usable.map(|item| u32::from(item.stack.amount)).sum();
+        let amount = has.min(max);
+        if amount == 0 {
+            return Err(NoDeal::BadRequest);
+        }
+        Ok((self.spend(offered, &[(class, amount)])?, amount))
+    }
+
     /// Take this many coins, first from the main pack. Returns what's left of
     /// those stacks.
     fn pay(&self, price: u32) -> Result<Vec<Item>, NoDeal> {
         self.take_class(PYREAL, price, |_| true)
+    }
+
+    /// The items of a class that the player can pay with, if their IDs may be used.
+    fn usable(&self, class: u32, may_use: impl Fn(u32) -> bool) -> impl Iterator<Item = &Item> {
+        self.items
+            .iter()
+            .filter(move |item| item.stack.class() == class && item.container != ON_GROUND)
+            .filter(move |item| !self.kept.contains(&item.id) && may_use(item.id))
     }
 
     /// Take this much of a class, first from the main pack, from the items whose IDs
@@ -370,11 +395,7 @@ impl Inventory {
         amount: u32,
         may_use: impl Fn(u32) -> bool,
     ) -> Result<Vec<Item>, NoDeal> {
-        let usable = self
-            .items
-            .iter()
-            .filter(|item| item.stack.class() == class && item.container != ON_GROUND)
-            .filter(|item| !self.kept.contains(&item.id) && may_use(item.id));
+        let usable = self.usable(class, may_use);
         let (main, rest): (Vec<_>, Vec<_>) = usable.partition(|item| item.container == 0);
         let mut missing = amount;
         let mut paid = Vec::new();

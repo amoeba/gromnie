@@ -1717,12 +1717,53 @@ async fn worker_d1_sells_a_house_once() {
     client.wait_for(b"You already own a house!");
     wait_for_items(&file, &first).await;
     assert_eq!(owners(), Some(vec![(house, owner)]));
+
     drop((client, worker));
 
-    // It's still theirs after a restart.
+    // The operator gives them some rent, and later moves the period into the past.
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let mut rent = Vec::new();
+    for amount in [25_000, 10_000] {
+        let sql = "INSERT INTO items (class, amount, owner) VALUES (273, ?1, ?2) RETURNING id";
+        let row = [amount, owner];
+        rent.push(
+            shard
+                .query_row(sql, row, |row| row.get::<_, u32>(0))
+                .unwrap(),
+        );
+    }
+    let (worker, port) = start("rent");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    client.wait_for(b"Warning!  You have not paid your maintenance costs");
+    let pay = GameAction::HouseRentHouse as u32;
+    for (item, answer) in rent.iter().zip([
+        &b"Maintenance partially paid."[..],
+        &b"Maintenance paid."[..],
+    ]) {
+        client.send(0xF7B1, &words(&[0, pay, crystal.id, 1, *item]));
+        client.wait_for(answer);
+    }
+    let left = "SELECT SUM(amount) FROM items WHERE owner = ?1 AND class = 273";
+    let left: u32 = shard.query_row(left, [owner], |row| row.get(0)).unwrap();
+    assert_eq!(left, 5_000);
+    let days = |days: u32| {
+        let sql = "UPDATE owned_houses SET rent_since = rent_since - ?1";
+        assert_eq!(shard.execute(sql, [days * 24 * 60 * 60]), Ok(1));
+    };
+    let paid = || {
+        let sql = "SELECT rent_paid FROM owned_houses";
+        shard.query_row(sql, [], |row| row.get::<_, u32>(0)).ok()
+    };
+    assert_eq!(paid(), Some(30_000));
+    drop((client, worker));
+    days(30);
+
+    // The rent is collected, and it's still theirs after a restart.
     let (worker, port) = start("later");
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", owner);
+    assert_eq!(paid(), Some(0));
     let abandon = GameAction::HouseAbandonHouse as u32;
     client.send(0xF7B1, &words(&[0, abandon]));
     client.wait_for(b"You abandon your house!");
@@ -1731,7 +1772,20 @@ async fn worker_d1_sells_a_house_once() {
         assert!(Instant::now() < deadline, "{:?}", owners());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    drop(worker);
+    drop((client, worker));
+
+    // Someone who doesn't pay loses the house, and is told once.
+    let sql =
+        "INSERT INTO owned_houses (house, owner, bought_at, rent_since) VALUES (?1, ?2, 0, 0)";
+    assert_eq!(shard.execute(sql, [house, owner]), Ok(1));
+    let (worker, port) = start("unpaid");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    client.wait_for(b"Your house has reverted due to non-payment");
+    assert_eq!(owners(), Some(vec![]));
+    let told = shard.query_row("SELECT COUNT(*) FROM lost_houses", [], |row| row.get(0));
+    assert_eq!(told, Ok(0));
+    drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }
 

@@ -24,7 +24,7 @@ use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
-use gromnie_server_core::ownership::{OwnedHouse, Purchase};
+use gromnie_server_core::ownership::{OwnedHouse, Purchase, Rent, RentPayment};
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::rooms::Rooms;
@@ -282,6 +282,22 @@ impl Store for TestStore {
 
     fn abandon_house(&self, id: u32) -> StoreFuture<'_, Option<u32>> {
         self.inner.abandon_house(id)
+    }
+
+    fn pay_rent<'a>(&'a self, payer: u32, payment: &'a RentPayment) -> StoreFuture<'a, bool> {
+        self.inner.pay_rent(payer, payment)
+    }
+
+    fn collect_rent<'a>(&'a self, rent: &'a Rent, next: u32) -> StoreFuture<'a, bool> {
+        self.inner.collect_rent(rent, next)
+    }
+
+    fn lose_house<'a>(&'a self, rent: &'a Rent, is_news: bool) -> StoreFuture<'a, bool> {
+        self.inner.lose_house(rent, is_news)
+    }
+
+    fn forget_loss(&self, id: u32) -> StoreFuture<'_, bool> {
+        self.inner.forget_loss(id)
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {

@@ -91,7 +91,10 @@ pub(crate) struct Offer {
     pub(crate) kind: HouseType,
     pub(crate) min_level: u32,
     pub(crate) price: Vec<Cost>,
-    pub(crate) rent: Vec<Cost>,
+    /// For `ownership::PERIOD`.
+    ///
+    /// TODO: villas and mansions also took Writs of Refuge.
+    pub(crate) rent: Cost,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,8 +106,8 @@ pub(crate) struct Cost {
 }
 
 impl HouseRecord {
-    /// `None` if there's no such kind of house, or if it costs something that
-    /// isn't in `definitions`.
+    /// `None` if there's no such kind of house, if it costs something that isn't in
+    /// `definitions`, or if its rent isn't exactly one kind of item.
     pub(crate) fn offer(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Offer> {
         let costs = |rent| -> Option<Vec<Cost>> {
             let costs = self.costs.iter().filter(|cost| cost.rent == rent);
@@ -119,12 +122,13 @@ impl HouseRecord {
             });
             costs.collect()
         };
+        let [rent] = <[Cost; 1]>::try_from(costs(1)?).ok()?;
         Some(Offer {
             number: self.number,
             kind: HouseType::try_from(self.kind).ok()?,
             min_level: self.min_level,
             price: costs(0)?,
-            rent: costs(1)?,
+            rent,
         })
     }
 }
@@ -296,7 +300,7 @@ mod tests {
     fn an_offer_needs_a_kind_and_known_items() {
         let items = definitions::by_class(definitions::temporary().to_vec());
         let offer = temporary(127).offer(&items).unwrap();
-        assert_eq!((offer.price.len(), offer.rent.len()), (3, 1));
+        assert_eq!((offer.price.len(), offer.rent.amount), (3, 30_000));
         let odd = HouseRecord {
             kind: 5,
             ..temporary(127)

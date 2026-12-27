@@ -734,6 +734,8 @@ impl Connection {
                         self.load_portals().await;
                         self.load_fixtures().await;
                         self.world.add_resident(&account, parsed_enter.character_id);
+                        self.settle_rents().await;
+                        let lost_house = self.lost_house(parsed_enter.character_id).await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
                         if !hold.is_current() {
@@ -796,6 +798,7 @@ impl Connection {
                             outputs.extend(self.build_chat_room_tracker(parsed_enter.character_id));
                         }
                         outputs.extend(self.build_textbox_string("Welcome to gromnie."));
+                        outputs.extend(self.build_house_reminder(lost_house));
                         outputs.extend(self.build_age_update(progress.seconds));
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
                         let still = Snapshot::at(place);

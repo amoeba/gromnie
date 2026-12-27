@@ -132,13 +132,21 @@ Players can own the 8 cottages of Evensong Settlement:
   house is sold, and when they enter the world in there, the server puts them in the
   middle of the settlement, on the spot that ACE's data has for that. It also does that
   to clients that walk in anyway.
+- **Rent:** 30,000 pyreals every 30 days, as in retail. The first period starts when the
+  house is bought. Anyone who gets to the crystal can pay, also in parts, but not for the
+  next period yet. That's the account's characters for now, as nobody else can go in. An
+  account whose rent isn't paid is warned whenever it enters the world. After 30 days,
+  the rent is collected, or the owner loses the house and everything in it, and reads
+  about that at once or at the next login. That also counts for the time when the server
+  was off. There's no timer: the server checks it when someone enters the world, uses a
+  crystal or does something else about a house.
 - **Giving it up:** the owner can do that with `/house abandon`. The price isn't
   returned. A house is also free again when its owner's character is removed for good.
 - **Going home:** `/house recall` takes all of the account's characters to the
   crystal.
 
-There's no rent yet, so nobody loses a house for not paying it. The client shows it as
-unpaid. The deed that retail gave to buyers is left out.
+Retail also warned a few players again after they had entered, some of them every hour.
+When it did that isn't known, so it's left out. The deed that retail gave to buyers is left out.
 
 ### Looks
 
@@ -200,7 +208,7 @@ need the maintainer first.
 | PvP | Fights between Player Killers Lite, then player killers, with retail's altars in Hotel Swank. `/pklite` works already, see above | Experience for killing players, servers where everyone is a player killer |
 | Advanced crafting | Tinkering, salvage and imbues, with the chance shown first. Skill checks, failures and the dialog work already, see Basic crafting above | Random loot, augmentations, dyes, tailoring, lockpicking |
 | Contracts | The rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
-| Housing | Everything else about the cottages of Evensong Settlement, which players can [buy](#houses) already: rent, guests, storage, and losing the house if the rent isn't paid, as in retail. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
+| Housing | Everything else about the cottages of Evensong Settlement, which players can [buy and pay rent for](#houses) already: guests and storage. Whoever doesn't pay the rent also loses what's stored. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
 | Lifestones | Using one makes it the place where the player comes back after dying, and where `/lifestone` leads. The one in Holtburg is enough | Other lifestones |
 | Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 

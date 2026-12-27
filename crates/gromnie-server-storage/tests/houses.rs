@@ -6,7 +6,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::{ItemRecord, NewItem};
-use gromnie_server_core::ownership::{Purchase, WAIT};
+use gromnie_server_core::ownership::{Purchase, RentPayment, WAIT};
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
 
@@ -37,18 +37,18 @@ async fn add(store: &dyn Store, name: &str) -> u32 {
     add_character(store, name, name).await
 }
 
-/// A purchase of this house for 2 apples.
-async fn plan(store: &dyn Store, id: u32, house: u32, now: u32) -> Purchase {
+/// A purchase of this house for so many apples.
+async fn plan(store: &dyn Store, id: u32, house: u32, now: u32, price: u32) -> Purchase {
     let items = store.list_items(id).await.unwrap();
     let apples: Vec<u32> = items.iter().map(|item| item.id).collect();
     let known = by_class(store.item_definitions(&[APPLE]).await.unwrap());
     let (inventory, _) = Inventory::new(items, &known);
-    let deal = inventory.spend(&apples, &[(APPLE, 2)]).unwrap().deal;
+    let deal = inventory.spend(&apples, &[(APPLE, price)]).unwrap().deal;
     Purchase { house, now, deal }
 }
 
 async fn buy(store: &dyn Store, id: u32, house: u32, now: u32) -> bool {
-    let purchase = plan(store, id, house, now).await;
+    let purchase = plan(store, id, house, now, 2).await;
     store.buy_house(id, &purchase).await.unwrap()
 }
 
@@ -70,7 +70,7 @@ async fn a_house_is_paid_once_and_has_one_owner() {
     for store in stores() {
         let store = &*store;
         let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
-        let planned = plan(store, ari, HOUSE, NOON).await;
+        let planned = plan(store, ari, HOUSE, NOON, 2).await;
         assert!(store.buy_house(ari, &planned).await.unwrap());
         assert_eq!(owned(store).await, [(HOUSE, ari, NOON)]);
         assert_eq!(apples(store, ari).await, 3);
@@ -92,7 +92,7 @@ async fn nothing_is_bought_if_the_items_changed() {
     for store in stores() {
         let store = &*store;
         let ari = add(store, "Ari").await;
-        let outdated = plan(store, ari, HOUSE, NOON).await;
+        let outdated = plan(store, ari, HOUSE, NOON, 2).await;
         let items = store.list_items(ari).await.unwrap();
         let known = by_class(store.item_definitions(&[APPLE]).await.unwrap());
         let (inventory, _) = Inventory::new(items.clone(), &known);
@@ -139,5 +139,85 @@ async fn a_house_is_free_again_when_its_owner_is_removed() {
         assert_eq!(store.remove_deleted(100.0).await.unwrap(), [ari]);
         assert!(owned(store).await.is_empty());
         assert!(buy(store, bo, HOUSE, NOON).await);
+    }
+}
+
+/// A payment of 1 apple for a house, as its rent is now.
+async fn plan_rent(store: &dyn Store, payer: u32) -> RentPayment {
+    let rent = store.owned_houses().await.unwrap()[0].rent();
+    let deal = plan(store, payer, HOUSE, NOON, 1).await.deal;
+    let paid = rent.paid + 1;
+    RentPayment { rent, paid, deal }
+}
+
+/// When the period started, and what's paid
+async fn rent(store: &dyn Store) -> (u32, u32) {
+    let rent = store.owned_houses().await.unwrap()[0].rent();
+    (rent.since, rent.paid)
+}
+
+#[tokio::test]
+async fn rent_is_paid_once_and_by_anyone() {
+    for store in stores() {
+        let store = &*store;
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        assert_eq!(rent(store).await, (NOON, 0));
+        let (first, other) = (plan_rent(store, ari).await, plan_rent(store, bo).await);
+        assert!(store.pay_rent(ari, &first).await.unwrap());
+        assert!(!store.pay_rent(ari, &first).await.unwrap(), "again");
+        assert!(!store.pay_rent(bo, &other).await.unwrap(), "at once");
+        assert_eq!((apples(store, ari).await, apples(store, bo).await), (2, 5));
+        assert_eq!(rent(store).await, (NOON, 1));
+        let other = plan_rent(store, bo).await;
+        assert!(store.pay_rent(bo, &other).await.unwrap());
+        assert_eq!((apples(store, bo).await, rent(store).await), (4, (NOON, 2)));
+
+        // With items that changed since
+        let outdated = plan_rent(store, bo).await;
+        let paid = plan(store, bo, HOUSE, NOON, 1).await;
+        assert!(store.make_deal(bo, &paid.deal).await.unwrap().is_some());
+        assert!(!store.pay_rent(bo, &outdated).await.unwrap());
+        assert_eq!((apples(store, bo).await, rent(store).await), (3, (NOON, 2)));
+    }
+}
+
+#[tokio::test]
+async fn a_period_ends_once_and_only_as_it_was_planned() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari").await;
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let unpaid = store.owned_houses().await.unwrap()[0].rent();
+        let payment = plan_rent(store, ari).await;
+        assert!(store.pay_rent(ari, &payment).await.unwrap());
+        assert!(!store.lose_house(&unpaid, true).await.unwrap(), "just paid");
+        assert!(!store.collect_rent(&unpaid, NOON + 9).await.unwrap());
+        assert!(!store.forget_loss(ari).await.unwrap());
+
+        let paid = store.owned_houses().await.unwrap()[0].rent();
+        assert!(store.collect_rent(&paid, NOON + 9).await.unwrap());
+        assert!(!store.collect_rent(&paid, NOON + 9).await.unwrap());
+        assert_eq!(rent(store).await, (NOON + 9, 0));
+
+        let unpaid = store.owned_houses().await.unwrap()[0].rent();
+        assert!(store.lose_house(&unpaid, true).await.unwrap());
+        assert!(!store.lose_house(&unpaid, true).await.unwrap());
+        assert!(owned(store).await.is_empty());
+        assert!(store.forget_loss(ari).await.unwrap());
+        assert!(!store.forget_loss(ari).await.unwrap(), "they were told");
+    }
+}
+
+#[tokio::test]
+async fn an_owner_who_knows_is_not_told_again() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari").await;
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let unpaid = store.owned_houses().await.unwrap()[0].rent();
+        assert!(store.lose_house(&unpaid, false).await.unwrap());
+        assert!(owned(store).await.is_empty());
+        assert!(!store.forget_loss(ari).await.unwrap());
     }
 }

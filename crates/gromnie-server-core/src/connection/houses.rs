@@ -1,17 +1,22 @@
-//! Buying a house, abandoning it, and what its owner and others are told about that.
+//! Buying a house, paying its rent, abandoning it, and what its owner and others are told
+//! about that.
 //!
-//! The messages and their order are those of 8 purchases, 10 refusals and 2 abandoned
-//! houses in the retail captures of January 2017.
+//! The messages and their order are those of 8 purchases, 10 refusals, 2 abandoned houses,
+//! 27 payments of rent, 1 paid period that ended and 8 lost houses in the retail captures
+//! of January 2017.
 
 use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    GameEvent, PropertyInstanceId, PropertyInt, PropertyString, S2CMessage, WeenieError,
-    WeenieErrorWithString,
+    ChatFragmentType, GameEvent, PropertyInstanceId, PropertyInt, PropertyString, S2CMessage,
+    WeenieError, WeenieErrorWithString,
 };
-use asheron_rs::gameactions::{HouseBuyHouse, HouseQueryLord};
-use asheron_rs::gameevents::{HouseHouseData, HouseHouseStatus, HouseHouseTransaction};
+use asheron_rs::gameactions::{HouseBuyHouse, HouseQueryLord, HouseRentHouse};
+use asheron_rs::gameevents::{
+    HouseHouseData, HouseHouseStatus, HouseHouseTransaction, HouseUpdateRentPayment,
+    HouseUpdateRentTime,
+};
 use asheron_rs::messages::s2c::{
     HouseUpdateRestrictions, QualitiesUpdateInstanceId, QualitiesUpdateString,
 };
@@ -20,15 +25,16 @@ use asheron_rs::types::{HouseData, ObjectId};
 
 use super::Connection;
 use super::examine::int;
-use super::fixtures::{house_name, payments, profile, restrictions};
+use super::fixtures::{house_name, price, profile, rent, restrictions};
 use super::npcs::wire_position;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::Offer;
 use crate::items::Item;
-use crate::ownership::{OwnedHouse, Purchase, WAIT};
+use crate::items::moves::Inventory;
+use crate::ownership::{OwnedHouse, Purchase, RentPayment, WAIT};
 use crate::protocol;
 use crate::world::Used;
-use crate::world::homes::{Evicted, Home, Tenancy};
+use crate::world::homes::{Evicted, Home, RentNews, Tenancy};
 
 /// Why someone can't buy a house. Retail's captures only have refusals without a reason.
 /// The reasons are ACE's.
@@ -79,6 +85,7 @@ impl Connection {
         };
         let account = self.flow.account.clone().ok_or(Refused::WithoutReason)?;
         let (id, name) = self.actor_identity();
+        self.settle_rents().await;
         if self.world.home_of(&account).is_some() {
             return Err(Refused::HasOne);
         }
@@ -107,11 +114,7 @@ impl Connection {
 
         let locks = self.lock_items(None).await;
         let _locks = locks.ok_or(Refused::WithoutReason)?;
-        let inventory = self.load_items(id).await;
-        let mut inventory = inventory.ok_or(Refused::WithoutReason)?;
-        // Someone else may be about to get those.
-        let ids = inventory.items().iter().map(|item| item.id);
-        inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
+        let inventory = self.load_payment(id).await.ok_or(Refused::WithoutReason)?;
         let price = offer.price.iter().map(|cost| (cost.item, cost.amount));
         let payment = inventory.spend(offered, &price.collect::<Vec<_>>());
         let payment = payment.map_err(|_| Refused::WithoutReason)?;
@@ -137,6 +140,8 @@ impl Connection {
                 owner_name: name.clone(),
                 account,
                 bought_at: now,
+                rent_since: now,
+                rent_paid: 0,
             },
             residents: characters
                 .iter()
@@ -151,7 +156,8 @@ impl Connection {
         let after = payment.after(&inventory, &[]);
         let received = received.unwrap_or_default();
         let (mut outputs, _) = self.build_received(received, inventory.items(), &after);
-        outputs.extend(self.build_payment(&payment.taken));
+        outputs.extend(self.build_load());
+        outputs.extend(self.build_taken(&payment.taken));
         outputs.extend(self.build_item_total(PropertyInt::HousePurchaseTimestamp, int(now)));
         outputs.extend(self.build_textbox_string("Congratulations!  You now own this dwelling."));
         outputs.extend(self.build_house_data(&home, &crystal, offer));
@@ -173,10 +179,178 @@ impl Connection {
         }
     }
 
-    fn build_payment(&mut self, taken: &[Item]) -> Vec<Vec<u8>> {
+    /// The character's items, for paying with them. Those that someone else may be about to
+    /// get are kept.
+    async fn load_payment(&self, id: u32) -> Option<Inventory> {
+        let mut inventory = self.load_items(id).await?;
+        let ids = inventory.items().iter().map(|item| item.id);
+        inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
+        Some(inventory)
+    }
+
+    /// Pay rent with the items that the client offers, or a part of it. As in retail,
+    /// anyone can do that who gets to the crystal.
+    ///
+    /// Retail's captures have no refusals. The text is ACE's. The retail client asks for
+    /// the house's profile again after any `HouseTransaction`.
+    pub(super) async fn handle_pay_rent(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Ok(request) = HouseRentHouse::read(&mut Cursor::new(action_data)) else {
+            self.log(&format!("UNPARSEABLE_RENT size={}", action_data.len()));
+            return self.build_house_transaction(WeenieError::HouseRentFailed);
+        };
+        let offered: Vec<u32> = request.items.list.iter().map(|id| id.0).collect();
+        let paid = if self.flow.item_moves.allow((self.now_fn)(), "") {
+            self.pay_rent(request.object_id.0, &offered).await
+        } else {
+            None
+        };
+        paid.unwrap_or_else(|| self.build_house_transaction(WeenieError::HouseRentFailed))
+    }
+
+    async fn pay_rent(&mut self, crystal: u32, offered: &[u32]) -> Option<Vec<Vec<u8>>> {
+        let crystal = self.crystal(crystal)?;
+        let Kind::Crystal(offer) = &crystal.kind else {
+            return None;
+        };
+        let (id, name) = self.actor_identity();
+        self.settle_rents().await;
+        let _locks = self.lock_items(None).await?;
+        let inventory = self.load_payment(id).await?;
+        let home = self.world.tenancy(offer.number).home?;
+        let before = home.house.rent();
+        let missing = offer.rent.amount.saturating_sub(before.paid);
+        if missing == 0 {
+            let mut outputs = self.build_textbox_string(
+                "The maintenance has already been paid for this period.\nYou may not prepay next period's maintenance.",
+            );
+            outputs.extend(self.build_house_transaction(WeenieError::HouseRentFailed));
+            return Some(outputs);
+        }
+        let spent = inventory.spend_up_to(offered, offer.rent.item, missing);
+        let (payment, amount) = spent.ok()?;
+        let planned = RentPayment {
+            rent: before,
+            paid: before.paid + amount,
+            deal: payment.deal.clone(),
+        };
+        let paid = self.store.pay_rent(id, &planned).await;
+        if !matches!(paid, Ok(true)) {
+            self.log(&match paid {
+                Err(err) => format!("STORE_ERROR pay_rent({id}): {err}"),
+                Ok(_) => format!("OUTDATED_RENT of {id}"),
+            });
+            self.refresh_homes().await;
+            return None;
+        }
+        self.world.set_rent(&before, before.since, planned.paid);
+        self.log(&format!(
+            "{name} ({id}) paid {amount} for house {}",
+            offer.number
+        ));
+
+        let received = self.presence.as_mut().map(|it| it.take_deliveries());
+        let after = payment.after(&inventory, &[]);
+        let received = received.unwrap_or_default();
+        let (mut outputs, _) = self.build_received(received, inventory.items(), &after);
+        outputs.extend(self.build_load());
+        outputs.extend(self.build_textbox_string(if amount == missing {
+            "Maintenance paid."
+        } else {
+            "Maintenance partially paid."
+        }));
+        outputs.extend(self.build_taken(&payment.taken));
+        if before.owner == id {
+            let home = self.world.tenancy(offer.number).home;
+            let payload = protocol::encode_message(&HouseUpdateRentPayment {
+                rent: rent(offer, home.as_deref()),
+            });
+            let event = GameEvent::HouseUpdateRentPayment as u32;
+            outputs.extend(self.build_ordered_game_event(id, event, &payload));
+        }
+        outputs.extend(self.build_house_profile(&crystal, offer));
+        outputs.extend(self.drain_mailbox());
+        Some(outputs)
+    }
+
+    /// Collect the rent of all houses whose period is over, or take them away. There are
+    /// no timers for that, so call this whenever it could matter to somebody.
+    pub(super) async fn settle_rents(&self) {
+        let now = (self.now_fn)();
+        match self.world.settle_rents(&*self.store, now).await {
+            Ok(lost) => lost
+                .iter()
+                .for_each(|rent| self.log(&format!("{} lost house {}", rent.owner, rent.house))),
+            Err(err) => self.log(&format!("STORE_ERROR settle_rents: {err}")),
+        }
+    }
+
+    /// Whether the character lost its house while it wasn't there. This is only true once.
+    pub(super) async fn lost_house(&self, id: u32) -> bool {
+        let lost = self.store.forget_loss(id).await;
+        lost.unwrap_or_else(|err| {
+            self.log(&format!("STORE_ERROR forget_loss({id}): {err}"));
+            false
+        })
+    }
+
+    /// What someone who enters the world is told about their house: that it's lost, or
+    /// that its rent isn't paid.
+    ///
+    /// TODO: 12 times, retail also said the latter later on, a few times every hour. When
+    /// it did isn't known.
+    pub(super) fn build_house_reminder(&mut self, is_lost: bool) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        if is_lost {
+            outputs.extend(self.build_rent_news(RentNews::Lost));
+        }
+        let account = self.flow.account.clone().unwrap_or_default();
+        let home = self.world.home_of(&account);
+        let is_due = |home: &Home| {
+            let crystal = self.world.crystal_of(home.house.house);
+            crystal.is_some_and(|it| match &it.kind {
+                Kind::Crystal(offer) => home.house.rent_paid < offer.rent.amount,
+                _ => false,
+            })
+        };
+        if home.is_some_and(|home| is_due(&home)) {
+            outputs.extend(self.build_typed_textbox_string(
+                "Warning!  You have not paid your maintenance costs for the last 30 day maintenance period.  Please pay these costs by this deadline or you will lose your house, and all your items within it.",
+                ChatFragmentType::System,
+            ));
+        }
+        outputs
+    }
+
+    pub(super) fn build_rent_news(&mut self, news: RentNews) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        match news {
+            RentNews::Collected { next } => {
+                let mut outputs = self.build_textbox_string("Maintenance has been collected!");
+                let payload = protocol::encode_message(&HouseUpdateRentTime { rent_time: next });
+                let event = GameEvent::HouseUpdateRentTime as u32;
+                outputs.extend(self.build_ordered_game_event(id, event, &payload));
+                outputs
+            }
+            RentNews::Lost => {
+                let mut outputs = self.build_house_status(WeenieError::HouseEvicted);
+                outputs.extend(self.build_textbox_string("Your house has reverted due to non-payment of the maintenance costs.  All items stored in the house have been lost."));
+                outputs.extend(self.build_house_status(WeenieError::BadParam));
+                outputs
+            }
+        }
+    }
+
+    /// How much the character carries now.
+    fn build_load(&mut self) -> Vec<Vec<u8>> {
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         let mut outputs = self.build_item_total(PropertyInt::EncumbranceVal, burden);
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        outputs
+    }
+
+    /// What's left of the items that the character paid with.
+    fn build_taken(&mut self, taken: &[Item]) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
         for item in taken {
             outputs.extend(match item.stack.amount {
                 0 => self.build_item_gone(item.id),
@@ -198,6 +372,7 @@ impl Connection {
     pub(super) async fn handle_abandon_house(&mut self) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         let account = self.flow.account.clone().unwrap_or_default();
+        self.settle_rents().await;
         let Some(home) = self.world.home_of(&account) else {
             return self.build_error(WeenieError::YouMustOwnHouseToUseCommand);
         };
@@ -229,7 +404,8 @@ impl Connection {
 
     /// Answer which house the account has. The client asks when it enters the world. For
     /// those without a house, retail always answered with this number.
-    pub(super) fn handle_query_house(&mut self) -> Vec<Vec<u8>> {
+    pub(super) async fn handle_query_house(&mut self) -> Vec<Vec<u8>> {
+        self.settle_rents().await;
         let account = self.flow.account.clone().unwrap_or_default();
         if let Some(home) = self.world.home_of(&account)
             && let Some(crystal) = self.world.crystal_of(home.house.house)
@@ -241,7 +417,8 @@ impl Connection {
     }
 
     /// Answer what a house costs. The client asks again after a refused purchase.
-    pub(super) fn handle_query_lord(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+    pub(super) async fn handle_query_lord(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        self.settle_rents().await;
         let request = HouseQueryLord::read(&mut Cursor::new(action_data)).ok();
         let crystal = request.and_then(|it| self.crystal(it.object_id.0));
         match crystal.as_ref().map(|it| (it, &it.kind)) {
@@ -253,6 +430,7 @@ impl Connection {
     /// Go to the crystal of the account's house, or like other recalls without one.
     pub(super) async fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         let account = self.flow.account.clone().unwrap_or_default();
+        self.settle_rents().await;
         let house = self.world.home_of(&account).map(|home| home.house.house);
         self.recall_with(name, |presence, now| {
             let moved = house.and_then(|house| presence.recall_to_house(now, house));
@@ -282,12 +460,11 @@ impl Connection {
         let payload = protocol::encode_message(&HouseHouseData {
             data: HouseData {
                 buy_time: home.house.bought_at,
-                // TODO: this is when the current period started, once there's rent.
-                rent_time: home.house.bought_at,
+                rent_time: home.house.rent_since,
                 type_: offer.kind.clone(),
                 maintenance_free: false,
-                buy: payments(&offer.price, true),
-                rent: payments(&offer.rent, false),
+                buy: price(&offer.price, true),
+                rent: rent(offer, Some(home)),
                 position: wire_position(&crystal.position),
             },
         });

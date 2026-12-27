@@ -1,11 +1,12 @@
-//! Who owns which house, as players see it.
+//! Who owns which house, as players see it, and when its rent is due.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::{Presence, State, World};
+use super::{News, Presence, State, World};
+use crate::fixtures::Kind;
 use crate::movement::{Correction, Position};
-use crate::ownership::OwnedHouse;
+use crate::ownership::{OwnedHouse, PERIOD, Rent};
 use crate::store::{Store, StoreError};
 
 /// A house that somebody owns, and who may go in.
@@ -23,13 +24,24 @@ pub(crate) struct Tenancy {
     /// How often that changed. Clients only follow what has a higher number than the
     /// last.
     pub(crate) changes: u16,
+    /// The same, but also counting changes that nobody sees, such as paid rent.
+    version: u32,
+}
+
+/// What an owner is told once a period is over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RentNews {
+    /// The rent was paid. The next period started then, in seconds.
+    Collected { next: u32 },
+    /// It wasn't, and the house is gone.
+    Lost,
 }
 
 /// The houses that somebody owns, or did since the world started, by number.
 #[derive(Default)]
 pub(super) struct Homes {
     known: HashMap<u32, Tenancy>,
-    /// Whether the store may know other owners, as its answer to a change was lost.
+    /// Whether the store may know other owners or payments, as its answer to a change was lost.
     doubted: bool,
 }
 
@@ -43,6 +55,17 @@ impl Homes {
         let tenancy = self.known.entry(house).or_default();
         tenancy.home = home.map(Arc::new);
         tenancy.changes = tenancy.changes.wrapping_add(1);
+        tenancy.version = tenancy.version.wrapping_add(1);
+    }
+
+    /// The same owner as before, but something about the rent changed.
+    fn set_rent(&mut self, house: &OwnedHouse) {
+        if let Some(tenancy) = self.known.get_mut(&house.house)
+            && let Some(home) = &mut tenancy.home
+        {
+            Arc::make_mut(home).house = house.clone();
+            tenancy.version = tenancy.version.wrapping_add(1);
+        }
     }
 
     fn all(&self) -> impl Iterator<Item = &Arc<Home>> {
@@ -58,10 +81,11 @@ pub(super) async fn load(store: &dyn Store) -> Result<Homes, StoreError> {
         let others = characters.iter().map(|it| it.id);
         let residents = others.filter(|id| *id != house.owner).collect();
         let home = Arc::new(Home { house, residents });
-        let changes = 0;
-        let number = home.house.house;
-        let home = Some(home);
-        homes.known.insert(number, Tenancy { home, changes });
+        let tenancy = Tenancy {
+            home: Some(home.clone()),
+            ..Tenancy::default()
+        };
+        homes.known.insert(home.house.house, tenancy);
     }
     Ok(homes)
 }
@@ -162,21 +186,99 @@ impl World {
         for house in houses {
             let home = stored.get(Some(house)).home;
             let known = state.homes.get(Some(house));
-            let owner = |home: &Option<Arc<Home>>| home.as_ref().map(|it| it.house.owner);
-            if owner(&home) == owner(&known.home) {
+            let house_of = |home: &Option<Arc<Home>>| home.as_ref().map(|it| it.house.clone());
+            let (stored, now_known) = (house_of(&home), house_of(&known.home));
+            if stored == now_known {
                 continue;
             }
             // What was read is older than a change since then.
-            if before.get(&house).map_or(0, |it| it.changes) != known.changes {
+            if before.get(&house).map_or(0, |it| it.version) != known.version {
                 state.homes.doubted = true;
                 continue;
             }
             match home {
+                Some(home) if now_known.is_some_and(|it| it.owner == home.house.owner) => {
+                    state.homes.set_rent(&home.house);
+                }
                 Some(home) => drop(self.sell(&mut state, now, Home::clone(&home))),
                 None => self.change_home(&mut state, house, None),
             }
         }
         Ok(())
+    }
+
+    /// Some of this rent was paid, or the next period started. Call this once it's stored.
+    /// If the world knows something newer already, this does nothing.
+    pub(crate) fn set_rent(&self, before: &Rent, since: u32, paid: u32) {
+        let mut state = self.lock();
+        let home = state.homes.get(Some(before.house)).home;
+        if let Some(home) = home.filter(|home| home.house.rent() == *before) {
+            state.homes.set_rent(&OwnedHouse {
+                rent_since: since,
+                rent_paid: paid,
+                ..home.house.clone()
+            });
+        }
+    }
+
+    /// The rent of all houses whose period is over, and whether it's paid.
+    fn due_rents(&self, now: u32) -> Vec<(Rent, bool)> {
+        let homes: Vec<Rent> = self.lock().homes.all().map(|it| it.house.rent()).collect();
+        let due = homes.into_iter();
+        let due = due.filter(|rent| rent.since.saturating_add(PERIOD) <= now);
+        let due = due.filter_map(|rent| match &self.crystal_of(rent.house)?.kind {
+            Kind::Crystal(offer) => Some((rent, rent.paid >= offer.rent.amount)),
+            _ => None,
+        });
+        due.collect()
+    }
+
+    /// Collect the rent of the houses whose period is over, or take them away if it isn't
+    /// paid. That also counts for the time when no server was running: a house can be
+    /// gone although the period before the last was paid. Returns the rent of those that
+    /// are gone.
+    pub(crate) async fn settle_rents(
+        &self,
+        store: &dyn Store,
+        now: f64,
+    ) -> Result<Vec<Rent>, StoreError> {
+        self.refresh_homes(store, now).await?;
+        let mut lost = Vec::new();
+        // The first time collects, the second time takes the same house away. Whatever
+        // someone else changed meanwhile waits for the next time.
+        for _ in 0..2 {
+            for (rent, is_paid) in self.due_rents(now as u32) {
+                if is_paid {
+                    let next = rent.since.saturating_add(PERIOD);
+                    let collected = store.collect_rent(&rent, next).await;
+                    if collected.inspect_err(|_| self.doubt_homes())? {
+                        self.set_rent(&rent, next, 0);
+                        self.tell_owner(rent.owner, RentNews::Collected { next });
+                        continue;
+                    }
+                } else {
+                    let is_here = self.lock().sessions.contains_key(&rent.owner);
+                    let taken = store.lose_house(&rent, !is_here).await;
+                    if taken.inspect_err(|_| self.doubt_homes())? {
+                        self.forget_owners(&[rent.owner]);
+                        self.tell_owner(rent.owner, RentNews::Lost);
+                        lost.push(rent);
+                        continue;
+                    }
+                }
+                self.doubt_homes();
+            }
+            self.refresh_homes(store, now).await?;
+        }
+        Ok(lost)
+    }
+
+    fn tell_owner(&self, owner: u32, news: RentNews) {
+        if let Some(session) = self.lock().sessions.get_mut(&owner)
+            && session.mailbox.try_send(News::Rent(news)).is_err()
+        {
+            session.behind = true;
+        }
     }
 
     /// Whether players of this account can't be at this place, as it belongs to
