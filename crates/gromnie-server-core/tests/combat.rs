@@ -678,6 +678,7 @@ async fn monsters_calm_down_once_nobody_is_close() {
     let last = free_motions(&received, monster.id).pop().unwrap();
     assert_eq!(last.stance, StanceMode::NonCombat);
     assert!(last.state.commands.is_empty());
+    assert_eq!(last.autonomous, 0);
     let received = pass(&server, &mut ari, 20);
     assert!(motions(&received, monster.id).is_empty());
 

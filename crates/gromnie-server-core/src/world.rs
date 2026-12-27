@@ -401,9 +401,9 @@ struct Session {
     swung_at: f64,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
-    /// The monster that the player selected.
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
+    /// The monster or player that the player selected.
     watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,

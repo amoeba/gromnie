@@ -50,9 +50,12 @@ fn splatter(height: &AttackHeight, [is_right, is_front]: [bool; 2]) -> i32 {
 }
 
 /// What someone says who gets such a wound. That's as in the captures, and in ACE
-/// (`TakeDamage` in `Player_Combat.cs`), where Wound1 is for the elements.
+/// (`TakeDamage` in `Player_Combat.cs`).
 fn wound_sound(kind: &DamageType) -> Sound {
-    if *kind == DamageType::BLUDGEONING {
+    let elements = DamageType::COLD | DamageType::FIRE | DamageType::ACID | DamageType::ELECTRIC;
+    if elements.contains(*kind) {
+        Sound::Wound1
+    } else if *kind == DamageType::BLUDGEONING {
         Sound::Wound2
     } else {
         Sound::Wound3
@@ -271,6 +274,14 @@ mod tests {
         assert_eq!(Sound::HitFlesh1 as u32, 0x30);
         assert_eq!(wound_sound(&DamageType::BLUDGEONING) as u32, 0xD);
         assert_eq!(wound_sound(&DamageType::PIERCING) as u32, 0xE);
+        for element in [
+            DamageType::COLD,
+            DamageType::FIRE,
+            DamageType::ACID,
+            DamageType::ELECTRIC,
+        ] {
+            assert_eq!(wound_sound(&element) as u32, 0xC);
+        }
         assert_eq!(PropertyInt::CombatMode as u32, 40);
         assert_eq!(DamageType::BLUDGEONING.bits(), 4);
     }

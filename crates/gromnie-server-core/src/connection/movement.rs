@@ -349,7 +349,9 @@ impl Connection {
     /// Show the client a monster that doesn't fight anymore.
     pub(super) fn build_calm(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
         let movement = state.sequences.movement;
-        self.build_motion(monster, &state.motion, Vec::new(), movement, state)
+        let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
+        data.autonomous = 0; // It's the server's doing.
+        self.build_movement(monster, MovementData::Type0(data))
     }
 
     /// Tell the client how someone moves in a fight. It knows where its own character
