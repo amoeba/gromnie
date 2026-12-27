@@ -4,8 +4,8 @@
 //! Nothing here runs by itself: `State::go_on_fighting` does what's due, and there's
 //! nothing to do for players who don't attack.
 //!
-//! TODO: Attacks don't cost stamina yet, as nothing restores that. In retail, they
-//! did, and someone without any was easier to hit.
+//! TODO: Attacks don't cost stamina yet, as only food and potions restore that. In
+//! retail, they did, and someone without any was easier to hit.
 
 use std::collections::BTreeMap;
 
