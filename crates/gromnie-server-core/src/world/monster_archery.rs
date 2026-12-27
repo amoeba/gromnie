@@ -266,7 +266,11 @@ mod tests {
     }
 
     async fn world() -> Arc<World> {
-        let store = MemoryStore::new().with_monsters(vec![child()]);
+        world_with(child()).await
+    }
+
+    async fn world_with(monster: MonsterRecord) -> Arc<World> {
+        let store = MemoryStore::new().with_monsters(vec![monster]);
         let world = Arc::new(World::new());
         world.load_npcs(&store).await.unwrap();
         assert!(world.load_monsters(&store).await.unwrap().is_empty());
@@ -374,6 +378,26 @@ mod tests {
         let living = state.monsters.get(CHILD).unwrap();
         assert!(living.archer.as_ref().unwrap().is_nocked);
         assert!(matches!(living.stage, Some(Stage::Waiting { .. })));
+    }
+
+    /// Shock Wave I reaches 30 m from someone who isn't good at it.
+    #[tokio::test]
+    async fn an_archer_shoots_at_someone_whom_its_spell_does_not_reach() {
+        let [_, _, golem, _] = temporary();
+        let mut spells = golem.spells;
+        spells[0].chance = 1.0;
+        let child = child();
+        let archer = MonsterRecord {
+            x: child.x + 30.0,
+            awareness: 60.0,
+            home_radius: 60.0,
+            war_magic: 0,
+            spells,
+            ..child
+        };
+        let world = world_with(archer).await;
+        let mut player = enter(&world, 1);
+        wait_for(&world, &mut player, 0.0, is_shot);
     }
 
     /// Someone who comes later sees both in its hands, and so does someone who comes back.

@@ -236,6 +236,14 @@ impl State {
                 self.pick_near(id, last, |player| self.is_in_range(id, player, &spell))
             }
         };
+        // Someone with a bow doesn't come any closer, so it shoots at whom its spell can't reach.
+        let target = target.or_else(|| {
+            let target = self.pick_near(id, last, |_| true)?;
+            let living = self.monsters.get_mut(id)?;
+            living.archer.as_ref()?;
+            living.plan = Some(Plan::Shoot);
+            Some(target)
+        });
         match target {
             Some(target) => self.attack(id, target, at),
             None => self.chase_someone(id, last, now),
