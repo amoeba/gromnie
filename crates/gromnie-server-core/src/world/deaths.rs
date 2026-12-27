@@ -194,8 +194,9 @@ impl State {
 
     /// The monster dies, and everyone who hurt it gets experience for their share. As
     /// in ACE, the shares of those who left are lost.
+    /// They share it with their fellows.
     ///
-    /// TODO: Fellows share experience, and patrons get some too.
+    /// TODO: Patrons get some too.
     fn kill(&mut self, now: f64, id: u32) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
@@ -206,11 +207,7 @@ impl State {
         let (here, state) = (living.monster.position, living.falls());
         self.show_fight(&here, None, &Fight::Died { monster: id, state });
         for (player, experience) in shares {
-            let session = self.sessions.get_mut(&player);
-            if let Some(session) = session.filter(|it| it.leaves_at.is_none()) {
-                session.tell_about_players();
-                self.earned.entry(player).or_default().gain(experience);
-            }
+            self.share_out(player, experience);
         }
         for session in self.sessions.values_mut() {
             if session.watched.take_if(|it| it.target == id).is_some() {
@@ -218,6 +215,28 @@ impl State {
                     target: id,
                     share: 0.0,
                 });
+            }
+        }
+    }
+
+    /// A player earned this much experience with a monster. Their fellows get some of it, if
+    /// they share that and are near enough.
+    fn share_out(&mut self, earner: u32, experience: u64) {
+        let session = self.sessions.get(&earner);
+        let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
+            return;
+        };
+        let here = *session.body.position();
+        for (fellow, share) in self.fellowships.shares(earner) {
+            let session = self.sessions.get_mut(&fellow);
+            let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
+                continue;
+            };
+            let share = share * here.share_at(session.body.position());
+            let experience = (experience as f64 * share).round() as u64;
+            if experience > 0 {
+                session.tell_about_players();
+                self.earned.entry(fellow).or_default().gain(experience);
             }
         }
     }
@@ -384,6 +403,30 @@ mod tests {
             [1, 2, 3].map(|it| world.take_earned(it)),
             [experience(500), experience(238), Earned::default()]
         );
+    }
+
+    #[tokio::test]
+    async fn fellows_get_a_share_if_they_are_near_enough() {
+        for (distance, expected) in [(0.0, 750), (600.0, 750), (900.0, 375), (1200.0, 0)] {
+            let (world, _players, id) = world(&[1, 2, 3]).await;
+            let mut state = world.lock();
+            state.fellowships.found(&[1, 2], true);
+            let body = &mut state.sessions.get_mut(&2).unwrap().body;
+            let mut place = *body.position();
+            place.origin[0] += distance;
+            body.jump_from(place, 0.0);
+            state.hurt_monster(0.0, 1, id, 42);
+            drop(state);
+            let get = |amount| match amount {
+                0 => Earned::default(),
+                amount => experience(amount),
+            };
+            assert_eq!(
+                [1, 2, 3].map(|it| world.take_earned(it)),
+                [experience(750), get(expected), Earned::default()],
+                "{distance}"
+            );
+        }
     }
 
     /// Neither the first one to hit it, nor the last.
