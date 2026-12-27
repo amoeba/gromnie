@@ -9,7 +9,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, clap_command, log_out_command, pk_lite_command};
+use crate::emotes::{BY_PLAYER, Pose, clap_command, log_out_command, pk_lite_command};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot, Stance,
@@ -333,7 +333,12 @@ impl Connection {
 
     /// Tell the client whether its own character is ready to fight.
     pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
-        self.build_own_motion(state, &state.motion.standing())
+        // Someone who reads goes on with that.
+        let motion = match state.motion.forward {
+            Some(Forward::Pose(Pose::READING)) => state.motion,
+            _ => state.motion.standing(),
+        };
+        self.build_own_motion(state, &motion)
     }
 
     /// Show the client what the server has its own character do until something else

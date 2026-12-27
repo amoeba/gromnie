@@ -279,9 +279,13 @@ async fn nobody_gets_ready_to_fight_while_reading() {
         &[CombatMode::MELEE.bits()],
     );
     let received = ari.send(fight).await;
-    let busy = received.last().map(std::slice::from_ref).unwrap();
-    let busy = read_answers(busy);
-    assert_eq!(busy, [Item(Told::Mistake(WeenieError::YoureTooBusy))]);
+    // The other message is about the mode.
+    let [first, _, last] = &received[..] else {
+        panic!("{received:?}");
+    };
+    let told = [first, last].map(|it| read_answers(std::slice::from_ref(it)).remove(0));
+    let busy = Item(Told::Mistake(WeenieError::YoureTooBusy));
+    assert_eq!(told, [Reads(test.ari), busy]);
     assert_eq!(read_answers(&ari.wake().await)[1], Item(Told::Burden(0)));
     assert_eq!(known(&test).await, [HARM_OTHER]);
 }
