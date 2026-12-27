@@ -55,8 +55,13 @@ pub(super) fn look(session: &Session, seen: &mut SeenHeld) -> (Vec<u32>, Vec<Sig
 }
 
 impl State {
-    /// A swap took these items from someone, who may have held some of them.
-    pub(super) fn empty_hands(&mut self, player: u32, gave: &[Item]) {
+    /// A swap took these items from someone, who may have held or worn some of them.
+    pub(super) fn take_off(&mut self, player: u32, gave: &[Item]) {
+        if let Some(session) = self.sessions.get_mut(&player) {
+            session
+                .armor
+                .retain(|id, _| gave.iter().all(|item| item.id != *id));
+        }
         self.change_held(player, |session| {
             let is_left = |held: &&Item| gave.iter().all(|item| item.id != held.id);
             session.held.iter().filter(is_left).cloned().collect()
@@ -81,20 +86,21 @@ impl Presence {
     /// The character has these items now, of which others see those in its hands. What it
     /// wears protects it.
     pub(crate) fn hold(&self, items: &[Item]) {
-        if let Some(mut state) = self.world()
-            && let Some(session) = state.sessions.get_mut(&self.character)
-        {
-            session.armor = Armor::worn(items.iter());
-        }
-        self.change_held(|session| {
-            // A swap can have taken something since, which the player hears of next.
-            let taken = |id| {
-                let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
-                gave.any(|item| item.id == id)
-            };
-            let held = in_hands(items).filter(|(item, _)| !taken(item.id));
-            held.map(|(item, _)| item.clone()).collect()
-        });
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return;
+        };
+        // A swap can have taken something since, which the player hears of next.
+        let taken = |id| {
+            let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
+            gave.any(|item| item.id == id)
+        };
+        let left: Vec<Item> = items.iter().filter(|it| !taken(it.id)).cloned().collect();
+        session.armor = Armor::worn(left.iter());
+        let held = in_hands(&left).map(|(item, _)| item.clone()).collect();
+        state.change_held(self.character, |_| held);
     }
 
     /// The same, but only for what it doesn't hold anymore. Do this before anyone

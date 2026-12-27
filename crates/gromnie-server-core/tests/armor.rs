@@ -11,7 +11,8 @@ use asheron_rs::enums::{
 use asheron_rs::gameevents::{CombatHandleDefenderNotificationEvent, ItemSetAppraiseInfo};
 use common::allegiance::events;
 use common::examining::event;
-use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, action, read, wear};
+use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, Told, action, read, told, wear};
+use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
@@ -199,5 +200,39 @@ async fn examining_armor_shows_how_it_protects() {
             armor.prot_lightning,
         ];
         assert_eq!(sent, protects);
+    }
+}
+
+#[tokio::test]
+async fn armor_that_is_traded_away_protects_no_longer() {
+    let worn = [(BUCKLER, SHIELD), (AXE, HAND), (SOLLERETS, EquipMask::FEET)];
+    let mut fight = Fight::new(1.0, [100, 10, 10, 100], &worn).await;
+    let buckler = fight.test.has().await[0].0;
+    let bo_id = fight.test.server.add("bob", "Bo").await;
+    let mut bo = fight.test.server.enter("bob", bo_id).await;
+    fight.ari.pushed();
+    let started = told(&fight.ari.send(open(bo_id)).await);
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    fight.ari.send(offer(buckler)).await;
+    bo.pushed();
+    fight.test.server.wait(2);
+    fight.ari.send(accept(*stamp, &[buckler], &[])).await;
+    bo.send(accept(*stamp, &[], &[buckler])).await;
+    fight.ari.pushed();
+    let left = fight.test.has().await;
+    assert!(left.iter().all(|item| item.0 != buckler));
+
+    fight.change_mode(CombatMode::MELEE).await;
+    let hits = fight.hits();
+    assert!(hits.iter().any(|hit| hit.0 == DamageLocation::Foot));
+    for hit in hits {
+        let expected = if hit.0 == DamageLocation::Foot {
+            12
+        } else {
+            40
+        };
+        assert_eq!(hit.1, expected, "{hit:?}");
     }
 }

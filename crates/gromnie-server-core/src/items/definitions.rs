@@ -451,10 +451,6 @@ pub(crate) fn temporary() -> [Definition; 48] {
         target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
         ..food(class, name, Some(plural), icon, setup_id)
     };
-    // The file is the one that character creation has for this class, in the
-    // client's data. Retail's items had many colors and shades: each has one that
-    // goes with its icon, and that somebody's item had.
-    // TODO: an item should have its own.
     // Both numbers are what examining them showed.
     let protecting = |level, factors: [f32; 7], definition| {
         let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = factors.map(Some);
@@ -470,6 +466,10 @@ pub(crate) fn temporary() -> [Definition; 48] {
             ..definition
         }
     };
+    // The file is the one that character creation has for this class, in the
+    // client's data. Retail's items had many colors and shades: each has one that
+    // goes with its icon, and that somebody's item had.
+    // TODO: an item should have its own.
     let clothing = |clothing_id, palette_template, shade, definition| Definition {
         clothing_id: Some(clothing_id),
         palette_template: Some(palette_template),

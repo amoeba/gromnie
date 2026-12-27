@@ -5,6 +5,8 @@
 //! commit 5929bee (`WorldObjects/Creature_BodyPart.cs`). What that leaves of the damage is
 //! in `combat`.
 
+use std::collections::BTreeMap;
+
 use asheron_rs::enums::{CoverageMask, DamageLocation, DamageType, EquipMask};
 
 use crate::items::{Definition, Item};
@@ -51,10 +53,10 @@ impl Armor {
         })
     }
 
-    /// What a character with these items wears.
-    pub(crate) fn worn<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<Self> {
+    /// What a character with these items wears, by the ID of the item.
+    pub(crate) fn worn<'a>(items: impl Iterator<Item = &'a Item>) -> BTreeMap<u32, Self> {
         let worn = items.filter(|item| item.worn_in().is_some());
-        worn.filter_map(|item| Self::of(&item.stack.definition))
+        worn.filter_map(|item| Some((item.id, Self::of(&item.stack.definition)?)))
             .collect()
     }
 

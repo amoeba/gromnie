@@ -433,12 +433,12 @@ impl Session {
         kind: DamageType,
         from: &Position,
     ) -> (f32, f32) {
-        let armor = self.armor.iter().filter(|armor| armor.covers(location));
+        let armor = self.armor.values().filter(|armor| armor.covers(location));
         let armor = armor.map(|armor| armor.against(kind)).sum();
         let state = self.body.state();
         let [_, is_in_front] = self.body.position().side_of(from);
         let uses_shield = state.motion.stance.fights() && is_in_front;
-        let shield = self.armor.iter().filter(|it| it.is_shield && uses_shield);
+        let shield = self.armor.values().filter(|it| it.is_shield && uses_shield);
         let shield: f32 = shield.map(|shield| shield.against(kind)).sum();
         let shield = shield.min(self.details.traits.shield_limit);
         (armor, armor_factor(shield) * self.natural_resistance())
