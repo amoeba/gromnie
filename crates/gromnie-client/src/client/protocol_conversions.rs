@@ -376,15 +376,19 @@ pub fn trade_remove_from_trade_to_game_event_msg(
 }
 
 pub fn trade_accept_trade_event_to_game_event_msg(
-    _event: asheron_rs::gameevents::TradeAcceptTrade,
+    event: asheron_rs::gameevents::TradeAcceptTrade,
 ) -> GameEventMsg {
-    GameEventMsg::TradeAccepted
+    GameEventMsg::TradeAccepted {
+        object_id: event.object_id.0,
+    }
 }
 
 pub fn trade_decline_trade_event_to_game_event_msg(
-    _event: asheron_rs::gameevents::TradeDeclineTrade,
+    event: asheron_rs::gameevents::TradeDeclineTrade,
 ) -> GameEventMsg {
-    GameEventMsg::TradeDeclined
+    GameEventMsg::TradeDeclined {
+        object_id: event.object_id.0,
+    }
 }
 
 pub fn trade_reset_trade_event_to_game_event_msg(

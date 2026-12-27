@@ -63,7 +63,7 @@ fn not_accepted(item: u32) -> [Told; 2] {
     let error = WeenieErrorWithString::IsNotAcceptingGiftsRightNow;
     [
         Told::Error(error, "Bo".into()),
-        Told::Refused(item, WeenieError::None),
+        Told::Refused(item, WeenieError::IsNotAcceptingGiftsRightNow),
     ]
 }
 
@@ -301,7 +301,7 @@ async fn nobody_gets_more_than_they_can_carry() {
         let error = WeenieErrorWithString::CannotCarryAnymore;
         [
             Told::Error(error, "Bo".into()),
-            Told::Refused(item, WeenieError::None),
+            Told::Refused(item, WeenieError::CannotCarryAnymore),
         ]
     };
     // 3 × 150 units for each point of strength. An apple has 50.
