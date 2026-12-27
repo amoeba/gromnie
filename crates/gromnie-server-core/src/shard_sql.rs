@@ -30,6 +30,8 @@ struct Tables {
     items: String,
     /// Which quests they did, and when.
     stamps: String,
+    /// Which houses they own.
+    houses: String,
 }
 
 impl Tables {
@@ -46,6 +48,7 @@ impl Tables {
             progress: format!("{prefix}character_played"),
             items: format!("{prefix}items"),
             stamps: format!("{prefix}character_stamps"),
+            houses: format!("{prefix}owned_houses"),
         }
     }
 }
@@ -246,7 +249,7 @@ pub fn removable_characters(prefix: Option<&str>) -> String {
 /// Statements that have to run in one transaction, in this order. Parameter of
 /// each: the time. Those who have a removed character as a friend keep it on
 /// their list until they remove it.
-pub fn remove_deleted(prefix: Option<&str>) -> [String; 11] {
+pub fn remove_deleted(prefix: Option<&str>) -> [String; 12] {
     let Tables {
         characters,
         stats,
@@ -258,6 +261,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 11] {
         progress,
         items,
         stamps,
+        houses,
     } = Tables::new(prefix);
     let removed = removable_characters(prefix);
     [
@@ -274,6 +278,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 11] {
         format!("DELETE FROM {progress} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {items} WHERE owner IN ({removed})"),
         format!("DELETE FROM {stamps} WHERE character_id IN ({removed})"),
+        format!("DELETE FROM {houses} WHERE owner IN ({removed})"),
         format!("DELETE FROM {characters} WHERE id IN ({removed})"),
         format!("DELETE FROM {deletions} WHERE delete_at <= ?1"),
     ]

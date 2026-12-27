@@ -96,6 +96,7 @@ mod movement;
 mod name;
 pub mod npc_emotes;
 pub mod npcs;
+pub mod ownership;
 mod packet_keys;
 pub mod passwords;
 pub mod portals;
