@@ -31,7 +31,7 @@ use gromnie_server_core::protocol::{
 };
 use gromnie_server_core::rooms::{self, Rooms};
 use gromnie_server_core::store::{MemoryStore, Store};
-use gromnie_server_core::{monsters, npcs, portals};
+use gromnie_server_core::{fixtures, monsters, npcs, portals};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -1590,6 +1590,56 @@ async fn worker_d1_shows_what_is_in_view_in_dungeons() {
     assert!(!received.windows(8).any(|bytes| bytes == unseen));
     assert!(!says_so(&worker));
     drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// D1 has to accept the schema for fixtures and houses, and give them back.
+/// The crystal of a house is only shown if what it costs could be read too.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_shows_fixtures() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-fixtures",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("fixtures", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    // All are too far away to be seen, so the operator moves one.
+    let fixtures = fixtures::temporary();
+    let crystal = fixtures.iter().find(|it| it.house.is_some()).unwrap();
+    let file = file_with(&persist, "fixture_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&file).unwrap();
+    let sql = "UPDATE fixture_placements SET cell = 0xA9B40019, x = 90.0, y = 7.1, z = 94.005, temporary = 0 WHERE id = ?1";
+    assert_eq!(world.execute(sql, [crystal.id]), Ok(1));
+    drop(world);
+
+    let (worker, port) = start("again");
+    let (client, mut events, _) = enter(port, "bob", "Bo").await;
+    let shown = async {
+        loop {
+            if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                ..
+            })) = events.recv().await.unwrap()
+                && object_id == crystal.id
+            {
+                break name;
+            }
+        }
+    };
+    let name = tokio::time::timeout(Duration::from_secs(20), shown).await;
+    assert_eq!(name.expect("never saw the crystal"), crystal.name);
+    drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }
 

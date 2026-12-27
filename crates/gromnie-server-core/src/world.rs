@@ -22,6 +22,7 @@ use crate::appearance::Appearance;
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::fixtures::Fixture;
 use crate::items::Item;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
@@ -37,6 +38,7 @@ use crate::time_played::Clock;
 pub(crate) mod character_locks;
 mod examine;
 pub(crate) mod fights;
+mod fixtures;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
@@ -51,6 +53,7 @@ pub(crate) mod trades;
 mod view;
 
 pub(crate) use examine::Examined;
+pub(crate) use fixtures::Door;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
@@ -111,6 +114,7 @@ pub struct World {
     portals: portals::Portals,
     /// Which rooms can be seen from which. It has its own lock.
     blocks: view::Blocks,
+    fixtures: fixtures::Fixtures,
 }
 
 /// What others see of a character.
@@ -246,6 +250,9 @@ pub(crate) enum Sighting {
     NpcAppeared(Arc<Npc>),
     MonsterAppeared(Arc<Monster>),
     PortalAppeared(Arc<Portal>),
+    FixtureAppeared(Arc<Fixture>, Door),
+    /// Someone opened or closed this door, or it closed by itself.
+    DoorMoved(u32, Door),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -295,6 +302,7 @@ struct State {
     ground: ground::Ground,
     trades: trades::Trades,
     monsters: monsters::Monsters,
+    doors: fixtures::Doors,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -411,6 +419,7 @@ impl Default for World {
                 ground: ground::Ground::default(),
                 trades: trades::Trades::default(),
                 monsters: monsters::Monsters::default(),
+                doors: fixtures::Doors::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -439,6 +448,7 @@ impl Default for World {
             recipes: recipes::Cookbook::default(),
             portals: portals::Portals::default(),
             blocks: view::Blocks::default(),
+            fixtures: fixtures::Fixtures::default(),
         }
     }
 }
@@ -459,11 +469,13 @@ impl World {
 
     /// Drop invitations and offers that nobody answered in time, and tell the
     /// players. Take those out of the world who have logged off.
+    /// Close doors that were open for long enough.
     /// Also tell them about friends who came or went, and about vitals
     /// and movement that were held back. All of these also happen when players do
     /// something, so a host only has to call this every `UPKEEP_INTERVAL`.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
+        self.close_doors(&mut state, now);
         state.finish_leaving(now);
         state.go_on_fighting(now);
         state.tell_health(now);
@@ -686,6 +698,7 @@ impl World {
             seen_npcs: BTreeMap::new(),
             seen_monsters: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
+            seen_fixtures: BTreeMap::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -842,6 +855,8 @@ pub(crate) struct Presence {
     seen_monsters: BTreeMap<u32, Shown>,
     /// The same for portals.
     seen_portals: BTreeMap<u32, Shown>,
+    /// The same for fixtures.
+    seen_fixtures: BTreeMap<u32, fixtures::Seen>,
     attempts: examine::Attempts,
 }
 
@@ -1294,6 +1309,8 @@ impl Presence {
         sightings.extend(self.world.npcs.look(&viewer, &mut self.seen_npcs));
         sightings.extend(state.monsters.look(&viewer, &mut self.seen_monsters));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
+        let fixtures = &self.world.fixtures;
+        sightings.extend(fixtures.look(&viewer, &state.doors, &mut self.seen_fixtures));
         sightings
     }
 
@@ -1447,6 +1464,8 @@ mod tests {
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
+            Sighting::FixtureAppeared(fixture, _) => format!("fixture {}", fixture.id),
+            Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),
@@ -1754,6 +1773,45 @@ mod tests {
         assert_eq!(fights_at(1.0), 2);
         assert_eq!(fights_at(2.0), 2, "the client still has both");
         assert_eq!(fights_at(30.0), 0);
+    }
+
+    #[tokio::test]
+    async fn a_door_that_moves_out_of_view_is_right_when_it_comes_back() {
+        let world = in_two_rooms().await;
+        let mut record = crate::fixtures::temporary()
+            .into_iter()
+            .find(|it| it.kind == 1)
+            .unwrap();
+        (record.cell, record.x, record.y, record.z) = (0x0107_0101, 0.0, 0.0, 0.0);
+        let id = record.id;
+        let store = crate::store::MemoryStore::new().with_fixtures(vec![record]);
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        world.load_portals(&store).await.unwrap();
+        assert!(world.load_fixtures(&store).await.unwrap().is_empty());
+        let mut watcher = enter(&world, fellow(1), 0);
+        let mut moves_at = |now: f64, room: u32, uses: bool| -> Vec<(bool, u16)> {
+            go(&world, 1, now, room);
+            if uses {
+                let here = in_room(0x101);
+                let door = watcher.fixture_in_sight(&here, id).unwrap();
+                watcher.use_door(now, &door);
+            }
+            let sightings = watcher.look(now).into_iter();
+            sightings
+                .filter_map(|sighting| match sighting {
+                    Sighting::FixtureAppeared(_, door) => Some((true, door.moves)),
+                    Sighting::DoorMoved(_, door) => Some((false, door.moves)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(moves_at(0.0, 0x100, false), [(true, 0)]);
+        assert_eq!(moves_at(1.0, 0x102, false), []);
+        assert_eq!(moves_at(2.0, 0x102, true), [(false, 1)], "it's still known");
+        assert_eq!(moves_at(30.0, 0x102, true), [], "it's forgotten");
+        assert_eq!(moves_at(31.0, 0x100, false), [(true, 2)]);
+        assert_eq!(moves_at(32.0, 0x100, false), []);
     }
 
     /// A client that still has someone ignores what's numbered like something that

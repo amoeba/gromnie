@@ -194,6 +194,8 @@ impl Connection {
                 Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::MonsterAppeared(monster) => self.build_monster(&monster),
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
+                Sighting::FixtureAppeared(fixture, door) => self.build_fixture(&fixture, door),
+                Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
                 }

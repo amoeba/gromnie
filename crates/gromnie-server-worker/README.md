@@ -167,6 +167,14 @@ players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
 
+Signs, doors and houses work the same way, with `fixture_definitions` and
+`fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2 for the object that
+stands for a house, and 3 for the crystal that sells one. The client knows each
+house's object by its ID, and lets nobody in without it, so keep retail's IDs.
+`houses` says which house a crystal sells, by retail's number. `house_terms` and
+`house_costs` have the level that a buyer needs and what the house costs, for all
+crystals of a class. The items have to be in `item_definitions`.
+
 ## Spells
 
 `spells` in the world database has the spells that players can know. `id` is the

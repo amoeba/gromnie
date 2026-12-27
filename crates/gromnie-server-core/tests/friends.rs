@@ -16,6 +16,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
@@ -361,6 +362,10 @@ impl Store for TestStore {
 
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         self.inner.monsters()
+    }
+
+    fn fixtures(&self) -> StoreFuture<'_, Vec<FixtureRecord>> {
+        self.inner.fixtures()
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {

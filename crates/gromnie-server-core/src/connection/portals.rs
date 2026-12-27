@@ -20,7 +20,7 @@ use crate::world::Passage;
 
 /// Which field a PhysicsDesc has, from ACE's PhysicsDescriptionFlag.cs. See those
 /// for NPCs.
-const MOVEMENT: u32 = 0x1_0000;
+pub(super) const MOVEMENT: u32 = 0x1_0000;
 /// How portals move: all of them had the same table.
 const MOTIONS: u32 = 0x0900_0003;
 /// They only stand there. This is how that's written: the kind of movement and
