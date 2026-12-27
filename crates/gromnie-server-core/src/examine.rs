@@ -48,6 +48,8 @@ pub(crate) struct Traits {
     pub(crate) magic_defense: u32,
     /// The most that its shield counts for.
     pub(crate) shield_limit: f32,
+    /// What spells add to the most damage that its weapon can do. Bare hands aren't one.
+    pub(crate) weapon_damage: f32,
 }
 
 impl Traits {
@@ -79,6 +81,7 @@ impl Traits {
             melee_defense: stats.melee_defense(),
             magic_defense: stats.magic_defense(),
             shield_limit: stats.shield_limit(),
+            weapon_damage: stats.enchantments.weapon_damage(),
         }
     }
 }

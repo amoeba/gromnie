@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 
 use asheron_rs::enums::{
-    Command, EnchantmentTypeFlags, SkillAdvancementClass, SkillId, SpellBookFilterOptions,
-    SpellCategory,
+    Command, EnchantmentTypeFlags, PropertyInt, SkillAdvancementClass, SkillId,
+    SpellBookFilterOptions, SpellCategory,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +75,7 @@ pub struct SpellRecord {
     /// For how many seconds.
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
-    /// number.
+    /// number, and for the damage of a weapon, that of `PropertyInt::WeaponAuraDamage`.
     pub stat: u32,
     pub stat_key: u32,
     /// How much it adds, or takes if it's below 0.
@@ -93,25 +93,27 @@ pub(crate) enum SpellEffect {
     DrainHealth = 3,
     /// Throws a bolt that hurts someone else.
     Bolt = 4,
-    /// Changes one of the caster's skills for some time.
+    /// Changes one of the caster's skills, or the damage of their weapons, for some time.
     EnchantSelf = 5,
     /// Changes the armor of someone else for some time.
     Imperil = 6,
 }
 
-/// `SkillUpYellow`, `HealthUpRed`, `HealthDownRed` and `ShieldDownGrey` in ACE's
-/// `PlayScript`. asheron-rs has no names for
-/// these.
+/// `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`, `ShieldDownGrey` and `EnchantUpRed` in
+/// ACE's `PlayScript`. asheron-rs has no names for these.
 const SKILL_UP_YELLOW: u32 = 0x16;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
 const SHIELD_DOWN_GREY: u32 = 0x38;
+const ENCHANT_UP_RED: u32 = 0x39;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
 /// How far away the target of any spell can be, in meters: ACE's
 /// `MaxRadarRange_Outdoors`.
 const FARTHEST: i32 = 75;
+/// Aura of Blood Drinker Self I, which no new character knows.
+const BLOOD_DRINKER: u16 = 35;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -125,7 +127,10 @@ impl SpellRecord {
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
             Bolt => self.bolt().is_some(),
-            EnchantSelf => self.change().is_of_skill() && self.lasts > 0,
+            EnchantSelf => {
+                let change = self.change();
+                (change.is_of_skill() || change.is_of_weapon()) && self.lasts > 0
+            }
             Imperil => self.change().is_of_armor() && self.lasts > 0,
             HealSelf | Harm | DrainHealth => true,
         };
@@ -283,12 +288,16 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too.
+/// Item Enchantment and Void Magic had some too. The last one isn't among them, and has to
+/// be learned from its scroll.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 19] {
+pub fn temporary() -> [SpellRecord; 20] {
     use SkillAdvancementClass::{Specialized, Trained};
-    use SkillId::{CreatureEnchantment as Creature, LifeMagic as Life, WarMagic as War};
+    use SkillId::{
+        CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
+        WarMagic as War,
+    };
     let mut place = 0;
     [
         (27, "Flame Bolt I", War, Trained),
@@ -310,6 +319,7 @@ pub fn temporary() -> [SpellRecord; 19] {
         (17, "Invulnerability Other I", Creature, Trained),
         (1445, "Willpower Self I", Creature, Specialized),
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
+        (BLOOD_DRINKER, "Aura of Blood Drinker Self I", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -318,7 +328,7 @@ pub fn temporary() -> [SpellRecord; 19] {
             name: name.into(),
             skill: skill as u32,
             training: training as u32,
-            place,
+            place: if id == BLOOD_DRINKER { 0 } else { place },
             ..SpellRecord::default()
         })
     })
@@ -332,7 +342,9 @@ pub fn temporary() -> [SpellRecord; 19] {
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
 /// else followed at once. Those of Shock Wave I are from 76 bolts of level I, those of
 /// Invulnerability Self I from 30 other spells of level I on the caster, and those of
-/// Imperil Other I from about 200 spells with the same gesture.
+/// Imperil Other I from about 200 spells with the same gesture. Aura of Blood Drinker Self I
+/// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
+/// captures fits: 0.44 and 1.06.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
     match spell.id {
@@ -405,6 +417,27 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 | EnchantmentTypeFlags::ADDITIVE)
                 .bits(),
             points: -20.0,
+            ..spell
+        },
+        BLOOD_DRINKER => SpellRecord {
+            effect: EnchantSelf as u32,
+            mana: 10,
+            loss: 0.0, // Also in the client's table
+            power: 1,
+            words: "Malar Aeril".into(),
+            gesture: Command::MagicSelfHead as u32,
+            lands: 0.45,
+            recovers: 1.08,
+            script: ENCHANT_UP_RED,
+            category: SpellCategory::DamageRaising as u16,
+            lasts: 1800,
+            stat: (EnchantmentTypeFlags::INT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: PropertyInt::WeaponAuraDamage as u32,
+            points: 2.0,
             ..spell
         },
         64 => SpellRecord {

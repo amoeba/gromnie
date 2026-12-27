@@ -369,7 +369,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 47] {
+pub(crate) fn temporary() -> [Definition; 48] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -972,8 +972,8 @@ pub(crate) fn temporary() -> [Definition; 47] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
-        // From ACE's world data (v0.9.296), as this one isn't in the captures. Those of
-        // higher levels are, and only differ in class, name, value, spell and text.
+        // These two are from ACE's world data (v0.9.296), as they aren't in the captures.
+        // Those of higher levels are, and only differ in class, name, value, spell and text.
         Definition {
             kind: ItemType::WRITABLE.bits(),
             behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
@@ -987,6 +987,21 @@ pub(crate) fn temporary() -> [Definition; 47] {
                 "Inscribed spell: Harm Other I\nDrains 4-6 points of the target's Health.".into(),
             ),
             ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
+        },
+        Definition {
+            kind: ItemType::WRITABLE.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            value: 1,
+            burden: 30,
+            max_stack: 1,
+            scale: Some(1.5),
+            spell: Some(35), // Aura of Blood Drinker Self I
+            description: Some(
+                "Inscribed spell: Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points."
+                    .into(),
+            ),
+            ..food(1588, "Aura of Blood Drinker Self", None, 0x342F, 0x0200_018A)
         },
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.

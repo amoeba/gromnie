@@ -260,6 +260,7 @@ mod tests {
             "Contract for Holtburg Redoubt",
             "Contract for Facilty Hub",
             "Scroll of Harm Other",
+            "Aura of Blood Drinker Self",
             "Pathwarden Supply Key",
             "Pathwarden Plate Hauberk",
             "Pathwarden Plate Leggings",
