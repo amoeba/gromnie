@@ -1538,9 +1538,10 @@ impl Store for SqliteStore {
                     heritage_group: row.get(3)?,
                     gender: row.get(4)?,
                     killer: row.get(5)?,
-                    place: row.get(6)?,
-                    since: row.get(7)?,
-                    until: row.get(8)?,
+                    looter: row.get(6)?,
+                    place: row.get(7)?,
+                    since: row.get(8)?,
+                    until: row.get(9)?,
                 })
             });
             corpses.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -1559,6 +1560,7 @@ impl Store for SqliteStore {
                 corpse.heritage_group,
                 corpse.gender,
                 corpse.killer,
+                corpse.looter,
                 corpse.place,
                 corpse.since,
                 corpse.until,

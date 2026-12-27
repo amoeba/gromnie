@@ -304,7 +304,7 @@ pub(crate) enum Sighting {
     /// This chest was locked or unlocked.
     LockTurned(u32, Door),
     /// Someone used this altar. This is how often that happened.
-    AltarUsed(u32, u16),
+    AltarUsed(u32, u16, altars::Answer),
     /// Someone bought this house or abandoned it: its crystal, or its own object.
     TenancyChanged(Arc<Fixture>, homes::Tenancy),
     /// The same owner lets others into this house than before.
@@ -494,8 +494,10 @@ struct Session {
     /// The server took the character somewhere else, and its client doesn't know yet.
     displaced: Option<homes::Displaced>,
     life: player_deaths::Life,
-    /// Whether another player killed them, while they fall.
+    /// Whether another player killed a player killer, while they fall.
     is_beaten: bool,
+    /// What other players did to them since they were last unhurt.
+    harm: deaths::Harm,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -585,6 +587,7 @@ impl World {
         state.go_on_with_bolts(now);
         state.go_on_with_the_dead(now);
         state.go_on_with_dead_players(now);
+        state.end_respites(now);
         state.close_deserted(now);
         state.go_on_with_corpses(now);
         state.go_on_with_monsters(now);
@@ -757,6 +760,7 @@ impl World {
         fellow.vitals = stats.current_vitals();
         let has_other_vitals = fellow.vitals != known;
         let details = examine::Details::new(stats.clone());
+        let age = stored.seconds.saturating_add(unsaved.seconds);
         let mut body = Body::enter(now, town, place);
         body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
         body.run_rate = stats.run_rate();
@@ -770,7 +774,7 @@ impl World {
                     id: character,
                     name: fellow.name.clone(),
                     appearance,
-                    killer_status: KillerStatus::of(&stats),
+                    killer_status: KillerStatus::of(&stats, age),
                 },
                 killer_changes: 0,
                 member: MemberRecord {
@@ -826,6 +830,7 @@ impl World {
                 displaced: None,
                 life: Default::default(),
                 is_beaten: false,
+                harm: Default::default(),
                 behind: false,
             },
         );
@@ -1649,7 +1654,7 @@ mod tests {
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
-            Sighting::AltarUsed(id, _) => format!("altar {id}"),
+            Sighting::AltarUsed(id, ..) => format!("altar {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),

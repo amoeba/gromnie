@@ -1648,6 +1648,7 @@ impl Store for D1Store {
                 number(corpse.heritage_group),
                 number(corpse.gender),
                 JsValue::from_str(&corpse.killer),
+                corpse.looter.map_or(JsValue::NULL, number),
                 JsValue::from_str(&corpse.place),
                 JsValue::from_f64(corpse.since),
                 JsValue::from_f64(corpse.until),

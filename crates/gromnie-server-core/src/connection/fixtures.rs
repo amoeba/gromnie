@@ -34,6 +34,7 @@ use crate::looks::tables::plain_description;
 use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
 use crate::world::Door;
+use crate::world::altars::Answer;
 use crate::world::homes::{Home, Tenancy};
 
 // Which fields a PublicWeenieDesc has, from ACProtocol's protocol.xml. See those for
@@ -482,12 +483,15 @@ impl Connection {
     }
 
     /// Show the client that someone used an altar, for the nth time.
-    pub(super) fn build_altar_used(&mut self, id: u32, uses: u16) -> Vec<Vec<u8>> {
+    pub(super) fn build_altar_used(&mut self, id: u32, uses: u16, answer: Answer) -> Vec<Vec<u8>> {
         let moves = InterpretedMotionState {
             flags: ONE_COMMAND,
             forward_command: None,
             commands: vec![PackedMotionCommand {
-                command_id: Command::Twitch1,
+                command_id: match answer {
+                    Answer::Helps => Command::Twitch1,
+                    Answer::Abhors => Command::Twitch2,
+                },
                 packed_sequence: uses & MAX_COMMAND_NUMBER,
                 speed: 1.0,
             }],

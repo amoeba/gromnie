@@ -40,8 +40,17 @@ impl Losses {
 
 /// What someone of this level loses who has all of these. `roll` gives numbers from 0 to
 /// 1, without 1.
-pub(crate) fn losses(level: u32, has: &[Item], mut roll: impl FnMut() -> f64) -> Losses {
-    if level <= KEEPS_ALL {
+///
+/// Low levels don't protect Player Killers whom another player killed. ACE quotes that
+/// too, but doesn't do it. The captures from Darktide show it: half of the coins at level
+/// 5, up to 2 items below level 10, 1 to 3 below 20 and 4 to 6 from 40 to 49.
+pub(crate) fn losses(
+    level: u32,
+    by_killer: bool,
+    has: &[Item],
+    mut roll: impl FnMut() -> f64,
+) -> Losses {
+    if level <= KEEPS_ALL && !by_killer {
         return Losses::default();
     }
     let coins = has.iter().filter(|item| item.stack.class() == PYREAL);
@@ -50,7 +59,9 @@ pub(crate) fn losses(level: u32, has: &[Item], mut roll: impl FnMut() -> f64) ->
     // Morningthaw, players kept as many as they lost, or one less. ACE rounds down.
     let coins = u32::try_from(coins.div_ceil(2)).unwrap_or(u32::MAX);
     let mut up_to = |most: u32| (roll() * f64::from(most + 1)) as u32;
-    let count = if level <= KEEPS_ITEMS {
+    let count = if by_killer {
+        (level / 10 + up_to(2)).min(MOST)
+    } else if level <= KEEPS_ITEMS {
         0
     } else if level <= LOSES_ONE {
         up_to(1)
@@ -60,7 +71,7 @@ pub(crate) fn losses(level: u32, has: &[Item], mut roll: impl FnMut() -> f64) ->
 
     let mut at_risk: Vec<(&Item, Category)> = has
         .iter()
-        .filter(|item| level >= LOSES_WORN || item.container != WORN)
+        .filter(|item| by_killer || level >= LOSES_WORN || item.container != WORN)
         .filter(|item| item.stack.class() != PYREAL)
         .filter(|item| item.stack.definition.bonded.unwrap_or(0) == 0)
         .filter_map(|item| Some((item, Category::of(item)?)))
@@ -175,7 +186,32 @@ mod tests {
     /// Without any variance, and with as many items as this roll gives.
     fn lost(level: u32, has: &[Item], count: f64) -> Losses {
         let mut rolls = Some(count).into_iter();
-        losses(level, has, || rolls.next().unwrap_or(0.5))
+        losses(level, false, has, || rolls.next().unwrap_or(0.5))
+    }
+
+    /// From the captures from Darktide, apart from the highest levels.
+    #[test]
+    fn player_killers_lose_more_to_each_other() {
+        let mut has: Vec<Item> = (1..=20).map(|id| item(id, ItemType::GEM, id)).collect();
+        has[19].container = WORN;
+        has.push(coins(30, 10_000));
+        for (level, least, most) in [
+            (5, 0, 2),
+            (9, 0, 2),
+            (10, 1, 3),
+            (19, 1, 3),
+            (45, 4, 6),
+            (126, 12, 14),
+            (275, 14, 14),
+        ] {
+            for (roll, count) in [(0.0, least), (0.999, most)] {
+                let mut rolls = Some(roll).into_iter();
+                let lost = losses(level, true, &has, || rolls.next().unwrap_or(0.5));
+                assert_eq!((lost.coins, lost.items.len()), (5000, count), "{level}");
+                // What they wear isn't safe.
+                assert_eq!(lost.items.contains(&20), count > 0);
+            }
+        }
     }
 
     #[test]
@@ -231,7 +267,7 @@ mod tests {
         let has = [item(1, ItemType::GEM, 100), item(2, ItemType::ARMOR, 110)];
         let first = |rolls: [f64; 3]| {
             let mut rolls = rolls.into_iter();
-            losses(20, &has, || rolls.next().unwrap()).items
+            losses(20, false, &has, || rolls.next().unwrap()).items
         };
         // First how many, and then each item, the most valuable first
         assert_eq!(first([0.999, 0.5, 0.5]), [2]);

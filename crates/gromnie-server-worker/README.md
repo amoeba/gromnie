@@ -252,7 +252,8 @@ the server and delete its row in `owned_houses`. What's in its chest are the row
 theirs and haven't read so yet.
 
 `player_corpses` has the corpses of players. What's in one is in `items`, with the
-corpse's ID as its `owner`.
+corpse's ID as its `owner`. If a player killed a Player Killer, `looter` is the ID of the
+character that may open it too.
 
 ## Spells
 

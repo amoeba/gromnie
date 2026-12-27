@@ -12,6 +12,7 @@ fn corpse(id: u32, killer: &str) -> CorpseRecord {
         heritage_group: 3,
         gender: 2,
         killer: killer.into(),
+        looter: (id == 9).then_some(8),
         place: "2847146009 84 7.1 94.005 1 0".into(),
         since: 1_798_286_400.25,
         until: 1_798_290_000.0,

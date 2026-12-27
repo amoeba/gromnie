@@ -812,7 +812,7 @@ impl Connection {
                             id: parsed_enter.character_id,
                             name: name.clone(),
                             appearance: Appearance { setup, look },
-                            killer_status: KillerStatus::of(&stats),
+                            killer_status: KillerStatus::of(&stats, age),
                         };
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();

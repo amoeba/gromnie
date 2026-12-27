@@ -107,7 +107,7 @@ pub(crate) fn encode_login_player_description(
         // Nobody is a Player Killer Lite when they enter.
         (
             PropertyInt::PlayerKillerStatus as u32,
-            KillerStatus::of(stats).number(),
+            KillerStatus::of(stats, age).number(),
         ),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),

@@ -11,6 +11,20 @@ use crate::experience::CharacterStats;
 /// captures. It's how long the motion for it takes.
 pub(crate) const TURNING_TIME: f64 = 15.0;
 
+/// How long nobody can attack a Player Killer whom another one killed, in seconds. In the
+/// captures from Darktide, the median was 300.07, from when they were back. It's the same
+/// in ACE (`pk_respite_timer`).
+pub(crate) const RESPITE: f64 = 300.0;
+
+/// How long Asheron doesn't take someone back who killed another Player Killer, in
+/// seconds. It's the altar's `MinimumTimeSincePk` in ACE-World.
+const DISSONANCE: f64 = 900.0;
+
+/// How long the motion of Asheron's altar takes for them, in seconds. No capture has it:
+/// it's the length of the client's animation, as in ACE. The motion is
+/// `UseTargetFailureAnimation` in ACE-World.
+pub(crate) const REFUSING_TIME: f64 = 4.33;
+
 /// An altar that changes what a player is.
 ///
 /// How long that takes and the texts are from the retail captures, except for
@@ -32,6 +46,13 @@ impl Altar {
             Self::BaelZharon => KillerStatus::Killer,
             Self::Asheron => KillerStatus::Harmless,
         }
+    }
+
+    /// Whether it refuses a Player Killer who killed another one at this time, as in ACE.
+    pub(crate) fn abhors(self, killed_at: Option<u64>, now: f64) -> bool {
+        // It's never in the future, unless the clock was set back.
+        let is_recent = killed_at.is_some_and(|at| (0.0..DISSONANCE).contains(&(now - at as f64)));
+        self == Self::Asheron && is_recent
     }
 
     /// How long its motion takes, in seconds. The first one took 9.97 to 10.14 in five
@@ -59,6 +80,22 @@ impl Altar {
                 "A calm, patient silence reminds you that you are already one of Asheron's Favored, protected by his magic."
             }
         }
+    }
+}
+
+/// Whether a Player Killer has a respite at this age, as another one killed them.
+pub(crate) fn is_recovering(stats: &CharacterStats, age: u32) -> bool {
+    stats.is_player_killer && stats.respite_until.is_some_and(|until| age < until)
+}
+
+/// What everyone reads when a player kills a Player Killer who was at `place`, on the map.
+/// It's that of 11,502 lines in the captures from Darktide, where it had no place indoors.
+pub(crate) fn describe_defeat(winner: &str, loser: &str, place: Option<&str>) -> String {
+    match place {
+        Some(place) => {
+            format!("{winner} has defeated {loser}! The kill occurred at {place}\n[PKDe]")
+        }
+        None => format!("{winner} has defeated {loser}![PKDe]"),
     }
 }
 
@@ -108,9 +145,10 @@ impl Mismatch {
 }
 
 impl KillerStatus {
-    /// What a character is when it enters the world.
-    pub(crate) fn of(stats: &CharacterStats) -> Self {
-        if stats.is_player_killer {
+    /// What a character is when it enters the world, once it has been played for `age`
+    /// seconds.
+    pub(crate) fn of(stats: &CharacterStats, age: u32) -> Self {
+        if stats.is_player_killer && !is_recovering(stats, age) {
             Self::Killer
         } else {
             Self::Harmless
@@ -175,6 +213,35 @@ mod tests {
             assert_eq!(refused.for_attacker() as u32, 0x53);
             assert_eq!(refused.for_target() as u32, 0x4F8);
         }
+    }
+
+    #[test]
+    fn a_respite_is_over_at_some_age() {
+        let mut stats = CharacterStats::new();
+        stats.respite_until = Some(400);
+        assert_eq!(KillerStatus::of(&stats, 0), KillerStatus::Harmless);
+        stats.is_player_killer = true;
+        assert_eq!(KillerStatus::of(&stats, 399), KillerStatus::Harmless);
+        assert_eq!(KillerStatus::of(&stats, 400), KillerStatus::Killer);
+    }
+
+    #[test]
+    fn only_asheron_minds_a_recent_kill() {
+        assert!(!Altar::Asheron.abhors(None, 1000.0));
+        assert!(Altar::Asheron.abhors(Some(1000), 1000.0));
+        assert!(Altar::Asheron.abhors(Some(1000), 1899.0));
+        assert!(!Altar::Asheron.abhors(Some(1000), 1900.0));
+        assert!(!Altar::BaelZharon.abhors(Some(1000), 1000.0));
+        // The clock was set back.
+        assert!(!Altar::Asheron.abhors(Some(1000), 999.0));
+    }
+
+    #[test]
+    fn there_is_no_place_on_the_map_indoors() {
+        assert_eq!(
+            describe_defeat("Ari", "Bo", None),
+            "Ari has defeated Bo![PKDe]"
+        );
     }
 
     #[test]
