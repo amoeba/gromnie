@@ -837,8 +837,11 @@ impl State {
                 Stage::Approaching => self.swing(id, now, now),
                 Stage::Swinging([Some(at), next], end) if is_due(at, now) => {
                     self.land(id, now);
+                    // A second strike would only say again why the first did nothing.
+                    let target = self.attack_of(id).map(|attack| attack.order.target);
+                    let goes_on = target.is_some_and(|it| self.may_attack(id, it).is_ok());
                     if let Some(attack) = self.attack_of(id) {
-                        attack.stage = Stage::Swinging([next, None], end);
+                        attack.stage = Stage::Swinging([next.filter(|_| goes_on), None], end);
                     }
                     true
                 }
@@ -1909,6 +1912,24 @@ mod tests {
         assert_eq!(fights(&mut player, 1.4), [Fight::Done(None)]);
         world.expire(5.0);
         assert_eq!(count(&fights(&mut player, 5.0), is_swing), 0);
+    }
+
+    #[tokio::test]
+    async fn both_hear_only_once_why_two_strikes_did_nothing() {
+        let (world, mut player, mut other) = rivals();
+        player.hold(&[held_dagger()]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        player.attack(0.0, CombatMode::MELEE, 2, AttackHeight::High, 0.0);
+        set_status(&world, 2, KillerStatus::Harmless);
+        world.expire(1.0);
+        world.expire(2.0);
+        let is_refused = |fight: &Fight| matches!(fight, Fight::Refused { .. });
+        let seen = fights(&mut player, 2.0);
+        assert_eq!(count(&seen, is_swing), 1);
+        assert_eq!(count(&seen, is_refused), 1);
+        assert_eq!(count(&fights(&mut other, 2.0), is_refused), 1);
+        world.expire(2.9);
+        assert_eq!(fights(&mut player, 2.9), [Fight::Done(None)]);
     }
 
     #[tokio::test]
