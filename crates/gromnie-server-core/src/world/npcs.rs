@@ -256,7 +256,7 @@ impl Presence {
             });
         }
         if let Some(fixture) = self.fixture_in_sight(&here, target) {
-            let radius = fixture.kind.use_radius().unwrap_or_default();
+            let radius = fixture.kind.use_radius_from_center().unwrap_or_default();
             return Some(match here.can_use(&fixture.position, radius) {
                 true => Used::Fixture(fixture),
                 false => Used::TooFar,

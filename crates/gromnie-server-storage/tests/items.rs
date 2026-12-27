@@ -1256,6 +1256,19 @@ fn a_database_from_before_packs_the_ground_uses_or_own_values_is_refused() {
     }
 }
 
+/// Nobody could leave a corpse with it.
+#[test]
+fn a_database_from_before_corpses_had_looters_is_refused() {
+    let dir = TempDir::new("no-looter");
+    drop(dir.open());
+    dir.execute("ALTER TABLE player_corpses DROP COLUMN looter")
+        .unwrap();
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("older version"), "{error}");
+}
+
 /// Nobody could enter the world with it.
 #[test]
 fn a_database_from_before_vitals_or_lifestones_were_kept_is_refused() {

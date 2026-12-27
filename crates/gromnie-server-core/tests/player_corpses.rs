@@ -12,11 +12,12 @@ use asheron_rs::enums::{
 use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesPrivateUpdateInt};
 use common::examining::{appraise, examine};
 use common::items::{
-    APPLE, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, special, stand_at,
-    told, wear,
+    APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, special,
+    stand_at, told, wear,
 };
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::NewItem;
 use gromnie_server_core::items::own::Values;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
@@ -226,6 +227,27 @@ async fn a_lost_item_keeps_its_own_values() {
     assert_eq!(own(test.ari).await, expected);
     let info = appraise(&mut ari, dagger).await;
     assert_eq!(info.weapon_profile.unwrap().damage, 30);
+}
+
+/// At this level, it's only one. By its class, a dagger is worth less than a buckler.
+#[tokio::test]
+async fn the_own_value_of_an_item_decides_whether_it_is_lost() {
+    for (value, is_lost) in [(Some(5000), true), (None, false)] {
+        let (test, mut ari) = ari(15).await;
+        let values = Values {
+            value,
+            damage: Some(30),
+            ..Values::default()
+        };
+        let items = [special(DAGGER, values), NewItem::new(BUCKLER, 1)];
+        let [dagger, shield] = test.fill(&items).await[..] else {
+            panic!("they weren't made");
+        };
+        die(&test, &mut ari).await;
+        let kept = if is_lost { shield } else { dagger };
+        let has = test.has().await;
+        assert_eq!(has, [(kept, 1, 0)], "{value:?}");
+    }
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ use super::{Presence, Session, State, World};
 use crate::appearance::Appearance;
 use crate::deaths::describe_death;
 use crate::experience::{CharacterStats, VITALS_COUNT};
-use crate::killers::KillerStatus;
+use crate::killers::{KillerStatus, RESPITE, describe_defeat};
 use crate::movement::{Position, Snapshot};
 use crate::vitae::Toll;
 
@@ -62,6 +62,9 @@ pub(crate) struct Death {
     pub(crate) position: Position,
     /// The name of who or what did it.
     pub(crate) killer: String,
+    /// If a player killed a Player Killer: who did them the most damage, and may loot
+    /// their corpse.
+    pub(crate) looter: Option<u32>,
 }
 
 /// Someone died, as their own client is told.
@@ -117,6 +120,7 @@ impl State {
     /// Whoever calls this tells them about the hit if it isn't fatal, and checks before
     /// whether it can hurt them at all.
     pub(super) fn hurt_player(&mut self, now: f64, id: u32, damage: u32, blow: &Blow) -> Hurt {
+        let by_player = blow.by != id && self.sessions.contains_key(&blow.by);
         let session = self.sessions.get_mut(&id);
         let Some(session) = session.filter(|it| !it.is_falling()) else {
             return Hurt::default();
@@ -126,6 +130,9 @@ impl State {
         *health -= taken;
         let is_fatal = *health == 0;
         let vitals = session.details.traits.vitals;
+        if by_player {
+            session.harm.add(blow.by, taken);
+        }
         self.note_fight(now, blow.by, id);
         if is_fatal {
             self.fell(now, id, blow);
@@ -144,7 +151,21 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let is_beaten = by_player && session.avatar.killer_status == KillerStatus::Lite;
+        let status = session.avatar.killer_status;
+        let is_beaten = by_player && status != KillerStatus::Harmless;
+        let harm = std::mem::take(&mut session.harm);
+        // As in ACE. In the captures, 12 of those who killed someone couldn't loot them.
+        let looter = harm
+            .most()
+            .filter(|_| by_player && status == KillerStatus::Killer);
+        let respite_until = looter.map(|_| {
+            let age = session.details.age(now).unwrap_or(0);
+            age.saturating_add((FALLING_TIME + RESPITE).round() as u32)
+        });
+        if respite_until.is_some() {
+            // `change_stats` does nothing for those who are logging off.
+            session.details.stats.respite_until = respite_until;
+        }
         let name = session.avatar.name.clone();
         let death = describe_death(&name, blow.name, blow.kind, blow.is_critical, roll());
         session.is_beaten = is_beaten;
@@ -157,8 +178,19 @@ impl State {
             appearance: session.avatar.appearance.clone(),
             position: session.body.footing(),
             killer: blow.name.into(),
+            looter,
         };
         let state = session.body.fall();
+        if looter.is_some() {
+            let place = died.position.coordinates();
+            let line = describe_defeat(blow.name, &died.name, place.as_deref());
+            for session in self.sessions.values_mut() {
+                session.tell_own(Fight::Defeat(line.clone()));
+            }
+        }
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
         session.tell_own(Fight::OwnVital(0, 0));
         session.tell_own(Fight::Fell(Fall {
             message: death.for_victim,
@@ -175,9 +207,19 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
-        self.earned.entry(id).or_default().die(!is_beaten);
+        if let Some(looter) = looter {
+            // Even if they left: it's stored when they're back.
+            self.earned.entry(looter).or_default().kill(now as u64);
+            self.change_stats(now, looter, |stats| stats.killed_at = Some(now as u64));
+            if let Some(session) = self.sessions.get_mut(&looter) {
+                session.tell_about_players();
+            }
+        }
+        let is_weaker = !(by_player && status == KillerStatus::Lite);
+        let earned = self.earned.entry(id).or_default();
+        earned.die(is_weaker, respite_until);
         // This ends its spells too. Player Killers Lite lose nothing else to each other.
-        if is_beaten {
+        if !is_weaker {
             self.change_stats(now, id, |_| {});
             return;
         }
@@ -624,5 +666,136 @@ mod tests {
             world.expire(1.1);
             assert_eq!(status(), left);
         }
+    }
+
+    /// Three Player Killers: Ari, whom the others can hurt.
+    fn killers(world: &Arc<World>) -> [Presence; 3] {
+        [(1, "Ari"), (2, "Bo"), (3, "Cid")].map(|(id, name)| {
+            let mut stats = CharacterStats::new();
+            stats.is_player_killer = true;
+            let fellow = Fellow::new(id, name, &stats);
+            let setup = CharacterSetup::default();
+            let place = Played::default();
+            let player = world.enter(0.0, fellow, setup, name.into(), stats, place);
+            player.set_age(0.0, 50);
+            player
+        })
+    }
+
+    fn hurt_by(world: &World, by: u32, damage: u32) -> bool {
+        let blow = Blow {
+            by,
+            name: "Someone",
+            kind: DamageType::SLASHING,
+            is_critical: false,
+        };
+        world.lock().hurt_player(10.0, 1, damage, &blow).is_fatal
+    }
+
+    fn killed_at(world: &World) -> [Option<u64>; 3] {
+        let state = world.lock();
+        [1, 2, 3].map(|id| state.sessions[&id].details.stats.killed_at)
+    }
+
+    fn set_health(world: &World, health: u32) {
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        session.details.traits.max_vitals[0] = 100;
+        session.details.traits.vitals[0] = health;
+    }
+
+    #[test]
+    fn whoever_did_the_most_damage_counts_as_the_killer() {
+        let world = Arc::new(World::new());
+        let _players = killers(&world);
+        set_health(&world, 100);
+        hurt_by(&world, 2, 60);
+        assert!(hurt_by(&world, 3, 60));
+        let looter = world.lock().deaths[&1].looter;
+        assert_eq!(looter, Some(2));
+        assert_eq!(killed_at(&world), [None, Some(10), None]);
+        // It's kept until it's stored, if they come back before that too.
+        let mut stored = CharacterStats::new();
+        world.take_earned(2).apply(&mut stored);
+        assert_eq!(stored.killed_at, Some(10));
+    }
+
+    /// As with monsters, whether it comes back at once or bit by bit.
+    #[test]
+    fn what_was_healed_does_not_count() {
+        for is_at_once in [true, false] {
+            let world = Arc::new(World::new());
+            let [ari, _bo, _cid] = killers(&world);
+            set_health(&world, 100);
+            hurt_by(&world, 2, 60);
+            if is_at_once {
+                assert_eq!(ari.restore(10.0, 0, 60), Some(60));
+            } else {
+                let seconds = (10..10_000).map(f64::from);
+                let mut seconds = seconds.inspect(|now| world.expire(*now));
+                assert!(seconds.any(|_| ari.vitals().unwrap()[0] == 100));
+            }
+            hurt_by(&world, 3, 10);
+            hurt_by(&world, 9, 80);
+            assert!(hurt_by(&world, 3, 10));
+            assert_eq!(world.lock().deaths[&1].looter, Some(3), "{is_at_once}");
+        }
+    }
+
+    /// In the captures, none of the 14 whom a monster struck last had a respite.
+    #[test]
+    fn a_monster_that_strikes_last_gives_no_respite() {
+        let world = Arc::new(World::new());
+        let _players = killers(&world);
+        set_health(&world, 100);
+        hurt_by(&world, 2, 60);
+        assert!(hurt_by(&world, 9, 60));
+        assert_eq!(world.lock().deaths[&1].looter, None);
+        assert_eq!(killed_at(&world), [None; 3]);
+        world.expire(11.1);
+        let state = world.lock();
+        assert_eq!(
+            state.sessions[&1].avatar.killer_status,
+            KillerStatus::Killer
+        );
+        assert_eq!(state.sessions[&1].details.stats.respite_until, None);
+    }
+
+    /// Whoever logs off after a fight comes back before they're gone.
+    #[test]
+    fn an_old_respite_does_not_end_the_next_one() {
+        let world = Arc::new(World::new());
+        let _players = killers(&world);
+        set_health(&world, 1);
+        {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.details.stats.respite_until = Some(20);
+            session.frozen_until = Some(30.0);
+            session.leaves_at = Some(35.0);
+        }
+        assert!(hurt_by(&world, 2, 1));
+        world.expire(11.1);
+        world.expire(12.0);
+        let status = world.lock().sessions[&1].avatar.killer_status;
+        assert_eq!(status, KillerStatus::Harmless);
+    }
+
+    /// An altar can work on someone who dies meanwhile.
+    #[test]
+    fn an_altar_does_not_end_a_respite() {
+        let world = Arc::new(World::new());
+        let [ari, _bo, _cid] = killers(&world);
+        set_health(&world, 1);
+        assert!(hurt_by(&world, 2, 1));
+        world.expire(11.1);
+        assert_eq!(ari.finish_altar(12.0, KillerStatus::Killer), None);
+        let status = || world.lock().sessions[&1].avatar.killer_status;
+        assert_eq!(status(), KillerStatus::Harmless);
+        ari.set_age(300.0, 360);
+        world.expire(300.5);
+        assert_eq!(status(), KillerStatus::Harmless);
+        world.expire(301.0);
+        assert_eq!(status(), KillerStatus::Killer);
     }
 }

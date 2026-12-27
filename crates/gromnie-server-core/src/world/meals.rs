@@ -32,6 +32,9 @@ impl State {
         let session = self.sessions.get_mut(&character);
         let session = session.filter(|it| !it.is_falling())?;
         let gained = session.missing(vital, amount);
+        if vital == 0 && gained > 0 {
+            session.harm.heal(gained, session.missing(vital, u32::MAX));
+        }
         let vitals = &mut session.details.traits.vitals;
         vitals[vital] += gained;
         let vitals = *vitals;
