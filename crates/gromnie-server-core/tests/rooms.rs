@@ -31,6 +31,8 @@ const VAULT: u16 = 0x102;
 const PORCH: u16 = 0x103;
 /// It's outdoors, 10 m from the porch.
 const YARD: u16 = 0x1;
+/// It's outdoors too, but in the next landblock.
+const FIELD: u16 = 0x39;
 
 fn rooms() -> Rooms {
     Rooms::new([
@@ -47,6 +49,7 @@ fn x(room: u16) -> f32 {
         STAIRS => 15.0,
         VAULT => 25.0,
         PORCH => 15.5,
+        FIELD => 180.0,
         _ => 23.0,
     }
 }
@@ -56,7 +59,11 @@ fn x(room: u16) -> f32 {
 const ASIDE: f32 = 8.0;
 
 fn cell(room: u16) -> u32 {
-    u32::from(BLOCK) << 16 | u32::from(room)
+    let block = match room {
+        FIELD => BLOCK - 0x0100,
+        _ => BLOCK,
+    };
+    u32::from(block) << 16 | u32::from(room)
 }
 
 /// A store with an object of each kind in this room.
@@ -294,6 +301,22 @@ async fn outdoors_players_see_what_is_near_but_not_into_closed_rooms() {
         let mut created = created(&received);
         created.retain(|kind| kind != "player");
         assert_eq!(created, seen, "{room:X}");
+    }
+}
+
+/// Clients drop what's outside too, wherever that is.
+#[tokio::test]
+async fn whoever_comes_out_of_a_closed_room_sees_what_is_outside_again() {
+    for outside in [YARD, FIELD] {
+        let dungeon = Dungeon::furnished(outside);
+        let (mut ari, received) = dungeon.enter("Ari", YARD).await;
+        assert_eq!(created(&received), ALL, "{outside:X}");
+        let mut received = ari.go(1, VAULT).await;
+        received.extend(ari.go(30, VAULT).await);
+        assert_eq!(created(&received), [""; 0], "{outside:X}");
+        assert_eq!(deleted(&received), [""; 0], "{outside:X}");
+        let received = ari.go(1, YARD).await;
+        assert_eq!(created(&received), ALL, "{outside:X}");
     }
 }
 

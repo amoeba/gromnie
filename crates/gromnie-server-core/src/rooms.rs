@@ -100,15 +100,17 @@ impl Rooms {
         new
     }
 
+    /// Whether this is a room from which the outside can't be seen.
+    pub(crate) fn is_closed(&self, number: u16) -> bool {
+        let room = self.rooms.get(&number);
+        room.is_some_and(|room| !room.sees_outside)
+    }
+
     /// Whether someone in the room `from` sees what's in the room `to`, going by
     /// the lists. Other things decide that for rooms that see the outside, for
     /// the outside itself, and for unknown rooms, so it's `None` between these.
     pub(crate) fn sees(&self, from: u16, to: u16) -> Option<bool> {
-        let is_closed = |number| {
-            let room = self.rooms.get(&number);
-            room.is_some_and(|room| !room.sees_outside)
-        };
-        if !(is_closed(from) || is_closed(to)) {
+        if !(self.is_closed(from) || self.is_closed(to)) {
             return None;
         }
         // Rooms aren't on their own lists.

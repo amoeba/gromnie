@@ -80,7 +80,8 @@ impl Viewer {
         let rooms = self.rooms.as_ref()?;
         let ((block, from), (other, to)) = (self.here.room(), there.room());
         if block != other {
-            return None;
+            // The lists only have rooms of the same landblock.
+            return rooms.is_closed(from).then_some(false);
         }
         rooms.sees(from, to)
     }
