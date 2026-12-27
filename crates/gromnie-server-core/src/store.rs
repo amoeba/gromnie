@@ -1432,6 +1432,7 @@ impl Store for MemoryStore {
             lock(&self.items)?.remove_owners(&removed);
             let mut houses = lock(&self.houses)?;
             houses.owned.retain(|_, it| !removed.contains(&it.owner));
+            houses.lost.retain(|owner| !removed.contains(owner));
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));
             }

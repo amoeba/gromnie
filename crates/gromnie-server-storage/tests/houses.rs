@@ -142,6 +142,20 @@ async fn a_house_is_free_again_when_its_owner_is_removed() {
     }
 }
 
+#[tokio::test]
+async fn a_loss_is_forgotten_when_the_character_is_removed() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari").await;
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let unpaid = store.owned_houses().await.unwrap()[0].rent();
+        assert!(store.lose_house(&unpaid).await.unwrap());
+        assert!(store.delete_character("Ari", ari, 100.0).await.unwrap());
+        assert_eq!(store.remove_deleted(100.0).await.unwrap(), [ari]);
+        assert!(!store.forget_loss(ari).await.unwrap());
+    }
+}
+
 /// A payment of 1 apple for a house, as its rent is now.
 async fn plan_rent(store: &dyn Store, payer: u32) -> RentPayment {
     let rent = store.owned_houses().await.unwrap()[0].rent();
