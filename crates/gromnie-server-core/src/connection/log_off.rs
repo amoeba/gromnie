@@ -80,7 +80,7 @@ impl Connection {
 
     fn forget_character(&mut self) {
         self.logging_off = None;
-        self.waiting_page = None;
+        self.waiting = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
@@ -93,7 +93,7 @@ impl Connection {
     pub(super) async fn handle_log_off(&mut self) -> Vec<Vec<u8>> {
         let (id, name) = self.actor_identity();
         self.log(&format!("LOG_OFF {name} ({id})"));
-        self.waiting_page = None;
+        self.waiting = None;
         self.count_time();
         let played = self.take_time_played();
         let now = (self.now_fn)();

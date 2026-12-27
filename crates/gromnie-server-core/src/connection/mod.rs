@@ -94,8 +94,8 @@ pub struct Connection {
     presence: Option<Presence>,
     /// While the character logs off.
     logging_off: Option<log_off::LoggingOff>,
-    /// The page of a book that the client still has to get.
-    waiting_page: Option<books::WaitingPage>,
+    /// What the client still has to get to turn the pages of a book.
+    waiting: Option<books::Waiting>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -121,7 +121,7 @@ impl Connection {
             passwords: Arc::new(Passwords::inline()),
             presence: None,
             logging_off: None,
-            waiting_page: None,
+            waiting: None,
             login: None,
             trusts_sender: false,
         }
@@ -182,9 +182,9 @@ impl Connection {
                 None => std::future::pending().await,
             }
         };
-        let page = async {
-            match &mut self.waiting_page {
-                Some(waiting) => waiting.loaded().await,
+        let answer = async {
+            match &mut self.waiting {
+                Some(waiting) => waiting.answer().await,
                 None => std::future::pending().await,
             }
         };
@@ -192,7 +192,7 @@ impl Connection {
             () = login.wait() => return self.follow_order(),
             event = news => event,
             () = stored => None,
-            page = page => return self.finish_waiting_page(page),
+            answer = answer => return self.finish_waiting_work(answer),
         };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();

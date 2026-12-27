@@ -16,7 +16,7 @@ use asheron_rs::gameevents::{
     WritingBookAddPageResponse, WritingBookDeletePageResponse, WritingBookModifyPageResponse,
     WritingBookOpen, WritingBookPageDataResponse,
 };
-use asheron_rs::types::{ObjectId, PageData};
+use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
 use common::items::{APPLE, Test, action, drop_item, put, read};
 use common::*;
 use gromnie_server_core::items::books::PageChange;
@@ -198,6 +198,27 @@ fn no_text(book: u32, page: i32) -> Told {
             ignore_author: false,
             page_text: None,
         },
+    })
+}
+
+/// What the client gets for a book that it can't have, or can't use now. It waits
+/// for one after it hears that a page couldn't be added. This has no room for
+/// pages, or it would add one to it at once.
+fn no_book(book: u32) -> Told {
+    Told::Open(WritingBookOpen {
+        book_id: ObjectId(book),
+        max_num_pages: 0,
+        page_data: PageDataList {
+            max_num_pages: 0,
+            max_num_chars_per_page: 1000,
+            pages: PackableList {
+                count: 0,
+                list: Vec::new(),
+            },
+        },
+        inscription: String::new(),
+        scribe_id: ObjectId(0),
+        scribe_name: String::new(),
     })
 }
 
@@ -547,8 +568,8 @@ async fn books_stay_as_they_are_while_they_are_offered_in_a_trade() {
     let status = || Told::Status("You can't change a book that you offer in a trade.".into());
     for (change, answer) in [
         (add_page(book), Some(Told::Added(book, 3, false))),
-        // The client would try again at once if it got an answer.
-        (add_page(empty), None),
+        // The client would try again at once if it heard that this failed.
+        (add_page(empty), Some(no_book(empty))),
         (
             change_page(book, 1, "2"),
             Some(Told::Written(book, 1, false)),
@@ -734,8 +755,10 @@ async fn whoever_carries_a_book_can_add_pages_to_it() {
     ari.pushed();
     // Nobody has it now.
     for player in [&mut ari, &mut bos_player] {
-        assert_eq!(player.send(add_page(book)).await, []);
-        assert_eq!(player.send(ask_for_book(book)).await, []);
+        let refused = told(&player.send(add_page(book)).await);
+        assert_eq!(refused, [Told::Added(book, 0, false)]);
+        let answer = told(&player.send(ask_for_book(book)).await);
+        assert_eq!(answer, [no_book(book)]);
     }
     ari.send(put(book, test.ari, 0)).await;
     let added = told(&ari.send(add_page(book)).await);
@@ -765,14 +788,14 @@ async fn full_books_get_no_more_pages() {
 /// If the client hears that this failed, it asks for the book, and adds a page to
 /// an empty one again. That would never end.
 #[tokio::test]
-async fn a_page_that_cannot_be_added_to_an_empty_book_gets_no_answer() {
+async fn a_page_that_cannot_be_added_to_an_empty_book_closes_it() {
     let test = Test::new().await;
     let empty = test.give(BOOK, 1).await;
     let book = write(&test, "Ari", test.ari, &["One"]).await;
     let mut ari = test.play().await;
     let failing = &test.store.failing_page_changes;
     failing.store(true, Ordering::Relaxed);
-    assert_eq!(ari.send(add_page(empty)).await, []);
+    assert_eq!(told(&ari.send(add_page(empty)).await), [no_book(empty)]);
     let added = told(&ari.send(add_page(book)).await);
     assert_eq!(added, [Told::Added(book, 1, false)]);
     failing.store(false, Ordering::Relaxed);
@@ -809,14 +832,16 @@ async fn asking_for_a_whole_book_is_limited() {
     let apple = test.give(APPLE, 1).await;
     let mut ari = test.play().await;
     for id in [apple, test.ari, 0, u32::MAX] {
-        assert_eq!(ari.send(ask_for_book(id)).await, [], "{id:#x}");
+        let answer = told(&ari.send(ask_for_book(id)).await);
+        assert_eq!(answer, [no_book(id)]);
     }
     let cut_off = game_action(GameAction::WritingBookData as u32, &[1, 2]);
     assert_eq!(ari.send(cut_off).await, []);
     assert_eq!(ari.log().matches("UNPARSEABLE_BOOK_REQUEST").count(), 1);
 
     test.store.failing_books.store(true, Ordering::Relaxed);
-    assert_eq!(ari.send(ask_for_book(book)).await, []);
+    let answer = told(&ari.send(ask_for_book(book)).await);
+    assert_eq!(answer, [no_book(book)]);
     test.store.failing_books.store(false, Ordering::Relaxed);
 
     let mut books = 0;
@@ -825,4 +850,85 @@ async fn asking_for_a_whole_book_is_limited() {
         assert!(books < 1000, "there's no limit");
     }
     assert!(books >= 20, "{books}");
+    test.server.wait(1);
+    keep_current(&test);
+    let answer = told(&ari.pushed());
+    let [Told::Open(open)] = &answer[..] else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(open.page_data.pages.count, 3);
+}
+
+/// Add pages until the server doesn't answer at once. Returns how many it added.
+async fn use_up_pages(test: &Test, player: &mut Player, book: u32) -> usize {
+    let before = texts(test, book).await.len();
+    while !player.send(add_page(book)).await.is_empty() {}
+    texts(test, book).await.len() - before
+}
+
+/// The client can't turn pages until it hears about the page.
+#[tokio::test]
+async fn a_page_that_is_added_too_soon_is_added_later() {
+    let test = Test::new().await;
+    let book = test.give(BOOK, 1).await;
+    let mut ari = test.play().await;
+    let added = use_up_pages(&test, &mut ari, book).await;
+    assert_eq!(added, 10);
+    test.server.wait(1);
+    keep_current(&test);
+    assert_eq!(ari.pushed(), [], "it's too early");
+    test.server.wait(2);
+    test.store.slow_items.store(true, Ordering::Relaxed);
+    let mut received = Vec::new();
+    for _ in 0..20 {
+        keep_current(&test);
+        received.extend(ari.pushed());
+    }
+    assert_eq!(told(&received), [Told::Added(book, 10, true)]);
+    assert_eq!(texts(&test, book).await.len(), 11, "it's added once");
+}
+
+/// The same limit counts for reading. Waiting for one doesn't use up the other.
+#[tokio::test]
+async fn a_page_that_is_added_after_reading_too_fast_is_added_later() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One"]).await;
+    let mut ari = test.play().await;
+    use_up_reads(&mut ari, book).await;
+    for _ in 0..20 {
+        assert_eq!(ari.send(add_page(book)).await, []);
+    }
+    test.server.wait(1);
+    keep_current(&test);
+    assert_eq!(told(&ari.pushed()), [Told::Added(book, 1, true)]);
+    test.server.wait(60);
+    assert_eq!(use_up_pages(&test, &mut ari, book).await, 10);
+}
+
+#[tokio::test]
+async fn a_late_page_that_cannot_be_added_is_refused() {
+    let test = Test::new().await;
+    let book = test.give(BOOK, 1).await;
+    let mut ari = test.play().await;
+    use_up_pages(&test, &mut ari, book).await;
+    test.store.failing_books.store(true, Ordering::Relaxed);
+    test.server.wait(5);
+    keep_current(&test);
+    assert_eq!(told(&ari.pushed()), [Told::Added(book, 0, false)]);
+}
+
+#[tokio::test]
+async fn a_page_cannot_be_added_while_the_database_fails() {
+    let test = Test::new().await;
+    let book = write(&test, "Ari", test.ari, &["One"]).await;
+    let mut ari = test.play().await;
+    for failing in [&test.store.failing_items, &test.store.failing_books] {
+        failing.store(true, Ordering::Relaxed);
+        let refused = told(&ari.send(add_page(book)).await);
+        assert_eq!(refused, [Told::Added(book, 0, false)]);
+        let answer = told(&ari.send(ask_for_book(book)).await);
+        assert_eq!(answer, [no_book(book)]);
+        failing.store(false, Ordering::Relaxed);
+    }
+    assert_eq!(whole_book(&mut ari, book).await.page_data.pages.count, 1);
 }

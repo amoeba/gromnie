@@ -170,7 +170,7 @@ impl Connection {
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
             News::PageDue => {
-                self.load_waiting_page();
+                self.start_waiting_work();
                 Vec::new()
             }
             News::Offered { from, gift } => {

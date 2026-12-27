@@ -126,7 +126,7 @@ pub(crate) enum News {
     Assessed(String),
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
-    /// It may be time for the page that the player waits for.
+    /// It may be time for what the player waits for to turn the pages of a book.
     PageDue,
     /// Someone tried to give this player something, but they don't want gifts.
     Offered {
@@ -345,7 +345,7 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
-    /// Whether the player waits for a page of a book, and hasn't got
+    /// Whether the player waits to turn the pages of a book, and hasn't got
     /// `News::PageDue` for it.
     waits_for_page: bool,
     /// What others did with the player since the last look.
