@@ -170,7 +170,8 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments` |
+| Spellcasting | Action | `ItemQueryItemMana` |
+| Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `ItemQueryItemManaResponse` |
 | Death | Action | `CharacterSuicide`, `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission` |
 | Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
@@ -181,8 +182,8 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 | Animations | Action | `MovementDoMovementCommand`, `MovementStopMovementCommand` |
 | Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
 | Data file patching | S2C | `DDDDataMessage`, `DDDErrorMessage`, `DDDBeginDDDMessage` |
-| Items and inventory | Action | `InventoryGiveObjectRequest` (to anyone but players and NPCs), `ItemQueryItemMana` |
-| Items and inventory | Event | `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
+| Items and inventory | Action | `InventoryGiveObjectRequest` (to anyone but players and NPCs) |
+| Items and inventory | Event | `ItemAppraiseDone` |
 | Chess | Action | `GameJoin`, `GameQuit`, `GameMove`, `GameMovePass`, `GameStalemate` |
 | Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
 | Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsPlayScriptId` |
