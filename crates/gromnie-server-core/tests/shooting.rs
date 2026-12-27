@@ -42,6 +42,8 @@ enum Seen {
     /// It does this.
     Does(u32, Command),
     Stands(u32, StanceMode),
+    /// It runs after someone.
+    Runs(u32, u32),
     /// A shot after the first one begins.
     Began,
     Sound(u32, Sound, f32),
@@ -74,6 +76,7 @@ fn one((opcode, payload): &Received) -> Option<Seen> {
             let motion: MovementSetObjectMovement = read(payload);
             let id = motion.object_id.0;
             match motion.movement_data {
+                MovementData::Type6(data) => Runs(id, data.target.0),
                 MovementData::Type0(data) => {
                     if !data.state.commands.is_empty() {
                         return None;
@@ -89,7 +92,6 @@ fn one((opcode, payload): &Received) -> Option<Seen> {
                     assert_eq!((how.bitmember, how.animation_speed), (0x1F09_EE0F, 1.0));
                     Turns(id, data.target_id.0)
                 }
-                MovementData::Type6(_) => return None, // A monster runs to them.
                 other => panic!("{other:?}"),
             }
         }
@@ -576,9 +578,46 @@ async fn an_arrow_provokes_a_peaceful_monster() {
     assert!(!before.contains(&fights), "{before:?}");
     archer.send(shoot(peaceful.id, 1.0)).await;
     let seen = archer.pass(4.0).await;
-    let missed = seen.iter().position(|it| *it == Missed);
+    let flies = seen.iter().position(|it| matches!(it, Flies(_)));
     let fights = seen.iter().position(|it| *it == fights);
-    assert!(missed.is_some() && missed < fights, "{seen:?}");
+    assert!(seen.contains(&Missed) && flies < fights, "{seen:?}");
+}
+
+/// It only notices players within 10 m by itself. It runs to whoever attacked it from further
+/// away, but only within its circle of 24 m, even if nothing hit it.
+#[tokio::test]
+async fn a_monster_goes_after_whoever_shoots_at_it_from_afar() {
+    let [drudge, ..] = temporary();
+    for (away, comes) in [(20.0, true), (26.0, false)] {
+        let skulker = MonsterRecord {
+            missile_defense: 100_000,
+            attacks: drudge.attacks.clone(),
+            awareness: 10.0,
+            home_radius: 24.0,
+            ..dummy(away)
+        };
+        let id = skulker.id;
+        let mut archer = Archer::new(&[skulker], 5).await;
+        let roused = Stands(id, StanceMode::HandCombat);
+        let before = archer.pass(10.0).await;
+        assert!(!before.contains(&roused), "{before:?}");
+        archer.send(shoot(id, 1.0)).await;
+        let aimed = archer.pass(0.5).await;
+        archer
+            .send(action(GameAction::CombatCancelAttack, &[]))
+            .await;
+        let seen = [aimed, archer.pass(9.5).await].concat();
+        assert!(seen.contains(&Missed), "{away}: {seen:?}");
+        let flies = seen.iter().position(|it| matches!(it, Flies(_)));
+        let fights = seen.iter().position(|it| *it == roused);
+        assert_eq!(fights.is_some(), comes, "{away}: {seen:?}");
+        assert!(!comes || flies < fights, "{seen:?}");
+        assert_eq!(
+            seen.contains(&Runs(id, archer.me)),
+            comes,
+            "{away}: {seen:?}"
+        );
+    }
 }
 
 /// The store doesn't take the arrow, so there's none to shoot.

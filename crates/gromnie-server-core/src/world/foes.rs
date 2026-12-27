@@ -223,7 +223,7 @@ impl State {
         if !self.is_archer(id) && !self.in_reach_of(id).is_empty() {
             self.wait(id, now + pause(), None);
         } else if !self.noticed_by(id).is_empty() {
-            self.get_ready(id, now);
+            self.get_ready(id, None, now);
         }
     }
 
@@ -285,13 +285,14 @@ impl State {
         })
     }
 
-    /// The monster noticed someone who isn't in reach.
-    pub(super) fn get_ready(&mut self, id: u32, now: f64) {
-        self.wait(id, now + GETTING_READY, None);
+    /// The monster noticed someone who isn't in reach, or this player attacked it.
+    pub(super) fn get_ready(&mut self, id: u32, attacker: Option<u32>, now: f64) {
+        self.wait(id, now + GETTING_READY, attacker);
         if let Some(living) = self.monsters.get_mut(id) {
             if living.archer.is_some() {
                 let until = now + RAISING_TIME;
-                living.stage = Some(Stage::Waiting { until, last: None });
+                let last = attacker;
+                living.stage = Some(Stage::Waiting { until, last });
             }
             let (here, state) = (living.monster.position, living.moves(true));
             self.show_fight(&here, None, &Fight::Roused { monster: id, state });
