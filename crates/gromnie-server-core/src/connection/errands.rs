@@ -11,12 +11,18 @@ use asheron_rs::enums::WeenieError;
 use super::Connection;
 use super::items::Request;
 use super::waking::time_left;
-use crate::world::errands::Goal;
+use crate::movement::Position;
+use crate::world::errands::{Goal, Progress};
 
 /// How long someone can take to get there, in seconds. It's ACE's
 /// `defaultMoveToTimeout` (`Player_Move.cs`), which isn't from retail. In the
 /// captures, nobody took more than about 11 seconds, for 51 m.
 const LONGEST: f64 = 15.0;
+/// After this many seconds in the same place, someone doesn't get any nearer. The client
+/// says once a second where its character is if that changed
+/// (`time_between_position_events` in `CmdInterp.c` of the client from September 2013, in
+/// Mag-nus/acclient-AI-RE at 6d74cf5).
+const STANDING: f64 = 2.0;
 
 /// What to do on arrival.
 #[derive(Debug)]
@@ -38,11 +44,29 @@ impl Task {
 pub(super) struct Errand {
     task: Task,
     ends_at: f64,
+    /// Where the character was last, and since when.
+    last: Option<(Position, f64)>,
+    is_in_reach: bool,
 }
 
 impl Errand {
+    /// How long until the character isn't expected to get any nearer.
     pub(super) fn time_left(&self, now: f64) -> Duration {
-        time_left(self.ends_at, now, LONGEST)
+        let end = time_left(self.ends_at, now, LONGEST);
+        match self.last {
+            Some((_, since)) if self.is_in_reach => {
+                end.min(time_left(since + STANDING, now, STANDING))
+            }
+            _ => end,
+        }
+    }
+
+    fn note(&mut self, now: f64, progress: Option<Progress>) {
+        self.is_in_reach = progress.is_some_and(|it| it.is_in_reach);
+        let here = progress.map(|it| it.here);
+        if here != self.last.map(|(place, _)| place) {
+            self.last = here.map(|here| (here, now));
+        }
     }
 }
 
@@ -54,10 +78,14 @@ impl Connection {
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         if presence.is_some_and(|presence| presence.set_out(now, task.goal())) {
-            self.errand = Some(Errand {
-                task,
+            let mut errand = Errand {
                 ends_at: now + LONGEST,
-            });
+                last: None,
+                is_in_reach: false,
+                task,
+            };
+            errand.note(now, self.progress_to(errand.task.goal()));
+            self.errand = Some(errand);
             outputs.extend(self.drain_mailbox());
         } else {
             outputs.extend(self.do_task(now, task).await);
@@ -73,6 +101,10 @@ impl Connection {
         }
     }
 
+    fn progress_to(&self, goal: Goal) -> Option<Progress> {
+        self.presence.as_ref()?.progress_to(goal)
+    }
+
     /// Do what the character came for if it's there now. If it isn't and the player
     /// `moves` it, that's off.
     pub(super) async fn go_on_with_errand(&mut self, moves: bool) -> Vec<Vec<u8>> {
@@ -80,8 +112,12 @@ impl Connection {
             return Vec::new();
         };
         let now = (self.now_fn)();
-        let is_near = self.presence.as_ref().and_then(|it| it.is_near(goal));
+        let progress = self.progress_to(goal);
+        let is_near = progress.map(|it| it.is_near);
         if is_near == Some(false) && !moves {
+            if let Some(errand) = &mut self.errand {
+                errand.note(now, progress);
+            }
             return Vec::new();
         }
         let Some(Errand { task, .. }) = self.errand.take() else {
@@ -103,9 +139,21 @@ impl Connection {
         self.stop_errand(WeenieError::ActionCancelled)
     }
 
-    /// The same, because the character should be there by now.
-    pub(super) fn time_out_errand(&mut self) -> Vec<Vec<u8>> {
-        self.stop_errand(WeenieError::CantGetThere)
+    /// The character doesn't get any nearer, or should be there by now. If it can do
+    /// what it came for from where it is, it does. That goes for those who stop a bit too
+    /// early, and for clients that can't walk.
+    pub(super) async fn settle_errand(&mut self) -> Vec<Vec<u8>> {
+        let goal = self.errand.as_ref().map(|errand| errand.task.goal());
+        let progress = goal.and_then(|goal| self.progress_to(goal));
+        if !progress.is_some_and(|it| it.is_in_reach) {
+            return self.stop_errand(WeenieError::CantGetThere);
+        }
+        let Some(Errand { task, .. }) = self.errand.take() else {
+            return Vec::new();
+        };
+        let mut outputs = self.halt();
+        outputs.extend(self.do_task((self.now_fn)(), task).await);
+        outputs
     }
 
     fn stop_errand(&mut self, reason: WeenieError) -> Vec<Vec<u8>> {

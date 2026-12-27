@@ -89,12 +89,15 @@ impl Connection {
         if let Err(reason) = self.attempt(source, target).await {
             return self.build_use_done(reason);
         }
+        // The client stops walking for the clap.
+        let mut outputs = self.end_errand();
         self.crafting = Some(Crafting {
             source,
             target,
             ends_at: (self.now_fn)() + CLAP_TIME,
         });
-        self.clap()
+        outputs.extend(self.clap());
+        outputs
     }
 
     /// The clap is over. A lot can have happened to the items in the meantime.

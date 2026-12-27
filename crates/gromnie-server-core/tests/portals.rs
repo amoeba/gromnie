@@ -326,6 +326,31 @@ async fn walking_into_a_portal_takes_the_player_there_without_a_message() {
     assert_eq!(events(&received, USED).len(), 0);
 }
 
+/// The client learns that it was teleported before it hears of what's there.
+#[tokio::test]
+async fn a_portal_on_the_way_to_an_npc_ends_the_walk() {
+    let [greeter, ..] = npcs::temporary();
+    let [_, back] = temporary();
+    let npc = npcs::NpcRecord {
+        x: START[0] + 20.0,
+        y: START[1],
+        ..greeter
+    };
+    let store = MemoryStore::new()
+        .with_portals(vec![portal(6.0), back])
+        .with_npcs(vec![npc.clone()]);
+    let server = Server::with_store(Arc::new(store));
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
+    let received = ari.act(USE, &words(&[npc.id])).await;
+    assert_eq!(opcodes(&received), [MOTION]);
+    let received = ari.go(1, [6.0, 0.0, 0.0]).await;
+    let first = |wanted: u32| opcodes(&received).iter().position(|it| *it == wanted);
+    let teleport = first(TELEPORT).unwrap();
+    assert!(first(CREATE_OBJECT).unwrap() > teleport, "the way back");
+    assert!(is_done(&received));
+    assert_eq!(ari.player.conn.wakes_in(), None);
+}
+
 /// The body of an Olthoi is wider than a human's.
 #[tokio::test]
 async fn a_portal_takes_those_whose_own_body_touches_it() {

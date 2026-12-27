@@ -569,7 +569,7 @@ impl Connection {
         // Changes to what the character has don't stop it from going somewhere.
         let presence = self.presence.as_ref();
         let goal = Goal::PickUp(id);
-        if presence.is_some_and(|presence| presence.is_near(goal).is_some()) {
+        if presence.is_some_and(|presence| presence.progress_to(goal).is_some()) {
             return self.go_and_do(Task::Move(request)).await;
         }
         self.do_item_move(request).await

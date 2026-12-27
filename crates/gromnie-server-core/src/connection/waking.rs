@@ -26,7 +26,7 @@ impl Connection {
         let now = (self.now_fn)();
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         if errand.is_some_and(|left| left.is_zero()) {
-            outputs.extend(self.time_out_errand());
+            outputs.extend(self.settle_errand().await);
             return outputs;
         }
         let craft = self.crafting.take_if(|it| it.time_left(now).is_zero());

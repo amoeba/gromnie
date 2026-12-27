@@ -252,13 +252,17 @@ impl Connection {
             }
             outputs.extend(self.build_correction(correction));
         }
+        let passes = followed.passage.is_some();
         if let Some(passage) = followed.passage {
-            outputs.extend(self.end_errand());
             outputs.extend(self.build_passage(passage));
         }
         self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
-        outputs.extend(self.go_on_with_errand(report.takes_over()).await);
+        outputs.extend(if passes {
+            self.end_errand()
+        } else {
+            self.go_on_with_errand(report.takes_over()).await
+        });
         outputs
     }
 

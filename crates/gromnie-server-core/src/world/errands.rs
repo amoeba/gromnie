@@ -31,12 +31,22 @@ pub(crate) enum Manner {
     PickUp,
 }
 
+/// How far someone got.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Progress {
+    pub(crate) here: Position,
+    /// Whether they're as near as the client was told to go.
+    pub(crate) is_near: bool,
+    /// Whether they could do it from here too, if they don't get any nearer.
+    pub(crate) is_in_reach: bool,
+}
+
 /// Where a goal is.
 struct Way {
     target: u32,
     at: Position,
     manner: Manner,
-    is_near: bool,
+    progress: Progress,
 }
 
 impl Presence {
@@ -57,14 +67,18 @@ impl Presence {
             target,
             at,
             manner,
-            is_near: here.is_beside(&at, radius),
+            progress: Progress {
+                here,
+                is_near: here.is_beside(&at, radius),
+                is_in_reach: here.can_reach(&at),
+            },
         })
     }
 
-    /// Whether the character is near enough to its goal. `None` if that's gone.
-    pub(crate) fn is_near(&self, goal: Goal) -> Option<bool> {
+    /// `None` if the goal is gone.
+    pub(crate) fn progress_to(&self, goal: Goal) -> Option<Progress> {
         let state = self.world()?;
-        Some(self.way_to(&state, goal)?.is_near)
+        Some(self.way_to(&state, goal)?.progress)
     }
 
     /// Have the character walk up to something. Returns whether it has to: not if
@@ -73,7 +87,10 @@ impl Presence {
         let Some(mut state) = self.world() else {
             return false;
         };
-        let Some(way) = self.way_to(&state, goal).filter(|way| !way.is_near) else {
+        let Some(way) = self
+            .way_to(&state, goal)
+            .filter(|way| !way.progress.is_near)
+        else {
             return false;
         };
         let Some(session) = state.sessions.get_mut(&self.character) else {

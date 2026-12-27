@@ -5,7 +5,7 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{CombatMode, GameAction, S2CMessage, StanceMode, WeenieError};
+use asheron_rs::enums::{CombatMode, GameAction, GameEvent, S2CMessage, StanceMode, WeenieError};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
 use common::allegiance::words;
@@ -259,7 +259,7 @@ async fn who_never_arrives_gets_an_answer_and_stops() {
     tell(&mut ari, drop_item(apples)).await;
     let failed = Told::Refused(apples, WeenieError::CantGetThere);
     assert_eq!(WeenieError::CantGetThere as u32, 0x39);
-    walk_to(&test, &mut ari, 1, -5.0).await;
+    walk_to(&test, &mut ari, 1, -6.0).await;
     for (message, answer) in [(use_it(npc.id), DONE), (put(apples, test.ari, 0), failed)] {
         ari.send(message).await;
         assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 15);
@@ -326,4 +326,75 @@ async fn logging_off_ends_the_walk() {
     ari.send(use_it(npc.id)).await;
     ari.start_log_off().await;
     assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// Some things are so wide that the client stops a bit further away.
+#[tokio::test]
+async fn who_stops_a_bit_too_early_still_does_it() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    ari.send(use_it(npc.id)).await;
+    let received = walk_to(&test, &mut ari, 1, 7.2).await;
+    assert_eq!(without_motions(received), [], "still walking");
+    test.server.wait(1);
+    assert_eq!(without_motions(ari.woken().await), []);
+    walk_to(&test, &mut ari, 2, 7.3).await;
+    // The same place again
+    walk_to(&test, &mut ari, 3, 7.3).await;
+    assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 1);
+    let received = ari.wake().await;
+    assert!(stops(&received, test.ari));
+    assert_eq!(without_motions(received), [DONE, said]);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// Such as gromnie-client, which can't walk.
+#[tokio::test]
+async fn a_client_that_never_walks_can_use_what_is_within_5_meters() {
+    let npc = npc(4.9);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    let received = ari.send(use_it(npc.id)).await;
+    assert_eq!(walk(&received, test.ari).target.0, npc.id);
+    assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 2);
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    assert_eq!(without_motions(ari.wake().await), [DONE, said]);
+
+    tell(&mut ari, drop_item(apples)).await;
+    walk_to(&test, &mut ari, 1, -4.9).await;
+    ari.send(put(apples, test.ari, 0)).await;
+    assert_eq!(without_motions(ari.wake().await).len(), 4);
+    assert_eq!(test.has().await, [(apples, 5, 0)]);
+}
+
+/// The server tells the client how its character moves then, which replaces the walk.
+#[tokio::test]
+async fn other_motions_end_the_walk() {
+    let npc = npc(12.0);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let flour = test.give(FLOUR, 1).await;
+    let water = test.give(WATER, 1).await;
+    let mut ari = test.play().await;
+    let mode = GameAction::CombatChangeCombatMode;
+    for message in [
+        action(mode.clone(), &[CombatMode::MELEE.bits()]),
+        action(mode, &[CombatMode::NON_COMBAT.bits()]),
+        action(GameAction::InventoryUseWithTargetEvent, &[flour, water]),
+        action(GameAction::CharacterEnterPKLite, &[]),
+    ] {
+        test.server.wait(10);
+        ari.send(use_it(npc.id)).await;
+        let received = ari.send(message).await;
+        assert!(opcodes(&received).contains(&MOTION));
+        let answered = received.iter().filter(|(opcode, payload)| {
+            let event = GameEvent::ItemUseDone as u32;
+            *opcode == GAME_EVENT && payload[8..12] == event.to_le_bytes()
+        });
+        assert_eq!(answered.count(), 1);
+        ari.wake().await; // Whatever that takes
+        let received = walk_to(&test, &mut ari, test.server.now() as u32, 0.0).await;
+        assert!(!opcodes(&received).contains(&GAME_EVENT));
+    }
 }

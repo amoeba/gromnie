@@ -82,13 +82,16 @@ impl Connection {
             outputs.extend(self.build_error(WeenieError::YoureTooBusy));
             return outputs;
         }
+        // The client stops walking when it's told about the stance.
+        let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         // The client only asks for the other modes with something in hand, which
         // `change_stance` refuses too.
         if let Some(presence) = &self.presence {
             presence.change_stance(now, mode != CombatMode::NON_COMBAT);
         }
-        self.drain_mailbox()
+        outputs.extend(self.drain_mailbox());
+        outputs
     }
 
     pub(super) fn handle_attack(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
