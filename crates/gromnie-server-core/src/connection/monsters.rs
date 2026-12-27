@@ -13,7 +13,9 @@ use super::Connection;
 use super::npcs::{Creature, describe_creature};
 use crate::looks::tables::{plain_description, without_type};
 use crate::monsters::Monster;
+use crate::movement::Sequences;
 use crate::protocol;
+use crate::world::chases::Bearing;
 
 pub(super) fn looks(monster: &Monster) -> ObjDesc {
     let plain = plain_description();
@@ -35,9 +37,9 @@ pub(super) fn looks(monster: &Monster) -> ObjDesc {
     }
 }
 
-/// Unlike retail, this leaves out how it moves, as it only stands still. In a fight,
-/// the client sees that with its next swing. `motions` is the number of the latest one.
-fn describe(monster: &Monster, motions: u16) -> ItemCreateObject {
+/// Unlike retail, this leaves out how it moves. In a fight, the client sees that with its
+/// next swing.
+fn describe(monster: &Monster, sequences: &Sequences) -> ItemCreateObject {
     describe_creature(Creature {
         id: monster.id,
         class: monster.class,
@@ -51,7 +53,8 @@ fn describe(monster: &Monster, motions: u16) -> ItemCreateObject {
         // Retail left it out for those that are as big as their setup.
         scale: Some(monster.scale).filter(|scale| *scale != 1.0),
         position: &monster.position,
-        motions_before: motions,
+        motions_before: sequences.movement,
+        positions_before: sequences.position,
         state: PhysicsState::REPORT_COLLISION | PhysicsState::GRAVITY,
         behavior: ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE,
         useability: Usable::SOURCE_UNUSABLE,
@@ -72,9 +75,19 @@ impl Connection {
         }
     }
 
-    pub(super) fn build_monster(&mut self, monster: &Monster, motions: u16) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(monster, motions));
-        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+    pub(super) fn build_monster(&mut self, monster: &Monster, bearing: Bearing) -> Vec<Vec<u8>> {
+        let Bearing { state, course } = bearing;
+        let mut sequences = state.sequences;
+        if course.is_some() {
+            // The client only accepts it if it's newer than the monster.
+            sequences.movement = sequences.movement.wrapping_sub(1);
+        }
+        let payload = protocol::encode_message(&describe(monster, &sequences));
+        let mut outputs = self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload);
+        if let Some(course) = course {
+            outputs.extend(self.build_course(monster.id, &state, course));
+        }
+        outputs
     }
 
     /// Tell the client how healthy someone is. Retail didn't answer about anyone

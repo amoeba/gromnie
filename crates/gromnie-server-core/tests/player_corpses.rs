@@ -33,6 +33,9 @@ fn killer() -> MonsterRecord {
         attack.damage = 1000.0;
     }
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 1.0,
         melee_attack: 1_000_000,

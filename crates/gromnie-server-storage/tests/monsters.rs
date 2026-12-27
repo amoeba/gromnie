@@ -58,8 +58,8 @@ async fn the_operator_can_replace_and_move_monsters() {
             "UPDATE monster_definitions SET name = 'Bob''s Drudge', temporary = 0 WHERE class = {};
              UPDATE monster_definitions SET name = 'Not for long' WHERE class = {};
              UPDATE monster_placements SET x = 1, temporary = 0 WHERE id = {};
-             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn)
-                 SELECT id + 7, class, cell, x, y, z, qw, qz, respawn FROM monster_placements WHERE id = {};",
+             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn, home_radius)
+                 SELECT id + 7, class, cell, x, y, z, qw, qz, respawn, home_radius FROM monster_placements WHERE id = {};",
             first.class, second.class, second.id, first.id
         ))
         .unwrap();

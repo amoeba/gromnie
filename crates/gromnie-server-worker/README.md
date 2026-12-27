@@ -224,6 +224,13 @@ after how many seconds it comes back.
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
 two thirds of it.
 
+`awareness` is from how far away a monster notices players, and `home_radius` how far it
+goes from where it was placed. The server doesn't know where walls, trees and hills are, so
+only use a circle that's flat and open, and look at it in the client. With 0, the monster
+stays where it is. `walk_speed` and `run_speed` are those of its animations, in m/s, before
+`scale` and its skill in `run`. `radius` is that of its setup, and `stops_at` how much space
+it leaves between itself and a player.
+
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which
 players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a

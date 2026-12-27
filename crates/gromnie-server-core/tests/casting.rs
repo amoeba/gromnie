@@ -259,6 +259,8 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
 fn dummy() -> MonsterRecord {
     let [drudge, _] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
         x: SPAWN[0],
         y: SPAWN[1] + 2.0,
         qw: 1.0,

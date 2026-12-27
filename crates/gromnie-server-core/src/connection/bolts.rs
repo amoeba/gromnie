@@ -66,6 +66,7 @@ fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
         scale: None,
         position: &path.start,
         motions_before: 0,
+        positions_before: 0,
         state: STATE | PhysicsState::REPORT_COLLISION | PhysicsState::LIGHTING_ON,
         behavior: ObjectDescriptionFlag::STUCK
             | ObjectDescriptionFlag::ATTACKABLE
