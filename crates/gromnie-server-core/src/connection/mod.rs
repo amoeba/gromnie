@@ -19,6 +19,7 @@ mod casting;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod chests;
 mod combat;
 mod containers;
 mod contracts;

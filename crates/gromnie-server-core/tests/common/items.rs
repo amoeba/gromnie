@@ -4,9 +4,10 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason, EquipMask,
-    GameAction, GameEvent, ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64,
-    S2CMessage, SkillId, TradeSide, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, Command, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason,
+    EquipMask, GameAction, GameEvent, ParentLocation, PropertyBool, PropertyInstanceId,
+    PropertyInt, PropertyInt64, S2CMessage, SkillId, Sound, TradeSide, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -18,13 +19,14 @@ use asheron_rs::gameevents::{
     TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
-    CommunicationTextboxString, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
-    ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize, MovementPositionEvent,
-    QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64, QualitiesUpdateInstanceId,
+    CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
+    ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
+    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
+    QualitiesPrivateUpdateInt64, QualitiesUpdateBool, QualitiesUpdateInstanceId,
     QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::ObjectId;
+use asheron_rs::types::{MovementData, ObjectId};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::npc_emotes::EmoteRecord;
@@ -170,6 +172,11 @@ pub enum Told {
     Taken(u32),
     /// An item disappeared from the world.
     Vanishes(u32),
+    /// Whether a chest is locked now.
+    Locked(u32, bool),
+    /// An object moves like this now, such as a chest that opens.
+    Moves(u32, Command),
+    Hears(u32, Sound),
     Burden(i32),
     Coins(i32),
     Refused(u32, WeenieError),
@@ -238,6 +245,24 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let update: QualitiesUpdateInt = read(payload);
             assert_eq!(update.key, PropertyInt::CurrentWieldedLocation);
             return Told::SlotsAre(update.object_id.0, update.value as u32);
+        }
+        if is(S2CMessage::QualitiesUpdateBool) {
+            let update: QualitiesUpdateBool = read(payload);
+            assert_eq!(update.key, PropertyBool::Locked);
+            return Told::Locked(update.object_id.0, update.value);
+        }
+        if is(S2CMessage::MovementSetObjectMovement) {
+            let update: MovementSetObjectMovement = read(payload);
+            let MovementData::Type0(movement) = update.movement_data else {
+                panic!("{update:?}");
+            };
+            let command = movement.state.forward_command.unwrap();
+            return Told::Moves(update.object_id.0, command);
+        }
+        if is(S2CMessage::EffectsSoundEvent) {
+            let heard: EffectsSoundEvent = read(payload);
+            assert_eq!(heard.volume, 1.0);
+            return Told::Hears(heard.object_id.0, heard.sound_type);
         }
         if is(S2CMessage::ItemParentEvent) {
             let held: ItemParentEvent = read(payload);

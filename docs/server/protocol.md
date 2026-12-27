@@ -54,6 +54,9 @@ commands.
 Lifestones use the same messages as doors, `EffectsSoundEvent`,
 `CommunicationTextboxString`, `QualitiesPrivateUpdateAttribute2ndLevel` from Fighting
 monsters in melee, and `CommunicationWeenieError`.
+Chests use the same messages as doors and corpses, `InventoryUseWithTargetEvent`,
+`EffectsSoundEvent`, `CommunicationTextboxString`, `CommunicationTransientString` and those
+of Carrying items.
 Recall commands also use `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `QualitiesPrivateUpdateAttribute2ndLevel` and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
@@ -98,6 +101,7 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
 | Corpses of monsters | Action | `InventoryNoLongerViewingContents` |
 | Corpses of monsters | Event | `ItemStopViewingObjectContents` |
+| Chests | S2C | `QualitiesUpdateBool` |
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
@@ -251,7 +255,7 @@ a mechanic that's in scope needs it, and move it to that mechanic's row above.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
 
 ## Packet flags
 

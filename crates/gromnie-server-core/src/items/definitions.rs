@@ -20,6 +20,8 @@ use asheron_rs::enums::{
 use serde::Deserialize;
 
 use super::store::{quote, table};
+use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
+use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::Damage;
 use crate::stamps;
 use crate::store::StoreError;
@@ -85,6 +87,8 @@ pub struct Definition {
     pub quest: Option<String>,
     /// The number of the contract that using it gives: see `contracts`.
     pub contract: Option<u32>,
+    /// What it unlocks, if it's a key: whatever has the same `ChestRecord::lock`.
+    pub unlocks: Option<String>,
     /// `CurVitalId`: what whoever eats or drinks it gets back, and how much at most.
     pub vital: Option<u32>,
     pub restores: Option<u32>,
@@ -124,7 +128,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 44] = [
+const COLUMNS: [(&str, Column); 45] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -156,6 +160,7 @@ const COLUMNS: [(&str, Column); 44] = [
     ("bonded", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
+    ("unlocks", Column::OptionalText),
     ("vital", Column::OptionalNumber),
     ("restores", Column::OptionalNumber),
     ("use_sound", Column::OptionalNumber),
@@ -303,6 +308,7 @@ impl Definition {
             number(self.bonded.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
+            self.unlocks.as_deref().map_or("NULL".into(), quote),
             number(self.vital),
             number(self.restores),
             number(self.use_sound),
@@ -324,7 +330,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 31] {
+pub(crate) fn temporary() -> [Definition; 41] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -357,6 +363,7 @@ pub(crate) fn temporary() -> [Definition; 31] {
         bonded: None,
         quest: None,
         contract: None,
+        unlocks: None,
         vital: None,
         restores: None,
         use_sound: None,
@@ -428,12 +435,32 @@ pub(crate) fn temporary() -> [Definition; 31] {
         max_pages: Some(max_pages),
         ..food(class, name, None, icon, setup_id)
     };
-    let bound = |quest: &str, description: &str, definition| Definition {
+    let kept = |description: &str, definition| Definition {
         attuned: Some(AttunedStatus::Attuned as u8),
         bonded: Some(BondedStatus::Bonded as u8),
-        quest: Some(quest.into()),
         description: Some(description.into()),
         ..definition
+    };
+    let bound = |quest: &str, description: &str, definition| Definition {
+        quest: Some(quest.into()),
+        ..kept(description, definition)
+    };
+    // The colors go with what retail sent about these: in the client's data, they pick the
+    // palettes that the ones in the captures had.
+    // TODO: what it protects from, and the spells that it casts on whoever wears it.
+    let pathwarden_armor = |class, part: &str, slots, coverage: CoverageMask, burden, icons| {
+        let (icon, setup_id, clothing_id) = icons;
+        let name = format!("Pathwarden {part}");
+        let armor = Definition {
+            value: 0,
+            burden,
+            coverage: Some(coverage.bits()),
+            ..wearable(class, &name, ItemType::ARMOR, slots, icon, setup_id)
+        };
+        kept(
+            "This piece of armor has been provided to newcomers to Dereth by the Pathwardens.  Once you have found superior armor, you can turn this piece back in to the Pathwardens in Holtburg, Yaraq, Shoushi and Sanamar for additional useful items.",
+            clothing(clothing_id, 20, 0.66, armor),
+        )
     };
     // Retail's also shared a cooldown of 2 seconds.
     let contract = |class, name: &str, contract: ContractId, description: &str| Definition {
@@ -826,6 +853,146 @@ pub(crate) fn temporary() -> [Definition; 31] {
             ),
             ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
         },
+        // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
+        // chest: see `chests`.
+        Definition {
+            scale: Some(0.67),
+            value: 0,
+            burden: 10,
+            ..kept(
+                "Turn this token into one of the Pathwarden Greeters at Holtburg, Yaraq, Shoushi, or Sanamar to receive a key to the Pathwarden Supply Chest.",
+                Definition {
+                    kind: ItemType::MISC.bits(),
+                    behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+                    usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+                    ..food(
+                        PATHWARDEN_TOKEN,
+                        "Pathwarden Token",
+                        None,
+                        0x6495,
+                        0x0200_0A0E,
+                    )
+                },
+            )
+        },
+        // The text is from ACE's world data (v0.9.296), as nobody examined one in the
+        // captures.
+        Definition {
+            usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_REMOTE).bits()),
+            target_kind: Some((ItemType::MISC | ItemType::CONTAINER).bits()),
+            value: 0,
+            burden: 10,
+            max_uses: Some(1),
+            unlocks: Some(PATHWARDEN_LOCK.into()),
+            slots: None,
+            ..kept(
+                "This key unlocks the Pathwarden Supply chests that can be found in Holtburg, Yaraq, Shoushi, and Sanamar.",
+                wearable(
+                    PATHWARDEN_KEY,
+                    "Pathwarden Supply Key",
+                    ItemType::KEY,
+                    EquipMask::empty(),
+                    0x1419,
+                    0x0200_0160,
+                ),
+            )
+        },
+        pathwarden_armor(
+            33597,
+            "Plate Hauberk",
+            EquipMask::from_bits_retain(0x1E00),
+            CoverageMask::from_bits_retain(0x3C00),
+            2500,
+            (0x12F6, 0x0200_00D4, 0x1000_00A5),
+        ),
+        pathwarden_armor(
+            33601,
+            "Plate Leggings",
+            EquipMask::from_bits_retain(0x6000),
+            CoverageMask::from_bits_retain(0x300),
+            2000,
+            (0x0FDC, 0x0200_01A8, 0x1000_0016),
+        ),
+        pathwarden_armor(
+            33605,
+            "Sollerets",
+            EquipMask::from_bits_retain(0x100),
+            CoverageMask::from_bits_retain(0x1_0000),
+            540,
+            (0x0FAD, 0x0200_00DE, 0x1000_028B),
+        ),
+        pathwarden_armor(
+            33606,
+            "Gauntlets",
+            EquipMask::from_bits_retain(0x20),
+            CoverageMask::from_bits_retain(0x8000),
+            900,
+            (0x0FCD, 0x0200_00D8, 0x1000_0011),
+        ),
+        pathwarden_armor(
+            33607,
+            "Helm",
+            EquipMask::from_bits_retain(0x1),
+            CoverageMask::from_bits_retain(0x4000),
+            600,
+            (0x0FCF, 0x0200_00DA, 0x1000_002C),
+        ),
+        // TODO: what mana charges are for, which is to fill items with mana.
+        Definition {
+            kind: ItemType::MANA_STONE.bits(),
+            usable: Some(
+                (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_CONTAINED).bits(),
+            ),
+            target_kind: Some(0x891F),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            sounds: None,
+            effects: None,
+            value: 5500,
+            slots: None,
+            ..wearable(
+                4616,
+                "Great Mana Charge",
+                ItemType::MANA_STONE,
+                EquipMask::empty(),
+                0x32CC,
+                0x0200_04B9,
+            )
+        },
+        // TODO: These two also cast spells on whoever wears them.
+        Definition {
+            attuned: Some(AttunedStatus::Attuned as u8),
+            bonded: Some(BondedStatus::Bonded as u8),
+            value: 0,
+            burden: 250,
+            coverage: Some(0x1_7F00),
+            ..clothing(
+                0x1000_018E,
+                4,
+                0.5,
+                wearable(
+                    40439,
+                    "Pathwarden Robe",
+                    ItemType::CLOTHING,
+                    EquipMask::from_bits_retain(0x7F01),
+                    0x1B92,
+                    0x0200_01A6,
+                ),
+            )
+        },
+        Definition {
+            scale: Some(0.67),
+            value: 50,
+            burden: 60,
+            description: Some("A gearwork compass, may it guide your way.".into()),
+            ..wearable(
+                41513,
+                "Pathwarden Trinket",
+                ItemType::JEWELRY,
+                EquipMask::from_bits_retain(0x400_0000),
+                0x6AA4,
+                0x0200_0179,
+            )
+        },
     ]
 }
 
@@ -841,7 +1008,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' magic_defense ') = 0) OR (name = 'spells' AND instr(sql, ' recovers ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 4') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' magic_defense ') = 0) OR (name = 'spells' AND instr(sql, ' recovers ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 5') = 0))"
     )
 }
 

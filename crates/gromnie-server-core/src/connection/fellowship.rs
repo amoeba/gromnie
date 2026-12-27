@@ -208,6 +208,7 @@ impl Connection {
                     self.build_tenancy(&fixture, &tenancy)
                 }
                 Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),
+                Sighting::LockTurned(id, chest) => self.build_lock_turned(id, chest),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
                 }

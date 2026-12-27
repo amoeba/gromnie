@@ -107,16 +107,46 @@ once, and says something else after that:
    contract Find the Barkeeper.
 2. Buckminster, in the inn, talks about contracts and finishes that one. He gives 9,300
    experience, 500 pyreals and the contract Find the Pathwarden.
-3. Pathwarden Thorolf finishes that one and gives 12,500 experience to those who saw
-   Buckminster. He sends anyone else to him.
+3. Pathwarden Thorolf finishes that one and gives 12,500 experience. He sends those who
+   didn't see Buckminster to him, but takes their token too, and that counts the same.
+
+Every new character starts with a Pathwarden Token, except for Olthoi. Thorolf takes it
+for a key to [the chest beside him](#chests). After that, all three have something else
+to say. Players can't drop the token, the key or the armor, or give or trade them to
+others.
 
 What's still missing:
 
-- The Pathwarden Token, and the key and the chest with armor that Thorolf has for it.
-  He repeats his first line instead of asking for the token. Alcott already wishes
-  players luck after they saw Thorolf, not only once he has the token. What
-  Buckminster says after that is left out.
+- Thorolf taking back the armor, for salvage or the key to another chest.
+- How much the armor protects, the spells on it and on the robe and the trinket, and what
+  the Great Mana Charge is for.
+- The Pathwardens of the other towns, with their chests.
+- A new token for characters from before there were any.
 - The NPCs turning to the player, their clothes, and the sound of getting something.
+
+### Chests
+
+There's one, beside Pathwarden Thorolf in Holtburg. It's locked. His key opens it once,
+and is used up. In the chest are a hauberk, leggings, sollerets, gauntlets, a helm, a
+robe, a trinket and a Great Mana Charge. Players look into it and take things out in the
+same way as from a corpse, one player at a time. When they close it, go away or leave the
+world, it locks again, and what they left in it is gone: the next key finds all eight
+again. Everyone near sees and hears that. After a restart, it's locked too.
+
+All of that, the texts and the chest's looks are from retail captures of January 2017, in
+which 23 players used their key on it. These aren't in the captures, and are as in ACE:
+
+- For 10 seconds, only whoever unlocked the chest can open it. After that, anyone can. It
+  stays unlocked until somebody has opened and closed it.
+- Why a key does nothing: it's for another lock, or the chest is open or unlocked already.
+  The key isn't used up then.
+
+What's in a chest and which key fits is in the world database (`chests` and
+`chest_contents`), which is read once: changes need a restart.
+
+What's still missing: the time that the lid takes to move, others hearing when someone
+tries a locked chest, keys for doors, and chests that stay unlocked or fill up over time.
+Picking locks is undecided, see Advanced crafting below.
 
 ### Lifestones
 
@@ -233,7 +263,7 @@ need the maintainer first.
 | Death | Monsters and players die already, and monsters leave corpses, see above. Players leave a corpse with some of their items, and get vitae | Letting others loot one's corpse, and `/die` |
 | PvP | Fights between Player Killers Lite, then player killers, with retail's altars in Hotel Swank. `/pklite` works already, see above | Experience for killing players, servers where everyone is a player killer |
 | Advanced crafting | Tinkering, salvage and imbues, with the chance shown first. Skill checks, failures and the dialog work already, see Basic crafting above | Random loot, augmentations, dyes, tailoring, lockpicking |
-| Contracts | The rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
+| Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
 | Housing | Everything else about the cottages of Evensong Settlement, which players can [buy and pay rent for](#houses) already: guests and storage. Whoever doesn't pay the rent also loses what's stored. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
 | Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 

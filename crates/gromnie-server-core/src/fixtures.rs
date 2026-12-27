@@ -1,5 +1,6 @@
-//! What stands in the world and stays there: signs, doors, lifestones, and what a house
-//! is made of. See `houses` for what those cost.
+//! What stands in the world and stays there: signs, doors, lifestones, chests, and
+//! what a house is made of. See `houses` for what those cost, and `chests` for what's in
+//! them.
 //!
 //! They're in the world database, as two tables like those of NPCs:
 //! `fixture_definitions` and `fixture_placements`. The server reads them once, so
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::chests::{self, Chest, ChestRecord};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::houses::{self, Grounds, GroundsRecord, HouseRecord, Offer};
 use crate::items::definitions::Definition;
@@ -24,6 +26,7 @@ const DOOR: u32 = 1;
 const HOUSE: u32 = 2;
 const CRYSTAL: u32 = 3;
 const LIFESTONE: u32 = 4;
+const CHEST: u32 = 5;
 
 /// A fixture as it's stored: a row of `fixture_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -35,7 +38,7 @@ pub struct FixtureRecord {
     /// Which definition it has.
     pub class: u32,
     /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, 3 for the
-    /// crystal that sells one, and 4 for a lifestone.
+    /// crystal that sells one, 4 for a lifestone, and 5 for a chest.
     pub kind: u32,
     pub name: String,
     /// What the client shows when a player examines a sign.
@@ -43,7 +46,7 @@ pub struct FixtureRecord {
     pub setup: u32,
     /// Without the 0x06000000 that such IDs start with.
     pub icon: u32,
-    /// How doors, crystals and lifestones move. 0 for the others, which don't.
+    /// How doors, crystals, lifestones and chests move. 0 for the others, which don't.
     pub motions: u32,
     pub value: u32,
     pub burden: u32,
@@ -60,6 +63,8 @@ pub struct FixtureRecord {
     pub house: Option<HouseRecord>,
     /// The house that this object stands for.
     pub grounds: Option<GroundsRecord>,
+    /// The lock of a chest, and what's in it.
+    pub chest: Option<ChestRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +76,7 @@ pub(crate) enum Kind {
     Crystal(Offer),
     /// Whoever uses it comes back to it.
     Lifestone,
+    Chest(Chest),
 }
 
 impl Kind {
@@ -80,6 +86,7 @@ impl Kind {
         match self {
             Self::Door | Self::Lifestone => Some(2.0),
             Self::Crystal(_) => Some(3.0),
+            Self::Chest(_) => Some(1.0),
             Self::Sign | Self::House(_) => None,
         }
     }
@@ -107,14 +114,14 @@ impl Fixture {
         match &self.kind {
             Kind::House(grounds) => grounds.as_ref().map(|it| it.house),
             Kind::Crystal(offer) => Some(offer.number),
-            Kind::Sign | Kind::Door | Kind::Lifestone => None,
+            Kind::Sign | Kind::Door | Kind::Lifestone | Kind::Chest(_) => None,
         }
     }
 }
 
 impl FixtureRecord {
     /// `None` if clients couldn't be told about it. `definitions` has the items
-    /// that houses cost, by class.
+    /// that houses cost and that are in chests, by class.
     pub(crate) fn fixture(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Fixture> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
@@ -127,6 +134,7 @@ impl FixtureRecord {
             }),
             CRYSTAL => Kind::Crystal(self.house?.offer(definitions)?),
             LIFESTONE => Kind::Lifestone,
+            CHEST => Kind::Chest(self.chest?.chest(definitions)?),
             _ => return None,
         };
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
@@ -152,7 +160,7 @@ impl FixtureRecord {
     }
 }
 
-/// The lifestone in Holtburg, and Evensong Settlement, east of there: 8 cottages, each
+/// The lifestone and Pathwarden Thorolf's chest in Holtburg, and Evensong Settlement, east of there: 8 cottages, each
 /// with its door and its crystal, and a sign. Everything about them is from retail
 /// captures of January 2017.
 ///
@@ -270,6 +278,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
             qz: 0.0,
             house: None,
             grounds: None,
+            chest: None,
         },
     );
     let plain = |class, kind, name: &str, setup, icon| FixtureRecord {
@@ -324,6 +333,26 @@ pub fn temporary() -> Vec<FixtureRecord> {
         qz: -0.543991,
         ..plain(509, LIFESTONE, "Life Stone", 0x0200_02EE, 0x1355)
     });
+    fixtures.push(FixtureRecord {
+        id: 0x7A9B_4072,
+        motions: 0x0900_0004,
+        value: 2500,
+        burden: 15_900,
+        cell: 0xA9B4_0022,
+        x: 99.0,
+        y: 29.5,
+        z: 94.0,
+        qw: 1.0,
+        qz: 0.0,
+        chest: Some(chests::temporary()),
+        ..plain(
+            33609,
+            CHEST,
+            "Aluvian Pathwarden Chest",
+            0x0200_007C,
+            0x1020,
+        )
+    });
     fixtures.push(sign);
     fixtures.sort_by_key(|fixture| fixture.id);
     fixtures
@@ -332,7 +361,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
 /// The columns of `fixture_definitions`, apart from `temporary`.
 const DEFINITIONS: [(&str, Column); 9] = [
     ("class", CLASS),
-    ("kind", Column::Number(SIGN, LIFESTONE)),
+    ("kind", Column::Number(SIGN, CHEST)),
     ("name", Column::Name),
     ("text", Column::Text),
     ("setup", ANY),
@@ -385,7 +414,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         &placements,
     );
     let houses = houses::schema(prefix, &fixtures);
-    format!("{definitions} {placements} {houses}")
+    let chests = chests::schema(prefix, &fixtures);
+    format!("{definitions} {placements} {houses} {chests}")
 }
 
 /// Selects `fixture`: a `FixtureRecord` as JSON. Leaves out placements of a class
@@ -402,8 +432,9 @@ pub fn list(prefix: Option<&str>) -> String {
     let fields = fields.join(", ");
     let house = houses::select(prefix, "p.id", "p.class");
     let grounds = houses::select_grounds(prefix, "p.id");
+    let chest = chests::select(prefix, "p.class");
     format!(
-        "SELECT json_object({fields}, 'house', {house}, 'grounds', {grounds}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'house', {house}, 'grounds', {grounds}, 'chest', {chest}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -426,7 +457,7 @@ mod tests {
             |it| it.id = 0x5000_0001, // A player's
             |it| it.id = 0x8000_0000, // An item's
             |it| it.class = MAX_CLASS + 1,
-            |it| it.kind = 5,
+            |it| it.kind = 6,
             |it| it.name = String::new(),
             |it| it.name = "a".repeat(MAX_NAME_LENGTH + 1),
             |it| it.text = "a\nb".into(),

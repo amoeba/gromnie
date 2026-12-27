@@ -14,7 +14,7 @@ use super::{
     MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, definitions,
 };
 use crate::contracts::Tracked;
-use crate::stamps::Stamp;
+use crate::stamps::{Stamp, StampChange};
 use crate::store::StoreError;
 
 /// A move that was made.
@@ -450,8 +450,7 @@ impl Items {
         let new_ids = self.next_ids(new.count())?;
         let mut unused = new_ids.iter().copied();
         if let Some(stamp) = &planned.stamp {
-            let key = (owner, stamp.quest.clone());
-            self.stamps.insert(key, stamp.after);
+            self.add_stamp(owner, stamp);
         }
         for change in &planned.changed {
             let ChangedItem {
@@ -492,6 +491,11 @@ impl Items {
     fn has_stamp(&self, character: u32, planned: &Move) -> bool {
         let stamp = planned.stamp.as_ref();
         stamp.is_none_or(|stamp| self.stamp(character, &stamp.quest) == stamp.before)
+    }
+
+    pub(crate) fn add_stamp(&mut self, character: u32, stamp: &StampChange) {
+        let key = (character, stamp.quest.clone());
+        self.stamps.insert(key, stamp.after);
     }
 
     pub(crate) fn stamp(&self, character: u32, quest: &str) -> Option<Stamp> {
