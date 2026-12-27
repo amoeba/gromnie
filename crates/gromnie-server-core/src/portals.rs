@@ -1,0 +1,356 @@
+//! Portals: where they stand, where they lead, and whom they take.
+//!
+//! They're in the world database, as two tables like those of NPCs:
+//! `portal_definitions` and `portal_placements`. The server reads them once, so
+//! changes need a restart.
+
+use asheron_rs::enums::WeenieError;
+use serde::Deserialize;
+
+use crate::appearance::HeritageBody;
+use crate::fellowship::MAX_MESSAGE_LENGTH;
+use crate::movement::{Jump, Position};
+use crate::npcs::{
+    ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
+    is_readable, table, table_name,
+};
+
+/// What portals can look like. These setups are all shaped the same, and nine out
+/// of ten portals in ACE-World have one of them. The server doesn't know how to
+/// tell who touches the others.
+const SETUPS: [u32; 7] = [
+    0x0200_01B3,
+    0x0200_05D2,
+    0x0200_05D3,
+    0x0200_05D4,
+    0x0200_05D5,
+    0x0200_05D6,
+    0x0200_06F4,
+];
+/// The sphere that players have to touch, in meters: its center above the
+/// portal, and its radius. They're from those setups in `client_portal.dat`.
+const CENTER: f64 = 1.42;
+const RADIUS: f64 = 1.357;
+/// How far apart the places on the way are that are looked at, in meters. It's
+/// far less than the size of the spheres.
+const STEP: f64 = 0.25;
+/// How fast falling gets faster, in m/s²: ACE's `PhysicsGlobals.Gravity`.
+const GRAVITY: f64 = 9.8;
+
+/// A portal as it's stored: a row of `portal_placements` with its definition.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PortalRecord {
+    /// The object's ID, which clients name it by. It's one of those for NPCs, but
+    /// no NPC or monster can have the same.
+    pub id: u32,
+    /// Which definition it has.
+    pub class: u32,
+    pub name: String,
+    /// What the client shows when a player examines it. It can be empty.
+    pub description: String,
+    /// The line about its destination, for the same.
+    pub leads_to: String,
+    /// The levels that a player can have to pass. 0 for no limit.
+    pub min_level: u32,
+    pub max_level: u32,
+    /// What it looks like: one of `SETUPS`.
+    pub setup: u32,
+    /// Where it leads: as for its own place below.
+    pub to_cell: u32,
+    pub to_x: f32,
+    pub to_y: f32,
+    pub to_z: f32,
+    pub to_qw: f32,
+    pub to_qz: f32,
+    /// The landblock in the upper half, and the cell in the lower one.
+    pub cell: u32,
+    /// In meters from the landblock's southwest corner.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Which way it faces, as the W and Z of a quaternion. The others are 0.
+    pub qw: f32,
+    pub qz: f32,
+}
+
+/// A portal that clients can be told about.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Portal {
+    pub(crate) id: u32,
+    pub(crate) class: u32,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) leads_to: String,
+    pub(crate) min_level: u32,
+    pub(crate) max_level: u32,
+    pub(crate) setup: u32,
+    pub(crate) destination: Position,
+    pub(crate) position: Position,
+}
+
+impl PortalRecord {
+    /// `None` if clients couldn't be told about it, or it leads nowhere.
+    pub(crate) fn portal(self) -> Option<Portal> {
+        let to = [self.to_x, self.to_y, self.to_z];
+        let destination = Position::new(self.to_cell, to, [self.to_qw, 0.0, 0.0, self.to_qz])?;
+        let origin = [self.x, self.y, self.z];
+        let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
+        let texts = [&self.name, &self.description, &self.leads_to];
+        let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
+            && self.class <= MAX_CLASS
+            && SETUPS.contains(&self.setup)
+            && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
+            && texts
+                .into_iter()
+                .all(|text| is_readable(text) && text.chars().count() <= MAX_MESSAGE_LENGTH);
+        fits.then_some(Portal {
+            id: self.id,
+            class: self.class,
+            name: self.name,
+            description: self.description,
+            leads_to: self.leads_to,
+            min_level: self.min_level,
+            max_level: self.max_level,
+            setup: self.setup,
+            destination,
+            position,
+        })
+    }
+}
+
+/// How a character got from one place to another.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Way {
+    pub(crate) body: HeritageBody,
+    pub(crate) from: Position,
+    pub(crate) to: Position,
+    /// The jump that it was in at the start.
+    pub(crate) jump: Option<Jump>,
+}
+
+impl Portal {
+    /// Why it doesn't take someone of this level.
+    pub(crate) fn refuses(&self, level: u32) -> Option<WeenieError> {
+        if level < self.min_level {
+            Some(WeenieError::YouAreNotPowerfulEnoughToUsePortal)
+        } else if self.max_level != 0 && level > self.max_level {
+            Some(WeenieError::YouAreTooPowerfulToUsePortal)
+        } else {
+            None
+        }
+    }
+
+    /// Whether someone who went this way came to touch the portal. Whoever did
+    /// already has to leave it first.
+    pub(crate) fn is_entered_on(&self, way: &Way) -> bool {
+        let Way {
+            body,
+            from,
+            to,
+            jump,
+        } = way;
+        if !from.can_see(&self.position, true) {
+            return false;
+        }
+        let [x, y, z] = from.offset_to(&self.position);
+        let (centers, radius) = body.spheres();
+        let touches = |[east, north, up]: [f64; 3]| {
+            let aside = (x - east).hypot(y - north);
+            let reaches = |center| aside.hypot(z + CENTER - up - center) <= RADIUS + radius;
+            centers.into_iter().any(reaches)
+        };
+        let way = from.offset_to(to);
+        let [east, north, up] = way;
+        let length = east.hypot(north).hypot(up);
+        let steps = (length / STEP).ceil() as u32; // Reports can't be far apart
+        !touches([0.0; 3])
+            && (1..=steps).any(|step| {
+                let part = f64::from(step) / f64::from(steps);
+                let [east, north, up] = way.map(|distance| distance * part);
+                let height = jump.and_then(|jump| height_in(&jump, from, [east, north]));
+                // It can have landed and walked on after that.
+                touches([east, north, height.map_or(up, |height| height.max(up))])
+            })
+    }
+}
+
+/// How high someone is in a jump, above `from`, this far to the east and north of
+/// it. `None` if they only jumped up.
+fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f64> {
+    let [x, y, z] = from.offset_to(&jump.takeoff);
+    let [to_east, to_north, up] = jump.velocity.map(f64::from);
+    let speed = to_east.hypot(to_north);
+    let seconds = (east - x).hypot(north - y) / speed;
+    (speed > 0.0).then_some(z + up * seconds - GRAVITY / 2.0 * seconds * seconds)
+}
+
+/// The first ones: into the Cave of Alabree, west of Holtburg, and out of it.
+/// Everything about them is from retail captures of January 2017.
+///
+/// TODO: These are temporary, until there's data for all of them.
+pub fn temporary() -> [PortalRecord; 2] {
+    let cave = PortalRecord {
+        id: 0x7A7B_3007,
+        class: 4937,
+        name: "Cave of Alabree".into(),
+        description: "This is a good adventure for someone who is newly arrived in Dereth.".into(),
+        leads_to: "Cave of Alabree".into(),
+        min_level: 1,
+        max_level: 20,
+        setup: 0x0200_05D2,
+        to_cell: 0x0162_01D1,
+        to_x: 60.0,
+        to_y: -10.0,
+        to_z: 12.0,
+        to_qw: 0.0,
+        to_qz: -1.0,
+        cell: 0xA7B3_0100,
+        x: 117.574,
+        y: 134.945,
+        z: 24.737,
+        qw: -0.675_447_8,
+        qz: 0.737_407_8,
+    };
+    let surface = PortalRecord {
+        id: 0x7016_201D,
+        class: 4938,
+        name: "Surface".into(),
+        description: String::new(),
+        leads_to: "Surface (41.8N, 32.0E).".into(),
+        min_level: 0,
+        max_level: 0,
+        setup: 0x0200_01B3,
+        to_cell: 0xA7B3_001E,
+        to_x: 92.3,
+        to_y: 136.1,
+        to_z: 30.0,
+        to_qw: 0.680_721,
+        to_qz: -0.732_543,
+        cell: 0x0162_01EC,
+        x: 70.352_9,
+        y: -1.447_56,
+        z: 11.937,
+        qw: -std::f32::consts::FRAC_1_SQRT_2,
+        qz: -std::f32::consts::FRAC_1_SQRT_2,
+    };
+    [cave, surface]
+}
+
+/// The columns of `portal_definitions`, apart from `temporary`.
+const DEFINITIONS: [(&str, Column); 13] = [
+    ("class", CLASS),
+    ("name", Column::Name),
+    ("description", Column::Text),
+    ("leads_to", Column::Text),
+    ("min_level", ANY),
+    ("max_level", ANY),
+    ("setup", ANY),
+    ("to_cell", ANY),
+    ("to_x", LENGTH),
+    ("to_y", LENGTH),
+    ("to_z", LENGTH),
+    ("to_qw", LENGTH),
+    ("to_qz", LENGTH),
+];
+
+/// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
+/// database, or `None` for D1.
+pub(crate) fn schema(prefix: Option<&str>) -> String {
+    let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    let place = |place: [f32; 5]| place.map(|number| format!("{number:?}")).join(", ");
+    let portals = temporary();
+    let definitions = portals.each_ref().map(|portal| {
+        let texts = [&portal.name, &portal.description, &portal.leads_to];
+        format!(
+            "{}, {}, {}, {}, {}, {}, {}",
+            portal.class,
+            texts.map(|t| text(t)).join(", "),
+            portal.min_level,
+            portal.max_level,
+            portal.setup,
+            portal.to_cell,
+            place([
+                portal.to_x,
+                portal.to_y,
+                portal.to_z,
+                portal.to_qw,
+                portal.to_qz
+            ]),
+        )
+    });
+    let placements = portals.each_ref().map(|portal| {
+        let place = place([portal.x, portal.y, portal.z, portal.qw, portal.qz]);
+        format!("{}, {}, {}, {place}", portal.id, portal.class, portal.cell)
+    });
+    let definitions = table(
+        &table_name(prefix, "portal_definitions"),
+        &DEFINITIONS,
+        1,
+        &definitions,
+    );
+    let placements = table(
+        &table_name(prefix, "portal_placements"),
+        &PLACEMENTS,
+        1,
+        &placements,
+    );
+    format!("{definitions} {placements}")
+}
+
+/// Selects `portal`: a `PortalRecord` as JSON. Leaves out placements of a class
+/// that has no definition.
+pub fn list(prefix: Option<&str>) -> String {
+    let [definitions, placements] =
+        ["portal_definitions", "portal_placements"].map(|name| table_name(prefix, name));
+    let of_placement = PLACEMENTS.iter().map(|(name, _)| ("p", *name));
+    let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
+    let fields: Vec<String> = of_placement
+        .chain(of_definition)
+        .map(|(table, name)| format!("'{name}', {table}.{name}"))
+        .collect();
+    let fields = fields.join(", ");
+    format!(
+        "SELECT json_object({fields}) AS portal FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_arrives_inside_of_the_next_portal() {
+        let [cave, surface] = temporary().map(|record| record.portal().unwrap());
+        for (from, to) in [(&cave, &surface), (&surface, &cave)] {
+            let distance = from.destination.distance(&to.position);
+            assert!(distance > 5.0, "{}: {distance}", from.name);
+        }
+    }
+
+    #[test]
+    fn clients_are_not_told_about_portals_that_would_confuse_them() {
+        let [good, _] = temporary();
+        assert!(good.clone().portal().is_some());
+        let changes: [fn(&mut PortalRecord); 14] = [
+            |portal| portal.id = 0x5000_0001, // A player's
+            |portal| portal.id = 0x7F00_0000, // For what vendors sell
+            |portal| portal.id = 0x8000_0000, // An item's
+            |portal| portal.class = MAX_CLASS + 1,
+            |portal| portal.name = String::new(),
+            |portal| portal.name = "a".repeat(MAX_NAME_LENGTH + 1),
+            |portal| portal.description = "a".repeat(MAX_MESSAGE_LENGTH + 1),
+            |portal| portal.leads_to = "日本".into(), // Clients can't show it
+            |portal| portal.description = "a\nb".into(),
+            |portal| portal.setup = 0x0200_0001, // Not the shape of a portal
+            |portal| portal.x = 1e6,
+            |portal| portal.to_cell = 0xFFFF_0001, // Off the map
+            |portal| portal.to_z = f32::NAN,
+            |portal| portal.to_qz = 0.5,
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut portal = good.clone();
+            change(&mut portal);
+            assert_eq!(portal.portal(), None, "change {i}");
+        }
+    }
+}

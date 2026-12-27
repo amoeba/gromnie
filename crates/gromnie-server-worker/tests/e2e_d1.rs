@@ -31,7 +31,7 @@ use gromnie_server_core::protocol::{
     build_c2s_packet, parse_fragment,
 };
 use gromnie_server_core::store::{MemoryStore, Store};
-use gromnie_server_core::{monsters, npcs};
+use gromnie_server_core::{monsters, npcs, portals};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -1040,17 +1040,22 @@ async fn held_back_movement_is_told_when_nobody_sends_anything() {
 
 /// The file in `dir` that has the shard database. It depends on the runtime.
 fn shard_file(dir: &Path) -> Option<PathBuf> {
+    file_with(dir, "characters")
+}
+
+/// The file of the database that has this table.
+fn file_with(dir: &Path, table: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).unwrap().find_map(|entry| {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            return shard_file(&path);
+            return file_with(&path, table);
         }
         if path.extension()? != "sqlite" {
             return None;
         }
         let database = rusqlite::Connection::open(&path).unwrap();
-        let has_characters = database.prepare("SELECT id FROM characters").is_ok();
-        has_characters.then_some(path)
+        let has_table = database.prepare(&format!("SELECT 1 FROM {table}")).is_ok();
+        has_table.then_some(path)
     })
 }
 
@@ -1466,6 +1471,55 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     };
     let seen = tokio::time::timeout(Duration::from_secs(20), creatures).await;
     assert!(seen.is_ok(), "never saw {expected:?}");
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// D1 has to accept the schema for portals, and give them back.
+#[tokio::test]
+async fn worker_d1_shows_portals() {
+    if !gate() {
+        return;
+    }
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-portals",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("portals", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    // Both are too far away to be seen, so the operator moves one.
+    let [cave, _] = portals::temporary();
+    let file = file_with(&persist, "portal_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&file).unwrap();
+    let sql = "UPDATE portal_placements SET cell = 0xA9B40019, x = 90.0, y = 7.1, z = 94.005, temporary = 0 WHERE id = ?1";
+    assert_eq!(world.execute(sql, [cave.id]), Ok(1));
+    drop(world);
+
+    let (worker, port) = start("again");
+    let (client, mut events, _) = enter(port, "bob", "Bo").await;
+    let portal = async {
+        loop {
+            if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                ..
+            })) = events.recv().await.unwrap()
+                && object_id == cave.id
+            {
+                break name;
+            }
+        }
+    };
+    let name = tokio::time::timeout(Duration::from_secs(20), portal).await;
+    assert_eq!(name.expect("never saw the portal"), cave.name);
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }
