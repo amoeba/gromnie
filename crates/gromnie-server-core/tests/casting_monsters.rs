@@ -1,0 +1,283 @@
+//! Integration tests for monsters that cast spells. The messages and their order are
+//! those that retail servers sent for Mud Golems in January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::Arc;
+
+use asheron_rs::enums::{ChatFragmentType, Command, GameAction, StanceMode};
+use asheron_rs::messages::s2c::{
+    CommunicationTextboxString, EffectsPlayScriptType, ItemCreateObject, ItemDeleteObject,
+    MovementSetObjectMovement,
+};
+use asheron_rs::types::{MovementData, Origin};
+use common::items::{SPAWN, SPAWN_CELL, read, stand_at};
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::spells;
+use gromnie_server_core::store::{MemoryStore, Store};
+
+/// ACE's `PlayScript.Launch` and `PlayScript.Explode`
+const LAUNCH: i32 = 4;
+const EXPLODE: i32 = 5;
+
+/// A Mud Golem that lives north of where characters enter the world. It always casts, and
+/// nobody resists.
+fn golem(away: f32) -> MonsterRecord {
+    let [.., mut golem] = temporary();
+    golem.spells[0].chance = 1.0;
+    MonsterRecord {
+        cell: SPAWN_CELL,
+        x: SPAWN[0],
+        y: SPAWN[1] + away,
+        z: SPAWN[2],
+        war_magic: 1000,
+        ..golem
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    /// The monster does this, this fast.
+    Does(Command, f32, StanceMode),
+    Stands(StanceMode),
+    Swings,
+    Runs,
+    /// Something flies from here, this fast.
+    Flies(u32, [f32; 3], [f32; 3]),
+    Effect(u32, i32),
+    Gone(u32),
+    Reads(ChatFragmentType, String),
+}
+use Seen::*;
+
+fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
+    let seen = received
+        .iter()
+        .filter_map(|(opcode, payload)| match *opcode {
+            MOTION => {
+                let event: MovementSetObjectMovement = read(payload);
+                if event.object_id.0 != monster.id {
+                    return None;
+                }
+                Some(match event.movement_data {
+                    MovementData::Type0(motion) => {
+                        assert_eq!(motion.autonomous, 0);
+                        let state = motion.state;
+                        match (state.forward_command, state.commands.is_empty()) {
+                            (Some(command), true) => {
+                                Does(command, state.forward_speed.unwrap(), motion.stance)
+                            }
+                            (None, true) => Stands(motion.stance),
+                            _ => Swings,
+                        }
+                    }
+                    MovementData::Type6(_) => Runs,
+                    other => panic!("{other:?}"),
+                })
+            }
+            CREATE_OBJECT => {
+                let object: ItemCreateObject = read(payload);
+                let body = object.physics_description;
+                let speed = body.velocity?;
+                let Origin { location, .. } = body.position.map(|it| Origin {
+                    landcell: it.landcell,
+                    location: it.frame.origin,
+                })?;
+                assert_eq!(object.weenie_description.name, "Shockwave");
+                let start = [location.x, location.y, location.z];
+                Some(Flies(
+                    object.object_id.0,
+                    start,
+                    [speed.x, speed.y, speed.z],
+                ))
+            }
+            DELETE_OBJECT => Some(Gone(read::<ItemDeleteObject>(payload).object_id.0)),
+            0xF755 => {
+                let effect: EffectsPlayScriptType = read(payload);
+                Some(Effect(effect.object_id.0, effect.script_type))
+            }
+            0xF7E0 => {
+                let text: CommunicationTextboxString = read(payload);
+                Some(Reads(text.type_, text.text))
+            }
+            _ => None,
+        });
+    seen.collect()
+}
+
+struct Fight {
+    server: Server,
+    ari: Player,
+    me: u32,
+    monster: MonsterRecord,
+}
+
+impl Fight {
+    async fn with(monster: MonsterRecord) -> Self {
+        Self::in_store(MemoryStore::new(), monster).await
+    }
+
+    /// The player survives a lot. Whether they resist isn't up to chance.
+    async fn in_store(store: MemoryStore, monster: MonsterRecord) -> Self {
+        let store = Arc::new(store.with_monsters(vec![monster.clone()]));
+        let server = Server::with_store(store.clone());
+        let me = server.add("ari", "Ari").await;
+        let mut stats = CharacterStats::new();
+        stats.vitals[0].innate = 10_000;
+        stats.vitals[0].current = 10_000;
+        // Magic Defense comes from focus and self, and is 500 with these.
+        stats.attributes[4].innate = 1750;
+        stats.attributes[5].innate = 1750;
+        store.save_stats(me, &stats).await.unwrap();
+        let mut ari = server.enter("ari", me).await;
+        let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+        ari.send(game_action(loaded, &[])).await;
+        ari.pushed();
+        Self {
+            server,
+            ari,
+            me,
+            monster,
+        }
+    }
+
+    /// Let a tenth of a second pass, as a host does.
+    fn tick(&mut self) -> Vec<Seen> {
+        self.server.wait_millis(100);
+        self.server.world.expire(self.server.now());
+        seen(&self.ari.pushed(), &self.monster)
+    }
+
+    /// Go on until something happens that `is_last`, for 20 seconds at most.
+    fn until(&mut self, is_last: impl Fn(&Seen) -> bool) -> Vec<Seen> {
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            all.extend(self.tick());
+            if all.iter().any(&is_last) {
+                return all;
+            }
+        }
+        panic!("{all:?}");
+    }
+}
+
+fn is_cast(seen: &Seen) -> bool {
+    matches!(seen, Does(Command::CastSpell, ..))
+}
+
+fn is_text(seen: &Seen) -> bool {
+    matches!(seen, Reads(..))
+}
+
+#[tokio::test]
+async fn a_golem_throws_a_shock_wave_at_a_player_whom_it_notices() {
+    let golem = golem(10.0);
+    let mut fight = Fight::with(golem.clone()).await;
+    let begins = fight.until(is_cast);
+    // It doesn't come any closer.
+    let cast = Does(Command::CastSpell, 2.0, StanceMode::HandCombat);
+    assert_eq!(begins, [Stands(StanceMode::HandCombat), cast]);
+
+    let flies = fight.until(|it| matches!(it, Stands(_)));
+    let [Flies(wave, start, speed), Effect(on, LAUNCH), Stands(_)] = flies[..] else {
+        panic!("{flies:?}");
+    };
+    assert_eq!(on, wave);
+    // Two thirds of its height above the ground, as in the captures, and in front of it.
+    assert!((start[2] - SPAWN[2] - 1.529).abs() < 0.001, "{start:?}");
+    assert!((golem.y - start[1] - 1.41).abs() < 0.001, "{start:?}");
+    assert!((13.0..15.0).contains(&-speed[1]), "{speed:?}");
+    assert!(speed[0].abs() < 0.001 && speed[2] < 0.0, "{speed:?}");
+
+    // It can begin the next one already.
+    let mut hits = fight.until(is_text);
+    hits.retain(|it| !is_cast(it));
+    assert_eq!(hits[0], Effect(wave, EXPLODE));
+    assert!(
+        matches!(hits[1], Effect(on, _) if on == fight.me),
+        "{hits:?}"
+    );
+    let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {
+        panic!("{hits:?}");
+    };
+    let text = text.strip_prefix("Critical hit! ").unwrap_or(text);
+    assert!(text.starts_with("Mud Golem "), "{text}");
+    assert!(text.contains("es you for "), "{text}");
+    assert!(text.ends_with(" points with Shock Wave I."), "{text}");
+
+    // It goes on, and the wave is gone after 5 seconds.
+    let more = fight.until(|it| *it == Gone(wave));
+    assert!(more.iter().any(is_cast), "{more:?}");
+    assert!(!more.contains(&Runs), "{more:?}");
+}
+
+#[tokio::test]
+async fn players_can_resist_the_spells_of_monsters() {
+    let mut fight = Fight::with(MonsterRecord {
+        war_magic: 0,
+        ..golem(10.0)
+    })
+    .await;
+    let told = fight.until(is_text);
+    let text = "You resist the spell cast by Mud Golem".into();
+    assert!(told.contains(&Reads(ChatFragmentType::Magic, text)));
+}
+
+#[tokio::test]
+async fn a_spell_does_not_reach_someone_who_got_too_far_away() {
+    let mut spells = spells::temporary().to_vec();
+    for spell in &mut spells {
+        (spell.range, spell.range_per_skill) = (10.0, 0.0);
+    }
+    let store = MemoryStore::new().with_spells(spells);
+    let mut fight = Fight::in_store(store, golem(8.0)).await;
+    fight.until(is_cast);
+    let away = [SPAWN[0], SPAWN[1] - 4.0, SPAWN[2]];
+    fight.ari.send(stand_at(2, away)).await;
+    let told = fight.until(is_text);
+    let text = "Mud Golem tried to cast a spell on you, but was too far away!";
+    let expected = [
+        Reads(ChatFragmentType::Magic, text.into()),
+        Stands(StanceMode::HandCombat),
+    ];
+    assert_eq!(told[..2], expected, "{told:?}");
+}
+
+#[tokio::test]
+async fn a_golem_that_does_not_cast_runs_and_swings() {
+    let mut golem = golem(10.0);
+    golem.spells[0].chance = 0.0;
+    let mut fight = Fight::with(golem).await;
+    let told = fight.until(|it| *it == Swings);
+    assert_eq!(told, [Stands(StanceMode::HandCombat), Runs, Swings]);
+}
+
+/// Its setup is for several golems, and only the textures make it one of mud.
+#[tokio::test]
+async fn a_golem_has_its_own_textures() {
+    let golem = golem(10.0);
+    let store = MemoryStore::new().with_monsters(vec![golem.clone()]);
+    let server = Server::with_store(Arc::new(store));
+    let me = server.add("ari", "Ari").await;
+    let received = server.log_in("ari").await.enter(me).await;
+    let objects = received.iter().filter(|(it, _)| *it == CREATE_OBJECT);
+    let mut objects = objects.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let object = objects.find(|it| it.object_id.0 == golem.id).unwrap();
+    let looks = object.object_description;
+    assert_eq!(looks.palette.map(|id| id.0), Some(0xF46));
+    assert_eq!((looks.texture_count, looks.model_count), (11, 0));
+    let changes = looks.tm_changes.iter();
+    let changes: Vec<_> = changes
+        .map(|it| (it.part_index, it.old_tex_id.0, it.new_tex_id.0))
+        .collect();
+    assert_eq!(changes[..2], [(0, 0x18BA, 0x18B7), (0, 0x18BB, 0x18B8)]);
+    let parts = changes[2..].iter().map(|it| {
+        assert_eq!((it.1, it.2), (0x18BC, 0x18B9));
+        it.0
+    });
+    assert!(parts.eq([1, 2, 4, 5, 7, 8, 9, 11, 12]));
+    assert_eq!(object.physics_description.scale, Some(1.1));
+}

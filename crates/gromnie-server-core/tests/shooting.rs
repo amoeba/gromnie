@@ -171,7 +171,7 @@ fn check_arrow(object: &ItemCreateObject) {
 /// A drudge that stands this far north of where characters enter the world, who look that
 /// way. Every arrow hits it. It doesn't fight back.
 fn dummy(meters: f32) -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
         x: SPAWN[0],
@@ -348,7 +348,7 @@ async fn an_archer_hits_a_monster() {
 /// It's at home 22 m away, where an arrow would fly for 1 s, and comes closer by 1 m/s.
 #[tokio::test]
 async fn an_arrow_hits_a_monster_where_it_has_run_to() {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     let runner = MonsterRecord {
         awareness: 24.0,
         home_radius: 24.0,

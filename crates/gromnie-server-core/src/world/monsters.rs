@@ -8,6 +8,7 @@ use super::deaths::{Fate, Harm};
 use super::enchantments::Imperiled;
 use super::fights::Watched;
 use super::foes::Stage;
+use super::monster_magic::{KnownSpell, Plan};
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::monsters::Monster;
@@ -26,6 +27,10 @@ pub(super) struct Living {
     pub(super) harm: Harm,
     /// What it does, if it's in a fight.
     pub(super) stage: Option<Stage>,
+    /// What it casts sometimes.
+    pub(super) spells: Vec<Arc<KnownSpell>>,
+    /// How it attacks next, if it knows that already.
+    pub(super) plan: Option<Plan>,
     /// Whether it's in the stance for fighting.
     pub(super) is_roused: bool,
     /// The number of its latest motion.
@@ -148,6 +153,10 @@ impl World {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
+            let Some(spells) = self.spells.known_by(store, &monster).await? else {
+                problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
+                continue;
+            };
             let monster = Arc::new(monster);
             let living = Living {
                 placed: monster.clone(),
@@ -155,6 +164,8 @@ impl World {
                 fate: Fate::Alive,
                 harm: Harm::default(),
                 stage: None,
+                spells,
+                plan: None,
                 is_roused: false,
                 motions: 0,
                 positions: 0,

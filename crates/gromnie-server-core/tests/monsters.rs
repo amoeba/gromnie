@@ -40,7 +40,8 @@ fn read<T: ACDataType>(payload: &[u8]) -> T {
 /// A drudge near the spawn point, and a rat. They stay where they are.
 fn pair() -> [MonsterRecord; 2] {
     let mut x = 72.0;
-    temporary().map(|monster| {
+    let [drudge, rat, _] = temporary();
+    [drudge, rat].map(|monster| {
         x += 12.0;
         MonsterRecord {
             cell: 0xA9B4_0019,

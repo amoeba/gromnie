@@ -168,7 +168,7 @@ mod tests {
             .map(|at| u8::from_str_radix(&CAPTURED[at..at + 2], 16).unwrap())
             .collect();
         let retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
-        let [drudge, _] = temporary();
+        let [drudge, ..] = temporary();
         let monster = drudge.monster().unwrap();
         let corpse = Corpse {
             id: retail.object_id.0,

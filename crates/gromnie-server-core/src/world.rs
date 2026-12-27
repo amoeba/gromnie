@@ -65,6 +65,7 @@ pub(crate) mod hooks;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
+mod monster_magic;
 mod monsters;
 mod npcs;
 mod oaths;
@@ -1932,7 +1933,7 @@ mod tests {
     #[tokio::test]
     async fn fights_out_of_view_are_told_until_the_client_forgets_who_is_in_them() {
         let world = in_two_rooms().await;
-        let [mut record, _] = crate::monsters::temporary();
+        let [mut record, ..] = crate::monsters::temporary();
         (record.cell, record.x, record.y, record.z) = (0x0107_0102, 0.0, 0.0, 0.0);
         record.home_radius = 0.0;
         let monster = record.id;
