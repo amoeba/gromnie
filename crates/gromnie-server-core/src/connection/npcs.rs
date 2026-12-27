@@ -26,21 +26,21 @@ use crate::world::{Tell, Used};
 
 // Which fields a PhysicsDesc has. asheron-rs has no names for them. These are
 // from ACE's PhysicsDescriptionFlag.cs.
-const SETUP: u32 = 0x1;
-const MOTION_TABLE: u32 = 0x2;
+pub(super) const SETUP: u32 = 0x1;
+pub(super) const MOTION_TABLE: u32 = 0x2;
 const SCALE: u32 = 0x80;
 const SOUND_TABLE: u32 = 0x800;
 const EFFECT_TABLE: u32 = 0x1000;
-const POSITION: u32 = 0x8000;
+pub(super) const POSITION: u32 = 0x8000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
 // These are from ACProtocol's protocol.xml, and ACE's WeenieHeaderFlag has the same.
 const ITEMS_CAPACITY: u32 = 0x2;
 const CONTAINERS_CAPACITY: u32 = 0x4;
-const USABLE: u32 = 0x10;
-const USE_RADIUS: u32 = 0x20;
+pub(super) const USABLE: u32 = 0x10;
+pub(super) const USE_RADIUS: u32 = 0x20;
 const RADAR_COLOR: u32 = 0x10_0000;
-const RADAR_BEHAVIOR: u32 = 0x80_0000;
+pub(super) const RADAR_BEHAVIOR: u32 = 0x80_0000;
 
 /// The icon of 62 of the 69 NPCs in the captures, without the 0x06000000 that
 /// such IDs start with.
@@ -239,7 +239,7 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
-    /// Use something: a book that the character carries, or an NPC. The client
+    /// Use something: a book that the character carries, an NPC or a portal. The client
     /// waits until it's told that this is done, so there's always an answer.
     pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_use(action_data) else {
@@ -257,7 +257,7 @@ impl Connection {
                 outputs.extend(self.build_use_done(WeenieError::None));
                 outputs
             }
-            Ok(None) => self.use_npc(target),
+            Ok(None) => self.use_object(now, target),
             Err(reason) => self.build_use_done(reason),
         }
     }
@@ -269,12 +269,17 @@ impl Connection {
         self.build_ordered_game_event(id, GameEvent::ItemUseDone as u32, &payload)
     }
 
-    fn use_npc(&mut self, target: u32) -> Vec<Vec<u8>> {
-        let used = self.presence.as_ref().and_then(|p| p.use_object(target));
+    fn use_object(&mut self, now: f64, target: u32) -> Vec<Vec<u8>> {
+        let presence = self.presence.as_ref();
+        let used = presence.and_then(|p| p.use_object(target));
+        if let Some(Used::Portal(portal)) = &used {
+            let passage = presence.and_then(|p| p.pass(now, portal));
+            return self.build_portal_used(passage);
+        }
         // In the captures, this nearly always came before what the NPC said.
         let mut outputs = self.build_use_done(WeenieError::None);
         match used {
-            None | Some(Used::Nothing) => {}
+            None | Some(Used::Nothing | Used::Portal(_)) => {}
             // TODO: Retail walked the player there, turned the NPC to them, and
             // had many NPCs wave or nod.
             Some(Used::TooFar) => {

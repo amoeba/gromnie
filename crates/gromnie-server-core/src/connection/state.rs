@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
+use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
 use crate::throttle::Throttle;
@@ -50,6 +51,10 @@ const PAGE_CHANGES: (u32, f64) = (10, 3.0);
 pub(crate) struct ItemSequences {
     /// Of which pack it's in.
     pub(crate) container: u8,
+    /// Of who wears or holds it.
+    pub(crate) wielder: u8,
+    /// Of where they do.
+    pub(crate) slots: u8,
     /// Of how many there are.
     pub(crate) amount: u8,
     /// Of where it is in the world.
@@ -187,6 +192,8 @@ pub(crate) struct FlowState {
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// What the player carries, as far as the client knows.
     pub(crate) load: Load,
+    /// What the character wears and looks like.
+    pub(crate) wardrobe: Wardrobe,
     /// Update sequence numbers of what all items weigh and are worth, by
     /// `PropertyInt`.
     pub(crate) item_totals: HashMap<u32, u8>,
@@ -243,6 +250,7 @@ impl FlowState {
             page_changes: Throttle::new(PAGE_CHANGES.0, PAGE_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),
+            wardrobe: Wardrobe::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
         }
@@ -268,6 +276,29 @@ impl FlowState {
         self.motion_table_sequence = 0;
         self.item_sequences.clear();
         self.load = Load::default();
+        self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asheron_rs::enums::CoverageMask;
+
+    use super::*;
+    use crate::looks::Hue;
+    use crate::looks::clothing::Worn;
+
+    #[test]
+    fn the_next_character_does_not_wear_the_clothes_of_the_last() {
+        let mut flow = FlowState::new();
+        flow.wardrobe.clothes = vec![Worn {
+            coverage: CoverageMask::HEAD,
+            clothing_id: 1,
+            palette_template: 1,
+            hue: Hue::from_bits(0).unwrap(),
+        }];
+        flow.forget_character();
+        assert!(flow.wardrobe.clothes.is_empty());
     }
 }

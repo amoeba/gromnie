@@ -38,9 +38,10 @@ pub(crate) struct Gift {
 /// What a client has to be told about what others did.
 #[derive(Debug, Default)]
 pub(crate) struct Deliveries {
-    /// Those that the client still shows on the ground. They have to leave that
-    /// first, or the client would lose them later.
+    /// Those that the client still shows on the ground, or in someone's hand. They
+    /// have to leave that first, or the client would lose them later.
     pub(crate) left_ground: Vec<u32>,
+    pub(crate) put_away: Vec<u32>,
     pub(crate) deliveries: Vec<Delivery>,
 }
 
@@ -104,12 +105,22 @@ impl Presence {
             .map(|session| std::mem::take(&mut session.deliveries))
             .unwrap_or_default();
         drop(state);
-        let ids = deliveries.iter().filter_map(Delivery::new_item);
-        let left_ground = ids
-            .filter(|id| self.seen_items.remove(id).is_some())
-            .collect();
+        let new = deliveries.iter().filter_map(Delivery::new_item);
+        let left_ground = new
+            .clone()
+            .filter(|id| self.seen_items.remove(id).is_some());
+        let left_ground = left_ground.collect();
+        let came = deliveries.iter().flat_map(|delivery| delivery.changes().1);
+        let mut put_away = Vec::new();
+        for id in new.chain(came.map(|item| item.id)) {
+            let mut others = self.seen.values_mut();
+            if others.any(|seen| seen.held.remove(&id).is_some()) {
+                put_away.push(id);
+            }
+        }
         Deliveries {
             left_ground,
+            put_away,
             deliveries,
         }
     }

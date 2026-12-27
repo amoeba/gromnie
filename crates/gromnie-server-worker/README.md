@@ -116,6 +116,12 @@ Monsters work the same way, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
 NPC.
 
+So do portals, with `portal_definitions` and `portal_placements`. A definition also
+says where the portal leads (`to_cell` and so on), and from which level to which
+players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
+monster, and its `setup` has to be one of `SETUPS` in
+`crates/gromnie-server-core/src/portals.rs`.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this

@@ -28,6 +28,7 @@ use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
+use crate::portals::Portal;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
@@ -37,9 +38,11 @@ mod examine;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
+pub(crate) mod holding;
 mod monsters;
 mod npcs;
 mod oaths;
+mod portals;
 mod staff;
 pub(crate) mod trades;
 
@@ -47,6 +50,7 @@ pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
+pub(crate) use portals::Passage;
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -98,6 +102,7 @@ pub struct World {
     npcs: npcs::Npcs,
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    portals: portals::Portals,
 }
 
 /// What others see of a character.
@@ -232,6 +237,7 @@ pub(crate) enum Sighting {
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
     MonsterAppeared(Arc<Monster>),
+    PortalAppeared(Arc<Portal>),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -240,6 +246,10 @@ pub(crate) enum Sighting {
     Left(u32),
     ItemAppeared(Item, Position),
     ItemLeft(u32),
+    /// Someone has an item in their hand.
+    Holds(holding::Held),
+    /// Someone doesn't have this item in their hand anymore.
+    PutAway(u32),
     /// Another player did something with this one.
     Received(Delivery),
 }
@@ -351,12 +361,16 @@ struct Session {
     /// What others did with the player since the last look.
     deliveries: Vec<Delivery>,
     refuses_gifts: bool,
+    /// What the character has in its hands.
+    held: Vec<Item>,
     ignores_trades: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// When the character is gone, if it's logging off. Its connection may be
     /// gone already.
     leaves_at: Option<f64>,
+    /// When the character last went through a portal.
+    passed_portal_at: Option<f64>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -396,6 +410,7 @@ impl Default for World {
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            portals: portals::Portals::default(),
         }
     }
 }
@@ -596,9 +611,11 @@ impl World {
                 waits_for_page: false,
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
+                held: Vec::new(),
                 ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,
                 leaves_at: None,
+                passed_portal_at: None,
                 behind: false,
             },
         );
@@ -616,6 +633,7 @@ impl World {
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeSet::new(),
             seen_monsters: BTreeSet::new(),
+            seen_portals: BTreeSet::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -745,6 +763,8 @@ pub(crate) struct Presence {
     seen_npcs: BTreeSet<u32>,
     /// The same for monsters.
     seen_monsters: BTreeSet<u32>,
+    /// The same for portals.
+    seen_portals: BTreeSet<u32>,
     attempts: examine::Attempts,
 }
 
@@ -754,6 +774,7 @@ struct Seen {
     /// What it was told last.
     told: Sequences,
     visibility: Visibility,
+    held: holding::SeenHeld,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
 }
@@ -1044,6 +1065,11 @@ impl Presence {
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         let deliveries = std::mem::take(&mut session.deliveries);
+        // The client gets to know these again, so whoever holds them has to come
+        // after that.
+        let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
+        // Only once an item left the place where it was, someone can hold it.
+        let mut held = Vec::new();
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
@@ -1065,9 +1091,22 @@ impl Presence {
                         seen.visibility = changes.visibility.unwrap_or(seen.visibility);
                         sightings.push(Sighting::Moved(*id, changes));
                     }
+                    if let Some(session) = session {
+                        for id in &new_items {
+                            let was_held = seen.held.remove(id).is_some();
+                            sightings.extend(was_held.then_some(Sighting::PutAway(*id)));
+                        }
+                        let (gone, new) = holding::look(session, &mut seen.held);
+                        sightings.extend(gone.into_iter().map(Sighting::PutAway));
+                        held.extend(new);
+                    }
                     true
                 }
                 (Some(_), None) if left_behind_by.contains(id) => {
+                    // This doesn't look at them until they're gone or back, but
+                    // someone else may get the item before.
+                    let held = std::mem::take(&mut seen.held);
+                    sightings.extend(held.into_keys().map(Sighting::PutAway));
                     let hidden = seen.visibility.next(true);
                     sightings.push(Sighting::Vanished(*id, hidden));
                     seen.gone_at = Some(now + VANISHING_TIME);
@@ -1100,15 +1139,17 @@ impl Presence {
         arrivals.sort_by_key(|session| session.token);
         for session in arrivals {
             let body = *session.body.state();
-            let seen = Seen {
+            let mut seen = Seen {
                 token: session.token,
                 told: Changes::on_arrival(&body).told(),
                 visibility: Visibility {
                     hidden: body.hidden,
                     number: 0,
                 },
+                held: Default::default(),
                 gone_at: None,
             };
+            held.extend(holding::look(session, &mut seen.held).1);
             self.seen.insert(session.avatar.id, seen);
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
         }
@@ -1119,8 +1160,10 @@ impl Presence {
         sightings.extend(deliveries.into_iter().map(Sighting::Received));
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
+        sightings.extend(held);
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings.extend(state.monsters.look(&here, &mut self.seen_monsters));
+        sightings.extend(self.world.portals.look(&here, &mut self.seen_portals));
         sightings
     }
 
@@ -1135,10 +1178,16 @@ impl Presence {
     }
 
     /// Show everyone near what the character looks like now. Returns the number of
-    /// the change, unless another connection plays the character now.
+    /// the change, unless another connection plays the character now, or a swap took
+    /// clothes that this look may still have. The look has to change again then.
     pub(crate) fn restyle(&self, now: f64, look: Arc<Look>) -> Option<u16> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
+        let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
+        if gave.any(|item| item.worn_in().is_some() && item.stack.definition.clothing_id.is_some())
+        {
+            return None;
+        }
         session.avatar.appearance.look = Some(look);
         let number = session.body.change_look();
         state.announce(self.character, now);
@@ -1215,6 +1264,8 @@ impl Drop for Presence {
 mod tests {
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::items::{Item, Stack, WORN};
+    use asheron_rs::enums::EquipMask;
 
     fn fellow(id: u32) -> Fellow {
         Fellow::new(id, &format!("Player {id}"), &CharacterStats::new())
@@ -1258,6 +1309,7 @@ mod tests {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
+            Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),
@@ -1265,7 +1317,12 @@ mod tests {
             Sighting::Left(id) => format!("-{id}"),
             Sighting::ItemAppeared(item, _) => format!("+{:x}", item.id),
             Sighting::ItemLeft(id) => format!("-{id:x}"),
-            Sighting::Received(delivery) => format!("{delivery:?}"),
+            Sighting::Holds(held) => format!("{} holds {}", held.by, held.item.id),
+            Sighting::PutAway(id) => format!("{id} is put away"),
+            Sighting::Received(Delivery::Gift(gift)) => {
+                format!("{} from {}", gift.item.id, gift.from)
+            }
+            Sighting::Received(Delivery::Trade(event)) => format!("{event:?}"),
         };
         sightings.iter().map(name).collect()
     }
@@ -1374,6 +1431,91 @@ mod tests {
         assert_eq!(names(&watcher.look(0.0)), ["-2", "+2"]);
         assert_eq!(names(&old.look(0.0)), [""; 0]);
         assert_eq!(names(&new.look(0.0)), ["+1"]);
+    }
+
+    fn held_dagger() -> Item {
+        let mut definitions = crate::items::definitions::temporary().into_iter();
+        let dagger = definitions.find(|kind| kind.name == "Dagger").unwrap();
+        Item {
+            id: 0x8000_0001,
+            stack: Stack::new(dagger, 1).unwrap(),
+            container: WORN,
+            place: EquipMask::MELEE_WEAPON.bits(),
+        }
+    }
+
+    /// The partner's connection can finish the swap at any time, so also while the
+    /// player's own one is at the end of a move that was stored before.
+    #[test]
+    fn nobody_holds_what_a_swap_took() {
+        let world = Arc::new(World::new());
+        let mut watcher = enter(&world, fellow(1), 0);
+        let mut holder = enter(&world, fellow(2), 0);
+        let dagger = held_dagger();
+        let before_swap = [dagger.clone()];
+        holder.hold(&before_swap);
+        watcher.look(0.0);
+        holder.look(0.0);
+
+        holder.start_trade(0.0, 1).unwrap();
+        holder.offer(0.0, dagger.clone()).unwrap();
+        let ids = [dagger.id];
+        let stamp = world.lock().trades.stamp_of(2);
+        assert_eq!(
+            holder.accept_trade(9.0, stamp, &ids, &[]),
+            trades::Consent::Given
+        );
+        let consent = watcher.accept_trade(9.0, stamp, &[], &ids);
+        let trades::Consent::Complete(swap) = consent else {
+            panic!("{consent:?}");
+        };
+        let received = Item {
+            container: 0,
+            ..dagger.clone()
+        };
+        let swapped = |partner, gave, got| trades::Swapped { partner, gave, got };
+        let result = [
+            swapped(2, vec![], vec![received]),
+            swapped(1, vec![dagger], vec![]),
+        ];
+        watcher.finish_swap(9.0, &swap, Ok(result));
+        holder.hold(&before_swap);
+        assert!(world.lock().sessions[&2].held.is_empty());
+        let seen = names(&watcher.look(9.0));
+        assert_eq!(seen[0], "2147483649 is put away");
+        assert!(!seen.iter().any(|name| name.contains("holds")), "{seen:?}");
+    }
+
+    /// The item can turn up elsewhere while they're vanishing, but a client has one
+    /// place for it.
+    #[test]
+    fn someone_who_vanishes_does_not_keep_what_they_held() {
+        let world = Arc::new(World::new());
+        let mut watcher = enter(&world, fellow(1), 0);
+        let holder = enter(&world, fellow(2), 0);
+        let mut item = held_dagger();
+        holder.hold(std::slice::from_ref(&item));
+        assert_eq!(names(&watcher.look(0.0)), ["+2", "2 holds 2147483649"]);
+
+        let far = crate::movement::Position {
+            cell: 0x0101_0025,
+            ..crate::movement::Position::HOLTBURG
+        };
+        {
+            let mut state = world.lock();
+            let watching = state.sessions.get_mut(&1).unwrap();
+            watching.left_behind_by.insert(2);
+            watching.body.teleport(0.0, far);
+            watching.body.take_visibility();
+        }
+        let seen = names(&watcher.look(0.0));
+        assert_eq!(seen, ["2147483649 is put away", "~2"]);
+
+        holder.hold(&[]);
+        (item.container, item.place) = (0, 0);
+        let from = "Player 2".into();
+        holder.hand_over(0.0, 1, gifts::Gift { from, item });
+        assert_eq!(names(&watcher.look(0.0)), ["2147483649 from Player 2"]);
     }
 
     #[test]

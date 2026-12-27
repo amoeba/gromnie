@@ -7,12 +7,13 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::PropertyDataId;
+use asheron_rs::enums::{EquipMask, PropertyDataId};
 use asheron_rs::gameevents::CharacterStartBarber;
-use asheron_rs::messages::s2c::{ItemObjDescEvent, QualitiesPrivateUpdateDataId};
+use asheron_rs::messages::s2c::QualitiesPrivateUpdateDataId;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::ObjDesc;
+use common::items::{CAP, Told, told, wear};
 use common::looks::*;
+use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::looks::Looks;
 use gromnie_server_core::looks::tables::{LookTable, Tables};
@@ -21,7 +22,6 @@ use gromnie_server_core::store::MemoryStore;
 
 const START_BARBER: u32 = 0x75;
 const FINISH_BARBER: u32 = 0x311;
-const OBJ_DESC_EVENT: u32 = 0xF625;
 const PRIVATE_UPDATE_DATA_ID: u32 = 0x2D7;
 const TEXTBOX_STRING: u32 = 0xF7E0;
 
@@ -123,17 +123,6 @@ fn started(received: &[Received]) -> Form {
         start.option1 as u32,
         start.option2 as u32,
     ]
-}
-
-/// Whose look changed and how, and the number of the change.
-fn changed(received: &[Received]) -> (u32, ObjDesc, u16) {
-    let payload = only(received, OBJ_DESC_EVENT);
-    let mut reader = Cursor::new(payload);
-    let event = ItemObjDescEvent::read(&mut reader).unwrap();
-    assert!(payload.len() as u64 - reader.position() < 4, "only padding");
-    assert_eq!(event.instance_sequence, 1, "the instance of the character");
-    let number = event.visual_desc_sequence;
-    (event.object_id.0, event.object_description, number)
 }
 
 /// The only thing that the client was told.
@@ -438,7 +427,7 @@ async fn empyreans_can_walk_instead_of_floating() {
         looks: [((EMPYREAN, FEMALE), looks)].into(),
         ..Tables::default()
     };
-    store.inner.set_look_tables(tables).unwrap();
+    store.inner.set_look_tables(tables.clone()).unwrap();
     let choice = Choice {
         heritage: EMPYREAN,
         gender: FEMALE,
@@ -471,9 +460,9 @@ async fn empyreans_can_walk_instead_of_floating() {
     // Someone who entered without a look floats, whatever is stored.
     shop.player.log_off().await;
     shop.server.wait(60);
-    shop.store.failing_looks.store(true, Ordering::Relaxed);
+    shop.store.inner.set_look_tables(Tables::default()).unwrap();
     shop.player = shop.server.enter("Bones", shop.id).await;
-    shop.store.failing_looks.store(false, Ordering::Relaxed);
+    shop.store.inner.set_look_tables(tables).unwrap();
     assert_eq!(started(&shop.open().await), form);
     assert_eq!(motion(&shop.finish(form).await), EARTHBOUND);
 
@@ -534,4 +523,94 @@ async fn others_see_a_new_look_next_to_an_npc() {
     assert_eq!(opcodes(&received), [OBJ_DESC_EVENT], "nothing about NPCs");
     let (id, look, _) = changed(&received);
     assert_eq!((id, shown(&look)), (shop.id, new_look()));
+}
+
+/// The barber only changes the body, not what's worn over it.
+#[tokio::test]
+async fn worn_items_stay_on_at_the_barber() {
+    let mut shop = Shop::new(CHOICE).await;
+    let cap = shop.store.give("Bones", CAP, 1).await;
+    shop.player.send(wear(cap, EquipMask::HEAD)).await;
+    shop.watcher.pushed();
+    shop.open().await;
+    let received = shop.player.send(finish(NEW_FORM)).await;
+    let (_, own, _) = changed(&received);
+    let (parts, palettes, _) = shown(&own);
+    assert_eq!(parts, [(HEAD, CAP_MODEL)]);
+    assert_eq!(palettes[1..], new_look().1, "the rest is new");
+    assert_eq!(changed(&shop.watcher.pushed()).1, own);
+}
+
+/// The new look only shows up once, and without what a swap took meanwhile.
+#[tokio::test]
+async fn a_swap_can_take_clothes_during_a_visit() {
+    for uses in 0..=2 {
+        let mut shop = Shop::new(CHOICE).await;
+        let watcher = shop.store.find("Watcher").await;
+        let cap = shop.store.give("Bones", CAP, 1).await;
+        shop.player.send(wear(cap, EquipMask::HEAD)).await;
+        let started = told(&shop.player.send(open(watcher)).await);
+        let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+            panic!("{started:?}");
+        };
+        shop.player.send(offer(cap)).await;
+        shop.open().await;
+        shop.server.wait(2);
+        shop.player.send(accept(*stamp, &[cap], &[])).await;
+        shop.watcher.pushed();
+        let finishing = shop.player.send(finish(NEW_FORM));
+        let finishing = shop.store.start_after(uses, finishing);
+        shop.watcher.send(accept(*stamp, &[], &[cap])).await;
+        let mut received = finishing.await;
+        received.extend(shop.player.pushed());
+        let looks = opcodes(&received).into_iter();
+        let looks = looks.filter(|opcode| *opcode == OBJ_DESC_EVENT);
+        assert_eq!(looks.count(), 1, "after {uses} uses");
+        assert_eq!(shown(&changed(&received).1), new_look());
+    }
+}
+
+/// The same if the player heard of the swap right before.
+#[tokio::test]
+async fn a_swap_can_take_clothes_right_before_a_new_look() {
+    let mut shop = Shop::new(CHOICE).await;
+    let watcher = shop.store.find("Watcher").await;
+    let cap = shop.store.give("Bones", CAP, 1).await;
+    shop.player.send(wear(cap, EquipMask::HEAD)).await;
+    let started = told(&shop.player.send(open(watcher)).await);
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    shop.player.send(offer(cap)).await;
+    shop.open().await;
+    shop.server.wait(2);
+    shop.watcher.send(accept(*stamp, &[], &[cap])).await;
+    shop.player.send(accept(*stamp, &[cap], &[])).await;
+    shop.watcher.pushed();
+    let received = shop.finish(NEW_FORM).await;
+    assert_eq!(shown(&changed(&received).1), new_look());
+    assert!(!opcodes(&shop.player.pushed()).contains(&OBJ_DESC_EVENT));
+}
+
+/// It's only needed for someone who entered before the operator imported it.
+#[tokio::test]
+async fn a_look_whose_clothes_fail_to_load_isnt_saved() {
+    let mut shop = Shop::new(DRESSED).await;
+    shop.player.log_off().await;
+    shop.server.wait(60);
+    shop.store.inner.set_look_tables(Tables::default()).unwrap();
+    shop.player = shop.server.enter("Bones", shop.id).await;
+    shop.store.inner.set_look_tables(tables()).unwrap();
+    shop.watcher.pushed();
+    let before = stored(&shop.server, shop.id).await;
+    shop.open().await;
+    shop.store.failing_clothing.store(true, Ordering::Relaxed);
+    assert_eq!(text(&shop.finish(NEW_FORM).await), NOT_SAVED);
+    assert_eq!(stored(&shop.server, shop.id).await, before);
+    shop.store.failing_clothing.store(false, Ordering::Relaxed);
+    shop.open().await;
+    let own = changed(&shop.finish(NEW_FORM).await);
+    let parts = shown(&own.1).0;
+    assert!(parts.contains(&(CHEST, 0x802)), "{parts:x?}");
+    assert_eq!(changed(&shop.watcher.pushed()), own);
 }

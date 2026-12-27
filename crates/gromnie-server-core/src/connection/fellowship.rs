@@ -193,6 +193,7 @@ impl Connection {
                 Sighting::Appeared(avatar, state) => self.build_appearance(&avatar, state),
                 Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::MonsterAppeared(monster) => self.build_monster(&monster),
+                Sighting::PortalAppeared(portal) => self.build_portal(&portal),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
                 }
@@ -201,7 +202,14 @@ impl Connection {
                 Sighting::Left(id) => self.build_player_delete_object(id),
                 Sighting::ItemAppeared(item, spot) => self.build_ground_item(&item, spot),
                 Sighting::ItemLeft(id) => self.build_ground_item_gone(id),
-                Sighting::Received(delivery) => self.build_delivery(delivery),
+                Sighting::Holds(held) => self.build_held_item(&held),
+                Sighting::PutAway(id) => self.build_put_away(id),
+                Sighting::Received(delivery) => {
+                    let clothes = self.flow.wardrobe.clothes.clone();
+                    let mut told = self.build_delivery(delivery);
+                    told.extend(self.show_clothes(&clothes));
+                    told
+                }
             });
         }
         outputs
