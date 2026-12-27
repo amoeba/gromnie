@@ -257,7 +257,8 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
 /// A drudge that stands 2 m north of where characters enter the world, who look that
 /// way. It doesn't fight back.
 fn dummy() -> MonsterRecord {
-    let [drudge, ..] = temporary();
+    let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     MonsterRecord {
         cell: 0xA9B4_0019,
         z: SPAWN[2],
@@ -889,6 +890,7 @@ async fn a_spell_ends_a_walk_that_began_during_the_turn() {
 /// A drudge that always hits, and kills whoever it hits.
 fn killer() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     for attack in &mut drudge.attacks {
         attack.damage = 1000.0;
     }
@@ -997,6 +999,41 @@ async fn monsters_can_resist() {
     ];
     assert_eq!(mage.wait(0.5).await, expected);
     assert!(answers(&bo.pushed()).contains(&resists));
+}
+
+/// Some monsters only fight those who attacked them. A spell that they resist is enough.
+#[tokio::test]
+async fn a_spell_provokes_a_peaceful_monster() {
+    let [drudge, ..] = temporary();
+    let peaceful = MonsterRecord {
+        magic_defense: 100_000,
+        peaceful: 1,
+        attacks: drudge.attacks,
+        ..dummy()
+    };
+    for spell in [HARM_OTHER, SHOCK_WAVE] {
+        let mut mage = Mage::ready(wizard(), std::slice::from_ref(&peaceful)).await;
+        let mut hears = async |spell: Option<u32>| {
+            if let Some(spell) = spell {
+                mage.cast(spell, peaceful.id).await;
+            }
+            let mut told = Vec::new();
+            for _ in 0..50 {
+                mage.test.server.wait_millis(100);
+                mage.test.server.world.expire(mage.test.server.now());
+                told.extend(answers(&mage.ari.woken().await));
+                told.extend(answers(&mage.ari.pushed()));
+            }
+            told
+        };
+        let swings = Other(S2CMessage::MovementSetObjectMovement as u32);
+        let told = hears(None).await;
+        assert!(!told.contains(&swings), "{told:?}");
+        let told = hears(Some(spell)).await;
+        let resists = Says(MAGIC, "Drudge Skulker resists your spell".into());
+        assert!(told.contains(&resists), "{told:?}");
+        assert!(told.contains(&swings), "{told:?}");
+    }
 }
 
 #[tokio::test]

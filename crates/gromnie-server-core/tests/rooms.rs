@@ -70,7 +70,8 @@ fn cell(room: u16) -> u32 {
 fn furnished(room: u16) -> FlakyStore {
     let (cell, x, y, z) = (cell(room), x(room), ASIDE, 0.0);
     let [npc, ..] = npcs::temporary();
-    let [monster, ..] = monsters::temporary();
+    let [mut monster, ..] = monsters::temporary();
+    monster.idles.clear();
     let [_, portal, ..] = portals::temporary();
     let [_, item, ..] = placements::temporary();
     let mut store = FlakyStore::default();

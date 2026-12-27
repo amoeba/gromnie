@@ -28,6 +28,7 @@ const CREATURE: u32 = 0x100;
 const DECEIVE: u32 = 0x09;
 const SHOW_BIRTH: u32 = 0x1C;
 const SHOW_AGE: u32 = 0x1D;
+const SHOW_DEATHS: u32 = 0x20;
 const SHOW_TITLES: u32 = 0x28;
 
 const APPRAISAL: u32 = 16;
@@ -280,23 +281,26 @@ async fn players_choose_whether_to_show_more() {
             seen.int(PropertyInt::Age),
             seen.int(PropertyInt::NumCharacterTitles),
             seen.string(PropertyString::DateOfBirth).map(str::to_string),
+            seen.int(PropertyInt::NumDeaths),
         )
     };
     for id in &ids {
         // Also not to themselves, as in retail
         let seen = examine(&mut players[1], *id).await;
-        assert_eq!(shown(&seen), (None, None, None));
+        assert_eq!(shown(&seen), (None, None, None, None));
     }
     server.wait(100);
-    for option in [SHOW_AGE, SHOW_BIRTH, SHOW_TITLES] {
+    for option in [SHOW_AGE, SHOW_BIRTH, SHOW_TITLES, SHOW_DEATHS] {
         players[1].option(option, true).await;
     }
     let birth = Some("14 November 2023".to_string());
     let seen = examine(&mut players[0], ids[1]).await;
-    assert_eq!(shown(&seen), (Some(100), Some(1), birth.clone()));
+    // Retail showed it as well if nobody had killed them yet.
+    let deaths = Some(0);
+    assert_eq!(shown(&seen), (Some(100), Some(1), birth.clone(), deaths));
     server.wait(200);
     let seen = examine(&mut players[0], ids[1]).await;
-    assert_eq!(shown(&seen), (Some(300), Some(1), birth.clone()));
+    assert_eq!(shown(&seen), (Some(300), Some(1), birth.clone(), deaths));
 
     // They're still set after logging in again, and the client knows.
     players[1].log_off().await;
@@ -306,15 +310,15 @@ async fn players_choose_whether_to_show_more() {
     let entered = again.enter(ids[1]).await;
     let description = &events(&entered, PLAYER_DESCRIPTION)[0];
     let options = word(description, description.len() - 12);
-    let show = 0x2 | 0x20 | 0x2000; // Birth, age, number of titles
+    let show = 0x2 | 0x10 | 0x20 | 0x2000; // Birth, deaths, age, number of titles
     assert_eq!(options & show, show);
     players[0].pushed();
     let seen = examine(&mut players[0], ids[1]).await;
-    assert_eq!(shown(&seen), (Some(300), Some(1), birth.clone()));
+    assert_eq!(shown(&seen), (Some(300), Some(1), birth.clone(), deaths));
 
     again.option(SHOW_AGE, false).await;
     let seen = examine(&mut players[0], ids[1]).await;
-    assert_eq!(shown(&seen), (None, Some(1), birth));
+    assert_eq!(shown(&seen), (None, Some(1), birth, Some(0)));
 }
 
 #[tokio::test]

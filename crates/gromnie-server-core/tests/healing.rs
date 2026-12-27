@@ -583,7 +583,8 @@ async fn leaving_ends_the_healing_and_keeps_the_kit() {
 
 #[tokio::test]
 async fn dying_ends_the_healing_and_keeps_the_kit() {
-    let [drudge, ..] = monsters::temporary();
+    let [mut drudge, ..] = monsters::temporary();
+    drudge.idles.clear();
     let drudge = MonsterRecord {
         cell: 0xA9B4_0019,
         z: SPAWN[2],

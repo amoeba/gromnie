@@ -133,12 +133,14 @@ impl State {
             self.monsters.all_mut().for_each(Living::settle);
             return;
         }
-        let players = self.sessions.values().map(|it| Whereabouts::of(&it.body));
+        let players = self.sessions.iter();
+        let players = players.map(|(id, it)| Whereabouts::of(*id, &it.body));
         let players: Vec<Whereabouts> = players.collect();
         let busy = self.monsters.in_a_fight_or_near(&players);
         for id in busy {
             self.go_on_with_monster(id, now);
         }
+        self.pass_time(now);
     }
 
     fn go_on_with_monster(&mut self, id: u32, now: f64) {
@@ -151,12 +153,7 @@ impl State {
             };
             match &mut living.stage {
                 None => {
-                    let is_archer = living.archer.is_some();
-                    if !is_archer && !self.in_reach_of(id).is_empty() {
-                        self.wait(id, now + pause(), None);
-                    } else if !self.noticed_by(id).is_empty() {
-                        self.get_ready(id, now);
-                    }
+                    self.look_around(id, now);
                     return;
                 }
                 Some(Stage::Waiting { until, last }) if is_due(*until, now) => {
@@ -214,6 +211,19 @@ impl State {
                 }
                 _ => return,
             }
+        }
+    }
+
+    pub(super) fn is_archer(&self, id: u32) -> bool {
+        self.monsters.get(id).is_some_and(|it| it.archer.is_some())
+    }
+
+    /// Turn to the players who are near, if there are any to fight.
+    fn look_around(&mut self, id: u32, now: f64) {
+        if !self.is_archer(id) && !self.in_reach_of(id).is_empty() {
+            self.wait(id, now + pause(), None);
+        } else if !self.noticed_by(id).is_empty() {
+            self.get_ready(id, now);
         }
     }
 
@@ -276,7 +286,7 @@ impl State {
     }
 
     /// The monster noticed someone who isn't in reach.
-    fn get_ready(&mut self, id: u32, now: f64) {
+    pub(super) fn get_ready(&mut self, id: u32, now: f64) {
         self.wait(id, now + GETTING_READY, None);
         if let Some(living) = self.monsters.get_mut(id) {
             if living.archer.is_some() {
@@ -289,11 +299,16 @@ impl State {
     }
 
     /// The players whom this monster can attack from where it stands.
-    fn in_reach_of(&self, id: u32) -> Vec<u32> {
-        let Some(here) = self.monsters.place(id) else {
+    pub(super) fn in_reach_of(&self, id: u32) -> Vec<u32> {
+        let living = self.monsters.get(id).filter(|it| it.is_alive());
+        let Some(living) = living else {
             return Vec::new();
         };
-        let sessions = self.sessions.iter();
+        let here = living.monster.position;
+        let sessions = self
+            .sessions
+            .iter()
+            .filter(|(id, _)| living.may_fight(**id));
         let near = sessions.filter(|(_, it)| here.can_strike(it.body.position()));
         let near = near.map(|(player, _)| *player);
         near.filter(|player| self.may_attack(id, *player).is_ok())
@@ -467,6 +482,7 @@ mod tests {
     /// hits them.
     async fn world(change: impl Fn(&mut MonsterRecord)) -> Arc<World> {
         let [mut monster, ..] = temporary();
+        monster.idles.clear();
         monster.cell = Position::HOLTBURG.cell;
         monster.home_radius = 0.0;
         monster.x = Position::HOLTBURG.origin[0] + 1.0;

@@ -54,6 +54,7 @@ const STRING_BUCKETS: u16 = 8;
 const DECEIVE: u32 = 0x09;
 const SHOW_BIRTH: u32 = 0x1C;
 const SHOW_AGE: u32 = 0x1D;
+const SHOW_DEATHS: u32 = 0x20;
 const SHOW_TITLES: u32 = 0x28;
 
 /// Change one option by its number. Returns whether it's about being examined.
@@ -63,6 +64,7 @@ fn set_option(disclosure: &mut Disclosure, option: u32, on: bool) -> bool {
         SHOW_BIRTH => &mut disclosure.shows_birth,
         SHOW_AGE => &mut disclosure.shows_age,
         SHOW_TITLES => &mut disclosure.shows_titles,
+        SHOW_DEATHS => &mut disclosure.shows_deaths,
         _ => return false,
     };
     *choice = on;
@@ -84,6 +86,10 @@ pub(super) fn to_client_options(disclosure: Disclosure) -> (CharacterOptions1, C
             CharacterOptions2::DISPLAY_NUMBER_CHARACTER_TITLES,
             disclosure.shows_titles,
         ),
+        (
+            CharacterOptions2::DISPLAY_NUMBER_DEATHS,
+            disclosure.shows_deaths,
+        ),
     ] {
         second.set(option, on);
     }
@@ -96,6 +102,7 @@ fn from_client_options(first: CharacterOptions1, second: CharacterOptions2) -> D
         shows_birth: second.contains(CharacterOptions2::DISPLAY_DATE_OF_BIRTH),
         shows_age: second.contains(CharacterOptions2::DISPLAY_AGE),
         shows_titles: second.contains(CharacterOptions2::DISPLAY_NUMBER_CHARACTER_TITLES),
+        shows_deaths: second.contains(CharacterOptions2::DISPLAY_NUMBER_DEATHS),
     }
 }
 
@@ -251,6 +258,9 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
     ints.extend(sheet.age.map(|age| (PropertyInt::Age, int(age))));
     let titles = sheet.titles.map(int);
     ints.extend(titles.map(|titles| (PropertyInt::NumCharacterTitles, titles)));
+    // Retail sent it even if it's 0.
+    let deaths = sheet.deaths.map(int);
+    ints.extend(deaths.map(|deaths| (PropertyInt::NumDeaths, deaths)));
     let mut strings = Vec::new();
     strings.extend(
         sheet
@@ -483,18 +493,19 @@ mod tests {
 
     #[test]
     fn options_survive_a_client() {
-        for bits in 0..16 {
+        for bits in 0..32 {
             let on = |bit: u32| bits & 1 << bit != 0;
             let disclosure = Disclosure {
                 deceives: on(0),
                 shows_birth: on(1),
                 shows_age: on(2),
                 shows_titles: on(3),
+                shows_deaths: on(4),
             };
             let (first, second) = to_client_options(disclosure);
             assert_eq!(from_client_options(first, second), disclosure);
             let mut one_by_one = Disclosure::default();
-            for (bit, option) in [DECEIVE, SHOW_BIRTH, SHOW_AGE, SHOW_TITLES]
+            for (bit, option) in [DECEIVE, SHOW_BIRTH, SHOW_AGE, SHOW_TITLES, SHOW_DEATHS]
                 .into_iter()
                 .enumerate()
             {

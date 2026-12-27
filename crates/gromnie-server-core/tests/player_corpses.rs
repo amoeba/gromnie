@@ -31,6 +31,7 @@ const DEATHBED: [f32; 3] = [SPAWN[0] - 1.0, SPAWN[1], SPAWN[2]];
 /// kills whoever it hits.
 fn killer() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     for attack in &mut drudge.attacks {
         attack.damage = 1000.0;
     }

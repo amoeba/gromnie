@@ -20,6 +20,7 @@ use gromnie_server_core::store::MemoryStore;
 /// its hits do nothing.
 fn drudge() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     for attack in &mut drudge.attacks {
         attack.damage = 0.0;
     }
