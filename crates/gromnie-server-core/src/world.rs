@@ -69,6 +69,7 @@ mod monster_magic;
 mod monsters;
 mod npcs;
 mod oaths;
+pub(crate) mod permits;
 pub(crate) mod player_corpses;
 pub(crate) mod player_deaths;
 mod portals;
@@ -177,6 +178,9 @@ pub(crate) enum News {
     /// Someone near starts something that takes a while, such as recalling. This is what
     /// players read about it.
     Starts(String),
+    /// Someone lets this player loot their corpse, or not anymore. This is what the player
+    /// reads about it.
+    Permit(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
     /// `Presence::look` to find out who.
     Players,
@@ -484,6 +488,9 @@ struct Session {
     /// The armor and the shield that it wears, by the ID of the item.
     armor: BTreeMap<u32, Armor>,
     ignores_trades: bool,
+    /// Whether others can let the player loot their corpses, and who does.
+    accepts_permits: bool,
+    permits: permits::Permits,
     /// Whether the player sees the chance before crafting something that can fail.
     shows_chance: bool,
     /// The same for `allegiance::Event::Changed`.
@@ -824,6 +831,8 @@ impl World {
                 taken_place: None,
                 regeneration: Regeneration::default(),
                 attacks_once: stats.attacks_once,
+                accepts_permits: stats.accepts_permits,
+                permits: permits::Permits::default(),
                 watched: None,
                 held: Vec::new(),
                 armor: BTreeMap::new(),

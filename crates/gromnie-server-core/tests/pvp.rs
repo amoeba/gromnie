@@ -1206,6 +1206,43 @@ async fn what_a_player_killer_loots_keeps_its_own_values() {
     assert_eq!(ints[&PropertyInt::ArmorLevel], 87);
 }
 
+/// Not even with a permission from before the death, or after it.
+#[tokio::test]
+async fn nobody_can_be_let_loot_the_corpse_of_someone_whom_a_player_killed() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    let (mut cid, _) = enter(&server, "Cid").await;
+    // `AcceptCorpseLootingPermissions` in ACE's CharacterOption
+    let accept = game_action(
+        GameAction::CharacterPlayerOptionChangedEvent as u32,
+        &words(&[0x10, 1]),
+    );
+    cid.send(accept).await;
+    let permit = || {
+        let permit = GameAction::CharacterAddPlayerPermission as u32;
+        game_action(permit, &string_bytes("Cid"))
+    };
+    let is_text = |it: &&Received| it.0 == S2CMessage::CommunicationTextboxString as u32;
+    bo.send(permit()).await;
+    assert_eq!(cid.pushed().iter().filter(is_text).count(), 1);
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+    let corpse = store.corpses().await.unwrap()[0].id;
+    let open = || game_action(GameAction::InventoryUseEvent as u32, &words(&[corpse]));
+    cid.pushed();
+    for _ in 0..2 {
+        let refused = cid.send(open()).await;
+        assert!(events(&refused, GameEvent::ItemOnViewContents as u32).is_empty());
+        assert_eq!(
+            events(&refused, GameEvent::CommunicationTransientString as u32).len(),
+            1
+        );
+        bo.send(permit()).await;
+    }
+}
+
 /// The second of these players hits the first, logs off and is killed while frozen.
 /// They're Player Killers already, or become Lite ones. Instead of logging off, the
 /// player can lose the connection.
