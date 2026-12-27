@@ -38,6 +38,7 @@ use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::quests::duration;
 use crate::stamps::{StampChange, time_left};
+use crate::world::character_locks::CharacterLocks;
 use crate::world::gifts::Deliveries;
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::holding::Held;
@@ -581,6 +582,9 @@ impl Connection {
     ) -> Result<Vec<Vec<u8>>, WeenieError> {
         let inventory = self.load_items(character_id).await;
         let mut inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
+        // This has to come before the turn for the ground.
+        let locks = self.lock_items(None).await;
+        let locks = locks.ok_or(WeenieError::ActionCancelled)?;
         let now = (self.now_fn)();
         let world = self.world.clone();
         let mut turn = None;
@@ -628,7 +632,7 @@ impl Connection {
                 };
                 let planned = inventory.clone().drop(id, spot);
                 let (planned, item) = planned.map_err(reason)?;
-                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, _) = changed.await?;
                 outputs.extend(self.build_item_container(id, 0));
                 let dropped = protocol::encode_message(&ItemServerSaysMoveItem {
@@ -650,7 +654,7 @@ impl Connection {
                         .clone()
                         .split_to_ground(split.object_id.0, split.amount, spot);
                 let (planned, left, mut new) = planned.map_err(reason)?;
-                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, moved) = changed.await?;
                 new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 outputs.extend(self.build_stack_size(&left));
@@ -662,7 +666,7 @@ impl Connection {
                 let to = container(put.container_id);
                 let planned = inventory.put(id, to, put.slot_index);
                 let (planned, position) = planned.map_err(reason)?;
-                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, _) = changed.await?;
                 let item = inventory.items().iter().find(|item| item.id == id);
                 let is_in = put.container_id.0;
@@ -688,7 +692,7 @@ impl Connection {
                 let after = inventory.after(&planned, &[]);
                 let prepared = self.prepare_clothes(&after).await;
                 prepared.map_err(|()| WeenieError::ActionCancelled)?;
-                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, _) = changed.await?;
                 if from_ground {
                     outputs.extend(self.build_item_taken(id));
@@ -699,7 +703,7 @@ impl Connection {
             Request::Merge(merge) => {
                 let planned = inventory.merge(merge.object_id.0, merge.target_id.0, merge.amount);
                 let (planned, [from, to]) = planned.map_err(reason)?;
-                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, _) = changed.await?;
                 outputs.extend(self.build_stack_size(&to));
                 if from.stack.amount > 0 {
@@ -716,7 +720,7 @@ impl Connection {
                 let ObjectId(id) = split.object_id;
                 let planned = inventory.split(id, to, split.slot_index, split.amount);
                 let (planned, left, mut new, position) = planned.map_err(reason)?;
-                let changed = self.change_items(turn, max_burden, &inventory, &planned);
+                let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, moved) = changed.await?;
                 new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 let is_in = split.container_id.0;
@@ -809,9 +813,10 @@ impl Connection {
 
     /// Store a move, and change the world if it's about the ground, which needs a
     /// `turn`. Returns what the client is told about the character first.
-    /// `max_burden` is how much they can have then.
+    /// `max_burden` is how much they can have then. The locks are from `lock_items`.
     pub(super) async fn change_items(
         &mut self,
+        _locks: &CharacterLocks,
         mut turn: Option<Turn<'_>>,
         max_burden: Option<i32>,
         inventory: &Inventory,

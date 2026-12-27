@@ -1056,16 +1056,18 @@ async fn totals_are_right_if_a_swap_arrives_late() {
     let mut cat = test.server.enter("cat", cy).await;
     let agreeing = test.store.start_after(USES, tell(&mut alice, agree));
     assert_eq!(test.has_items(bo).await[0], (apples, 5, 0), "stored");
-    assert_eq!(tell(&mut cat, give(bo, gift, 2)).await.len(), 3);
-    hears(&mut bob);
-    // Bo doesn't know yet that they have the apples.
-    let refused = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
-    assert_eq!(tell(&mut bob, drop_item(apples)).await, [refused]);
-    let told = tell(&mut bob, drop_item(more)).await;
+    let others = async {
+        // Bo doesn't know yet that they have the apples.
+        let refused = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
+        assert_eq!(tell(&mut bob, drop_item(apples)).await, [refused]);
+        assert_eq!(tell(&mut cat, give(bo, gift, 2)).await.len(), 3);
+        tell(&mut bob, drop_item(more)).await
+    };
+    let (_, told, waited) = interrupt(agreeing, others).await;
+    assert!(waited);
     let total = Told::Burden(250 + 2 * 35);
     assert_eq!(last_burden(&told), Some(&total));
-    agreeing.await;
-    assert_eq!(last_burden(&hears(&mut bob)), Some(&total));
+    assert_eq!(last_burden(&hears(&mut bob)), None);
 }
 
 /// Each message only counts what Bo heard about until then.
@@ -1099,15 +1101,17 @@ async fn totals_are_right_if_a_swap_is_stored_after_a_move() {
     for comes_back in [false, true] {
         let (test, mut alice, mut bob, bo, [_, bread, more], agree) = about_to_swap().await;
         let dropping = test.store.start_after(3, tell(&mut bob, drop_item(more)));
-        let told = tell(&mut alice, agree).await;
-        assert!(told.contains(&Told::TradeIsDone), "{told:?}");
-        let mut total = 250;
-        if comes_back {
-            assert_eq!(tell(&mut alice, give(bo, bread, 4)).await.len(), 3);
-            total += 4 * 35;
-        }
-        assert_eq!(last_burden(&dropping.await), Some(&Told::Burden(total)));
-        assert_eq!(hears(&mut bob), []);
+        let others = async {
+            let told = tell(&mut alice, agree).await;
+            assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+            if comes_back {
+                assert_eq!(tell(&mut alice, give(bo, bread, 4)).await.len(), 3);
+            }
+        };
+        let (_, (), waited) = interrupt(dropping, others).await;
+        assert!(waited);
+        let total = 250 + if comes_back { 4 * 35 } else { 0 };
+        assert_eq!(last_burden(&hears(&mut bob)), Some(&Told::Burden(total)));
         // The next move starts from what the store has.
         let has = test.has_items(bo).await;
         assert_eq!(has.len(), 1 + usize::from(comes_back));
@@ -1390,9 +1394,9 @@ async fn a_late_move_does_not_put_a_swapped_item_back_in_the_hand() {
     let moving = test
         .store
         .start_after(3, tell(&mut alice, put(apple, ari, 0)));
-    let told = tell(&mut bob, accept(stamp, &[bread], &[dagger])).await;
+    let agreeing = tell(&mut bob, accept(stamp, &[bread], &[dagger]));
+    let (_, told, _) = interrupt(moving, agreeing).await;
     assert!(told.contains(&Told::TradeIsDone), "{told:?}");
-    moving.await;
     alice.pushed();
     assert_eq!(hears(&mut bob), []);
     assert_eq!(test.has_items(bo).await, [(dagger, 1, 0)]);

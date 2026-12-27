@@ -102,7 +102,8 @@ impl Connection {
     /// is told.
     pub(super) async fn handle_friends(&mut self, opcode: u32, data: &[u8]) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let _lock = self.world.lock_friends(id).await;
+        let clock = &*self.now_fn;
+        let _lock = self.world.lock_characters(&[id], clock).await;
         // What the client wants, if it says so correctly.
         let (add, remove) = match opcode {
             GAME_ACTION_ADD_FRIEND => (protocol::parse_add_friend(data), None),
@@ -266,7 +267,8 @@ impl Connection {
     /// the client is told.
     pub(super) async fn handle_appear_offline(&mut self, on: bool) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let _lock = self.world.lock_friends(id).await;
+        let clock = &*self.now_fn;
+        let _lock = self.world.lock_characters(&[id], clock).await;
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         if !presence.is_some_and(|p| p.appear_offline(now, on)) {

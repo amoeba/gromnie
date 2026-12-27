@@ -497,10 +497,9 @@ async fn totals_are_right_if_gifts_arrive_in_another_order() {
         ),
     ] {
         let giving = test.store.start_after(uses, tell(&mut alice, first));
-        assert_eq!(tell(&mut carol, second).await.len(), 3);
-        let mut told = hears(&mut bob);
-        assert_eq!(giving.await.len(), 3);
-        told.extend(hears(&mut bob));
+        let (first, second, _) = interrupt(giving, tell(&mut carol, second)).await;
+        assert_eq!([first.len(), second.len()], [3, 3]);
+        let told = hears(&mut bob);
         let is_total = |told: &&Told| match total {
             Told::Burden(_) => matches!(told, Told::Burden(_)),
             _ => matches!(told, Told::Coins(_)),
@@ -534,10 +533,12 @@ async fn totals_are_right_if_a_gift_arrives_after_a_move() {
     let giving = test
         .store
         .start_after(USES, tell(&mut alice, give(bo, apples, 5)));
-    let told = tell(&mut bob, drop_item(bread)).await;
+    let dropping = tell(&mut bob, drop_item(bread));
+    let (given, told, waited) = interrupt(giving, dropping).await;
+    assert!(waited);
+    assert_eq!(given.len(), 3);
     assert_eq!(last_burden(&told), Some(&Told::Burden(250)));
-    assert_eq!(giving.await.len(), 3);
-    assert_eq!(last_burden(&hears(&mut bob)), Some(&Told::Burden(250)));
+    assert_eq!(hears(&mut bob), []);
 }
 
 /// Someone gives Bo something after Bo's move is stored, but they hear about both
@@ -549,9 +550,12 @@ async fn totals_are_right_if_a_gift_is_stored_after_a_move() {
     let bread = test.give_to("Bo", BREAD, 4).await;
     let dropping = test.store.start_after(3, tell(&mut bob, drop_item(bread)));
     assert_eq!(test.has_items(bo).await, []);
-    assert_eq!(tell(&mut alice, give(bo, apples, 5)).await.len(), 3);
-    assert_eq!(last_burden(&dropping.await), Some(&Told::Burden(250)));
-    assert_eq!(hears(&mut bob), []);
+    let giving = tell(&mut alice, give(bo, apples, 5));
+    let (dropped, given, waited) = interrupt(dropping, giving).await;
+    assert!(waited);
+    assert_eq!(given.len(), 3);
+    assert_eq!(last_burden(&dropped), Some(&Told::Burden(0)));
+    assert_eq!(last_burden(&hears(&mut bob)), Some(&Told::Burden(250)));
 }
 
 #[tokio::test]

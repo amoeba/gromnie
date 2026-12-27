@@ -190,7 +190,12 @@ impl Connection {
                 outputs
             }
             Consent::Complete(swap) => {
-                let result = self.swap(character_id, &swap).await;
+                // Until both know what came of it
+                let locks = self.lock_items(Some(swap.partner)).await;
+                let result = match &locks {
+                    Some(_) => self.swap(character_id, &swap).await,
+                    None => None,
+                };
                 let outcome = match &result {
                     None => "the trade ended first".into(),
                     Some(Ok(_)) => "done".into(),

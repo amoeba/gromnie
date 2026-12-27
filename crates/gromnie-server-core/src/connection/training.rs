@@ -84,6 +84,7 @@ impl Connection {
         character_id: u32,
         change: impl Fn(&mut CharacterStats) -> T,
     ) -> Option<(CharacterStats, T)> {
+        let _locks = self.lock_items(None).await?;
         let change = |stats: &mut CharacterStats| self.is_playing().then(|| change(stats));
         let (stats, outcome) = self.update_stats(character_id, change).await?;
         if let Some(presence) = &self.presence {

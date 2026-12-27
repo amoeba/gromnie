@@ -216,14 +216,15 @@ async fn a_replaced_session_does_not_overwrite_a_newer_title() {
         let id = veteran(&server).await;
         let mut old = server.enter("one", id).await;
         store.hanging_stats.store(true, Ordering::Relaxed);
-        let mut change = pin!(old.send(datagram));
-        let mut context = Context::from_waker(Waker::noop());
-        assert!(change.as_mut().poll(&mut context).is_pending());
+        let mut change: Later<_> = Box::pin(old.send(datagram));
+        assert!(poll_once(&mut change).is_none());
         store.hanging_stats.store(false, Ordering::Relaxed);
 
-        let mut new = server.enter("one", id).await;
-        choose(&mut new, 11).await;
-        assert_eq!(change.await, []);
+        let takeover = async {
+            let mut new = server.enter("one", id).await;
+            choose(&mut new, 11).await;
+        };
+        interrupt(change, takeover).await;
         assert_eq!(shown(&server, id).await, 11);
         let stats = server.store.get_stats(id).await.unwrap().unwrap();
         assert_eq!(stats.afk_message.as_deref(), afk_message);

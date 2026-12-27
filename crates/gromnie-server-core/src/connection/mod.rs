@@ -611,7 +611,8 @@ impl Connection {
                         // Experience gaining: welcome grant on the first world entry
                         // (before building PlayerDescription so it reflects it).
                         let id = parsed_enter.character_id;
-                        let _lock = self.world.lock_friends(id).await;
+                        let clock = &*self.now_fn;
+                        let _lock = self.world.lock_characters(&[id], clock).await;
                         let friends = self.load_friends(id).await;
                         let items = self.load_items(id).await;
                         let heritage = self.flow.character_setup.heritage_group;

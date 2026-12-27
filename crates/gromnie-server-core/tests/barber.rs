@@ -560,13 +560,16 @@ async fn a_swap_can_take_clothes_during_a_visit() {
         shop.watcher.pushed();
         let finishing = shop.player.send(finish(NEW_FORM));
         let finishing = shop.store.start_after(uses, finishing);
-        shop.watcher.send(accept(*stamp, &[], &[cap])).await;
-        let mut received = finishing.await;
+        let swap = shop.watcher.send(accept(*stamp, &[], &[cap]));
+        let (mut received, _, waited) = interrupt(finishing, swap).await;
         received.extend(shop.player.pushed());
         let looks = opcodes(&received).into_iter();
         let looks = looks.filter(|opcode| *opcode == OBJ_DESC_EVENT);
-        assert_eq!(looks.count(), 1, "after {uses} uses");
-        assert_eq!(shown(&changed(&received).1), new_look());
+        // If the swap had to wait, the new look came first, still with the cap.
+        assert_eq!(looks.count(), 1 + usize::from(waited), "after {uses} uses");
+        let last = received.iter().rfind(|it| it.0 == OBJ_DESC_EVENT);
+        let last = std::slice::from_ref(last.unwrap());
+        assert_eq!(shown(&changed(last).1), new_look());
     }
 }
 

@@ -7,11 +7,8 @@
 //! looks the same as someone who isn't here.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use tokio::sync::OwnedMutexGuard;
-
-use super::{News, Presence, Session, State, World};
+use super::{News, Presence, Session, State};
 use crate::store::FriendRecord;
 
 /// How often at most a character's friends are told about them, in seconds. If
@@ -46,32 +43,6 @@ pub(super) struct Entry {
 }
 
 pub(super) type Friends = BTreeMap<u32, Entry>;
-
-/// For each character whose friends are being loaded or changed, a lock that's
-/// held for as long as that takes.
-#[derive(Default)]
-pub(super) struct Locks(Mutex<HashMap<u32, Weak<tokio::sync::Mutex<()>>>>);
-
-impl World {
-    /// Wait until nobody else loads or changes the friends of `character`. A
-    /// session has to hold on to this while it changes them in the store and
-    /// then here, and also from when it loads them until it's in the world.
-    /// Otherwise, it could miss what the session that it replaces did last.
-    pub(crate) async fn lock_friends(&self, character: u32) -> OwnedMutexGuard<()> {
-        let lock = {
-            let locks = self.locks.0.lock();
-            let mut locks = locks.unwrap_or_else(PoisonError::into_inner);
-            locks.retain(|_, lock| lock.strong_count() > 0);
-            let existing = locks.get(&character).and_then(Weak::upgrade);
-            existing.unwrap_or_else(|| {
-                let lock = Arc::default();
-                locks.insert(character, Arc::downgrade(&lock));
-                lock
-            })
-        };
-        lock.lock_owned().await
-    }
-}
 
 /// What the world needs to tell players about their friends, without asking
 /// everyone about everyone.
@@ -387,19 +358,6 @@ mod tests {
         assert!(!watch.spend("account", f64::NAN));
         assert!(!watch.spend("account", 0.0));
         assert!(watch.spend("account", SECONDS_PER_USE));
-    }
-
-    #[test]
-    fn locks_are_forgotten() {
-        let world = World::new();
-        let runtime = tokio::runtime::Builder::new_current_thread();
-        let runtime = { runtime }.build().unwrap();
-        for id in 0..100 {
-            runtime.block_on(world.lock_friends(id));
-        }
-        let held = runtime.block_on(world.lock_friends(100));
-        assert_eq!(world.locks.0.lock().unwrap().len(), 1);
-        drop(held);
     }
 
     #[test]

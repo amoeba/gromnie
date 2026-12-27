@@ -34,6 +34,7 @@ use crate::store::{CharacterKey, MemberRecord};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
+pub(crate) mod character_locks;
 mod examine;
 mod friends;
 pub(crate) mod gifts;
@@ -89,7 +90,7 @@ const EXAMINATIONS: (u32, f64) = (20, 0.5);
 
 pub struct World {
     state: Mutex<State>,
-    locks: friends::Locks,
+    locks: character_locks::Locks,
     /// Who's logged in. It has its own lock, so don't use it with `state` locked.
     pub(crate) accounts: Arc<Accounts>,
     /// Whether the world has the oaths that are in the store. Hold this while
@@ -378,7 +379,7 @@ impl Default for World {
         // This is the standard library's only source of randomness.
         let context = |key: i32| RandomState::new().hash_one(key) as u32;
         Self {
-            locks: friends::Locks::default(),
+            locks: character_locks::Locks::default(),
             state: Mutex::new(State {
                 ground: ground::Ground::default(),
                 trades: trades::Trades::default(),
