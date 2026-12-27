@@ -68,7 +68,7 @@ use crate::protocol::{
 use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_SELL};
 use crate::protocol::{
     GAME_ACTION_CANCEL_ATTACK, GAME_ACTION_CHANGE_COMBAT_MODE, GAME_ACTION_ENTER_PK_LITE,
-    GAME_ACTION_MELEE_ATTACK, GAME_ACTION_MISSILE_ATTACK,
+    GAME_ACTION_MELEE_ATTACK, GAME_ACTION_MISSILE_ATTACK, GAME_ACTION_SUICIDE,
 };
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::skills::Skills;
@@ -971,6 +971,7 @@ impl Connection {
                 GAME_ACTION_MISSILE_ATTACK => {
                     outputs.extend(self.handle_missile_attack(&action.action_data));
                 }
+                GAME_ACTION_SUICIDE => outputs.extend(self.handle_suicide()),
                 GAME_ACTION_ENTER_PK_LITE => outputs.extend(self.handle_pk_lite()),
                 GAME_ACTION_CANCEL_ATTACK => outputs.extend(self.handle_cancel_attack()),
                 opcode @ (GAME_ACTION_BUY | GAME_ACTION_SELL) => {

@@ -129,6 +129,7 @@ pub const GAME_ACTION_REVOKE_PERMIT: u32 = action_opcode!(CharacterRemovePlayerP
 pub const GAME_ACTION_REMOVE_CONSENT: u32 = action_opcode!(CharacterRemoveFromPlayerConsentList);
 pub const GAME_ACTION_LIST_CONSENT: u32 = action_opcode!(CharacterDisplayPlayerConsentList);
 pub const GAME_ACTION_CLEAR_CONSENT: u32 = action_opcode!(CharacterClearPlayerConsentList);
+pub const GAME_ACTION_SUICIDE: u32 = action_opcode!(CharacterSuicide);
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);

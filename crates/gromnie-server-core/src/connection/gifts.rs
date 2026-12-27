@@ -59,7 +59,7 @@ impl Connection {
             return Vec::new();
         }
         let id = request.object_id.0;
-        if !self.flow.item_moves.allow((self.now_fn)(), "") {
+        if self.is_dying() || !self.flow.item_moves.allow((self.now_fn)(), "") {
             return self.build_item_refusal(id, WeenieError::YoureTooBusy);
         }
         let (character_id, name) = self.actor_identity();

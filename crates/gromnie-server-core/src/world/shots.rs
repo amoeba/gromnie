@@ -294,7 +294,7 @@ impl Presence {
             });
         }
         if let Some(attack) = &mut session.attack {
-            attack.stage = Stage::Swinging(None, is_ready_at + STANDING_TIME);
+            attack.stage = Stage::Swinging([None; 2], is_ready_at + STANDING_TIME);
         }
         let here = *session.body.position();
         let release = Fight::Sound {
