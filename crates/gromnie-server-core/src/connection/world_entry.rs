@@ -234,6 +234,7 @@ pub(crate) fn encode_login_player_description(
         );
     }
     options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
+    options.set(CharacterOptions2::HEAR_PKDEATH, !stats.ignores_defeats);
     // SpellbookFilters, CharacterOptions2
     write_u32s(&mut out, &[stats.spells.filter().bits(), options.bits()]);
     let content = content_profile(items.contents(0));

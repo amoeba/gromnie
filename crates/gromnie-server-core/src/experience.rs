@@ -286,6 +286,9 @@ pub struct CharacterStats {
     /// Whether nobody can ask the player to trade.
     #[serde(default)]
     pub ignores_trades: bool,
+    /// Whether the player's client leaves out who defeated which Player Killer.
+    #[serde(default)]
+    pub ignores_defeats: bool,
     /// Whether the character only swings once each time that the player attacks.
     #[serde(default)]
     pub attacks_once: bool,

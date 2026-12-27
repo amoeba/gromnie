@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask,
-    GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage, Sound, WeenieError,
-    WeenieErrorWithString,
+    AttackHeight, CharacterErrorType, CharacterOptions2, ChatFragmentType, CombatMode, Command,
+    CurVitalId, EquipMask, GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage,
+    Sound, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -1008,6 +1008,45 @@ async fn everyone_reads_who_defeated_a_player_killer() {
     assert!(line.unwrap() < by_bo.iter().position(fell).unwrap());
 }
 
+/// Clients leave out the lines unless this option is on. As in ACE, it is for new
+/// characters, which had it in retail (`CharacterCreateSetDefaultCharacterOptions`).
+#[tokio::test]
+async fn players_can_choose_not_to_read_who_was_defeated() {
+    let server = Server::new();
+    let id = server.add("Ari", "Ari").await;
+    let mut ari = server.log_in("Ari").await;
+    let reads = |received: &[Received]| {
+        let [description]: [LoginPlayerDescription; 1] =
+            all(received, GameEvent::LoginPlayerDescription)
+                .try_into()
+                .unwrap();
+        let options = description.player_module.option_flags.unwrap();
+        CharacterOptions2::from_bits_retain(options).contains(CharacterOptions2::HEAR_PKDEATH)
+    };
+    assert!(reads(&ari.enter(id).await));
+    let one = |on: bool| {
+        // The number is from ACE's CharacterOption (`ListenToPKDeathMessages`).
+        let data = words(&[0x34, on.into()]);
+        game_action(GameAction::CharacterPlayerOptionChangedEvent as u32, &data)
+    };
+    let all_at_once = |options: CharacterOptions2| {
+        // Flags for the second set, an empty first set, no spells, and the second set
+        let data = words(&[0x40, 0, 0, options.bits()]);
+        game_action(GameAction::CharacterCharacterOptionsEvent as u32, &data)
+    };
+    for (choice, expected) in [
+        (one(false), false),
+        (one(true), true),
+        (all_at_once(CharacterOptions2::empty()), false),
+        (all_at_once(CharacterOptions2::HEAR_PKDEATH), true),
+    ] {
+        ari.send(loaded()).await;
+        assert_eq!(ari.send(choice).await, []);
+        ari.log_off().await;
+        assert_eq!(reads(&ari.enter(id).await), expected);
+    }
+}
+
 #[tokio::test]
 async fn nobody_else_reads_about_player_killers_lite() {
     let server = Server::new();
@@ -1227,11 +1266,10 @@ async fn someone_killed_after_losing_the_connection_has_a_respite_too() {
     let mut bo = server.enter("Bo", ids[1]).await;
     ari.pushed();
     assert_eq!(status_of(&mut bo, ids[1]).await, Some(NOT_A_KILLER));
-    let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
-    assert_eq!(stats.enchantments.vitae(), 5);
     bo.woken().await;
     let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
-    assert_eq!(stats.enchantments.vitae(), 5, "not twice");
+    assert_eq!(stats.enchantments.vitae(), 5);
+    assert!(stats.respite_until.is_some());
     let [_, by_bo] = pass(&server, 5, [&mut ari, &mut bo]);
     assert_eq!(statuses(&by_bo), []);
 }
@@ -1290,6 +1328,7 @@ async fn the_loser_does_not_have_to_wait() {
 fn values_have_the_numbers_of_retail_captures() {
     assert_eq!(TOO_RECENTLY.map(|it| it as u32), [0x4CC]);
     assert_eq!(Command::LogOut as u16, 0x11E);
+    assert_eq!(CharacterOptions2::HEAR_PKDEATH.bits(), 0x200_0000);
     assert_eq!(CharacterErrorType::EnterGameCharacterInWorld as u32, 0xD);
     assert_eq!(GameAction::CharacterEnterPKLite as u32, 0x28F);
     assert_eq!(Command::EnterPKLite as u16, 0x167);

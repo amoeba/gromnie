@@ -259,6 +259,18 @@ impl World {
         session.is_some_and(|session| session.leaves_at.is_none())
     }
 
+    /// The respite of a character whose death isn't stored yet: see
+    /// `CharacterStats::respite_until`.
+    pub(crate) fn unstored_respite(&self, character: u32) -> Option<u32> {
+        let state = self.lock();
+        let events = state.earned.get(&character)?.0.iter();
+        let mut respites = events.rev().filter_map(|event| match event {
+            Event::Death { respite_until, .. } => *respite_until,
+            _ => None,
+        });
+        respites.next()
+    }
+
     /// Take what happened to a character in fights and isn't stored.
     pub(crate) fn take_earned(&self, character: u32) -> Earned {
         self.lock().earned.remove(&character).unwrap_or_default()

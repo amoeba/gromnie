@@ -1181,8 +1181,8 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
                 assert_eq!(attributes.health.unwrap().current, 50);
                 assert_eq!(
                     desc.player_module.option_flags,
-                    Some(0xF00),
-                    "listens to General, Trade, LFG and Roleplay"
+                    Some(0x200_0F00),
+                    "listens to General, Trade, LFG, Roleplay and deaths of Player Killers"
                 );
             }
             other => panic!("expected PlayerDescription, got {other:?}"),
