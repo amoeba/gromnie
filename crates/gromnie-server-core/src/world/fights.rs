@@ -204,7 +204,7 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
-    /// The caster reads this about a spell.
+    /// The caster or the target reads this about a spell.
     Magic(String),
     /// Someone threw a bolt.
     Launched(Flying),
