@@ -491,6 +491,13 @@ impl Store for FlakyStore {
         })
     }
 
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> StoreFuture<'a, Vec<(u32, ItemRecord)>> {
+        self.unless_failing(self.inner.list_items_of(containers))
+    }
+
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
         let missing = self.missing_definitions.lock().unwrap().clone();
         let found = self.unless_failing(self.inner.item_definitions(classes));

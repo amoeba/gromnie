@@ -28,6 +28,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::errands::Task;
+use super::hooks::{check_hook, hook_type};
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
@@ -75,6 +76,8 @@ const COVERAGE: u32 = 0x4_0000;
 const TARGET_TYPE: u32 = 0x8_0000;
 pub(super) const BURDEN: u32 = 0x20_0000;
 pub(super) const SPELL: u32 = 0x40_0000;
+/// Which hooks it can hang on, or what kind of hook it is.
+pub(super) const HOOK_TYPE: u32 = 0x1000_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;
@@ -250,6 +253,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.target_kind.is_some(), TARGET_TYPE)
         | when(definition.icon_effects.is_some(), ICON_EFFECTS)
         | when(definition.icon_overlay.is_some(), ICON_OVERLAY)
+        | when(definition.hooks.is_some(), HOOK_TYPE)
         | when(definition.spell.is_some(), SPELL)
         | when(burden.is_some(), BURDEN);
     let mut behavior = ObjectDescriptionFlag::from_bits_retain(definition.behavior);
@@ -338,7 +342,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             restrictions: None,
             hook_item_types: None,
             monarch_id: None,
-            hook_type: None,
+            hook_type: hook_type(definition),
             icon_overlay: definition.icon_overlay.map(PackedDWORD),
             icon_underlay: definition.icon_underlay.map(PackedDWORD),
             material: None,
@@ -593,8 +597,16 @@ impl Connection {
         if request.changes().any(|id| self.is_traded(id)) {
             return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
         }
+        let left = self.hooks_left();
         match self.move_items(character_id, request).await {
-            Ok(outputs) => outputs,
+            Ok(mut outputs) => {
+                if left.is_some() {
+                    // How the hook looks now
+                    outputs.extend(self.drain_mailbox());
+                    outputs.extend(self.build_hook_limit(left));
+                }
+                outputs
+            }
             Err(reason) => self.build_item_refusal(id, reason),
         }
     }
@@ -625,6 +637,8 @@ impl Connection {
             if let Some(target) = target.filter(|id| !inventory.has(*id))
                 && let Some((to, contents)) = self.reach_into(target).await?
             {
+                let item = inventory.carried(request.item()).map_err(reason)?;
+                check_hook(&to, &contents, item)?;
                 storage = to.room.map(|_| to.container);
                 inventory.reach_into(to.container, &contents, to.room);
             }

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId, DamageType,
-    EquipMask, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable,
+    EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable,
 };
 use serde::Deserialize;
 
@@ -130,6 +130,9 @@ pub struct Definition {
     pub armor_fire: Option<f32>,
     pub armor_acid: Option<f32>,
     pub armor_lightning: Option<f32>,
+    /// `HookType`: which hooks it can hang on, all of them together. The client checks
+    /// that, too.
+    pub hooks: Option<u32>,
 }
 
 /// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
@@ -145,7 +148,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 53] = [
+const COLUMNS: [(&str, Column); 54] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -199,6 +202,7 @@ const COLUMNS: [(&str, Column); 53] = [
     ("armor_fire", Column::OptionalLength),
     ("armor_acid", Column::OptionalLength),
     ("armor_lightning", Column::OptionalLength),
+    ("hooks", Column::OptionalNumber),
 ];
 
 #[derive(Clone, Copy)]
@@ -361,6 +365,7 @@ impl Definition {
             length(self.armor_fire),
             length(self.armor_acid),
             length(self.armor_lightning),
+            number(self.hooks),
         ];
         values.join(", ")
     }
@@ -424,6 +429,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
         armor_fire: None,
         armor_acid: None,
         armor_lightning: None,
+        hooks: None,
     };
     let restoring = |vital: CurVitalId, restores, definition| Definition {
         vital: Some(vital as u32),
@@ -434,12 +440,14 @@ pub(crate) fn temporary() -> [Definition; 48] {
         use_sound: Some(Sound::Drink1 as u32),
         ..definition
     };
+    let on_walls_and_ground = HookType::WALL | HookType::FLOOR | HookType::YARD;
     // TODO: retail's also had palettes, like the sacks.
     let potion = |class, name: &str, plural: Option<&str>, icon, value, vital| {
         let bottle = Definition {
             kind: ItemType::MISC.bits(),
             value,
             burden: 15,
+            hooks: Some(u32::from(on_walls_and_ground.bits())),
             ..food(class, name, plural, icon, 0x0200_00AB)
         };
         drink(restoring(vital, 25, bottle))
@@ -719,6 +727,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
             value: 40,
             burden: 135,
             combat_use: Some(CombatUse::Melee as u8),
+            hooks: Some(HookType::WALL.bits().into()),
             ..wearable(
                 314,
                 "Dagger",
@@ -733,6 +742,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
             value: 1100,
             burden: 420,
             combat_use: Some(CombatUse::Shield as u8),
+            hooks: Some(HookType::WALL.bits().into()),
             ..protecting(
                 10,
                 [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
@@ -1194,7 +1204,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 6') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 10') = 0))"
     )
 }
 

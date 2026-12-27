@@ -409,6 +409,7 @@ mod tests {
         let reached = Reached {
             container: corpse,
             room: None,
+            hook: None,
         };
         assert_eq!(player.reach_into(5), Some(Ok(reached)));
         hurt(&world, 0.3, u32::MAX);

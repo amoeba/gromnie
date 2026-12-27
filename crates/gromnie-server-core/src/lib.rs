@@ -97,6 +97,7 @@ mod fragments;
 pub mod hand_ins;
 pub mod handshake;
 mod healing;
+mod hooks;
 pub mod houses;
 pub mod items;
 mod killers;

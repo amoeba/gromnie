@@ -149,15 +149,21 @@ impl Connection {
     /// Look closely at an item. `None` if the player may not.
     pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
         let (stack, burden) = self.find_item(id).await?;
+        let sheet = self.examine_stack(id, &stack).await;
+        Some(ItemSheet { burden, ..sheet })
+    }
+
+    /// The same for one that the player is known to see.
+    pub(super) async fn examine_stack(&self, id: u32, stack: &Stack) -> ItemSheet {
         let book = self.load_book(id, &stack.definition).await.ok().flatten();
         // What vendors sell isn't an item yet, so nobody wrote on it.
         let inscription = match is_item_id(id) {
             true => self.load_inscription(id).await,
             false => None,
         };
-        Some(ItemSheet {
+        ItemSheet {
             value: stack.value(),
-            burden,
+            burden: stack.burden(),
             pages: book.map(|book| (book.pages.len() as u32, book.max_pages)),
             uses: stack.uses(),
             kit: Kit::of(&stack.definition),
@@ -167,7 +173,7 @@ impl Connection {
             description: stack.definition.description.clone(),
             spell: stack.definition.spell,
             armor: Armor::of(&stack.definition),
-        })
+        }
     }
 
     /// Items can be used without their inscription, so a failure only leaves it

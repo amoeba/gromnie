@@ -58,6 +58,7 @@ pub(crate) mod ground;
 pub(crate) mod healing;
 pub(crate) mod holding;
 pub(crate) mod homes;
+pub(crate) mod hooks;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
@@ -76,6 +77,7 @@ mod view;
 pub(crate) mod waits;
 
 pub(crate) use examine::Examined;
+use fixtures::Conditions;
 pub(crate) use fixtures::Door;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
@@ -294,7 +296,9 @@ pub(crate) enum Sighting {
     MonsterAppeared(Arc<Monster>, u16),
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
-    FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy),
+    FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
+    /// Something else hangs on this hook now, or nothing.
+    HookChanged(Arc<Fixture>, homes::Tenancy, hooks::Hung),
     /// Someone opened or closed this door or chest, or it closed by itself.
     DoorMoved(u32, Door),
     /// This chest was locked or unlocked.
@@ -361,6 +365,7 @@ struct State {
     opened: containers::Opened,
     doors: fixtures::Doors,
     chests: chests::Chests,
+    hooks: hooks::Hooks,
     homes: homes::Homes,
     sessions: HashMap<u32, Session>,
     last_token: u64,
@@ -509,6 +514,7 @@ impl Default for World {
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
                 chests: chests::Chests::default(),
+                hooks: hooks::Hooks::default(),
                 homes: homes::Homes::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
@@ -1482,9 +1488,12 @@ impl Presence {
         let fixtures = &self.world.fixtures;
         sightings.extend(fixtures.look(
             &viewer,
-            &state.doors,
-            &state.chests,
-            &state.homes,
+            Conditions {
+                doors: &state.doors,
+                chests: &state.chests,
+                hooks: &state.hooks,
+                homes: &state.homes,
+            },
             &mut self.seen_fixtures,
             &mut self.pace,
         ));
@@ -1645,6 +1654,7 @@ mod tests {
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
+            Sighting::HookChanged(fixture, ..) => format!("hook {}", fixture.id),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),
@@ -2013,7 +2023,7 @@ mod tests {
             let sightings = watcher.look(now).into_iter();
             sightings
                 .filter_map(|sighting| match sighting {
-                    Sighting::FixtureAppeared(_, door, _) => Some((true, door.moves)),
+                    Sighting::FixtureAppeared(_, door, ..) => Some((true, door.moves)),
                     Sighting::DoorMoved(_, door) => Some((false, door.moves)),
                     _ => None,
                 })

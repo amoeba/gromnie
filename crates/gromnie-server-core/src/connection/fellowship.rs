@@ -202,8 +202,11 @@ impl Connection {
                 }
                 Sighting::CorpseAppeared(corpse) => self.build_corpse(&corpse),
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
-                Sighting::FixtureAppeared(fixture, door, tenancy) => {
-                    self.build_fixture(&fixture, door, &tenancy)
+                Sighting::FixtureAppeared(fixture, door, tenancy, hung) => {
+                    self.build_fixture(&fixture, door, &tenancy, &hung)
+                }
+                Sighting::HookChanged(fixture, tenancy, hung) => {
+                    self.build_hook(&fixture, &tenancy, &hung)
                 }
                 Sighting::TenancyChanged(fixture, tenancy) => {
                     self.build_tenancy(&fixture, &tenancy)

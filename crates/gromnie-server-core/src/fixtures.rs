@@ -1,6 +1,6 @@
 //! What stands in the world and stays there: signs, doors, lifestones, chests, and
-//! what a house is made of. See `houses` for what those cost, and `chests` for what's in
-//! them.
+//! what a house is made of. See `houses` for what those cost, `chests` for what's in
+//! them, and `hooks` for what hangs on them.
 //!
 //! They're in the world database, as two tables like those of NPCs:
 //! `fixture_definitions` and `fixture_placements`. The server reads them once, so
@@ -9,10 +9,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use asheron_rs::enums::HookType;
 use serde::Deserialize;
 
 use crate::chests::{self, Chest, ChestRecord};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
+use crate::hooks::{self, Hook};
 use crate::houses::{self, Grounds, GroundsRecord, HouseRecord, Offer};
 use crate::items::definitions::Definition;
 use crate::movement::Position;
@@ -28,6 +30,10 @@ const CRYSTAL: u32 = 3;
 const LIFESTONE: u32 = 4;
 const CHEST: u32 = 5;
 const STORAGE: u32 = 6;
+const WALL_HOOK: u32 = 7;
+const FLOOR_HOOK: u32 = 8;
+const CEILING_HOOK: u32 = 9;
+const YARD_HOOK: u32 = 10;
 
 /// A fixture as it's stored: a row of `fixture_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -40,7 +46,8 @@ pub struct FixtureRecord {
     pub class: u32,
     /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, 3 for the
     /// crystal that sells one, 4 for a lifestone, 5 for a chest with a lock,
-    /// and 6 for one that keeps what players put in.
+    /// 6 for one that keeps what players put in, and 7 to 10 for hooks: on a wall, on the
+    /// floor, on the ceiling and in the yard.
     pub kind: u32,
     pub name: String,
     /// What the client shows when a player examines a sign.
@@ -79,6 +86,7 @@ pub(crate) enum Kind {
     /// Whoever uses it comes back to it.
     Lifestone,
     Chest(Chest),
+    Hook(Hook),
 }
 
 impl Kind {
@@ -89,6 +97,7 @@ impl Kind {
             Self::Door | Self::Lifestone => Some(2.0),
             Self::Crystal(_) => Some(3.0),
             Self::Chest(_) => Some(1.0),
+            Self::Hook(_) => Some(10.0),
             Self::Sign | Self::House(_) => None,
         }
     }
@@ -117,6 +126,7 @@ impl Fixture {
             Kind::House(grounds) => grounds.as_ref().map(|it| it.house),
             Kind::Crystal(offer) => Some(offer.number),
             Kind::Chest(Chest::Storage { house }) => *house,
+            Kind::Hook(hook) => hook.house,
             Kind::Sign | Kind::Door | Kind::Lifestone | Kind::Chest(Chest::Treasure(_)) => None,
         }
     }
@@ -128,6 +138,8 @@ impl FixtureRecord {
     pub(crate) fn fixture(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Fixture> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
+        // `World::load_fixtures` knows in which house it is.
+        let hook = |kind| Kind::Hook(Hook { kind, house: None });
         let kind = match self.kind {
             SIGN => Kind::Sign,
             DOOR => Kind::Door,
@@ -138,8 +150,12 @@ impl FixtureRecord {
             CRYSTAL => Kind::Crystal(self.house?.offer(definitions)?),
             LIFESTONE => Kind::Lifestone,
             CHEST => Kind::Chest(Chest::Treasure(self.chest?.chest(definitions)?)),
-            // `World::load_fixtures` knows in which house it is.
+            // The same for these.
             STORAGE => Kind::Chest(Chest::Storage { house: None }),
+            WALL_HOOK => hook(HookType::WALL),
+            FLOOR_HOOK => hook(HookType::FLOOR),
+            CEILING_HOOK => hook(HookType::CEILING),
+            YARD_HOOK => hook(HookType::YARD),
             _ => return None,
         };
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
@@ -166,8 +182,9 @@ impl FixtureRecord {
 }
 
 /// The lifestone and Pathwarden Thorolf's chest in Holtburg, and Evensong Settlement, east
-/// of there: 8 cottages, each with its door, its crystal and its chest, and a sign.
-/// Everything about them is from retail captures of January 2017.
+/// of there: 8 cottages, each with its door, its crystal, its chest and its hooks, and a sign.
+/// Everything about them is from retail captures of January 2017, apart from the places of
+/// some hooks.
 ///
 /// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> Vec<FixtureRecord> {
@@ -403,6 +420,8 @@ pub fn temporary() -> Vec<FixtureRecord> {
             0x1020,
         )
     });
+    let kinds = [WALL_HOOK, FLOOR_HOOK, CEILING_HOOK, YARD_HOOK];
+    fixtures.extend(hooks::temporary(&plain(0, SIGN, "", 0, 0), kinds));
     fixtures.push(sign);
     fixtures.sort_by_key(|fixture| fixture.id);
     fixtures
@@ -411,7 +430,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
 /// The columns of `fixture_definitions`, apart from `temporary`.
 const DEFINITIONS: [(&str, Column); 9] = [
     ("class", CLASS),
-    ("kind", Column::Number(SIGN, STORAGE)),
+    ("kind", Column::Number(SIGN, YARD_HOOK)),
     ("name", Column::Name),
     ("text", Column::Text),
     ("setup", ANY),
@@ -496,7 +515,8 @@ mod tests {
     #[test]
     fn clients_are_not_told_about_fixtures_that_would_confuse_them() {
         let items = definitions::by_class(definitions::temporary().to_vec());
-        let sign = temporary().pop().unwrap();
+        let sign = temporary().into_iter().find(|it| it.kind == SIGN);
+        let sign = sign.unwrap();
         let crystal = temporary()
             .into_iter()
             .find(|it| it.kind == CRYSTAL)
@@ -507,7 +527,7 @@ mod tests {
             |it| it.id = 0x5000_0001, // A player's
             |it| it.id = 0x8000_0000, // An item's
             |it| it.class = MAX_CLASS + 1,
-            |it| it.kind = 7,
+            |it| it.kind = 11,
             |it| it.name = String::new(),
             |it| it.name = "a".repeat(MAX_NAME_LENGTH + 1),
             |it| it.text = "a\nb".into(),

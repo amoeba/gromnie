@@ -16,8 +16,9 @@ use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, texts, word, words};
+use common::houses::without_hooks as temporary;
 use common::*;
-use gromnie_server_core::fixtures::{FixtureRecord, temporary};
+use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::items::Position;
 use gromnie_server_core::portals;
 use gromnie_server_core::store::{MemoryStore, Played};
@@ -399,7 +400,7 @@ async fn fixtures_that_make_no_sense_are_left_out() {
     );
     records[house].id = portals::temporary()[0].id;
     records[crystal].house.as_mut().unwrap().costs[1].item = 999_999; // No such item
-    records[door].kind = 9;
+    records[door].kind = 11; // No such kind
     let store = MemoryStore::new()
         .with_portals(portals::temporary().to_vec())
         .with_fixtures(records);
