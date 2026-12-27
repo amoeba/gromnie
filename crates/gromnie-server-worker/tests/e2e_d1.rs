@@ -1469,7 +1469,7 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let (client, mut events, _) = enter(udp, "ari", "Ari").await;
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
     let monsters = monsters::temporary().map(|monster| (monster.id, monster.name));
-    let mut expected = [npcs, monsters].concat();
+    let mut expected = [&npcs[..], &monsters].concat();
     let creatures = async {
         while !expected.is_empty() {
             let event = events.recv().await.unwrap();
@@ -1674,7 +1674,7 @@ async fn worker_d1_makes_deals_with_vendors() {
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [vendor, _] = npcs::temporary();
+    let [vendor, ..] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // An apple for 10, and a sack for 88. That leaves 2 of the first 100 pyreals.
     let wanted = [1, 0x7F00_0000, 1, 0x7F00_0002];
@@ -1727,7 +1727,7 @@ async fn worker_d1_makes_things_out_of_items() {
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [vendor, _] = npcs::temporary();
+    let [vendor, ..] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // 3 flour for 13, and a water for 3
     let wanted = [3, 0x7F00_0003, 1, 0x7F00_0004];
@@ -1814,10 +1814,11 @@ async fn worker_d1_hands_in_items_once() {
     drop(worker);
 
     // Flinrala stands next to new characters and wants apples, until she has one.
-    let [greeter, flinrala] = npcs::temporary();
+    // Buckminster is there too.
+    let [greeter, flinrala, _, buckminster, _] = npcs::temporary();
     let world = format!(
-        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}; UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
-        greeter.cell, greeter.x, greeter.y, flinrala.id
+        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
+        greeter.cell, greeter.x, greeter.y, flinrala.id, buckminster.id
     );
     run_on_database(&persist, "world", 3, &world);
     let mut worker = WorkerGuard::new("hand-ins", udp, http, &persist, "hand-ins");
@@ -1837,6 +1838,30 @@ async fn worker_d1_hands_in_items_once() {
 
     client.send(0xF7B1, &request);
     become_state([Some(3), Some(31_000)]).await;
+
+    // Buckminster gives experience, coins and a stamp for nothing, but only once.
+    let rewards = || {
+        let shard = rusqlite::Connection::open(&file).unwrap();
+        let sql = "SELECT (SELECT SUM(amount) FROM items WHERE class = 273), (SELECT times FROM character_stamps WHERE quest = 'BartenderFound1111')";
+        let row = shard.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        row.unwrap()
+    };
+    let (coins, stamps): (Option<u32>, Option<u32>) = rewards();
+    assert_eq!(stamps, None);
+    let once = (Some(coins.unwrap_or(0) + 500), Some(1));
+    let use_event = GameAction::InventoryUseEvent as u32;
+    let request = words(&[0, use_event, buckminster.id]);
+    client.send(0xF7B1, &request);
+    client.wait_for(b"Always a pleasure to see a new face in town.");
+    client.wait_for(b"You've earned 9,300 experience.");
+    client.wait_for(b"Buckminster gives you 500 Pyreals.");
+    client.wait_for(b"if you ever get lost in this world");
+    become_state([Some(3), Some(40_300)]).await;
+    assert_eq!(rewards(), once);
+    client.send(0xF7B1, &request);
+    client.wait_for(b"Make sure you stop by the Pathwarden");
+    assert_eq!(state(), Some([Some(3), Some(40_300)]));
+    assert_eq!(rewards(), once);
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

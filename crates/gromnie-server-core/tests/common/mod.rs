@@ -666,6 +666,7 @@ pub async fn register(store: &dyn Store, account: &str) {
 
 pub struct Server {
     pub store: Arc<dyn Store>,
+    /// In milliseconds
     now: Arc<AtomicU64>,
     pub world: Arc<World>,
 }
@@ -678,22 +679,22 @@ impl Server {
     pub fn with_store(store: Arc<dyn Store>) -> Self {
         Self {
             store,
-            now: Arc::new(AtomicU64::new(1_700_000_000)),
+            now: Arc::new(AtomicU64::new(1_700_000_000_000)),
             world: Arc::new(World::new()),
         }
     }
 
     pub fn now(&self) -> f64 {
-        self.now.load(Ordering::Relaxed) as f64
+        self.now.load(Ordering::Relaxed) as f64 / 1000.0
     }
 
     pub fn wait(&self, seconds: u64) {
-        self.now.fetch_add(seconds, Ordering::Relaxed);
+        self.now.fetch_add(seconds * 1000, Ordering::Relaxed);
     }
 
     /// Set the clock back, as hosts can.
     pub fn set_back(&self, seconds: u64) {
-        self.now.fetch_sub(seconds, Ordering::Relaxed);
+        self.now.fetch_sub(seconds * 1000, Ordering::Relaxed);
     }
 
     /// Give `account` a character, and return its ID.
@@ -721,7 +722,7 @@ impl Server {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let log = logs.clone();
         let conn = Connection::new(
-            move || now.load(Ordering::Relaxed) as f64,
+            move || now.load(Ordering::Relaxed) as f64 / 1000.0,
             move |line| log.lock().unwrap().push(line.to_string()),
             self.store.clone(),
         );
@@ -822,8 +823,8 @@ impl Player {
     /// host waits for. That's now if nothing takes any time.
     pub async fn wake(&mut self) -> Vec<Received> {
         if let Some(time) = self.conn.wakes_in() {
-            let seconds = time.as_secs_f64().ceil() as u64;
-            self.now.fetch_add(seconds, Ordering::Relaxed);
+            let milliseconds = time.as_micros().div_ceil(1000) as u64;
+            self.now.fetch_add(milliseconds, Ordering::Relaxed);
         }
         let pushes = self.conn.wake().await;
         self.read(pushes)
@@ -835,8 +836,8 @@ impl Player {
         if !opcodes(&received).contains(&MOTION) {
             return received; // It's no character, or not this player's.
         }
-        let now = self.now.fetch_add(5, Ordering::Relaxed) + 5;
-        self.world.expire(now as f64);
+        let now = self.now.fetch_add(5000, Ordering::Relaxed) + 5000;
+        self.world.expire(now as f64 / 1000.0);
         self.pushed()
     }
 

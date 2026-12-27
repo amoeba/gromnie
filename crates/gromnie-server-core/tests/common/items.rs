@@ -10,11 +10,11 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
-    CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationTransientString,
-    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemOnViewContents,
-    ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem, TradeAcceptTrade,
-    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
-    TradeTradeFailure,
+    CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationPopUpString,
+    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
+    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, ItemUseDone, ItemWearItem,
+    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
+    TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
@@ -169,6 +169,10 @@ pub enum Told {
     Advanced(String),
     /// The red text over the world.
     Status(String),
+    /// Text in a window of its own.
+    PopUp(String),
+    /// Using something is over, and why.
+    Used(WeenieError),
     /// A trade starts: who asked for it, whom the client trades with, and the stamp.
     TradeStarts(u32, u32, f64),
     TradeEnds(EndTradeReason),
@@ -331,6 +335,10 @@ fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
     let is = |other: GameEvent| event == other as u32;
     Some(if is(GameEvent::CommunicationTransientString) {
         Told::Status(read::<CommunicationTransientString>(payload).message)
+    } else if is(GameEvent::CommunicationPopUpString) {
+        Told::PopUp(read::<CommunicationPopUpString>(payload).message)
+    } else if is(GameEvent::ItemUseDone) {
+        Told::Used(read::<ItemUseDone>(payload).failure_type)
     } else if is(GameEvent::TradeRegisterTrade) {
         let trade: TradeRegisterTrade = read(payload);
         Told::TradeStarts(trade.initiator_id.0, trade.partner_id.0, trade.stamp)
@@ -485,7 +493,7 @@ pub fn put_away(item: u32) -> [Told; 2] {
 
 /// Flinrala Ryndmad, close enough to new characters.
 pub fn flinrala() -> NpcRecord {
-    let [_, flinrala] = npcs::temporary();
+    let [_, flinrala, ..] = npcs::temporary();
     let [x, y, z] = SPAWN;
     NpcRecord {
         cell: SPAWN_CELL,
@@ -506,7 +514,7 @@ pub fn wanting(item: u32, experience: u32) -> NpcRecord {
         action: EmoteType::TellEmoteType as u32,
         delay: 0.0,
         text: "Thanks!".into(),
-        amount: 0,
+        ..Default::default()
     };
     let reward = EmoteRecord {
         step: 2,

@@ -67,7 +67,7 @@ async fn players_look_the_way_they_chose_to_themselves_and_others() {
 /// NPCs have no looks of their own yet, so the tables mustn't change them.
 #[tokio::test]
 async fn npcs_look_the_same_with_and_without_a_table() {
-    let [npc, _] = temporary();
+    let [npc, ..] = temporary();
     let npc = NpcRecord {
         heritage: UNDEAD,
         gender: MALE,

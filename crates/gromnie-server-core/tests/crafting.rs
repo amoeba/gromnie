@@ -506,7 +506,7 @@ async fn crafting_does_not_count_towards_other_limits() {
     let flour = test.give(FLOUR, 9).await;
     let water = test.give(WATER, 9).await;
     let mut ari = test.play().await;
-    let [orla, _] = temporary();
+    let [orla, ..] = temporary();
     let use_orla = || action(GameAction::InventoryUseEvent, &[orla.id]);
     let busy = Done(WeenieError::YoureTooBusy);
     let can_move = async |ari: &mut Player| {

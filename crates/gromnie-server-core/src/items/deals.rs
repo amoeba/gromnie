@@ -1,4 +1,5 @@
-//! Buying from vendors, selling to them, handing items to NPCs, and crafting.
+//! Buying from vendors, selling to them, handing items to NPCs and getting some from
+//! them, and crafting.
 //!
 //! Unlike a `Move`, a `Deal` creates items out of nothing. So only `Inventory`
 //! makes these, and works out the price itself: whatever a client asks for,
@@ -173,17 +174,24 @@ impl Inventory {
         self.exchange(sold, &[(coins.clone(), total)])
     }
 
-    /// Hand one of a stack to an NPC, for nothing in return. The store must only
-    /// apply this as part of a `HandIn`.
-    pub fn hand_in(&self, id: u32) -> Result<Exchange, NoDeal> {
-        let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
-        let left = item.stack.amount.checked_sub(1);
-        item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
-        // Also what nobody sees now
-        if self.records.iter().any(|record| record.container == id) {
-            return Err(NoDeal::NotEmpty);
+    /// Hand one of a stack to an NPC, if there's an ID, and get these from the NPC. Each
+    /// of them stays a stack of its own. The store must only apply this as part of a
+    /// `HandIn`.
+    pub fn hand_in(&self, id: Option<u32>, gifts: &[Stack]) -> Result<Exchange, NoDeal> {
+        let mut taken = Vec::new();
+        if let Some(id) = id {
+            let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+            let left = item.stack.amount.checked_sub(1);
+            item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
+            // Also what nobody sees now
+            if self.records.iter().any(|record| record.container == id) {
+                return Err(NoDeal::NotEmpty);
+            }
+            taken.push(item);
         }
-        self.exchange(vec![item], &[])
+        let gifts = gifts.iter();
+        let gifts = gifts.map(|gift| (gift.definition.clone(), gift.amount.into()));
+        self.exchange(taken, &gifts.collect::<Vec<_>>())
     }
 
     /// Use up as much of both items as the recipe says, by their IDs, for what it

@@ -1,63 +1,85 @@
 //! What NPCs do when something happens to them, such as saying a few lines and
-//! giving a reward when a player hands them an item.
+//! giving a reward when a player uses them or hands them an item.
 //!
 //! These are Turbine's "emotes", in the shape that ACE's data has: a category says
 //! what sets them off, and then they come one after the other, each after a pause.
 //! The table `npc_emotes` in the world database has them, by the class of the NPC.
+//! The numbers of all categories and actions are those of asheron-rs.
 //!
-//! So far, only `Give` sets any off, and NPCs can only do two things: `Tell`, which
-//! says a line to the player, and `AwardNoShareXP`, which gives experience to that
-//! player alone. The numbers of both are those of asheron-rs.
+//! `Use` and `Give` set them off. The last emote of a set can ask whether the player
+//! did a quest (`InqQuest`). If they did, and can't do it again, the NPC goes on with
+//! its set `QuestSuccess` for that quest, or else with `QuestFailure`.
 //!
 //! TODO: In retail, NPCs also turned to the player before they said something, and
-//! moved while they did. Other emotes gave items, checked or set quest stamps, or
-//! spoke to everyone near. Others were set off by using the NPC, by coming near, by
-//! killing a monster or by an answer to a question. Flinrala needs none of
-//! those, except for turning, and three more lines and a gem when she's used.
+//! moved while they did. Other emotes asked other things, or spoke to everyone near.
+//! Others were set off by coming near, by killing a monster or by an answer to a
+//! question. When Flinrala is used, she should say three more lines and give a gem.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{EmoteCategory, EmoteType};
 use serde::Deserialize;
 
 use crate::fellowship::MAX_MESSAGE_LENGTH;
-use crate::items::Definition;
+use crate::items::deals::PYREAL;
+use crate::items::{Definition, Stack};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
+use crate::stamps::{
+    BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST, Quest, temporary_limit, temporary_wait,
+};
 
-/// The longest pause before one, in seconds. This and the next one are only there so
-/// that a mistake in the data can't keep an NPC busy for long.
+/// The longest pause before one, in seconds. This and the next two are only there so
+/// that a mistake in the data can't keep an NPC or the server busy for long.
 const MAX_DELAY: i32 = 60;
 /// The most that an NPC does in a row.
 const MAX_STEPS: usize = 20;
+/// The most quests that it asks about, one after the other.
+const MAX_TESTS: usize = 5;
 
 /// The longest time that an NPC can take, in seconds.
 pub(crate) const MAX_DURATION: f64 = MAX_DELAY as f64 * MAX_STEPS as f64;
 
 /// An emote as it's stored: a row of `npc_emotes`, without the NPC that has it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct EmoteRecord {
     /// `EmoteCategory`: what sets it off.
     pub category: u32,
-    /// The class of the item that it's about.
+    /// The class of the item that it's about, or 0.
     pub item: u32,
-    /// Its place among those with the same category and item.
+    /// The quest that it's about, or empty.
+    pub quest: String,
+    /// Its place among those with the same category, item and quest.
     pub step: u32,
     /// `EmoteType`
     pub action: u32,
     /// How many seconds it comes after the one before.
     pub delay: f32,
-    /// What the NPC says, or empty.
+    /// What the player reads, or the name of the quest that it asks about or stamps.
     pub text: String,
-    /// How much experience it gives, or 0.
+    /// The class of the item that it gives, or 0.
+    pub gift: u32,
+    /// How much experience it gives, or how many of the item, or 0.
     pub amount: u32,
+    /// The wait of the quest in `text`. `None` if there's no such quest.
+    pub min_delta: Option<u32>,
+    /// How often someone can ever do that quest, or 0 if there's no limit.
+    pub max_solves: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    /// The NPC says it.
     Tell(String),
+    /// The server says it.
+    Text(String),
+    /// The same, in a window of its own.
+    PopUp(String),
     /// Nobody else in the fellowship gets any of it.
     Experience(u32),
+    Give(Stack),
+    /// The player did this quest.
+    Stamp(Quest),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,144 +89,504 @@ pub(crate) struct Step {
     pub(crate) action: Action,
 }
 
+/// What an NPC does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Reaction {
+    pub(crate) steps: Vec<Step>,
+    /// What it asks then.
+    pub(crate) test: Option<Box<Test>>,
+}
+
+/// It depends on a quest how an NPC goes on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Test {
+    pub(crate) quest: Quest,
+    /// If the player did it, and can't do it again now.
+    pub(crate) done: Reaction,
+    /// If they can do it.
+    pub(crate) open: Reaction,
+}
+
 /// An item that an NPC takes, and what it does then.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Wanted {
     /// The class of the item. The NPC takes one.
     pub(crate) item: u32,
-    pub(crate) steps: Vec<Step>,
+    pub(crate) reaction: Reaction,
 }
 
-impl Wanted {
-    /// How long the NPC takes for all of it.
-    pub(crate) fn duration(&self) -> f64 {
-        self.steps.iter().map(|step| step.delay).sum()
-    }
+/// Everything that an NPC does.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Reactions {
+    pub(crate) wants: Vec<Wanted>,
+    /// When it's used.
+    pub(crate) used: Option<Reaction>,
+    /// The sets that are left out.
+    pub(crate) unusable: Vec<Key>,
+}
 
-    pub(crate) fn experience(&self) -> u64 {
-        experience(&self.steps)
-    }
+/// What a set of emotes is for: its category, item and quest.
+pub(crate) type Key = (u32, u32, String);
+
+/// How long all of these take.
+pub(crate) fn duration(steps: &[Step]) -> f64 {
+    steps.iter().map(|step| step.delay).sum()
 }
 
 /// How much experience these give.
-pub(crate) fn experience<'a>(steps: impl IntoIterator<Item = &'a Step>) -> u64 {
-    let given = steps.into_iter().map(|step| match step.action {
+pub(crate) fn experience(steps: &[Step]) -> u64 {
+    let given = steps.iter().map(|step| match step.action {
         Action::Experience(amount) => u64::from(amount),
-        Action::Tell(_) => 0,
+        _ => 0,
     });
     given.sum()
 }
 
 impl EmoteRecord {
+    /// The quest that it names, if there's one.
+    fn quest(&self) -> Option<Quest> {
+        Some(Quest {
+            name: self.text.clone(),
+            wait: self.min_delta?,
+            max_solves: self.max_solves?,
+        })
+    }
+
     /// `None` if the server can't do it, or clients couldn't be told about it.
-    fn step(self) -> Option<Step> {
+    fn step(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Step> {
         let delay = f64::from(self.delay);
         if !(0.0..=f64::from(MAX_DELAY)).contains(&delay) {
             return None;
         }
+        let text = || {
+            let fits = self.text.chars().count() <= MAX_MESSAGE_LENGTH;
+            let is_text = fits && !self.text.trim().is_empty() && is_readable(&self.text);
+            is_text.then(|| self.text.clone())
+        };
         let action = match EmoteType::try_from(self.action).ok()? {
-            EmoteType::TellEmoteType => {
-                let fits = self.text.chars().count() <= MAX_MESSAGE_LENGTH;
-                let is_text = fits && !self.text.trim().is_empty() && is_readable(&self.text);
-                Action::Tell(is_text.then_some(self.text)?)
-            }
+            EmoteType::TellEmoteType => Action::Tell(text()?),
+            EmoteType::DirectBroadcastEmoteType => Action::Text(text()?),
+            EmoteType::PopUpEmoteType => Action::PopUp(text()?),
             EmoteType::AwardNoShareXPEmoteType => Action::Experience(self.amount),
+            EmoteType::GiveEmoteType => {
+                let definition = (**definitions.get(&self.gift)?).clone();
+                Action::Give(Stack::new(definition, self.amount)?)
+            }
+            EmoteType::StampQuestEmoteType => Action::Stamp(self.quest()?),
             _ => return None,
         };
         Some(Step { delay, action })
     }
 }
 
-/// What an NPC with these emotes wants, and the category and item of those that are
-/// left out. One emote that doesn't work leaves out all with the same category
-/// and item, or players could give something and get only a part of the reward.
-pub(crate) fn wanted(
+/// How much an NPC can still do in a row.
+#[derive(Clone, Copy)]
+struct Room {
+    steps: usize,
+    tests: usize,
+    stamps: usize,
+}
+
+struct Sets<'a> {
+    sets: BTreeMap<Key, Vec<EmoteRecord>>,
+    definitions: &'a HashMap<u32, Arc<Definition>>,
+    /// The sets that something led to.
+    found: BTreeSet<Key>,
+}
+
+impl Sets<'_> {
+    /// What this set does, with those that it leads to. `None` if the server can't do
+    /// all of it: players could get only a part of a reward, or one without a stamp.
+    fn reaction(&mut self, key: Key, mut room: Room) -> Option<Reaction> {
+        let Some(mut set) = self.sets.get(&key).cloned() else {
+            // As in ACE, nothing happens then.
+            return Some(Reaction::default());
+        };
+        self.found.insert(key);
+        set.sort_by_key(|emote| emote.step);
+        let asks = EmoteType::InqQuestEmoteType as u32;
+        let test = set.pop_if(|last| last.action == asks);
+        let steps = set.iter().map(|emote| emote.step(self.definitions));
+        let steps = steps.collect::<Option<Vec<_>>>()?;
+        let stamps = steps.iter();
+        let stamps = stamps.filter(|step| matches!(step.action, Action::Stamp(_)));
+        room.steps = room.steps.checked_sub(steps.len())?;
+        // TODO: Only one stamp for now, which is all that the store can change at once.
+        room.stamps = room.stamps.checked_sub(stamps.count())?;
+        let Some(test) = test else {
+            return Some(Reaction { steps, test: None });
+        };
+        room.tests = room.tests.checked_sub(1)?;
+        let quest = test.quest().filter(|_| test.delay == 0.0)?;
+        let mut follow =
+            |category: EmoteCategory| self.reaction((category as u32, 0, quest.name.clone()), room);
+        let done = follow(EmoteCategory::QuestSuccessEmoteCategory)?;
+        let open = follow(EmoteCategory::QuestFailureEmoteCategory)?;
+        let test = Test { quest, done, open };
+        Some(Reaction {
+            steps,
+            test: Some(Box::new(test)),
+        })
+    }
+}
+
+/// What an NPC with these emotes does. One that doesn't work leaves out everything
+/// that could lead to it.
+pub(crate) fn reactions(
     emotes: Vec<EmoteRecord>,
     definitions: &HashMap<u32, Arc<Definition>>,
-) -> (Vec<Wanted>, Vec<(u32, u32)>) {
-    let mut sets: BTreeMap<(u32, u32), Vec<EmoteRecord>> = BTreeMap::new();
+) -> Reactions {
+    let mut sets: BTreeMap<Key, Vec<EmoteRecord>> = BTreeMap::new();
     for emote in emotes {
-        let set = sets.entry((emote.category, emote.item)).or_default();
-        set.push(emote);
+        let key = (emote.category, emote.item, emote.quest.clone());
+        sets.entry(key).or_default().push(emote);
     }
-    let (mut wanted, mut unusable) = (Vec::new(), Vec::new());
-    for ((category, item), mut set) in sets {
-        set.sort_by_key(|emote| emote.step);
-        let is_possible = category == EmoteCategory::GiveEmoteCategory as u32
-            && definitions.contains_key(&item)
-            && set.len() <= MAX_STEPS;
-        let steps = set.into_iter().map(EmoteRecord::step);
-        match steps.collect::<Option<Vec<_>>>() {
-            Some(steps) if is_possible => wanted.push(Wanted { item, steps }),
-            _ => unusable.push((category, item)),
+    let keys: Vec<Key> = sets.keys().cloned().collect();
+    let mut sets = Sets {
+        sets,
+        definitions,
+        found: BTreeSet::new(),
+    };
+    let room = Room {
+        steps: MAX_STEPS,
+        tests: MAX_TESTS,
+        stamps: 1,
+    };
+    let mut all = Reactions::default();
+    let [given, used] = [
+        EmoteCategory::GiveEmoteCategory as u32,
+        EmoteCategory::UseEmoteCategory as u32,
+    ];
+    for key in &keys {
+        let (category, item, quest) = key;
+        let is_start = quest.is_empty()
+            && ((*category == given && definitions.contains_key(item))
+                || (*category == used && *item == 0));
+        if !is_start {
+            continue;
+        }
+        match sets.reaction(key.clone(), room) {
+            Some(reaction) if *category == used => all.used = Some(reaction),
+            Some(reaction) => all.wants.push(Wanted {
+                item: *item,
+                reaction,
+            }),
+            None => all.unusable.push(key.clone()),
         }
     }
-    (wanted, unusable)
+    let lost = keys.into_iter().filter(|key| !sets.found.contains(key));
+    all.unusable.extend(lost);
+    all
+}
+
+/// Which quest a set is about, or empty.
+type Set = (EmoteCategory, u32, &'static str);
+
+/// These emotes as a set. Each has the pause before it.
+fn set((category, item, quest): Set, emotes: Vec<(f32, EmoteRecord)>) -> Vec<EmoteRecord> {
+    let emotes = (1..).zip(emotes);
+    let emotes = emotes.map(|(step, (delay, emote))| EmoteRecord {
+        category: category.clone() as u32,
+        item,
+        quest: quest.into(),
+        step,
+        delay,
+        ..emote
+    });
+    emotes.collect()
+}
+
+/// Several sets, in the order that a store returns them in.
+fn all_of<const N: usize>(sets: [Vec<EmoteRecord>; N]) -> Vec<EmoteRecord> {
+    let mut emotes = sets.concat();
+    emotes.sort_by(|a, b| {
+        (a.category, a.item, &a.quest, a.step).cmp(&(b.category, b.item, &b.quest, b.step))
+    });
+    emotes
+}
+
+fn with_text(action: EmoteType, text: &str) -> EmoteRecord {
+    EmoteRecord {
+        action: action as u32,
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+fn tell(text: &str) -> EmoteRecord {
+    with_text(EmoteType::TellEmoteType, text)
+}
+
+fn server_text(text: &str) -> EmoteRecord {
+    with_text(EmoteType::DirectBroadcastEmoteType, text)
+}
+
+fn pop_up(text: &str) -> EmoteRecord {
+    with_text(EmoteType::PopUpEmoteType, text)
+}
+
+fn about_quest(action: EmoteType, quest: &str) -> EmoteRecord {
+    EmoteRecord {
+        min_delta: temporary_wait(quest),
+        max_solves: temporary_limit(quest),
+        ..with_text(action, quest)
+    }
+}
+
+fn ask(quest: &str) -> EmoteRecord {
+    about_quest(EmoteType::InqQuestEmoteType, quest)
+}
+
+fn stamp(quest: &str) -> EmoteRecord {
+    about_quest(EmoteType::StampQuestEmoteType, quest)
+}
+
+fn reward(amount: u32) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::AwardNoShareXPEmoteType as u32,
+        amount,
+        ..Default::default()
+    }
 }
 
 /// Those of Flinrala, for Brogord's Axe and Letter to Ryndya. The texts, the order,
 /// the experience and the pauses are what players got in retail captures.
 ///
-/// TODO: These are temporary, until there's data for all NPCs.
-pub(crate) fn temporary() -> Vec<EmoteRecord> {
-    let tell = |delay, text: &str| (delay, EmoteType::TellEmoteType, text.to_string(), 0);
-    let reward = || {
-        let kind = EmoteType::AwardNoShareXPEmoteType;
-        (0.0, kind, String::new(), 15_000)
-    };
-    let axe = [
-        tell(
+/// TODO: These are temporary, and so are the next ones, until there's data for all
+/// NPCs.
+pub(crate) fn flinrala() -> Vec<EmoteRecord> {
+    let axe = vec![
+        (
             0.0,
-            "You found one of my father's axes! Oh, thank you so much! You know, he was going to make me an axe of my own, as soon as I was big enough to hold one ...",
+            tell(
+                "You found one of my father's axes! Oh, thank you so much! You know, he was going to make me an axe of my own, as soon as I was big enough to hold one ...",
+            ),
         ),
-        tell(1.0, "I'm sorry ... I just miss him still ..."),
-        tell(
+        (1.0, tell("I'm sorry ... I just miss him still ...")),
+        (
             1.0,
-            "No, no, I'm okay ... Allow me to reward you. It's the least I can do, really.",
+            tell("No, no, I'm okay ... Allow me to reward you. It's the least I can do, really."),
         ),
-        reward(),
+        (0.0, reward(15_000)),
     ];
-    let letter = [
-        tell(
+    let letter = vec![
+        (
             0.0,
-            "What's this? A letter from my father to my mother? ... oh! And he wrote it in the Redoubt, as he was waiting for the end to come. This is ... I cannot speak ... It is so kind of you, to return this to me.  To read his last words ...",
+            tell(
+                "What's this? A letter from my father to my mother? ... oh! And he wrote it in the Redoubt, as he was waiting for the end to come. This is ... I cannot speak ... It is so kind of you, to return this to me.  To read his last words ...",
+            ),
         ),
-        tell(
+        (
             1.0,
-            "No, no, I'll be alright. It just overwhelms me sometimes, how much I miss him. I must reward you for this.",
+            tell(
+                "No, no, I'll be alright. It just overwhelms me sometimes, how much I miss him. I must reward you for this.",
+            ),
         ),
-        reward(),
-        tell(
+        (0.0, reward(15_000)),
+        (
             1.0,
-            "You have been so kind to bring me this remembrance of my father, perhaps you can help my friend Alfrin, just over there by Worcer.",
+            tell(
+                "You have been so kind to bring me this remembrance of my father, perhaps you can help my friend Alfrin, just over there by Worcer.",
+            ),
         ),
     ];
-    let mut emotes = Vec::new();
-    for (item, steps) in [(5027, axe), (30492, letter)] {
-        for (step, (delay, action, text, amount)) in (1..).zip(steps) {
-            emotes.push(EmoteRecord {
-                category: EmoteCategory::GiveEmoteCategory as u32,
-                item,
-                step,
-                action: action as u32,
-                delay,
-                text,
-                amount,
-            });
-        }
-    }
-    emotes
+    let given = EmoteCategory::GiveEmoteCategory;
+    all_of([
+        set((given.clone(), 5027, ""), axe),
+        set((given, 30492, ""), letter),
+    ])
 }
 
-/// The columns of `npc_emotes`, apart from `temporary`. The first four are its key.
-const EMOTES: [(&str, Column); 8] = [
+const USED: Set = (EmoteCategory::UseEmoteCategory, 0, "");
+const REMEMBER: &str =
+    "Remember, if you ever get lost in this world simply type /lifestone to return to town.";
+const SEE_PATHWARDEN: &str = "Make sure you stop by the Pathwarden over at 42.2N 33.7E before you go off to make a name for yourself. Speak with him to learn how you can gain access to a suit of armor that isn't to be sneezed at.";
+
+fn done(quest: &'static str) -> Set {
+    (EmoteCategory::QuestSuccessEmoteCategory, 0, quest)
+}
+
+fn open(quest: &'static str) -> Set {
+    (EmoteCategory::QuestFailureEmoteCategory, 0, quest)
+}
+
+/// Those of Alcott, who sends newcomers in Holtburg to Buckminster. Like the next two,
+/// they're what players got in retail captures, where 27 heard all of this. When he
+/// said what else is from the captures and from ACE's data.
+///
+/// TODO: He gives them a contract, which there aren't any of yet. That goes for
+/// Buckminster too.
+pub(crate) fn alcott() -> Vec<EmoteRecord> {
+    let welcome = vec![
+        (
+            0.0,
+            tell("Ahh welcome newcomer. Let me be the first to guide you through these lands."),
+        ),
+        (
+            1.0,
+            tell(
+                "This blue crystal next to me is a lifestone. When you use the crystal you attune your spirit to this location.",
+            ),
+        ),
+        (0.5, server_text("Double click the lifestone to use it.")),
+        (
+            1.0,
+            tell(
+                "Attuning your spirit will allow you to return to this location anytime you wish, or if the creatures of this land get the best of you.",
+            ),
+        ),
+        (
+            0.5,
+            server_text("Type /lifestone anytime you wish to return to this location."),
+        ),
+        (
+            2.0,
+            tell(
+                "The next step in your journey should be to seek out Buckminster inside the tavern located at 42.2N 33.7E.",
+            ),
+        ),
+        (
+            1.0,
+            tell("I have given you a contract that includes his information."),
+        ),
+        (0.0, stamp(LIFESTONE_QUEST)),
+        (0.5, reward(7_000)),
+        (
+            0.0,
+            pop_up("Click on the quill icon in the lower right corner to open your contract tab."),
+        ),
+    ];
+    let see_buckminster = vec![
+        (
+            0.0,
+            tell(
+                "Don't forget to visit the bartender. You can find his location in the contract I gave you.",
+            ),
+        ),
+        (
+            1.0,
+            server_text(
+                "Click on the quill icon in the lower right corner to open your contract panel.",
+            ),
+        ),
+        (1.0, server_text(REMEMBER)),
+    ];
+    // Nobody in the captures heard this one. It's from ACE's data.
+    let see_thorolf = tell(
+        "Make sure you stop by Pathwarden Thorolf over at 42.2N, 33.6E before you go off to make a name for yourself.",
+    );
+    // TODO: In retail, he only said this after Thorolf had got the player's token, but
+    // there are no tokens yet.
+    let farewell =
+        tell("I wish you the best of luck in the world of Dereth. May the light shine on you.");
+    all_of([
+        set(USED, vec![(0.0, ask(LIFESTONE_QUEST))]),
+        set(open(LIFESTONE_QUEST), welcome),
+        set(done(LIFESTONE_QUEST), vec![(0.0, ask(BARTENDER_QUEST))]),
+        set(open(BARTENDER_QUEST), see_buckminster),
+        set(done(BARTENDER_QUEST), vec![(0.0, ask(PATHWARDEN_QUEST))]),
+        set(open(PATHWARDEN_QUEST), vec![(0.0, see_thorolf)]),
+        set(done(PATHWARDEN_QUEST), vec![(0.0, farewell)]),
+    ])
+}
+
+/// Those of Buckminster, whom 17 players heard in the captures.
+///
+/// TODO: In ACE's data, he also sends those to Alcott who haven't seen him, and says
+/// something else once Thorolf has got the player's token.
+pub(crate) fn buckminster() -> Vec<EmoteRecord> {
+    let coins = EmoteRecord {
+        action: EmoteType::GiveEmoteType as u32,
+        gift: PYREAL,
+        amount: 500,
+        ..Default::default()
+    };
+    let welcome = vec![
+        (
+            0.0,
+            tell("Hey there pal. Always a pleasure to see a new face in town."),
+        ),
+        (
+            1.0,
+            tell(
+                "The bartender next to me sells a few contracts. Contracts are a great way to find work around here. Sometimes people will even reward you with a pretty penny for your efforts.",
+            ),
+        ),
+        (
+            1.0,
+            tell(
+                "The contracts are sealed with different colored wax to denote their difficulty. A greenhorn like you should stick to the blue contracts for now.",
+            ),
+        ),
+        (1.0, tell(SEE_PATHWARDEN)),
+        (
+            1.0,
+            tell(
+                "Oh yeah, one last thing. If you're ever finished with a contract simply abandon it.",
+            ),
+        ),
+        (0.0, stamp(BARTENDER_QUEST)),
+        (0.5, reward(9_300)),
+        (0.0, coins),
+        (
+            0.0,
+            pop_up(
+                "To view the different categories of items for sale at a vendor, click the green arrow in the trade window. Contracts are located in the gems tab.",
+            ),
+        ),
+        (1.0, server_text(REMEMBER)),
+    ];
+    // In ACE's data, he repeats this line. The text is that of the captures.
+    let again = vec![(0.0, tell(SEE_PATHWARDEN))];
+    all_of([
+        set(USED, vec![(0.0, ask(BARTENDER_QUEST))]),
+        set(open(BARTENDER_QUEST), welcome),
+        set(done(BARTENDER_QUEST), again),
+    ])
+}
+
+/// Those of Pathwarden Thorolf, whom 13 players sent by Buckminster heard in the
+/// captures, and 13 others.
+///
+/// TODO: He also asked for a Pathwarden Token, which players don't have yet, and gave
+/// a key to a chest with armor for it. To those who had met him, he only spoke about
+/// that. Until there are tokens, he repeats his first line instead.
+pub(crate) fn thorolf() -> Vec<EmoteRecord> {
+    let sent = || tell("So Buckminster sent you huh?");
+    let welcome = vec![
+        (0.0, sent()),
+        (0.0, stamp(PATHWARDEN_QUEST)),
+        (1.0, reward(12_500)),
+        (
+            0.0,
+            pop_up(
+                "Don't forget to talk with your fellow adventurers. Simply type /cg before your message in chat to talk with the whole server.",
+            ),
+        ),
+    ];
+    let see_buckminster = tell(
+        "You may want to visit Buckminster in the tavern at 42.2N 33.7E, he will help you find your way in Dereth.",
+    );
+    all_of([
+        set(USED, vec![(0.0, ask(PATHWARDEN_QUEST))]),
+        set(done(PATHWARDEN_QUEST), vec![(0.0, sent())]),
+        set(open(PATHWARDEN_QUEST), vec![(0.0, ask(BARTENDER_QUEST))]),
+        set(done(BARTENDER_QUEST), welcome),
+        set(open(BARTENDER_QUEST), vec![(0.0, see_buckminster)]),
+    ])
+}
+
+/// The columns of `npc_emotes`, apart from `temporary`. The first five are its key.
+const EMOTES: [(&str, Column); 10] = [
     ("npc", CLASS),
     ("category", ANY),
     ("item", ANY),
+    ("quest", Column::Text),
     ("step", ANY),
     ("action", ANY),
     ("delay", Column::Real(0, MAX_DELAY)),
     ("text", Column::Text),
+    ("gift", ANY),
     ("amount", ANY),
 ];
 
@@ -220,26 +602,32 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
             step,
             action,
             delay,
-            text,
+            gift,
             amount,
+            ..
         } = emote;
-        let text = text.replace('\'', "''");
-        format!("{npc}, {category}, {item}, {step}, {action}, {delay:?}, '{text}', {amount}")
+        let [quest, text] = [&emote.quest, &emote.text].map(|text| text.replace('\'', "''"));
+        format!("{npc}, {category}, {item}, '{quest}', {step}, {action}, {delay:?}, '{text}', {gift}, {amount}")
     });
     let rows: Vec<String> = rows.collect();
-    table(&table_name(prefix, "npc_emotes"), &EMOTES, 4, &rows)
+    table(&table_name(prefix, "npc_emotes"), &EMOTES, 5, &rows)
 }
 
 /// An expression: a JSON array with the `EmoteRecord`s of the class that `class`
 /// is, in the order of their keys.
 pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
-    let emotes = table_name(prefix, "npc_emotes");
+    let [emotes, quests] = ["npc_emotes", "quest_definitions"].map(|name| table_name(prefix, name));
     let fields = EMOTES[1..]
         .iter()
-        .map(|(name, _)| format!("'{name}', {name}"));
+        .map(|(name, _)| format!("'{name}', e.{name}"));
     let fields = fields.collect::<Vec<_>>().join(", ");
+    let about_quests = [
+        EmoteType::InqQuestEmoteType as u32,
+        EmoteType::StampQuestEmoteType as u32,
+    ];
+    let [asks, stamps] = about_quests;
     format!(
-        "json((SELECT json_group_array(json(emote)) FROM (SELECT json_object({fields}) AS emote FROM {emotes} WHERE npc = {class} ORDER BY category, item, step)))"
+        "json((SELECT json_group_array(json(emote)) FROM (SELECT json_object({fields}, 'min_delta', q.min_delta, 'max_solves', q.max_solves) AS emote FROM {emotes} e LEFT JOIN {quests} q ON e.action IN ({asks}, {stamps}) AND q.name = e.text WHERE e.npc = {class} ORDER BY e.category, e.item, e.quest, e.step)))"
     )
 }
 
@@ -248,30 +636,56 @@ mod tests {
     use super::*;
     use crate::items::definitions::{by_class, temporary as definitions};
 
+    fn all(emotes: Vec<EmoteRecord>) -> Reactions {
+        reactions(emotes, &by_class(definitions().into()))
+    }
+
     /// What's wanted with Flinrala's emotes for the axe, changed like this.
-    fn axe(change: impl FnOnce(&mut Vec<EmoteRecord>)) -> (Vec<Wanted>, Vec<(u32, u32)>) {
-        let mut emotes = temporary();
+    fn axe(change: impl FnOnce(&mut Vec<EmoteRecord>)) -> Reactions {
+        let mut emotes = flinrala();
         emotes.retain(|emote| emote.item == 5027);
         change(&mut emotes);
-        wanted(emotes, &by_class(definitions().into()))
+        all(emotes)
+    }
+
+    /// The same for what Buckminster does when he's used.
+    fn used(change: impl FnOnce(&mut Vec<EmoteRecord>)) -> Reactions {
+        let mut emotes = buckminster();
+        change(&mut emotes);
+        all(emotes)
     }
 
     #[test]
     fn flinrala_wants_two_items_and_takes_two_seconds_for_each() {
-        let (wanted, unusable) = wanted(temporary(), &by_class(definitions().into()));
-        assert_eq!(unusable, []);
-        let about = wanted
+        let Reactions {
+            wants,
+            used,
+            unusable,
+        } = all(flinrala());
+        assert_eq!((used, unusable), (None, vec![]));
+        let about = wants
             .iter()
-            .map(|wanted| (wanted.item, wanted.steps.len()));
+            .map(|wanted| (wanted.item, wanted.reaction.steps.len()));
         assert_eq!(about.collect::<Vec<_>>(), [(5027, 4), (30492, 4)]);
-        for wanted in wanted {
-            assert_eq!((wanted.duration(), wanted.experience()), (2.0, 15_000));
+        for Wanted { reaction, .. } in wants {
+            let steps = &reaction.steps;
+            assert_eq!((duration(steps), experience(steps)), (2.0, 15_000));
+        }
+    }
+
+    #[test]
+    fn all_of_what_newcomers_hear_can_be_used() {
+        for emotes in [alcott(), buckminster(), thorolf()] {
+            let all = all(emotes);
+            assert_eq!((all.wants, all.unusable), (vec![], vec![]));
+            assert!(all.used.unwrap().test.is_some());
         }
     }
 
     #[test]
     fn steps_come_in_the_order_of_their_numbers() {
         assert_eq!(axe(|emotes| emotes.reverse()), axe(|_| {}));
+        assert_eq!(used(|emotes| emotes.reverse()), used(|_| {}));
     }
 
     #[test]
@@ -289,11 +703,51 @@ mod tests {
             |emotes| emotes.iter_mut().for_each(|emote| emote.item = 1), // Unknown
         ];
         for (i, change) in changes.into_iter().enumerate() {
-            let (wanted, unusable) = axe(change);
-            assert_eq!((wanted.len(), unusable.len()), (0, 1), "change {i}");
+            let all = axe(change);
+            assert_eq!((all.wants.len(), all.unusable.len()), (0, 1), "change {i}");
         }
-        let used = EmoteCategory::UseEmoteCategory as u32;
-        let (wanted, unusable) = axe(|emotes| emotes[1].category = used);
-        assert_eq!((wanted.len(), unusable), (1, vec![(used, 5027)]));
+        let heard = EmoteCategory::HearChatEmoteCategory as u32;
+        let all = axe(|emotes| emotes[1].category = heard);
+        let lost = (heard, 5027, String::new());
+        assert_eq!((all.wants.len(), all.unusable), (1, vec![lost]));
+    }
+
+    /// Someone could get a reward again and again, or only a part of it.
+    #[test]
+    fn one_emote_that_does_not_work_leaves_out_all_that_lead_to_it() {
+        // The first is what he asks, and the others are in the order of `buckminster`.
+        let changes: [fn(&mut Vec<EmoteRecord>); 11] = [
+            |emotes| emotes[0].max_solves = None, // No such quest
+            |emotes| emotes[0].delay = 1.0,
+            |emotes| emotes[0].item = 258,
+            |emotes| emotes[0].quest = "Quest".into(),
+            |emotes| emotes[6].min_delta = None,
+            |emotes| emotes[5] = emotes[6].clone(), // Two stamps
+            |emotes| emotes[8].gift = 1,            // Unknown
+            |emotes| emotes[8].amount = 0,
+            |emotes| emotes[8].amount = 25_001, // More than a stack
+            |emotes| emotes[9].text = String::new(),
+            // It would never end.
+            |emotes| {
+                emotes[11] = EmoteRecord {
+                    category: emotes[11].category,
+                    quest: emotes[11].quest.clone(),
+                    ..emotes[0].clone()
+                }
+            },
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let all = used(change);
+            assert_eq!(all.used, None, "change {i}");
+            assert!(!all.unusable.is_empty(), "change {i}");
+        }
+    }
+
+    #[test]
+    fn a_question_without_an_answer_ends_the_talk() {
+        let done = EmoteCategory::QuestSuccessEmoteCategory as u32;
+        let all = used(|emotes| emotes.retain(|emote| emote.category != done));
+        assert_eq!(all.unusable, []);
+        assert_eq!(all.used.unwrap().test.unwrap().done, Reaction::default());
     }
 }
