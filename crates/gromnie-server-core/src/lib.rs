@@ -66,7 +66,8 @@
 //! allegiances, `squelch` whom players don't want to hear, `titles` what
 //! characters can call themselves, `examine` what they see of each other,
 //! `time_played` how long they have been
-//! played, `world` what connections share, `recipes` what they can make out of items, `throttle` how often things may
+//! played, `world` what connections share, `recipes` what they can make out of items, `contracts` the list of
+//! their quests, `throttle` how often things may
 //! happen, `passwords` how those are stored, and `store` the persistence
 //! contract.
 
@@ -77,6 +78,7 @@ pub mod appearance;
 mod charter;
 pub mod client_packets;
 mod connection;
+pub mod contracts;
 mod emotes;
 mod examine;
 pub mod experience;

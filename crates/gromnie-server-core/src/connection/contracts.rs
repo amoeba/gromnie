@@ -1,0 +1,132 @@
+//! What the client is told about contracts, and abandoning them.
+
+use std::sync::Arc;
+
+use asheron_rs::enums::{ContractStage, GameEvent};
+use asheron_rs::gameevents::{
+    SocialSendClientContractTracker, SocialSendClientContractTrackerTable,
+};
+use asheron_rs::types::{ContractTracker, ContractTrackerTable, PackableHashTable};
+
+use super::Connection;
+use crate::contracts::{Contract, Tracker};
+use crate::protocol;
+
+/// How many buckets the client's table has, as in all 2,164 that retail sent in the
+/// captures.
+const BUCKETS: u16 = 32;
+
+/// As retail sent it for contracts that nobody can repeat.
+fn describe(contract: &Contract, stage: ContractStage) -> ContractTracker {
+    ContractTracker {
+        version: 0,
+        contract_id: contract.id.clone(),
+        contract_stage: stage as u32,
+        time_when_done: 0.0,
+        time_when_repeats: 0.0,
+    }
+}
+
+impl Connection {
+    /// Load a character's contracts. `None` if that failed.
+    pub(super) async fn load_tracker(&self, id: u32) -> Option<Tracker> {
+        let loaded = async {
+            let (all, problems) = self.world.contracts(&*self.store).await?;
+            problems.iter().for_each(|problem| self.log(problem));
+            let tracked = self.store.tracked(id).await?;
+            Ok::<_, crate::store::StoreError>(Tracker::new(tracked, all))
+        };
+        let loaded = loaded.await;
+        loaded
+            .map_err(|err| self.log(&format!("STORE_ERROR tracked({id}): {err}")))
+            .ok()
+    }
+
+    /// All contracts, for a character that enters the world. Retail sent nothing if
+    /// there were none: no table in the captures was empty.
+    pub(super) fn build_contracts(&mut self) -> Vec<Vec<u8>> {
+        let contracts = self.flow.tracker.contracts();
+        let contracts = contracts.map(|(it, stage)| (it.number(), describe(it, stage)));
+        let table: std::collections::HashMap<_, _> = contracts.collect();
+        let Some(count) = u16::try_from(table.len()).ok().filter(|count| *count > 0) else {
+            return Vec::new();
+        };
+        let table = SocialSendClientContractTrackerTable {
+            contract_tracker: ContractTrackerTable {
+                contact_trackers: PackableHashTable {
+                    count,
+                    max_size: BUCKETS,
+                    table,
+                },
+            },
+        };
+        let (character_id, _) = self.actor_identity();
+        let event = GameEvent::SocialSendClientContractTrackerTable as u32;
+        self.build_ordered_game_event(character_id, event, &protocol::encode_message(&table))
+    }
+
+    /// `changes` is whether the client starts or stops to show it. It does the other of
+    /// both: this adds a contract that it doesn't have, and removes one that it has.
+    fn build_contract(
+        &mut self,
+        contract: &Contract,
+        stage: ContractStage,
+        changes: bool,
+        is_first: bool,
+    ) -> Vec<Vec<u8>> {
+        let update = SocialSendClientContractTracker {
+            contract_tracker: describe(contract, stage),
+            delete_contract: changes,
+            set_as_display_contract: is_first,
+        };
+        let (character_id, _) = self.actor_identity();
+        let event = GameEvent::SocialSendClientContractTracker as u32;
+        self.build_ordered_game_event(character_id, event, &protocol::encode_message(&update))
+    }
+
+    /// Tell the client that the character got this contract, which is stored already.
+    pub(super) fn build_new_contract(&mut self, contract: Arc<Contract>) -> Vec<Vec<u8>> {
+        match self.flow.tracker.add(contract.clone()) {
+            Some(stage) => self.build_contract(&contract, stage, true, true),
+            None => Vec::new(),
+        }
+    }
+
+    /// Tell the client how far its contracts are after this stamp, which is stored
+    /// already.
+    pub(super) fn build_stamped(&mut self, quest: String) -> Vec<Vec<u8>> {
+        let changed = self.flow.tracker.stamp(quest).into_iter();
+        let outputs = changed.flat_map(|(it, stage)| self.build_contract(&it, stage, false, false));
+        outputs.collect()
+    }
+
+    /// The player doesn't want a contract anymore. Returns what the client is told, which
+    /// is nothing if it doesn't show that one: it would after this.
+    pub(super) async fn handle_abandon_contract(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(contract) = protocol::parse_abandon_contract(action_data) else {
+            self.log(&format!(
+                "UNPARSEABLE_ABANDON_CONTRACT size={}",
+                action_data.len()
+            ));
+            return Vec::new();
+        };
+        if !self.flow.tracker.has(contract) {
+            return Vec::new();
+        }
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
+        let (character_id, _) = self.actor_identity();
+        if let Err(err) = self.store.abandon_contract(character_id, contract).await {
+            self.log(&format!(
+                "STORE_ERROR abandon_contract({character_id}): {err}"
+            ));
+            return Vec::new();
+        }
+        self.log(&format!("ABANDONED_CONTRACT {contract} by {character_id}"));
+        match self.flow.tracker.remove(contract) {
+            Some((contract, stage)) => self.build_contract(&contract, stage, true, false),
+            None => Vec::new(),
+        }
+    }
+}

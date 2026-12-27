@@ -22,6 +22,7 @@ use super::Connection;
 use super::gifts::NoGift;
 use super::items::{burden_limit, container_type, reason, total_burden, total_coins};
 use super::waking::time_left;
+use crate::contracts::Contract;
 use crate::experience::CharacterStats;
 use crate::hand_ins::HandIn;
 use crate::items::deals::{Exchange, NoDeal};
@@ -64,6 +65,9 @@ enum News {
     /// What the NPC gave, as in "500 Pyreals", and where that is, if the player still
     /// has it.
     Gift(String, Option<Item>),
+    Contract(Arc<Contract>),
+    /// The player did this quest, which their contracts can be about.
+    Stamp(String),
 }
 
 /// What an NPC gives, in the order of its steps.
@@ -125,7 +129,8 @@ fn lines(
                 Some(item) => News::Gift(stack.label(), Some(item)),
                 None => News::Text(format!("{} tries to give you {}.", npc.name, stack.label())),
             },
-            Action::Stamp(_) => continue,
+            Action::Contract(contract) => News::Contract(contract),
+            Action::Stamp(quest) => News::Stamp(quest.name),
         };
         lines.push_back(Line { delay, news });
         delay = 0.0;
@@ -283,8 +288,10 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let failed = || NoGift::from(WeenieError::ActionCancelled);
         let (steps, stamp) = self.follow(character_id, reaction).await?;
-        let is_reward =
-            |step: &Step| matches!(step.action, Action::Experience(_) | Action::Give(_));
+        let is_reward = |step: &Step| {
+            use Action::*;
+            matches!(step.action, Experience(_) | Give(_) | Contract(_))
+        };
         if offer.is_none() && stamp.is_none() && !steps.iter().any(is_reward) {
             self.npc_in_reach(npc.id)?;
             let now = (self.now_fn)();
@@ -332,6 +339,10 @@ impl Connection {
             deal: exchange.deal.clone(),
             old_stats,
             stats,
+            contract: steps.iter().find_map(|step| match &step.action {
+                Action::Contract(contract) => Some(contract.number()),
+                _ => None,
+            }),
         };
         let locks = self.lock_items(None).await.ok_or_else(failed)?;
         // A lot can happen while the store is busy.
@@ -503,6 +514,8 @@ impl Connection {
                 self.build_experience(amount.into(), old_level, &stats)
             }
             Some(News::Gift(label, item)) => self.build_npc_gift(&npc, &label, item),
+            Some(News::Contract(contract)) => self.build_new_contract(contract),
+            Some(News::Stamp(quest)) => self.build_stamped(quest),
             None => Vec::new(),
         }
     }

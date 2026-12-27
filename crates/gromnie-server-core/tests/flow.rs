@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::contracts::{ContractRecord, Tracked};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::Position;
@@ -1444,6 +1445,15 @@ impl Store for FlakyStore {
         self.inner.item_placements()
     }
 
+    fn contracts(&self) -> StoreFuture<'_, Vec<ContractRecord>> {
+        self.inner.contracts()
+    }
+    fn tracked(&self, id: u32) -> StoreFuture<'_, Tracked> {
+        self.inner.tracked(id)
+    }
+    fn abandon_contract(&self, id: u32, contract: u32) -> StoreFuture<'_, ()> {
+        self.inner.abandon_contract(id, contract)
+    }
     fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
         self.inner.stamp(id, quest)
     }
