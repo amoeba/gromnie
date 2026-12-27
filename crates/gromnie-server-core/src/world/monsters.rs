@@ -19,6 +19,10 @@ struct Living {
 pub(super) struct Monsters(BTreeMap<u32, Living>);
 
 impl Monsters {
+    pub(super) fn has(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
+    }
+
     /// What changed in what someone at `here` sees, who saw `seen` before.
     pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
         let mut sightings = Vec::new();

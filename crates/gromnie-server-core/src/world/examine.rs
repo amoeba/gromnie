@@ -1,4 +1,5 @@
-//! Examining players, NPCs and monsters: whom a player can see, and whether it sees through them.
+//! Examining players, NPCs, monsters and portals: what a player can see, and
+//! whether it sees through others.
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
@@ -10,6 +11,7 @@ use crate::items::Stack;
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::npcs::Npc;
+use crate::portals::Portal;
 use crate::squelch;
 use crate::time_played::{MAX_STEP, format_birthday};
 
@@ -129,6 +131,7 @@ pub(crate) enum Examined {
     Npc(Arc<Npc>),
     /// The number is its health.
     Monster(Arc<Monster>, u32),
+    Portal(Arc<Portal>),
 }
 
 impl Session {
@@ -172,6 +175,9 @@ impl Presence {
         let here = examiner.body.position();
         if let Some(npc) = self.npc_in_sight(here, target) {
             return Some(Examined::Npc(npc));
+        }
+        if let Some(portal) = self.portal_in_sight(here, target) {
+            return Some(Examined::Portal(portal));
         }
         let seen = &self.seen_monsters;
         if let Some((monster, health)) = state.monsters.in_sight(here, seen, target) {

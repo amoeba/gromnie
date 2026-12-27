@@ -45,8 +45,9 @@
 //! They can also swear allegiance to each other, which lasts when they log off.
 //! Characters carry the items that the operator gave them (`items`). NPCs stand in
 //! the world, say a line to players who use them (`npcs`), and give them
-//! experience for items that they want (`npc_emotes`). Monsters stand in it too (`monsters`), and
-//! players can see their health.
+//! experience for items that they want (`npc_emotes`). Monsters stand in it too
+//! (`monsters`), and players can see their health. Portals take players somewhere
+//! else (`portals`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -93,6 +94,7 @@ pub mod npc_emotes;
 pub mod npcs;
 mod packet_keys;
 pub mod passwords;
+pub mod portals;
 pub mod protocol;
 pub mod shard_sql;
 pub mod shortcuts;

@@ -113,7 +113,8 @@ impl MonsterRecord {
 }
 
 /// TODO: These are temporary, until there's data for real ones. They stand a few
-/// steps from where new characters arrive in Holtburg, facing that. What they're like is from retail captures.
+/// steps from where new characters arrive in Holtburg, facing that. What they're
+/// like is from retail captures.
 pub fn temporary() -> [MonsterRecord; 2] {
     let drudge = MonsterRecord {
         id: 0x7EDE_E100,

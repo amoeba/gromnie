@@ -43,6 +43,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::stamps::{self, Stamp};
 use gromnie_server_core::store::{
@@ -1169,6 +1170,20 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let monsters = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(monsters.collect())
+        })
+    }
+
+    fn portals(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&portals::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let portals = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(portals.collect())
         })
     }
 

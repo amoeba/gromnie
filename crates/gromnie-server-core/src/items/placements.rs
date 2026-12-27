@@ -88,8 +88,8 @@ impl PlacementRecord {
 ///
 /// TODO: These are temporary. In retail, both were in the Cave of Alabree near
 /// Holtburg, at 0x0162018C (89.5741, -162.328, 6) and 0x0162013D (32.8556, -152.551,
-/// 6.079). Nobody can get there yet, so they lie a few steps from where
-/// new characters start in Holtburg. They came back 25 seconds after someone took them.
+/// 6.079). For now, they lie a few steps from where new characters start in
+/// Holtburg. They came back 25 seconds after someone took them.
 pub fn temporary() -> [PlacementRecord; 2] {
     let axe = PlacementRecord {
         id: 1,

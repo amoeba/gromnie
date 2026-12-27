@@ -158,8 +158,8 @@ impl Connection {
             }
         };
         self.show_stats(&hand_in.stats);
-        let settled = self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
-        let (mut outputs, old) = settled.await;
+        let (mut outputs, old) =
+            self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {

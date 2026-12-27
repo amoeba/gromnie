@@ -33,6 +33,7 @@ mod moderation;
 mod monsters;
 mod movement;
 mod npcs;
+mod portals;
 mod shortcuts;
 mod skills;
 mod staff;
@@ -61,7 +62,6 @@ use asheron_rs::readers::ACDataType;
 use crate::appearance::Appearance;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
-use crate::looks::clothing::worn_clothes;
 use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
@@ -159,10 +159,6 @@ impl Connection {
     /// It's safe to cancel this. Outside of the world, it only finishes if a
     /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
-        let look = self.show_late_clothes().await;
-        if !look.is_empty() {
-            return look;
-        }
         let talk = self.go_on_talking().await;
         if !talk.is_empty() {
             return talk;
@@ -641,11 +637,15 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        let looks = stats.looks.clone();
+                        let Ok(look) = self.load_look(looks, items.items()).await else {
+                            outputs.extend(
+                                self.build_character_error(CharacterErrorType::EnterGameGeneric),
+                            );
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        };
                         self.flow.load = Load::new(items.items());
-                        self.flow.clothes = worn_clothes(items.items());
-                        self.flow.look_is_outdated = false;
-                        self.flow.next_look_at = 0.0;
-                        self.flow.has_no_look = false;
                         // The client isn't told about the other items, but they
                         // can come back.
                         stats.shortcuts.retain(|item| item == id || items.has(item));
@@ -665,13 +665,13 @@ impl Connection {
 
                         let (_, name) = self.actor_identity();
                         let setup = self.flow.character_setup;
-                        let look = self.load_look(setup, stats.looks.as_ref()).await;
                         // If this changes before the player is in the world,
                         // the first standing says so.
                         let knows_oaths = self.load_oaths().await;
                         self.load_ground().await;
                         self.load_npcs().await;
                         self.load_monsters().await;
+                        self.load_portals().await;
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

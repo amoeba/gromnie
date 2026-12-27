@@ -29,6 +29,9 @@ also uses the messages about items, and `CommunicationWeenieError`. NPCs also us
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 `ItemDeleteObject` and the messages of Examining players too. Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
+Portals use those two and the messages of Examining players as well,
+`EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
+`CommunicationWeenieError` to say why they refuse someone.
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests have no messages of their own: they use
 those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
