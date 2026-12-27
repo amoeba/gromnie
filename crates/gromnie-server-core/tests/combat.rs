@@ -1171,8 +1171,8 @@ fn texts(received: &[Received]) -> Vec<String> {
 
 /// Where a client is told that a character is now.
 fn place(received: &[Received], id: u32) -> Option<[f32; 3]> {
-    let places = all::<MovementPositionEvent>(received, 0xF748).into_iter();
-    let place = places.filter(|it| it.object_id.0 == id).next_back()?;
+    let mut places = all::<MovementPositionEvent>(received, 0xF748).into_iter();
+    let place = places.rfind(|it| it.object_id.0 == id)?;
     let place = place.position.origin.location;
     Some([place.x, place.y, place.z])
 }
@@ -1299,8 +1299,8 @@ async fn a_player_who_leaves_while_they_fall_comes_back_like_others() {
     let description: LoginPlayerDescription = read(&events(&received, DESCRIPTION)[0]);
     let health = description.qualities.attributes.unwrap().health.unwrap();
     assert_eq!(health.current, 41);
-    let new = all::<ItemCreateObject>(&received, CREATE).into_iter();
-    let own = new.filter(|it| it.object_id.0 == id).next_back().unwrap();
+    let mut new = all::<ItemCreateObject>(&received, CREATE).into_iter();
+    let own = new.rfind(|it| it.object_id.0 == id).unwrap();
     let place = own.physics_description.position.unwrap().frame.origin;
     assert_eq!([place.x, place.y, place.z], SPAWN);
 }
