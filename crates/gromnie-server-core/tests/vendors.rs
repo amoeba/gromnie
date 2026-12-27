@@ -120,6 +120,12 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0007, 378, "Stamina Potion", Some(75), Some(1)),
             (0x7F00_0008, 379, "Mana Potion", Some(170), Some(1)),
             (0x7F00_0009, 628, "Handy Healing Kit", Some(10), None),
+            (0x7F00_000A, 691, "Lead Scarab", Some(10), Some(1)),
+            (0x7F00_000B, 20631, "Prismatic Taper", Some(22), Some(1)),
+            (0x7F00_000C, 15268, "Foci of Enchantment", Some(500), None),
+            (0x7F00_000D, 15269, "Foci of Artifice", Some(500), None),
+            (0x7F00_000E, 15270, "Foci of Verdancy", Some(500), None),
+            (0x7F00_000F, 15271, "Foci of Strife", Some(500), None),
         ]
     );
 }

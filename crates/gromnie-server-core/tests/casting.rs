@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use asheron_rs::enums::{
     ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
     EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
-    PhysicsState, PropertyBool, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
+    PhysicsState, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
     WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
@@ -31,9 +31,23 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::skills;
+use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const WAND: u32 = 12748;
+const LEAD_SCARAB: u32 = 691;
+const PRISMATIC_TAPER: u32 = 20631;
+const FOCI_OF_ENCHANTMENT: u32 = 15268;
+const FOCI_OF_VERDANCY: u32 = 15270;
+const FOCI_OF_STRIFE: u32 = 15271;
+/// What it takes for all spells here.
+const COMPONENTS: [(u32, u32); 5] = [
+    (LEAD_SCARAB, 5),
+    (PRISMATIC_TAPER, 25),
+    (FOCI_OF_ENCHANTMENT, 1),
+    (FOCI_OF_VERDANCY, 1),
+    (FOCI_OF_STRIFE, 1),
+];
 const HEAL_SELF: u32 = 6;
 const HARM_OTHER: u32 = 7;
 const DRAIN_HEALTH: u32 = 1237;
@@ -259,6 +273,13 @@ fn wizard() -> CharacterStats {
     stats
 }
 
+/// All spells, with this change.
+fn spells(change: impl Fn(&mut SpellRecord)) -> Vec<SpellRecord> {
+    let mut spells = gromnie_server_core::spells::temporary();
+    spells.iter_mut().for_each(change);
+    spells.into()
+}
+
 /// Ari with a wand in the hand.
 struct Mage {
     test: Test,
@@ -268,12 +289,21 @@ struct Mage {
 }
 
 impl Mage {
+    /// With all components, which last forever.
     async fn new(stats: CharacterStats, monsters: &[MonsterRecord]) -> Self {
         let store = MemoryStore::new().with_monsters(monsters.to_vec());
+        let store = store.with_spells(spells(|spell| spell.loss = 0.0));
+        Self::with(stats, store, &COMPONENTS).await
+    }
+
+    async fn with(stats: CharacterStats, store: MemoryStore, items: &[(u32, u32)]) -> Self {
         let test = Test::with_store(store).await;
         test.store.inner.save_stats(test.ari, &stats).await.unwrap();
         let wand = test.give(WAND, 1).await;
         test.give(APPLE, 1).await;
+        for (class, amount) in items {
+            test.give(*class, *amount).await;
+        }
         let mut ari = test.play().await;
         ari.send(loaded()).await;
         // New characters don't look exactly north.
@@ -372,9 +402,9 @@ async fn a_wand_is_what_it_takes_to_cast_spells() {
     assert_eq!(told[0], Stands(me, PEACE));
 }
 
-/// Otherwise the client itself refuses to cast anything without them.
+/// The client looks for the components itself, unless it's told that nobody needs them.
 #[tokio::test]
-async fn the_client_knows_that_nobody_needs_components() {
+async fn the_client_checks_for_components() {
     let test = Test::new().await;
     let mut ari = test.server.log_in("alice").await;
     let received = ari.enter(test.ari).await;
@@ -383,9 +413,87 @@ async fn the_client_knows_that_nobody_needs_components() {
     let mut events = events.filter(|(_, payload)| payload[8..12] == kind);
     let (_, payload) = events.next().unwrap();
     let description = LoginPlayerDescription::read(&mut Cursor::new(&payload[12..])).unwrap();
-    let table = description.base_qualities.bool_properties.unwrap().table;
-    let needed: Vec<_> = table.into_iter().collect();
-    assert_eq!(needed, [(PropertyBool::SpellComponentsRequired, false)]);
+    assert_eq!(description.base_qualities.bool_properties, None);
+}
+
+#[tokio::test]
+async fn spells_need_a_focus_a_scarab_and_a_taper() {
+    let refused = [
+        Error(WeenieError::YouDontHaveAllTheComponents),
+        Done(WeenieError::None),
+    ];
+    for missing in [LEAD_SCARAB, PRISMATIC_TAPER, FOCI_OF_VERDANCY] {
+        let items = COMPONENTS.map(|(class, amount)| (class, amount));
+        let items: Vec<_> = items.into_iter().filter(|it| it.0 != missing).collect();
+        let mut mage = Mage::with(wizard(), MemoryStore::new(), &items).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        assert_eq!(mage.cast(HEAL_SELF, mage.me).await, refused, "{missing}");
+        // Another school has another focus.
+        let told = mage.cast(INVULNERABILITY, mage.me).await;
+        assert_eq!(told == refused, missing != FOCI_OF_VERDANCY, "{missing}");
+    }
+}
+
+/// The spell always fizzles, and always uses up the taper. The order is that of the
+/// captures: mana, burden, what's left, and the text.
+#[tokio::test]
+async fn spells_use_up_components() {
+    let hard = spells(|spell| (spell.power, spell.loss) = (100_000, 1.0));
+    let store = MemoryStore::new().with_spells(hard);
+    let mut items = COMPONENTS;
+    items[1].1 = 2;
+    let mut mage = Mage::with(wizard(), store, &items).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    for left in [1, 0] {
+        mage.cast(HEAL_SELF, mage.me).await;
+        let received = mage.ari.wake().await;
+        let told = answers(&received);
+        assert!(matches!(told[0], Vital(CurVitalId::CurrentMana, _)));
+        assert_eq!(told[1], Other(S2CMessage::QualitiesPrivateUpdateInt as u32));
+        let text = |names: &str| {
+            let text = format!("The spell consumed the following components: {names}");
+            Says(MAGIC, text)
+        };
+        // The scarab is more robust: it's used up in one of ten.
+        let both = text("Lead Scarab, Prismatic Taper");
+        let at = told
+            .iter()
+            .position(|it| *it == both || *it == text("Prismatic Taper"));
+        let at = at.unwrap_or_else(|| panic!("{told:?}"));
+        assert_eq!(told[at + 1], Error(WeenieError::YourSpellFizzled));
+        let is_both = told[at] == both;
+        assert_eq!(at, if is_both { 4 } else { 3 });
+
+        let items = mage.test.store.inner.list_items(mage.me).await.unwrap();
+        let count = |class| {
+            let items = items.iter().filter(move |item| item.class == class);
+            items.map(|item| item.amount).sum::<u32>()
+        };
+        assert_eq!(count(PRISMATIC_TAPER), left);
+        mage.ari.wake().await;
+    }
+    let refused = [
+        Error(WeenieError::YouDontHaveAllTheComponents),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.cast(HEAL_SELF, mage.me).await, refused);
+}
+
+/// The spell works anyway, but nothing is used up.
+#[tokio::test]
+async fn components_are_kept_if_the_store_fails() {
+    let hard = spells(|spell| (spell.power, spell.loss) = (100_000, 1.0));
+    let store = MemoryStore::new().with_spells(hard);
+    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.cast(HEAL_SELF, mage.me).await;
+    mage.test.store.failing.store(true, Ordering::Relaxed);
+    let told = answers(&mage.ari.wake().await);
+    mage.test.store.failing.store(false, Ordering::Relaxed);
+    assert_eq!(told[1], Error(WeenieError::YourSpellFizzled));
+    let items = mage.test.store.inner.list_items(mage.me).await.unwrap();
+    let tapers = items.iter().find(|item| item.class == PRISMATIC_TAPER);
+    assert_eq!(tapers.unwrap().amount, 25);
 }
 
 /// The spells are loaded once.

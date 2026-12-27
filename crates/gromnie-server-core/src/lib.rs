@@ -80,6 +80,7 @@ mod bolts;
 mod charter;
 pub mod client_packets;
 mod combat;
+mod components;
 mod connection;
 pub mod contracts;
 pub mod corpses;

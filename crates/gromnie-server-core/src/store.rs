@@ -909,6 +909,8 @@ pub struct MemoryStore {
     monsters: Arc<Vec<MonsterRecord>>,
     /// Those from `recipes::temporary`, unless there are others.
     recipes: Option<Arc<Vec<RecipeRecord>>>,
+    /// Those from `spells::temporary`, unless there are others.
+    spells: Option<Arc<Vec<SpellRecord>>>,
     placements: Arc<Vec<PlacementRecord>>,
     portals: Arc<Vec<PortalRecord>>,
     fixtures: Arc<Vec<FixtureRecord>>,
@@ -956,6 +958,12 @@ impl MemoryStore {
     /// Have these recipes instead of the temporary ones.
     pub fn with_recipes(mut self, recipes: Vec<RecipeRecord>) -> Self {
         self.recipes = Some(Arc::new(recipes));
+        self
+    }
+
+    /// Have these spells instead of the temporary ones.
+    pub fn with_spells(mut self, spells: Vec<SpellRecord>) -> Self {
+        self.spells = Some(Arc::new(spells));
         self
     }
 
@@ -1658,7 +1666,11 @@ impl Store for MemoryStore {
     fn spells(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
-        Box::pin(std::future::ready(Ok(spells::temporary().into())))
+        let spells = match &self.spells {
+            Some(spells) => spells.to_vec(),
+            None => spells::temporary().into(),
+        };
+        Box::pin(std::future::ready(Ok(spells)))
     }
 
     fn monsters(

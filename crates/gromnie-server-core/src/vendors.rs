@@ -139,6 +139,13 @@ pub(crate) fn temporary() -> ShopRecord {
             378, // Stamina Potion
             379, // Mana Potion
             628, // Handy Healing Kit
+            // The archmages in ACE-World sell these.
+            691,   // Lead Scarab
+            20631, // Prismatic Taper
+            15268, // Foci of Enchantment
+            15269, // Foci of Artifice
+            15270, // Foci of Verdancy
+            15271, // Foci of Strife
         ],
     }
 }

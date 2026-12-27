@@ -114,6 +114,9 @@ pub struct Definition {
     pub weapon_time: Option<u32>,
 }
 
+/// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
+pub(super) const REQUIRES_PACK_SLOT: u32 = ObjectDescriptionFlag::REQUIRES_PACK_SLOT.bits();
+
 /// How someone fights with a weapon for one hand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Weapon {
@@ -238,6 +241,12 @@ impl Definition {
         self.attuned.is_some_and(|status| status > 0)
     }
 
+    /// Whether it takes the place of a pack in the main one. That's so for packs, and for
+    /// what casters focus with. Then it doesn't fit in others.
+    pub(crate) fn takes_pack_slot(&self) -> bool {
+        self.items_capacity.is_some() || self.behavior & REQUIRES_PACK_SLOT != 0
+    }
+
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
     /// TODO: Weapons that thrust, or strike more than once at a time, and those that use
@@ -324,7 +333,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 31] {
+pub(crate) fn temporary() -> [Definition; 37] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -448,6 +457,35 @@ pub(crate) fn temporary() -> [Definition; 31] {
         contract: Some(contract as u32),
         description: Some(description.into()),
         ..food(class, name, None, 0x6FD9, 0x0200_00D5)
+    };
+    // For casting spells, see `components`. TODO: retail's also had palettes and textures,
+    // which matter when they lie on the ground.
+    let component = |class, name: &str, icon, setup_id| Definition {
+        kind: ItemType::SPELL_COMPONENTS.bits(),
+        behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+        usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+        ..food(class, name, None, icon, setup_id)
+    };
+    // The captures have them attuned. That they're bonded too is from ACE World.
+    // TODO: retail's vendors didn't buy these, whatever else they bought.
+    let focus = |class, name: &str, icon, description: &str| Definition {
+        kind: ItemType::MISC.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::REQUIRES_PACK_SLOT)
+            .bits(),
+        usable: Some(
+            (Usable::SOURCE_CONTAINED | Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE).bits(),
+        ),
+        icon_overlay: Some(icon),
+        scale: Some(1.75),
+        value: 500,
+        burden: 400,
+        max_stack: 1,
+        attuned: Some(AttunedStatus::Attuned as u8),
+        bonded: Some(BondedStatus::Bonded as u8),
+        description: Some(description.into()),
+        ..food(class, name, None, icon, 0x0200_0151)
     };
     [
         restoring(
@@ -758,6 +796,42 @@ pub(crate) fn temporary() -> [Definition; 31] {
                 0x0200_0ED7,
             )
         },
+        Definition {
+            value: 10,
+            burden: 4,
+            ..component(691, "Lead Scarab", 0x13E7, 0x0200_030B)
+        },
+        Definition {
+            value: 22,
+            burden: 6,
+            max_stack: 1000,
+            ..component(20631, "Prismatic Taper", 0x262A, 0x0200_03F5)
+        },
+        focus(
+            15268,
+            "Foci of Enchantment",
+            0x207C,
+            "A foci used to cast spells from the School of the Left Hand.",
+        ),
+        focus(
+            15269,
+            "Foci of Artifice",
+            0x1F97,
+            "A foci used to cast spells from the School of the Right Hand.",
+        ),
+        // The space at the end is retail's.
+        focus(
+            15270,
+            "Foci of Verdancy",
+            0x20C3,
+            "A foci used to cast spells from the School of the Heart. ",
+        ),
+        focus(
+            15271,
+            "Foci of Strife",
+            0x1F64,
+            "A foci used to cast spells from the School of the Arm.",
+        ),
         // These two are for buying a house: see `houses`.
         Definition {
             kind: ItemType::MISC.bits(),
@@ -841,7 +915,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' lasts ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 4') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 4') = 0))"
     )
 }
 

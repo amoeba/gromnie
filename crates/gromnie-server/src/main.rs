@@ -194,7 +194,7 @@ fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String>
     let (name, max) = (definition.name.clone(), definition.max_stack);
     let stack = Stack::new(definition, amount)
         .ok_or_else(|| format!("a stack of {name} has 1 to {max}"))?;
-    let is_pack = stack.capacity().is_some();
+    let is_pack = stack.takes_pack_slot();
     let given = store.give_item(character, stack);
     match given.map_err(failed)? {
         GiveItem::Given(id) => Ok(format!(

@@ -306,7 +306,7 @@ impl Inventory {
         for is_pack in [false, true] {
             let mut new: Vec<&mut Item> = given
                 .iter_mut()
-                .filter(|item| item.stack.capacity().is_some() == is_pack)
+                .filter(|item| item.stack.takes_pack_slot() == is_pack)
                 .collect();
             let room = left.room_in_front(new.len(), is_pack);
             let (places, moved) = room.ok_or(NoDeal::NoRoom)?;
@@ -354,6 +354,21 @@ impl Inventory {
             return Err(NoDeal::NotEmpty);
         }
         self.exchange(taken, &[])
+    }
+
+    /// Use up one of each of these classes, unless the character has none of it. `None` if
+    /// that's nothing.
+    pub(crate) fn use_up(&self, classes: &[u32]) -> Option<Exchange> {
+        let classes = classes.iter().copied();
+        let has = classes.filter(|class| self.usable(*class, |_| true).next().is_some());
+        let costs: Vec<_> = has.map(|class| (class, 1)).collect();
+        let all: Vec<u32> = self
+            .items
+            .iter()
+            .filter(|it| it.is_carried())
+            .map(|it| it.id)
+            .collect();
+        self.spend(&all, &costs).ok()
     }
 
     /// Pay up to this many of a class, for nothing in return here, as `spend` does.
@@ -572,6 +587,11 @@ mod tests {
         // Packs have room of their own.
         assert!(buy(&items, 1.0, &[(SACK, 7)]).is_ok());
         assert_eq!(buy(&items, 1.0, &[(SACK, 8)]), Err(NoDeal::NoRoom));
+        // What casters focus with takes the place of one.
+        const FOCI_OF_STRIFE: u32 = 15271;
+        assert!(buy(&items, 1.0, &[(SACK, 6), (FOCI_OF_STRIFE, 1)]).is_ok());
+        let too_many = buy(&items, 1.0, &[(SACK, 7), (FOCI_OF_STRIFE, 1)]);
+        assert_eq!(too_many, Err(NoDeal::NoRoom));
     }
 
     /// They could be back later, with a definition.

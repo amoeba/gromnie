@@ -180,7 +180,7 @@ impl Connection {
 
     /// The character's items, for paying with them. Those that someone else may be about to
     /// get are kept.
-    async fn load_payment(&self, id: u32) -> Option<Inventory> {
+    pub(super) async fn load_payment(&self, id: u32) -> Option<Inventory> {
         let mut inventory = self.load_items(id).await?;
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
