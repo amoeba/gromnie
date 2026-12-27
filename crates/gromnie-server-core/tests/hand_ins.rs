@@ -70,7 +70,7 @@ fn busy(npc: &NpcRecord, item: u32) -> [Told; 2] {
             WeenieErrorWithString::AiRefuseItemDuringEmote,
             npc.name.clone(),
         ),
-        Told::Refused(item, WeenieError::None),
+        Told::Refused(item, WeenieError::AiRefuseItemDuringEmote),
     ]
 }
 
