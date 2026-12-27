@@ -3,10 +3,8 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::task::{Context, Waker};
 
 use common::*;
 use gromnie_server_core::experience::CharacterStats;

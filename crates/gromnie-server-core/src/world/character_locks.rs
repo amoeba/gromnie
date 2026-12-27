@@ -78,7 +78,9 @@ impl World {
     /// - from when it loads the character until it's in the world. Otherwise, it could
     ///   miss what the session that it replaces did last.
     ///
-    /// Don't hold it while waiting for a client, or for time to pass.
+    /// Don't hold it while waiting for a client, or for time to pass. If a connection
+    /// takes it for work that goes on in the background, it has to finish that before
+    /// it does anything else, as `Connection::finish_started_page` does.
     ///
     /// The order of all locks, to keep sessions from waiting for each other:
     ///

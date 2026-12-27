@@ -268,6 +268,19 @@ impl Connection {
         }
     }
 
+    /// Finish adding a page, if the server has started on that. It locks what the
+    /// character has, but only goes on while the host waits for it in `next_push`. So
+    /// anything else that needs the lock would wait forever.
+    pub(super) async fn finish_started_page(&mut self) -> Vec<Vec<u8>> {
+        match &self.waiting {
+            Some(Waiting {
+                ask: Ask::AddPage(_),
+                ..
+            }) => self.finish_started_work().await,
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether the client may have this now. If so, that counts.
     fn allow(&mut self, ask: &Ask) -> bool {
         let now = (self.now_fn)();
@@ -371,13 +384,17 @@ impl Connection {
         id: u32,
         is_traded: bool,
     ) -> Option<(u32, Added)> {
+        // Another connection may play the character now, and offer the book.
+        let clock = &*self.now_fn;
+        let _locks = self.world.lock_characters(&[character_id], clock).await;
         let book = self.find_book(character_id, id).await.ok().flatten()?;
         let number = book.pages.len() as u32;
+        let is_traded = is_traded || self.world.is_offered(character_id, id);
         if !book.is_writable || number >= book.max_pages || is_traded {
             return Some((number, Added::Refused));
         }
         let add = PageChange::Add { author };
-        match self.store_page(character_id, id, number, add, false).await {
+        match self.store_page(character_id, id, number, add).await {
             true => Some((number, Added::Yes)),
             false => Some((number, Added::Failed)),
         }
@@ -489,6 +506,10 @@ impl Connection {
     ///
     /// TODO: Retail had books in which anyone could change every page.
     async fn change_page(&mut self, id: u32, number: i32, change: PageChange<'_>) -> bool {
+        // Otherwise the page could be another one by the time that this is stored.
+        let Some(_locks) = self.lock_items(None).await else {
+            return false;
+        };
         let Some(book) = self.book_to_change(id).await else {
             return false;
         };
@@ -517,8 +538,7 @@ impl Connection {
                 return false;
             }
         }
-        self.store_page(character_id, id, number, change, is_blank)
-            .await
+        self.store_page(character_id, id, number, change).await
     }
 
     /// The book that a player wants to change, if they carry it.
@@ -530,21 +550,8 @@ impl Connection {
         self.find_book(character_id, id).await.ok().flatten()
     }
 
-    /// Returns whether it's stored. Only a blank page can change during a trade.
-    async fn store_page(
-        &self,
-        owner: u32,
-        id: u32,
-        number: u32,
-        change: PageChange<'_>,
-        is_blank: bool,
-    ) -> bool {
-        // Another connection may play the character now, and offer the book.
-        let clock = &*self.now_fn;
-        let _locks = self.world.lock_characters(&[owner], clock).await;
-        if self.world.is_offered(owner, id) && !is_blank {
-            return false;
-        }
+    /// Returns whether it's stored.
+    async fn store_page(&self, owner: u32, id: u32, number: u32, change: PageChange<'_>) -> bool {
         match self.store.change_page(owner, id, number, change).await {
             Ok(changed) => changed,
             Err(err) => {

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, S2CMessage};
+use common::allegiance::words;
 use common::items::*;
 use common::trading::{accept, offer, open};
 use common::vendors::{APPLES, buy, sell, vendor};
@@ -17,6 +18,8 @@ use gromnie_server_core::store::Store;
 
 const LETTER: u32 = 30492;
 const BOOK: u32 = 364;
+/// To squelch every kind of message, as in `squelch.rs`.
+const ALL_MESSAGES: u32 = 1;
 
 /// Two players next to each other, and what the first one does.
 struct Scene {
@@ -365,5 +368,70 @@ async fn nobody_writes_in_a_book_that_a_new_client_offers() {
             let now = written(&test, book).await;
             assert_eq!(now, offered, "{kind} after {uses} uses");
         }
+    }
+}
+
+/// Blank pages can go during a trade. But the new connection can write on one before
+/// it offers the book.
+#[tokio::test]
+async fn nobody_removes_a_page_that_a_new_client_wrote_on() {
+    let mut has_waited = false;
+    for uses in 0.. {
+        let (test, mut ari, mut bob, bo, _) = meet().await;
+        let book = test.give(BOOK, 1).await;
+        ari.send(action(GameAction::WritingBookAddPage, &[book]))
+            .await;
+        let mut other = test.server.log_in("alice").await;
+        let removing = ari.send(action(GameAction::WritingBookDeletePage, &[book, 0]));
+        let Ok(removing) = test.store.pause_after(uses, removing) else {
+            assert!(has_waited, "no page is safe from a takeover");
+            assert_eq!(written(&test, book).await.0, [""; 0]);
+            return;
+        };
+        let offering = async {
+            assert!(entered(&other.enter(test.ari).await));
+            bob.pushed();
+            other.pushed();
+            let text = [words(&[book, 0]), string_bytes("Mine")].concat();
+            let write = GameAction::WritingBookModifyPage as u32;
+            other.send(game_action(write, &text)).await;
+            other.send(open(bo)).await;
+            let offered = tell(&mut other, offer(book)).await;
+            assert_eq!(offered, [Told::Offers(book)]);
+            written(&test, book).await
+        };
+        let (_, offered, waited) = interrupt(removing, offering).await;
+        has_waited |= waited;
+        assert_eq!(written(&test, book).await, offered, "after {uses} uses");
+    }
+}
+
+/// Otherwise the next squelch would store the list without the one that's missing.
+#[tokio::test]
+async fn a_new_client_knows_who_is_squelched() {
+    let mut has_waited = false;
+    for uses in 0.. {
+        let (test, mut ari, _bob, _, _) = meet().await;
+        let mut other = test.server.log_in("alice").await;
+        let data = [words(&[1, 0]), string_bytes("Bo"), words(&[ALL_MESSAGES])].concat();
+        let squelch = GameAction::CommunicationModifyCharacterSquelch as u32;
+        let squelching = ari.send(game_action(squelch, &data));
+        let is_stored = async || {
+            let stats = test.store.inner.get_stats(test.ari).await.unwrap().unwrap();
+            stats.squelches != Default::default()
+        };
+        let Ok(squelching) = test.store.pause_after(uses, squelching) else {
+            assert!(has_waited, "no squelch is safe from a takeover");
+            assert!(is_stored().await, "nothing happened");
+            return;
+        };
+        let (_, received, waited) = interrupt(squelching, other.enter(test.ari)).await;
+        has_waited |= waited;
+        assert!(entered(&received));
+        let event = GameEvent::CommunicationSetSquelchDB as u32;
+        let knows = received.iter().any(|(opcode, payload)| {
+            *opcode == GAME_EVENT && payload[8..12] == event.to_le_bytes()
+        });
+        assert_eq!(knows, is_stored().await, "after {uses} uses");
     }
 }

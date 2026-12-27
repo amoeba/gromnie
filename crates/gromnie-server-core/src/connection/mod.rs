@@ -293,6 +293,7 @@ impl Connection {
         };
         self.trusts_sender = true;
         self.flow.last_heard = (self.now_fn)();
+        outputs.extend(self.finish_started_page().await);
 
         self.log(&format!(
             "INBOUND phase={} len={}",

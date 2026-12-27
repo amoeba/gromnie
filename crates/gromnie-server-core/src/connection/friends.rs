@@ -268,7 +268,7 @@ impl Connection {
     pub(super) async fn handle_appear_offline(&mut self, on: bool) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let clock = &*self.now_fn;
-        let _lock = self.world.lock_characters(&[id], clock).await;
+        let locks = self.world.lock_characters(&[id], clock).await;
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         if !presence.is_some_and(|p| p.appear_offline(now, on)) {
@@ -276,7 +276,11 @@ impl Connection {
         }
         // Nobody is refused to hide, but saving it all the time is too much.
         let may_save = presence.and_then(|p| p.may_use_friends(now)) == Some(true);
-        if may_save && self.save(|stats| stats.appear_offline = on).await {
+        if may_save
+            && self
+                .save_locked(&locks, |stats| stats.appear_offline = on)
+                .await
+        {
             return Vec::new();
         }
         self.build_textbox_string(

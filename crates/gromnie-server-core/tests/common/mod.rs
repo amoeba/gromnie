@@ -213,7 +213,7 @@ impl FlakyStore {
         })
     }
 
-    /// It can also get stuck right after a move is stored.
+    /// It can also get stuck right after a move is stored, or pages are read.
     async fn unless_stuck(&self) {
         while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
@@ -504,7 +504,11 @@ impl Store for FlakyStore {
         if self.failing_item_pages.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
-        self.unless_failing(self.inner.item_pages(item))
+        Box::pin(async move {
+            let pages = self.unless_failing(self.inner.item_pages(item)).await?;
+            self.unless_stuck().await;
+            Ok(pages)
+        })
     }
 
     fn change_page<'a>(
