@@ -182,6 +182,7 @@ impl From<ItemRow> for ItemRecord {
             amount: row.amount,
             container: row.container,
             place: row.place,
+            uses: row.uses,
         }
     }
 }
