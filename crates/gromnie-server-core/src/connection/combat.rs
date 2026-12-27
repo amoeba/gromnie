@@ -73,9 +73,10 @@ impl Connection {
             ));
             return Vec::new();
         };
+        let now = (self.now_fn)();
         if self.turning.is_some() && mode != CombatMode::NON_COMBAT {
             if let Some(presence) = &self.presence {
-                presence.stay_calm();
+                presence.stay_calm(now);
             }
             let mut outputs = self.drain_mailbox();
             outputs.extend(self.build_error(WeenieError::YoureTooBusy));
@@ -83,7 +84,6 @@ impl Connection {
         }
         // The client stops walking when it's told about the stance.
         let mut outputs = self.end_errand();
-        let now = (self.now_fn)();
         if let Some(presence) = &self.presence {
             presence.change_stance(now, mode);
         }

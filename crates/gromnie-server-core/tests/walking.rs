@@ -527,3 +527,27 @@ async fn what_the_player_did_before_the_client_heard_of_the_walk_does_not_end_it
         assert_eq!(without_motions(received), [DONE, said.clone()]);
     }
 }
+
+/// The client is told to stand, as someone can't get ready to fight then.
+#[tokio::test]
+async fn others_see_someone_stop_who_is_turning_into_a_player_killer_lite() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    for start in [
+        GameAction::CharacterLoginCompleteNotification,
+        GameAction::CharacterEnterPKLite,
+    ] {
+        ari.send(action(start, &[])).await;
+    }
+    assert!(ari.conn.wakes_in().is_some(), "it has begun");
+    bob.pushed();
+    ari.send(use_it(npc.id)).await;
+    walk(&bob.pushed(), test.ari);
+    let mode = GameAction::CombatChangeCombatMode;
+    let received = ari.send(action(mode, &[CombatMode::MELEE.bits()])).await;
+    assert_eq!(told_events(&received, GameEvent::ItemUseDone), 1);
+    test.server.wait(1);
+    assert!(stops(&bob.pushed(), test.ari));
+}

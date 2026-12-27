@@ -1103,7 +1103,8 @@ impl Body {
     /// Get ready to fight, or stop that. Returns what to tell its own client, which
     /// needs to hear it even if nothing changed.
     pub(crate) fn fight(&mut self, stance: Stance) -> Snapshot {
-        if self.state.motion.stance != stance {
+        // Its client also stops walking.
+        if self.state.motion.stance != stance || self.walks_on {
             self.state.motion.stance = stance;
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
