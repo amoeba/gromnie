@@ -24,6 +24,8 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::hand_ins::HandIn;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -37,12 +39,11 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
-use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 use messages::queue_of;
@@ -166,7 +167,7 @@ pub struct FlakyStore {
     /// Only for what's in books.
     pub failing_books: AtomicBool,
     /// Only for completing quests.
-    pub failing_quests: AtomicBool,
+    pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
     /// Only for inscriptions.
@@ -309,8 +310,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.find_character(key))
     }
 
-    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
-        let result = self.unless_failing(self.inner.add_time_played(id, seconds));
+    fn save_played(
+        &self,
+        id: u32,
+        seconds: u32,
+        place: Option<Position>,
+    ) -> StoreFuture<'_, Played> {
+        let result = self.unless_failing(self.inner.save_played(id, seconds, place));
         Box::pin(async move {
             std::future::poll_fn(|_| match self.hanging.load(Ordering::Relaxed) {
                 true => Poll::Pending,
@@ -499,16 +505,8 @@ impl Store for FlakyStore {
         })
     }
 
-    fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
-        self.unless_failing(self.inner.quest_progress(id, quest))
-    }
-
-    fn complete_quest<'a>(
-        &'a self,
-        id: u32,
-        completion: &'a Completion,
-    ) -> StoreFuture<'a, Option<Moved>> {
-        if self.failing_quests.load(Ordering::Relaxed) {
+    fn hand_in<'a>(&'a self, id: u32, hand_in: &'a HandIn) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_hand_ins.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         let earlier = self.earlier_move.lock().unwrap().take();
@@ -516,7 +514,7 @@ impl Store for FlakyStore {
             if let Some((owner, earlier)) = earlier {
                 assert!(self.inner.move_items(owner, &earlier).await?.is_some());
             }
-            let moved = self.unless_failing(self.inner.complete_quest(id, completion));
+            let moved = self.unless_failing(self.inner.hand_in(id, hand_in));
             let moved = moved.await?;
             self.unless_stuck().await;
             Ok(moved)

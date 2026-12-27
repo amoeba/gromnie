@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use asheron_rs::enums::EmoteCategory;
 use tokio::sync::OnceCell;
 
-use super::{Presence, Sighting, World};
+use super::{Presence, Sighting, State, World};
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
+use crate::npc_emotes::{MAX_DURATION, wanted};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::store::{Store, StoreError};
@@ -72,8 +74,8 @@ impl World {
             let records = store.npcs().await?;
             let shops = records.iter().filter_map(|npc| npc.shop.as_ref());
             let mut classes: Vec<u32> = shops.flat_map(|shop| shop.goods.clone()).collect();
-            let quests = records.iter().flat_map(|npc| &npc.quests);
-            classes.extend(quests.flat_map(|quest| [quest.wants, quest.gives]));
+            let emotes = records.iter().flat_map(|npc| &npc.emotes);
+            classes.extend(emotes.map(|emote| emote.item));
             classes.sort_unstable();
             classes.dedup();
             let definitions = match classes.is_empty() {
@@ -85,7 +87,7 @@ impl World {
             for mut record in records {
                 let id = record.id;
                 let shop = record.shop.take();
-                let quests = std::mem::take(&mut record.quests);
+                let emotes = std::mem::take(&mut record.emotes);
                 let Some(mut npc) = record.npc() else {
                     problems.push(format!("UNUSABLE_NPC 0x{id:08X}"));
                     continue;
@@ -101,18 +103,16 @@ impl World {
                         None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
                     }
                 }
-                for quest in quests {
-                    let number = quest.id;
-                    // The client sells what a player drops on a vendor, and never
-                    // gives it.
-                    let quest = quest.quest(&definitions).filter(|_| npc.shop.is_none());
-                    match quest {
-                        // Otherwise it's unclear which one a player wants.
-                        Some(quest) if npc.quests.iter().all(|q| q.wants != quest.wants) => {
-                            npc.quests.push(quest);
-                        }
-                        _ => problems.push(format!("UNUSABLE_QUEST {number} of 0x{id:08X}")),
-                    }
+                let (wants, mut unusable) = wanted(emotes, &definitions);
+                if npc.shop.is_none() {
+                    npc.wants = wants;
+                } else {
+                    let give = EmoteCategory::GiveEmoteCategory as u32;
+                    unusable.extend(wants.iter().map(|wanted| (give, wanted.item)));
+                }
+                for (category, item) in unusable {
+                    let what = format!("category {category}, item {item}");
+                    problems.push(format!("UNUSABLE_EMOTES of 0x{id:08X}: {what}"));
                 }
                 npcs.insert(id, Arc::new(npc));
             }
@@ -132,6 +132,45 @@ impl World {
             }
         }
         Ok(problems)
+    }
+}
+
+impl State {
+    fn is_talking(&self, now: f64, npc: u32) -> bool {
+        match self.talking.get(&npc) {
+            None => false,
+            Some(None) => true,
+            // If the clock went back a lot, it doesn't count anymore.
+            Some(Some(until)) => {
+                let left = until - now;
+                left > 0.0 && left <= MAX_DURATION
+            }
+        }
+    }
+}
+
+/// Keeps everyone else from giving an NPC something. If this is dropped before
+/// `until` is called, the NPC is free again.
+#[must_use]
+pub(crate) struct Talking {
+    world: Arc<World>,
+    npc: u32,
+    is_known: bool,
+}
+
+impl Talking {
+    /// The item is stored, and the NPC talks until then.
+    pub(crate) fn until(mut self, end: f64) {
+        self.world.lock().talking.insert(self.npc, Some(end));
+        self.is_known = true;
+    }
+}
+
+impl Drop for Talking {
+    fn drop(&mut self) {
+        if !self.is_known {
+            self.world.lock().talking.remove(&self.npc);
+        }
     }
 }
 
@@ -176,6 +215,29 @@ impl Presence {
         let mut state = self.world()?;
         let account = state.sessions.get(&self.character)?.account.clone();
         Some(state.uses.allow(now, &account))
+    }
+
+    /// Whether this NPC is still busy with what someone gave it.
+    pub(crate) fn is_talking(&self, now: f64, npc: u32) -> bool {
+        self.world().is_some_and(|state| state.is_talking(now, npc))
+    }
+
+    /// Keep everyone else from giving this NPC something. Returns `None` if it's
+    /// busy already.
+    ///
+    /// In retail captures, NPCs also refused what others gave them while they
+    /// talked to someone.
+    pub(crate) fn start_talk(&self, now: f64, npc: u32) -> Option<Talking> {
+        let mut state = self.world()?;
+        if state.is_talking(now, npc) {
+            return None;
+        }
+        state.talking.insert(npc, None);
+        Some(Talking {
+            world: self.world.clone(),
+            npc,
+            is_known: false,
+        })
     }
 
     /// Find something in the world that the client named, to use it once

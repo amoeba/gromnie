@@ -12,6 +12,8 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::hand_ins::{self, HandIn};
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
@@ -26,14 +28,13 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
-use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
-    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
+    auth_schema, old_accounts_sql, save_played_sql, shard_schema, world_schema,
 };
 use worker::{
     Env,
@@ -52,6 +53,12 @@ struct Row {
     name: String,
     password_hash: String,
     created_at: f64,
+}
+
+#[derive(serde::Deserialize)]
+struct PlayedRow {
+    seconds: u32,
+    place: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -136,19 +143,6 @@ struct WorldRow {
 #[derive(serde::Deserialize)]
 struct StatsRow {
     stats: String,
-}
-
-/// What the first statement of `quests::complete` returns.
-#[derive(serde::Deserialize)]
-struct TimesRow {
-    #[expect(dead_code, reason = "only whether there's a row matters")]
-    times: u32,
-}
-
-#[derive(serde::Deserialize)]
-struct ProgressRow {
-    times: u32,
-    completed_at: f64,
 }
 
 #[derive(serde::Deserialize)]
@@ -470,66 +464,46 @@ impl D1Store {
         SendFuture::new(stmt.first(None)).await.map_err(err)
     }
 
-    /// Complete a quest, all of it or not at all.
-    async fn finish_quest(
+    /// Hand in an item, completely or not at all.
+    async fn finish_hand_in(
         &self,
         character_id: u32,
-        completion: &Completion,
+        hand_in: &HandIn,
     ) -> Result<Option<Moved>, StoreError> {
         let Some(old) = self.stored_stats(character_id).await? else {
             return Ok(None);
         };
         // As in `replace_stats`
         let parsed: CharacterStats = serde_json::from_str(&old.stats).map_err(err)?;
-        if parsed != completion.old_stats {
+        if parsed != hand_in.old_stats {
             return Ok(None);
         }
         let statements = {
-            let new = serde_json::to_string(&completion.stats).map_err(err)?;
-            let [old, new] = [old.stats, new].map(JsValue::from);
-            let items = quests::item_parameters(character_id, completion);
+            let new = serde_json::to_string(&hand_in.stats).map_err(err)?;
+            let stats = [old.stats, hand_ins::marked(&new), new];
+            let [old, marked, new] = stats.map(JsValue::from);
+            let items = hand_ins::item_parameters(character_id, hand_in);
             let [owners, before, changed] = items.map(JsValue::from);
-            let key = [
-                character_id.into(),
-                completion.quest.into(),
-                completion.after.times.into(),
-                completion.after.completed_at,
-            ];
-            let key = key.map(JsValue::from_f64);
-            let [old_times, old_time] = match completion.before {
-                Some(progress) => {
-                    [progress.times.into(), progress.completed_at].map(JsValue::from_f64)
-                }
-                None => [JsValue::NULL, JsValue::NULL],
-            };
-            let [record, change, clean_up, replace] = quests::complete(None);
-            let bind = |sql, rest: &[JsValue]| {
-                let params = [&key[..], rest].concat();
+            let id = JsValue::from_f64(character_id.into());
+            let [mark, change, clean_up, unmark] = hand_ins::hand_in(None);
+            let bind = |sql, params: &[&JsValue]| {
+                let params: Vec<_> = params.iter().copied().cloned().collect();
                 self.shard.prepare(sql).bind(&params).map_err(err)
             };
             vec![
-                bind(
-                    record,
-                    &[
-                        old_times,
-                        old_time,
-                        old.clone(),
-                        owners.clone(),
-                        before.clone(),
-                    ],
-                )?,
-                bind(change, &[owners, before, changed])?,
+                bind(mark, &[&id, &old, &marked, &owners, &before])?,
+                bind(change, &[&id, &marked, &owners, &before, &changed])?,
                 self.shard.prepare(clean_up),
-                bind(replace, &[old, new])?,
+                bind(unmark, &[&id, &marked, &new])?,
             ]
         };
         let results = self.run_batch(statements).await?;
-        let [recorded, moved, ..] = &results[..] else {
+        let [marked, moved, ..] = &results[..] else {
             return Err(StoreError::new("a batch returned nothing"));
         };
-        let recorded: Vec<TimesRow> = recorded.results().map_err(err)?;
+        let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;
         let moved: Vec<MovedRow> = moved.results().map_err(err)?;
-        quests::completed(completion, !recorded.is_empty(), &moved)
+        hand_ins::handed_in(hand_in, !marked.is_empty(), &moved)
     }
 }
 
@@ -796,21 +770,22 @@ impl Store for D1Store {
         })
     }
 
-    fn add_time_played(
+    fn save_played(
         &self,
         character_id: u32,
         seconds: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        place: Option<Position>,
+    ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
+            let place = place.map_or(JsValue::NULL, |place| place.to_text().into());
             let stmt = self
                 .shard
-                .prepare(add_time_played_sql(None))
-                .bind(&[character_id, seconds].map(|value| JsValue::from_f64(value.into())))
+                .prepare(save_played_sql(None))
+                .bind(&[character_id.into(), seconds.into(), place])
                 .map_err(err)?;
-            let total: Option<u32> = SendFuture::new(stmt.first(Some("seconds")))
-                .await
-                .map_err(err)?;
-            total.ok_or_else(|| StoreError::new("add_time_played returned nothing"))
+            let row: Option<PlayedRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            let row = row.ok_or_else(|| StoreError::new("save_played returned nothing"))?;
+            Ok(Played::from_row(row.seconds, row.place.as_deref()))
         })
     }
 
@@ -975,29 +950,12 @@ impl Store for D1Store {
         })
     }
 
-    fn quest_progress(
-        &self,
-        character_id: u32,
-        quest: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Progress>, StoreError>> + Send + '_>> {
-        Box::pin(async move {
-            let key = [character_id, quest].map(|id| JsValue::from_f64(id.into()));
-            let stmt = self.shard.prepare(quests::progress(None));
-            let stmt = stmt.bind(&key).map_err(err)?;
-            let row: Option<ProgressRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
-            Ok(row.map(|row| Progress {
-                times: row.times,
-                completed_at: row.completed_at,
-            }))
-        })
-    }
-
-    fn complete_quest<'a>(
+    fn hand_in<'a>(
         &'a self,
         character_id: u32,
-        completion: &'a Completion,
+        hand_in: &'a HandIn,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(self.finish_quest(character_id, completion))
+        Box::pin(self.finish_hand_in(character_id, hand_in))
     }
 
     fn list_friends<'a>(

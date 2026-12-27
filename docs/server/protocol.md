@@ -35,8 +35,8 @@ Portals use those two and the messages of Examining players as well,
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests have no messages of their own: they use
 those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
-`QualitiesPrivateUpdateInt64` from Attribute training, and
-`CommunicationWeenieError`. Wearing
+`QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
+and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,

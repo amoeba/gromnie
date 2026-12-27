@@ -17,7 +17,7 @@ A mechanic that isn't listed is **undecided**.
 | --- | --- | --- |
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
-| World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. Characters enter the world there every time | The Training Academy, where retail's new characters started: they skip it here. Undecided: entering where the character logged off, as in retail |
+| World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. After that, characters enter the world where they left it, even if they lost the connection. If that was in the air, it's where they were last on the ground, as the server doesn't work out where they would land. The server stores the place when they leave, and every 5 minutes, like ACE and GDLE. If a stored place makes no sense, they enter in their town | The Training Academy, where retail's new characters started: they skip it here. Places that retail didn't let characters come back to, such as some dungeons: none of them can be reached yet |
 | Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place | A new body for those already near when the barber changes it |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
@@ -48,35 +48,43 @@ A mechanic that isn't listed is **undecided**.
 | Monsters that stand still | Players near them see them, on the radar too, and can select and examine them. They see how much health a selected monster or player has. The client shows none for NPCs. Monsters come from the world database, which is read once: changes need a restart. The two in Holtburg, a Drudge Skulker and a Tan Rat, are temporary. Nobody can fight yet | Undecided: monsters that walk around or chase players, what Assess Creature shows of them, more detailed looks, and what they hold |
 | Portals | Players near a portal see it, on the radar too, and can examine it: where it leads, and from which level to which it takes players. Walking or jumping into it, or using it within 5 m, takes them there, if their level fits and they didn't go through another in the last 10 seconds, as in retail. A trade ends then. They come from the world database, which is read once: changes need a restart. The first two lead into the Cave of Alabree, west of Holtburg, for levels 1 to 20, and back out. The cave is empty | Undecided: walking players to a portal that's too far away, other portals, and all other limits that retail's had, such as quests. Summoning portals and recalling to one are part of spellcasting |
 | Vendors | An NPC can be a vendor. Using one within 5 m also shows what it sells, at which prices, and what it would buy. Players can buy any amount, for pyreals from any of their packs, if it fits in their main pack and isn't too heavy: up to three times what the character can carry without slowing down. Prices are rounded up. They can also sell what they carry, in whole or in part, if the vendor buys that kind of item, except for coins and packs that aren't empty. The vendor pays in pyreals, rounded down, but at least 1. All of that comes from the world database, with the NPCs. The one in Holtburg sells apples, bread, sacks, flour, water and baking pans, and is temporary. It sells for 1.35 times the value and pays 0.9 times, like Shopkeeper Renald the Elder, who sold the same ingredients in the retail captures | Undecided: what vendors should sell and at which rates, vendors that run out of things, resell what players sold them or take something else than pyreals, services, promissory notes, buying into other packs when the main one is full, whether players who carry too much can sell things (retail refused a few times, but it isn't clear from which burden on), and what vendors say or do when players buy, come and go |
-| Simple quests | An NPC can want an item. A player within 5 m who gives it one gets a thank you and a reward: items, experience or both. That works once per character, or again after the time that the quest says. If it's too early, the NPC says so. NPCs take one at a time, only if the reward fits in the main pack and isn't too heavy, and leave everything else with the player. Which quests there are is in the world database, with the NPCs. A vendor can't have any, as the client sells what players drop on one. Tomas Reed in Holtburg has two, which are temporary: an apple for 25 pyreals and experience every 20 hours, and a loaf of bread for a sack and experience once. There's also the first part of a real quest: [Brogord's Axe](#brogords-axe) | Undecided: which quests there should be, whether an NPC takes the item even if the reward doesn't fit or is too heavy, as ACE and GDLE do, how much a player may carry to get a reward (now the same as for picking something up), putting rewards into other packs when the main one is full, taking packs that aren't empty (now refused), walking players to an NPC that's too far away, how fast players may hand in items (now the limit for moving items: 30 at once, then 1 a second), quests that work again without a wait or only a few times, more than one kind of item as a reward, quests with several steps or that want more than one item at once, using an NPC again to hear how it's going, what others see when someone reaches a level, and what NPCs do when they get something |
+| Simple quests | An NPC can want an item. It takes one from a player within 5 m, says a few lines to that player alone, with pauses, and gives experience. The experience is safe at once, even if the player leaves before the NPC mentions it. While an NPC talks, it takes nothing else, from anyone, as in retail. It leaves whatever it doesn't want with the player. How often someone can do that isn't limited, but quests can limit how often they get the item. What NPCs want and do is in the world database (`npc_emotes`), in the shape of ACE's data. A vendor can't want any, as the client sells what players drop on one. The one quest so far is [Brogord's Axe](#brogords-axe) | Undecided: which other quests there should be, items as a reward, and what happens if they don't fit or are too heavy, taking packs that aren't empty (now refused), walking players to an NPC that's too far away, how fast players may hand in items (now the limit for moving items: 30 at once, then 1 a second), quests that work only a few times, quests with several steps or that want more than one item at once, using an NPC again to hear how it's going, what others see when someone reaches a level, and what else NPCs do when they get something, such as turning to the player or speaking to everyone near |
 | Basic crafting | Players can use one item that they carry on another, and make something else if there's a recipe: Flour on Water makes Dough, a Baking Pan on Dough makes Bread and stays, and Dough on an Apple makes an Apple Pie. As in retail, it only works that way around, each result is a new stack. The character claps first, which others see too, and the result comes when that's over, after a second. Until then, using another item on something is refused. Whoever drops, gives away or offers the items while clapping, or leaves, makes nothing and keeps everything. Whatever is used up and made changes completely or not at all. The result has to fit in the main pack, or nothing is used up, and not be too heavy: up to three times what the character can carry without slowing down. Items that the player wears or holds work too, as in ACE, and come off if they're used up. Offered items can't be used. Apart from the clap, there's no limit on how often players craft, and there won't be measures against making money with it. Recipes are in the world database, which is read once: changes need a restart. These three always work, without a dialog | Data for more recipes, as those are temporary. Undecided: the skills that recipes needed in retail, and the chance that they fail (these three needed Cooking, with difficulties of 1, 5 and 20); recipes that ask first; whether anything interrupts the clap (now nothing, as in ACE; retail did so a few times, mostly right after a portal) |
 | Barber | `@barber` opens the client's barber, where players change their hair, face and colors, if the operator [imported the looks](#looks). Umbraen and Penumbraen can also turn off their crown, Undead their flames, and Empyreans can walk instead of floating. The server only accepts what the client offers for the heritage and gender. Everyone near sees the new look. Each visit is for one change. Three visits at once, then one every 20 seconds | A barber who stands somewhere |
 
 ### Brogord's Axe
 
-This is the quest that the server is meant to have as it was in retail. So far, it has
-the two items that players find for it, Brogord's Axe and Letter to Ryndya:
+This is the quest that the server is meant to have as it was in retail. Players
+find two items, Brogord's Axe and Letter to Ryndya, and bring them to Flinrala Ryndmad:
 
-- They lie in a certain place until someone takes them. 25 seconds later, another
+- The items lie in a certain place until someone takes them. 25 seconds later, another
   one is there.
 - Whoever takes one can't take the next one of the same kind for 20 hours, counted
   from then. The server keeps that as a stamp, as ACE does. Someone who's too early
   is told how long they still have to wait.
-- Both are attuned: players can't drop them, or give or trade them to others.
+- Both are attuned: players can't drop them, or give or trade them to other players.
+- Flinrala is in the inn at Holtburg, where she was in retail. She takes either item,
+  says what she said in retail, and gives 15,000 experience for it. Others in the
+  fellowship don't get any of it.
 - The world database says which items lie where (`item_placements`), and how long
   the wait for a quest is (`quest_definitions`).
 
 What's still missing:
 
-- Flinrala Ryndmad, who wants both, and gives 15,000 experience for each.
-- The places. In retail, both items were in the Cave of Alabree near Holtburg. For now,
-  they lie a few steps from where new characters start in Holtburg. The cave also had
-  monsters, chests and a locked door in front of the axe.
+- Flinrala turning to the player before she speaks, and her clothes. To someone who
+  uses her, she only says the first of the four lines that she had, and doesn't give
+  them a Facility Hub Portal Gem.
+- Worcer, whose own quest led players to the cave.
+- The places of the items. In retail, both were in the Cave of Alabree near Holtburg.
+  For now, they lie a few steps from where new characters start in Holtburg. The cave
+  also had monsters, chests and a locked door in front of the axe.
 - The axe's inscription by its maker, its colors, and what it does as a weapon.
 - Bound items staying with someone who dies, as nobody can die yet.
 - What other quests need: a limit to how often someone can ever do them, and stamps
   from anything else than taking an item, such as doors, portals and killing
-  monsters.
+  monsters. NPCs also did more than say something to one player and give experience,
+  and did it for other reasons than getting an item: see
+  `crates/gromnie-server-core/src/npc_emotes.rs`.
 
 ### Looks
 

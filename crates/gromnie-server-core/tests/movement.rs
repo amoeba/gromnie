@@ -259,7 +259,7 @@ fn read_message(known: &mut Known, message: &[u8]) -> Option<Seen> {
             let sequences: [u16; 4] = std::array::from_fn(|_| read_u16(reader).unwrap());
             assert_eq!(sequences[0], 1, "instance");
             (place.teleport, place.force) = (sequences[2], sequences[3]);
-            if place.origin != SPAWN || sequences != [1, 0, 0, 0] {
+            if sequences != [1, 0, 0, 0] {
                 known.update(id, 0, sequences[1]); // Everything but the login
             }
             Seen::At(id, place)
@@ -832,10 +832,11 @@ async fn new_arrivals_see_players_where_they_are() {
 }
 
 #[tokio::test]
-async fn a_player_who_comes_back_starts_at_the_spawn_point() {
+async fn others_see_a_player_who_comes_back_where_they_were() {
     let server = Server::new();
     let [mut runner, mut watcher] = server.two().await;
     runner.run(&server, 25.0).await;
+    let there = runner.origin;
     drop(runner);
     watcher.pushed();
     let (runner, _) = server.enter("first").await;
@@ -845,7 +846,7 @@ async fn a_player_who_comes_back_starts_at_the_spawn_point() {
     };
     assert_eq!(
         (id, place.cell, place.origin),
-        (runner.id, SPAWN_CELL, SPAWN)
+        (runner.id, SPAWN_CELL + 8, there)
     );
 }
 

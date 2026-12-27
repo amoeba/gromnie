@@ -80,7 +80,7 @@ async fn refused_sales_say_why() {
 /// Others' items, and vendors that are too far away or aren't any.
 #[tokio::test]
 async fn players_sell_only_their_own_and_only_to_vendors_nearby() {
-    let [orla, tomas] = temporary();
+    let [orla, _] = temporary();
     let picky = NpcRecord {
         id: orla.id + 7,
         class: orla.class + 7,
@@ -90,13 +90,13 @@ async fn players_sell_only_their_own_and_only_to_vendors_nearby() {
         }),
         ..orla.clone()
     };
-    let (test, mut ari) = shopping(vec![orla.clone(), tomas.clone(), picky.clone()]).await;
+    let (test, mut ari) = shopping(vec![orla.clone(), flinrala(), picky.clone()]).await;
     let apples = test.has().await[0].0;
     test.server.add("bob", "Bob").await;
     let theirs = test.give_to("Bob", APPLE, 3).await;
     let one = [(apples, 1)];
     assert_eq!(refused(&test, &mut ari, sell(&[(theirs, 1)])).await, FAILED);
-    for id in [tomas.id, orla.id + 100, test.ari, 0] {
+    for id in [flinrala().id, orla.id + 100, test.ari, 0] {
         assert_eq!(refused(&test, &mut ari, sell_to(id, &one)).await, FAILED);
     }
     let received = refused(&test, &mut ari, sell_to(picky.id, &one)).await;

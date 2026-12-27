@@ -56,6 +56,21 @@ pub(crate) fn time_left(since: f64, wait: u32, now: f64) -> Option<u32> {
     (left > 0.0).then_some(left as u32)
 }
 
+/// As retail wrote it: "19h 57m 48s", or "20h 0s".
+pub(crate) fn duration(seconds: u32) -> String {
+    let (minutes, seconds) = (seconds / 60, seconds % 60);
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    let (days, hours) = (hours / 24, hours % 24);
+    let mut parts = Vec::new();
+    for (amount, unit) in [(days, "d"), (hours, "h"), (minutes, "m")] {
+        if amount > 0 {
+            parts.push(format!("{amount}{unit}"));
+        }
+    }
+    parts.push(format!("{seconds}s"));
+    parts.join(" ")
+}
+
 /// A quest: its name, and how many seconds someone has to wait.
 ///
 /// TODO: These are temporary, until there's data for all quests. The names are
@@ -142,6 +157,18 @@ mod tests {
         assert_eq!(left(-9999.0), Some(7200));
         assert_eq!(left(f64::NAN), Some(7200));
         assert_eq!(time_left(1000.0, 0, 0.0), None);
+    }
+
+    #[test]
+    fn times_are_written_as_retail_did() {
+        for (seconds, text) in [
+            (1, "1s"),
+            (71868, "19h 57m 48s"),
+            (72000, "20h 0s"),
+            (90061, "1d 1h 1m 1s"),
+        ] {
+            assert_eq!(duration(seconds), text);
+        }
     }
 
     #[test]
