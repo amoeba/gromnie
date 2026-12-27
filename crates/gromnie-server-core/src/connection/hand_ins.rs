@@ -569,7 +569,6 @@ impl Connection {
         let presence = self.presence.as_ref();
         match presence.and_then(|presence| presence.use_object(id)) {
             Some(Used::Npc(npc)) => Ok(npc),
-            // TODO: In retail, the character went there first.
             Some(Used::TooFar) => Err(WeenieError::YouHaveMovedTooFar.into()),
             _ => Err(WeenieError::NoObject.into()),
         }

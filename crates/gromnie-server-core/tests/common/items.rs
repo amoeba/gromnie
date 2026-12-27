@@ -527,6 +527,16 @@ pub fn put_away(item: u32) -> [Told; 2] {
     [Told::WielderIs(item, 0), Told::Taken(item)]
 }
 
+/// Send a request that has the character walk somewhere, and wait until that's over
+/// without walking. Returns everything else that the client is told.
+pub async fn tell_from_afar(player: &mut Player, request: Vec<u8>) -> Vec<Told> {
+    let mut received = player.send(request).await;
+    assert!(opcodes(&received).contains(&MOTION), "nobody walks");
+    received.extend(player.wake().await);
+    received.retain(|(opcode, _)| *opcode != MOTION);
+    told(&received)
+}
+
 /// Flinrala Ryndmad, close enough to new characters.
 pub fn flinrala() -> NpcRecord {
     let [_, flinrala, ..] = npcs::temporary();
@@ -534,7 +544,7 @@ pub fn flinrala() -> NpcRecord {
     NpcRecord {
         cell: SPAWN_CELL,
         x,
-        y: y + 4.0,
+        y: y + 2.0,
         z,
         ..flinrala
     }
