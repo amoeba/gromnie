@@ -300,9 +300,16 @@ pub enum GameEventMsg {
         item_id: u32,
     },
     /// A trade participant accepted the trade
-    TradeAccepted,
+    TradeAccepted {
+        /// Who accepted. 0 if the player's own accept is withdrawn, as the retail
+        /// client reads it
+        object_id: u32,
+    },
     /// A trade participant declined the trade
-    TradeDeclined,
+    TradeDeclined {
+        /// Who declined
+        object_id: u32,
+    },
     /// Trade was reset (items removed, acceptance cleared)
     TradeReset,
     /// Trade failed for some reason

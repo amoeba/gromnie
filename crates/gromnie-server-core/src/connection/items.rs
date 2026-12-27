@@ -13,13 +13,12 @@ use asheron_rs::gameactions::{
     InventoryStackableMerge, InventoryStackableSplitTo3D, InventoryStackableSplitToContainer,
 };
 use asheron_rs::gameevents::{
-    CommunicationWeenieError, ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem,
-    ItemWearItem,
+    CharacterServerSaysAttemptFailed, CommunicationWeenieError, ItemOnViewContents,
+    ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem,
 };
 use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, InventoryPickupEvent, ItemCreateObject, ItemParentEvent,
-    ItemServerSaysRemove, ItemUpdateStackSize, QualitiesPrivateUpdateInt,
-    QualitiesUpdateInstanceId, QualitiesUpdateInt,
+    InventoryPickupEvent, ItemCreateObject, ItemParentEvent, ItemServerSaysRemove,
+    ItemUpdateStackSize, QualitiesPrivateUpdateInt, QualitiesUpdateInstanceId, QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
@@ -36,8 +35,7 @@ use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
-use crate::quests::duration;
-use crate::stamps::{StampChange, time_left};
+use crate::stamps::{StampChange, duration, time_left};
 use crate::world::gifts::Deliveries;
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::holding::Held;
@@ -1019,9 +1017,7 @@ impl Connection {
             object_id: ObjectId(item),
             reason,
         });
-        // asheron-rs has it as a message of its own, but in all captures it's
-        // an event, and in ACE too.
-        let event = S2CMessage::CharacterServerSaysAttemptFailed as u32;
+        let event = GameEvent::CharacterServerSaysAttemptFailed as u32;
         self.build_ordered_game_event(character_id, event, &payload)
     }
 

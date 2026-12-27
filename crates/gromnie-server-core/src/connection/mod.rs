@@ -25,6 +25,7 @@ mod fellowship;
 mod friends;
 mod game_actions;
 mod gifts;
+mod hand_ins;
 mod inscriptions;
 mod items;
 mod log_off;
@@ -34,7 +35,6 @@ mod monsters;
 mod movement;
 mod npcs;
 mod portals;
-mod quests;
 mod shortcuts;
 mod skills;
 mod staff;
@@ -43,6 +43,7 @@ mod titles;
 mod trade;
 mod training;
 mod vendors;
+mod waking;
 mod world_entry;
 
 use admission::Admission;
@@ -96,6 +97,8 @@ pub struct Connection {
     presence: Option<Presence>,
     /// While the character logs off.
     logging_off: Option<log_off::LoggingOff>,
+    /// What the client still has to get to turn the pages of a book.
+    waiting: Option<books::Waiting>,
     /// While the character claps.
     crafting: Option<crafting::Crafting>,
     /// The account's place among those that are logged in.
@@ -123,6 +126,7 @@ impl Connection {
             passwords: Arc::new(Passwords::inline()),
             presence: None,
             logging_off: None,
+            waiting: None,
             crafting: None,
             login: None,
             trusts_sender: false,
@@ -184,10 +188,17 @@ impl Connection {
                 None => std::future::pending().await,
             }
         };
+        let answer = async {
+            match &mut self.waiting {
+                Some(waiting) => waiting.answer().await,
+                None => std::future::pending().await,
+            }
+        };
         let event = tokio::select! {
             () = login.wait() => return self.follow_order(),
             event = news => event,
             () = stored => None,
+            answer = answer => return self.finish_waiting_work(answer),
         };
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();

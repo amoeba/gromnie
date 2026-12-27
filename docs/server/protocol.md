@@ -35,8 +35,8 @@ Portals use those two and the messages of Examining players as well,
 Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests have no messages of their own: they use
 those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
-`QualitiesPrivateUpdateInt64` from Attribute training, and
-`CommunicationWeenieError`. Wearing
+`QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
+and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
@@ -58,8 +58,8 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | World entry | Event | `LoginPlayerDescription` |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject`, `ItemObjDescEvent` |
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
-| Carrying items | S2C | `ItemServerSaysRemove`, `CharacterServerSaysAttemptFailed` (sent as an event, like retail), `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
-| Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem` |
+| Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
+| Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -168,7 +168,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Contracts | Action | `SocialAbandonContract` |
 | Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
 | Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission`, `HouseListAvailableHouses` |
-| Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateRestrictions`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
+| Housing | S2C | `HouseUpdateRestrictions` |
+| Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
 | Chess | Action | `GameJoin`, `GameQuit`, `GameMove`, `GameMovePass`, `GameStalemate` |
 | Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
 | Sounds and visual effects | S2C | `AdminEnvirons`, `EffectsPlayScriptId` |

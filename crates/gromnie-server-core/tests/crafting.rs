@@ -615,6 +615,33 @@ async fn nobody_claps_for_longer_if_the_clock_is_wrong() {
     assert_eq!(read_answers(&ari.wake().await).len(), 6);
 }
 
+/// Each comes when it's time for it, whichever is the first.
+#[tokio::test]
+async fn an_npc_can_talk_while_someone_claps() {
+    let mut npc = wanting(APPLE, 200);
+    npc.emotes[1].delay = 2.0;
+    for is_talk_first in [false, true] {
+        let test = Test::with_npcs(vec![npc.clone()]).await;
+        let apple = test.give(APPLE, 1).await;
+        let items = [test.give(FLOUR, 3).await, test.give(WATER, 3).await];
+        let mut ari = test.play().await;
+        ari.send(give(npc.id, apple, 1)).await;
+        assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(2)));
+        if is_talk_first {
+            test.server.wait(2);
+        }
+        ari.send(use_on(items[0], items[1])).await;
+        let next = if is_talk_first { 0 } else { 1 };
+        assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(next)));
+        // What the reward and the craft say
+        let expected = if is_talk_first { [3, 6] } else { [6, 3] };
+        for count in expected {
+            assert_eq!(read_answers(&ari.wake().await).len(), count);
+        }
+        assert_eq!(ari.conn.wakes_in(), None);
+    }
+}
+
 /// That's what retail said to someone who was busy. It didn't do it later.
 #[tokio::test]
 async fn nobody_starts_another_craft_while_they_clap() {
