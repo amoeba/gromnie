@@ -35,8 +35,12 @@ pub(super) struct Living {
 pub(super) struct Monsters(BTreeMap<u32, Living>);
 
 impl Monsters {
-    /// Whether there's a living monster with this ID.
+    /// Whether this is the ID of a monster, even if that's dead.
     pub(super) fn has(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    pub(super) fn is_alive(&self, id: u32) -> bool {
         self.0.get(&id).is_some_and(Living::is_alive)
     }
 

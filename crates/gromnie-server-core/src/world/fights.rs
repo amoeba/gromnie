@@ -383,11 +383,11 @@ impl State {
     ///
     /// TODO: Players can't attack each other yet.
     pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), WeenieError> {
-        let is_monster = |id| self.monsters.has(id);
+        let is_living_monster = |id| self.monsters.is_alive(id);
         let is_allowed = match self.sessions.get(&target) {
             // Nobody can hurt someone whose client still loads.
-            Some(player) => is_monster(by) && !player.body.state().hidden,
-            None => is_monster(target) && self.sessions.contains_key(&by),
+            Some(player) => is_living_monster(by) && !player.body.state().hidden,
+            None => is_living_monster(target) && self.sessions.contains_key(&by),
         };
         if is_allowed {
             Ok(())
@@ -448,7 +448,7 @@ impl State {
                 }
                 Stage::Swinging(None, at) if is_due(at, now) => {
                     let target = self.attack_of(id).map(|attack| attack.order.target);
-                    let is_over = target.is_none_or(|target| !self.monsters.has(target));
+                    let is_over = target.is_none_or(|target| !self.monsters.is_alive(target));
                     if let Some(session) = self.sessions.get_mut(&id) {
                         session.finish_swing(since(at, now), is_over);
                     }

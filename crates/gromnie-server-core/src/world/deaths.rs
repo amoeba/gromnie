@@ -267,7 +267,7 @@ mod tests {
         ));
         world.expire(2.0);
         world.expire(61.9);
-        assert!(!world.lock().monsters.has(id));
+        assert!(!world.lock().monsters.is_alive(id));
         world.expire(62.0);
         assert_eq!(world.lock().monsters.health(id), Some((42, 42)));
         assert_eq!(world.lock().monsters.place(id), before);
@@ -275,7 +275,7 @@ mod tests {
         world.lock().hurt_monster(1e6, 1, id, 42);
         world.expire(1e6 + 2.0);
         world.expire(100.0);
-        assert!(world.lock().monsters.has(id));
+        assert!(world.lock().monsters.is_alive(id));
     }
 
     #[tokio::test]
@@ -290,5 +290,16 @@ mod tests {
         assert!(!player.has_earned());
         world.return_earned(1, earned);
         assert_eq!(world.take_earned(1), 1000);
+    }
+
+    #[tokio::test]
+    async fn a_dead_monster_keeps_its_id() {
+        let (world, _players, id) = world(&[1]).await;
+        world.lock().hurt_monster(0.0, 1, id, 42);
+        let [portal, ..] = crate::portals::temporary();
+        let portals = vec![crate::portals::PortalRecord { id, ..portal }];
+        let store = MemoryStore::new().with_portals(portals);
+        let problems = world.load_portals(&store).await.unwrap();
+        assert_eq!(problems, [format!("UNUSABLE_PORTAL 0x{id:08X}")]);
     }
 }

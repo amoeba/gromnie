@@ -1091,10 +1091,11 @@ async fn nobody_waits_for_their_experience_while_they_log_off() {
     store.hanging_stats.store(true, Ordering::Relaxed);
     server.wait(5);
     ari.start_log_off().await;
-    ari.pushed();
+    // The work hasn't begun yet, so there's still something to store.
     assert_eq!(ari.conn.wakes_in(), None);
     let mut context = Context::from_waker(Waker::noop());
     assert!(pin!(ari.conn.wake()).poll(&mut context).is_ready());
+    ari.pushed();
     store.hanging_stats.store(false, Ordering::Relaxed);
     ari.pushed();
     let stats = server.store.get_stats(id).await.unwrap().unwrap();
