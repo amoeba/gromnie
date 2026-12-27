@@ -85,6 +85,7 @@ pub mod contracts;
 pub mod corpses;
 mod deaths;
 mod emotes;
+pub mod enchantments;
 mod examine;
 pub mod experience;
 mod fellowship;

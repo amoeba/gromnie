@@ -25,6 +25,7 @@ impl Connection {
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
         let bolt = bolt.map(Duration::from_secs_f64);
         let earned = self.earned_in(now);
+        let enchantment = self.enchantment_ends_in(now);
         let loss = self.may_have_lost_house.then_some(Duration::ZERO);
         let actions = craft.into_iter().chain(loss).chain(meal).chain(healing);
         let actions = actions
@@ -33,7 +34,8 @@ impl Connection {
             .chain(attuning)
             .chain(recalling)
             .chain(casting);
-        let actions = actions.chain(errand).chain(earned).chain(bolt);
+        let actions = actions.chain(errand).chain(earned);
+        let actions = actions.chain(enchantment).chain(bolt);
         let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
         talks.chain(actions).chain(corpse).min()
     }
@@ -45,6 +47,7 @@ impl Connection {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
+        outputs.extend(self.end_enchantments().await);
         outputs.extend(self.go_on_with_bolts());
         outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();
@@ -61,7 +64,7 @@ impl Connection {
         }
         if let Some(casting) = self.casting.take_if(|it| it.time_left(now).is_zero()) {
             if self.is_in_world() {
-                outputs.extend(self.go_on_casting(casting));
+                outputs.extend(self.go_on_casting(casting).await);
             }
             return outputs;
         }

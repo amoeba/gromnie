@@ -191,7 +191,7 @@ impl Connection {
             stats.available_experience as i64,
         );
         outputs.extend(self.build_private_update_skill(&stats, skill));
-        let level = stats.skill_level(skill);
+        let level = stats.base_skill_level(skill);
         if let (Ok(1..), Some(level)) = (result, level) {
             let stat = stats.skills.get(skill.id);
             let is_at_maximum = stat.is_some_and(|stat| stat.is_at_maximum());

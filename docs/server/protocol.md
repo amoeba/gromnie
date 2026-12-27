@@ -41,7 +41,7 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
 `QualitiesPrivateUpdateAttribute2ndLevel`. Bolts also use `ItemCreateObject`,
-`ItemSetState` and `ItemDeleteObject`.
+`ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
@@ -80,8 +80,8 @@ sound. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
 `LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`, and for fights
-`CommunicationWeenieErrorWithString` and the messages of Fighting monsters in melee and
-Players who die.
+`CommunicationWeenieErrorWithString` and the messages of Fighting monsters in melee,
+Casting spells and Players who die.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -105,6 +105,7 @@ Players who die.
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
+| Casting spells | Event | `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicPurgeEnchantments` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -164,9 +165,9 @@ Players who die.
 | Basic crafting | Event | `CharacterConfirmationRequest` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
-| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord` |
+| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList` |
 | Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString` |
-| Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime` |
+| Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
 | Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
@@ -217,11 +218,11 @@ from the other tables. Whoever builds that adds what else it needs.
 | Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
-| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
-| Housing | Action | `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
-| Housing | Event | `HouseUpdateHAR`, `HouseAvailableHouses` |
+| Housing | Action | `HouseChangeStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseAddAllStoragePermission`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
+| Housing | Event | `HouseAvailableHouses` |
 
 ## Undecided
 

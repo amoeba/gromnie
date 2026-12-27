@@ -4,7 +4,6 @@
 //! and emits the private-update packets the client reads.
 
 use super::Connection;
-use crate::examine::Traits;
 use crate::experience::{AttributeStat, CharacterStats, VitalStat};
 use crate::fellowship::Fellow;
 use crate::protocol;
@@ -93,8 +92,7 @@ impl Connection {
             if let Some(vitals) = presence.vitals() {
                 stats.set_vitals(vitals);
             }
-            presence.set_run_rate(stats.run_rate());
-            presence.set_traits(Traits::of(&stats));
+            presence.set_stats((self.now_fn)(), &stats);
         }
         Some((stats, outcome?))
     }
@@ -103,7 +101,7 @@ impl Connection {
     pub(super) fn show_stats(&self, stats: &CharacterStats) {
         if let Some(presence) = &self.presence {
             let (character_id, name) = self.actor_identity();
-            presence.set_traits(Traits::of(stats));
+            presence.set_stats((self.now_fn)(), stats);
             presence.update((self.now_fn)(), Fellow::new(character_id, &name, stats));
         }
     }
@@ -331,7 +329,11 @@ impl Connection {
         ));
         outputs.extend(self.build_private_update_attribute2nd(index, stat));
         if let Ok(1..) = result {
-            outputs.extend(self.build_raised(name, stats.max_vital(index), stat.is_at_maximum()));
+            outputs.extend(self.build_raised(
+                name,
+                stats.base_max_vital(index),
+                stat.is_at_maximum(),
+            ));
         }
     }
 

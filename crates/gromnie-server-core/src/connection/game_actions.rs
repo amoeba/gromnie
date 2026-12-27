@@ -7,6 +7,7 @@ use super::Connection;
 use super::allegiance::parse_action;
 use super::crafting;
 use super::friends::APPEAR_OFFLINE;
+use super::guests::Order;
 use super::staff;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
@@ -34,8 +35,12 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
     GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
     GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE, GAME_ACTION_HOUSE_ABANDON_HOUSE,
-    GAME_ACTION_HOUSE_BUY_HOUSE, GAME_ACTION_HOUSE_QUERY_HOUSE, GAME_ACTION_HOUSE_QUERY_LORD,
-    GAME_ACTION_HOUSE_RENT_HOUSE, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
+    GAME_ACTION_HOUSE_ADD_PERMANENT_GUEST, GAME_ACTION_HOUSE_BOOT_EVERYONE,
+    GAME_ACTION_HOUSE_BOOT_SPECIFIC_HOUSE_GUEST, GAME_ACTION_HOUSE_BUY_HOUSE,
+    GAME_ACTION_HOUSE_QUERY_HOUSE, GAME_ACTION_HOUSE_QUERY_LORD,
+    GAME_ACTION_HOUSE_REMOVE_ALL_PERMANENT_GUESTS, GAME_ACTION_HOUSE_REMOVE_PERMANENT_GUEST,
+    GAME_ACTION_HOUSE_RENT_HOUSE, GAME_ACTION_HOUSE_REQUEST_FULL_GUEST_LIST,
+    GAME_ACTION_HOUSE_SET_OPEN_HOUSE_STATUS, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
     GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_INSCRIBE, GAME_ACTION_MERGE_STACKS,
     GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
     GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
@@ -822,6 +827,34 @@ impl Connection {
                 }
                 GAME_ACTION_HOUSE_RENT_HOUSE => {
                     outputs.extend(self.handle_pay_rent(&action.action_data).await);
+                }
+                GAME_ACTION_HOUSE_ADD_PERMANENT_GUEST => {
+                    let order = Order::with_name(&action.action_data, Order::Add);
+                    outputs.extend(self.handle_house_order(order).await);
+                }
+                GAME_ACTION_HOUSE_REMOVE_PERMANENT_GUEST => {
+                    let order = Order::with_name(&action.action_data, Order::Remove);
+                    outputs.extend(self.handle_house_order(order).await);
+                }
+                GAME_ACTION_HOUSE_REMOVE_ALL_PERMANENT_GUESTS => {
+                    let order = Some(Order::RemoveAll);
+                    outputs.extend(self.handle_house_order(order).await);
+                }
+                GAME_ACTION_HOUSE_SET_OPEN_HOUSE_STATUS => {
+                    let order = Order::set_open(&action.action_data);
+                    outputs.extend(self.handle_house_order(order).await);
+                }
+                GAME_ACTION_HOUSE_BOOT_SPECIFIC_HOUSE_GUEST => {
+                    let order = Order::with_name(&action.action_data, Order::Boot);
+                    outputs.extend(self.handle_house_order(order).await);
+                }
+                GAME_ACTION_HOUSE_BOOT_EVERYONE => {
+                    let order = Some(Order::BootAll);
+                    outputs.extend(self.handle_house_order(order).await);
+                }
+                GAME_ACTION_HOUSE_REQUEST_FULL_GUEST_LIST => {
+                    let order = Some(Order::List);
+                    outputs.extend(self.handle_house_order(order).await);
                 }
                 GAME_ACTION_HOUSE_ABANDON_HOUSE => {
                     outputs.extend(self.handle_abandon_house().await);

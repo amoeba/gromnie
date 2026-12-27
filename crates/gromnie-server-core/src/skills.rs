@@ -41,7 +41,8 @@ pub(crate) const HEALING: u32 = 21;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
-const MELEE_DEFENSE: u32 = 6;
+pub(crate) const MELEE_DEFENSE: u32 = 6;
+pub(crate) const MAGIC_DEFENSE: u32 = 15;
 
 // Where the attributes are in `CharacterStats::attributes`.
 pub(crate) const STRENGTH: usize = 0;
@@ -431,9 +432,23 @@ impl CharacterStats {
 
     /// How good the character is at a skill that it has trained.
     pub fn skill_level(&self, skill: &SkillInfo) -> Option<u32> {
+        let level = self.base_skill_level(skill)?;
+        Some(self.enchantments.skill(skill.id, level))
+    }
+
+    /// The same without enchantments, which the client adds itself.
+    pub(crate) fn base_skill_level(&self, skill: &SkillInfo) -> Option<u32> {
         let stat = self.skills.get(skill.id)?;
         let points = stat.innate_points() + u32::from(stat.ranks());
         Some(self.attributes_share(skill).saturating_add(points))
+    }
+
+    /// The same for a skill that also works without training. Then only the attributes
+    /// count, and enchantments.
+    fn untrained_level(&self, skill: &SkillInfo) -> u32 {
+        let level = self.base_skill_level(skill);
+        let level = level.unwrap_or_else(|| self.attributes_share(skill));
+        self.enchantments.skill(skill.id, level)
     }
 
     /// What the character's attributes add to a skill.
@@ -449,10 +464,7 @@ impl CharacterStats {
     /// the attributes count.
     pub(crate) fn one_handed_skills(&self) -> [u32; ONE_HANDED.len()] {
         ONE_HANDED.map(|id| {
-            let level = info(id).map(|skill| {
-                let trained = self.skill_level(skill);
-                trained.unwrap_or_else(|| self.attributes_share(skill))
-            });
+            let level = info(id).map(|skill| self.untrained_level(skill));
             level.unwrap_or_default()
         })
     }
@@ -462,17 +474,25 @@ impl CharacterStats {
     ///
     /// TODO: Weapons, burden and stances change this too.
     pub(crate) fn melee_defense(&self) -> u32 {
-        let skill = info(MELEE_DEFENSE);
-        let level = skill.map(|skill| {
-            let trained = self.skill_level(skill);
-            trained.unwrap_or_else(|| self.attributes_share(skill))
-        });
+        self.defense(MELEE_DEFENSE)
+    }
+
+    /// The same for resisting spells (ACE's `GetEffectiveMagicDefense` in
+    /// `Creature_Magic.cs`).
+    pub(crate) fn magic_defense(&self) -> u32 {
+        self.defense(MAGIC_DEFENSE)
+    }
+
+    fn defense(&self, id: u32) -> u32 {
+        let level = info(id).map(|skill| self.untrained_level(skill));
         level.unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use asheron_rs::enums::SkillId;
+
     use super::*;
     use crate::experience::MAX_LEVEL;
 
@@ -485,6 +505,17 @@ mod tests {
         }
         assert!(CREDIT_LEVELS.is_sorted_by(|a, b| a < b));
         assert_eq!(CREDIT_LEVELS.last(), Some(&MAX_LEVEL));
+    }
+
+    #[test]
+    fn magic_defense_comes_from_focus_and_self() {
+        assert_eq!(info(MAGIC_DEFENSE).unwrap().name, "Magic Defense");
+        assert_eq!(MAGIC_DEFENSE, SkillId::MagicDefense as u32);
+        let mut stats = CharacterStats::new();
+        stats.attributes[FOCUS].innate = 40;
+        stats.attributes[SELF].innate = 30;
+        stats.attributes[QUICKNESS].innate = 1000;
+        assert_eq!(stats.magic_defense(), 15, "10, and 5 for the training");
     }
 
     #[test]

@@ -20,7 +20,6 @@ use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
-use crate::examine::Traits;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
@@ -43,7 +42,8 @@ pub(crate) mod character_locks;
 pub(crate) mod containers;
 mod contracts;
 pub(crate) mod corpses;
-mod deaths;
+pub(crate) mod deaths;
+mod enchantments;
 pub(crate) mod errands;
 pub(crate) mod examine;
 pub(crate) mod fights;
@@ -182,6 +182,11 @@ pub(crate) enum News {
     },
     /// Something happened to this player's house.
     Rent(homes::RentNews),
+    /// The owner of a house made this player a guest, or changed their mind.
+    Guest {
+        owner: String,
+        is_welcome: bool,
+    },
 }
 
 /// Chat that everyone near, or in a channel, gets.
@@ -291,6 +296,8 @@ pub(crate) enum Sighting {
     DoorMoved(u32, Door),
     /// Someone bought this house or abandoned it: its crystal, or its own object.
     TenancyChanged(Arc<Fixture>, homes::Tenancy),
+    /// The same owner lets others into this house than before.
+    AccessChanged(Arc<Fixture>, homes::Tenancy),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -358,7 +365,7 @@ struct State {
     unsaved: HashMap<u32, Played>,
     /// Experience from fights that isn't stored, by character. It's stored as soon as
     /// the character's connection gets to it, even if that's the next one.
-    earned: HashMap<u32, u64>,
+    earned: HashMap<u32, deaths::Earned>,
     /// When `keep_current` last did something.
     kept_current_at: f64,
     watch: friends::Watch,
@@ -716,7 +723,7 @@ impl World {
         // The session before it can have moved after its place was stored.
         let place = unsaved.place.or(stored.place).unwrap_or(town);
         // The house may have been sold since.
-        let place = match self.eviction(&state, &account, &place) {
+        let place = match self.eviction(&state, &account, character, &place) {
             Some(order) => order.exit,
             None => place,
         };
@@ -726,7 +733,7 @@ impl World {
         }
         fellow.vitals = stats.current_vitals();
         let has_other_vitals = fellow.vitals != known;
-        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
+        let details = examine::Details::new(stats.clone());
         let mut body = Body::enter(now, town, place);
         body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
         body.run_rate = stats.run_rate();
@@ -1628,6 +1635,7 @@ mod tests {
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
+            Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),

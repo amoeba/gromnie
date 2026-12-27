@@ -8,13 +8,16 @@ use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask, GameAction, GameEvent, ItemType,
-    MovementOption, PhysicsState, PropertyBool, S2CMessage, SkillId, Sound, StanceMode,
-    WeenieError,
+    ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
+    EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
+    PhysicsState, PropertyBool, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleVictimNotificationEventOther,
-    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
+    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
+    ItemUseDone, LoginPlayerDescription, MagicPurgeEnchantments, MagicRemoveEnchantment,
+    MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
@@ -22,7 +25,7 @@ use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{MovementData, SpellId};
+use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, SpellId};
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -35,6 +38,8 @@ const HEAL_SELF: u32 = 6;
 const HARM_OTHER: u32 = 7;
 const DRAIN_HEALTH: u32 = 1237;
 const SHOCK_WAVE: u32 = 64;
+const INVULNERABILITY: u32 = 18;
+const IMPERIL: u32 = 25;
 /// Flame Bolt I, which nobody can cast yet.
 const FLAME_BOLT: u32 = 27;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -69,6 +74,12 @@ enum Answer {
     Bursts(u32),
     Gone(u32),
     Kills(String),
+    /// This spell of the character lasts for so long, and began this long ago.
+    Enchanted(u32, f64, f64),
+    /// It ran out.
+    Expired(u32),
+    /// All enchantments ended.
+    Purged,
     Other(u32),
 }
 use Answer::*;
@@ -168,9 +179,42 @@ fn answer((opcode, payload): &Received) -> Answer {
         Kills(read::<CombatHandleVictimNotificationEventOther>(payload).message)
     } else if is(GameEvent::CombatHandleAttackDoneEvent) {
         AttackDone(read::<CombatHandleAttackDoneEvent>(payload).number)
+    } else if is(GameEvent::MagicUpdateEnchantment) {
+        enchanted(&read::<MagicUpdateEnchantment>(payload).enchantment)
+    } else if is(GameEvent::MagicRemoveEnchantment) {
+        let spell = read::<MagicRemoveEnchantment>(payload).spell_id;
+        assert_eq!(spell.layer, 1);
+        Expired(spell.id.0.into())
+    } else if is(GameEvent::MagicPurgeEnchantments) {
+        read::<MagicPurgeEnchantments>(payload);
+        Purged
     } else {
         Other(event)
     }
+}
+
+/// Everything but the times is what retail sent for Invulnerability Self I.
+fn enchanted(enchantment: &Enchantment) -> Answer {
+    let spell = u32::from(enchantment.id.id.0);
+    assert_eq!((spell, enchantment.id.layer), (INVULNERABILITY, 1));
+    assert_eq!(
+        enchantment.spell_category,
+        SpellCategory::MeleeDefenseRaising
+    );
+    assert_eq!(enchantment.power_level, 1);
+    assert_eq!(enchantment.has_equipment_set, 1);
+    assert_eq!(enchantment.equipment_set, Some(EquipmentSet::None));
+    let degrades = (enchantment.degrade_modifier, enchantment.degrade_limit);
+    assert_eq!(degrades, (0.0, -666.0));
+    let change = &enchantment.stat_mod;
+    let kind = EnchantmentTypeFlags::SKILL
+        | EnchantmentTypeFlags::SINGLE_STAT
+        | EnchantmentTypeFlags::ADDITIVE
+        | EnchantmentTypeFlags::BENEFICIAL;
+    assert_eq!(change.type_, kind);
+    let melee_defense = SkillId::MeleeDefense as u32;
+    assert_eq!((change.key, change.value), (melee_defense, 10.0));
+    Enchanted(spell, enchantment.duration, -enchantment.start_time)
 }
 
 /// A drudge that stands 2 m north of where characters enter the world, who look that
@@ -202,7 +246,14 @@ fn wizard() -> CharacterStats {
     let war_magic = skills::info(SkillId::WarMagic as u32).unwrap();
     let price = war_magic.training_cost;
     stats.train_skill(war_magic, price, 1).unwrap();
-    for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH, FLAME_BOLT, SHOCK_WAVE] {
+    let creature_magic = skills::info(SkillId::CreatureEnchantment as u32).unwrap();
+    let price = creature_magic.training_cost;
+    stats.train_skill(creature_magic, price, 1).unwrap();
+    let others = [FLAME_BOLT, SHOCK_WAVE, INVULNERABILITY, IMPERIL];
+    for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
+        .into_iter()
+        .chain(others)
+    {
         assert!(stats.spells.learn(spell as u16));
     }
     stats
@@ -840,16 +891,239 @@ async fn some_spells_cannot_be_cast() {
     assert_eq!(mage.cast(HEAL_SELF, me).await, tired);
 }
 
+fn refusals(received: &[Received]) -> Vec<(WeenieErrorWithString, String)> {
+    let is_refusal = |event: &[u8]| {
+        event[8..12] == (GameEvent::CommunicationWeenieErrorWithString as u32).to_le_bytes()
+    };
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let refusals = events.filter(|(_, event)| is_refusal(event));
+    let refusals = refusals.map(|(_, event)| read(&event[12..]));
+    refusals
+        .map(|it: CommunicationWeenieErrorWithString| (it.type_, it.text))
+        .collect()
+}
+
+fn pk_lite() -> Vec<u8> {
+    action(GameAction::CharacterEnterPKLite, &[])
+}
+
+impl Mage {
+    /// Ready to cast spells at Bo, who's 2 m north. If they are killers, both are
+    /// Player Killers Lite.
+    async fn facing_bo(theirs: CharacterStats, are_killers: bool) -> (Self, Player, u32) {
+        let mut mage = Self::new(wizard(), &[]).await;
+        let id = mage.test.server.add("bo", "Bo").await;
+        let store = &mage.test.store.inner;
+        store.save_stats(id, &theirs).await.unwrap();
+        let mut bo = mage.test.server.enter("bo", id).await;
+        bo.send(loaded()).await;
+        let [x, y, z] = SPAWN;
+        bo.send(stand_at(1, [x, y + 2.0, z])).await;
+        if are_killers {
+            for player in [&mut mage.ari, &mut bo] {
+                player.send(pk_lite()).await;
+                player.wake().await;
+            }
+        }
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        bo.pushed();
+        (mage, bo, id)
+    }
+}
+
+/// Someone with this much health of 505, so nothing kills them by accident.
+fn healthy(health: u32) -> CharacterStats {
+    let mut stats = CharacterStats::new();
+    stats.attributes[1].innate = 1000;
+    stats.vitals[0].current = health;
+    stats
+}
+
+/// What both read is what retail sent.
 #[tokio::test]
-async fn other_players_are_no_targets_yet() {
-    let mut mage = Mage::ready(wizard(), &[]).await;
-    let id = mage.test.server.add("bo", "Bo").await;
-    let mut bo = mage.test.server.enter("bo", id).await;
+async fn killers_can_harm_each_other() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    mage.cast(HARM_OTHER, id).await;
+    bo.pushed();
+    let told = mage.wait(0.5).await;
+    let [
+        Vital(CurVitalId::CurrentMana, 40),
+        Says(MAGIC, text),
+        Stands(..),
+        Effect(on, script, 0.0),
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*on, id);
+    let taken = number(
+        text,
+        "With Harm Other I you drain ",
+        " points of health from Bo.",
+    );
+    assert!((4..=6).contains(&taken), "{taken}");
+    let text = format!("Ari casts Harm Other I and drains {taken} points of your health.");
+    let seen = answers(&bo.pushed());
+    let expected = [
+        Vital(CurVitalId::CurrentHealth, 400 - taken),
+        Says(MAGIC, text),
+        Effect(id, *script, 0.0),
+    ];
+    assert_eq!(seen[..3], expected, "{seen:?}");
+}
+
+#[tokio::test]
+async fn killers_can_drain_health_from_each_other() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    mage.cast(DRAIN_HEALTH, id).await;
+    bo.pushed();
+    let told = answers(&mage.ari.wake().await);
+    let end = " points of health due to casting Drain Health Other I on Bo";
+    let is_gain = |it: &&Answer| matches!(it, Says(_, text) if text.ends_with(end));
+    assert!(told.iter().any(|it| is_gain(&it)), "{told:?}");
+    let seen = answers(&bo.pushed());
+    let [
+        Vital(CurVitalId::CurrentHealth, left),
+        Says(MAGIC, text),
+        ..,
+    ] = &seen[..]
+    else {
+        panic!("{seen:?}");
+    };
+    let end = " points of health due to Ari casting Drain Health Other I on you";
+    assert_eq!(number(text, "You lose ", end), 400 - left);
+}
+
+#[tokio::test]
+async fn a_shock_wave_hits_another_killer() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    let wave = mage.launch(id).await;
+    let seen = answers(&bo.pushed());
+    assert!(seen.contains(&Flies(wave)), "{seen:?}");
+    let told = answers(&mage.ari.wake().await);
+    let Some(Says(MAGIC, text)) = told.last() else {
+        panic!("{told:?}");
+    };
+    let (critical, hit) = match text.strip_prefix("Critical hit! ") {
+        Some(hit) => ("Critical hit! ", hit),
+        None => ("", &**text),
+    };
+    // It depends on how much of the health it is.
+    let is_hard = hit.starts_with("You bash ");
+    let [own, theirs] = [["graze", "grazes"], ["bash", "bashes"]][usize::from(is_hard)];
+    let start = format!("You {own} Bo for ");
+    let damage = number(hit, &start, " points with Shock Wave I.");
+    let seen = answers(&bo.pushed());
+    let text = format!("{critical}Ari {theirs} you for {damage} points with Shock Wave I.");
+    let expected = [
+        Bursts(wave),
+        Effect(wave, 5, 0.0),
+        Effect(id, 0x5F, 1.0),
+        Vital(CurVitalId::CurrentHealth, 400 - damage),
+        Says(MAGIC, text),
+    ];
+    assert_eq!(seen, expected);
+}
+
+/// The one who resists reads about it too, and both hear it.
+#[tokio::test]
+async fn killers_can_resist_spells() {
+    let mut stats = healthy(400);
+    // Magic Defense comes from focus and self.
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 100_000;
+    }
+    for spell in [HARM_OTHER, SHOCK_WAVE] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(stats.clone(), true).await;
+        mage.cast(spell, id).await;
+        let mut told = answers(&mage.ari.wake().await);
+        if spell == SHOCK_WAVE {
+            told = answers(&mage.ari.wake().await);
+        }
+        let text = "Bo resists your spell";
+        assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+        assert!(told.contains(&Sound(id, Sound::ResistSpell)), "{told:?}");
+        let seen = answers(&bo.pushed());
+        let text = "You resist the spell cast by Ari";
+        assert!(seen.contains(&Says(MAGIC, text.into())), "{seen:?}");
+        assert!(seen.contains(&Sound(id, Sound::ResistSpell)), "{seen:?}");
+        assert!(!seen.iter().any(|it| matches!(it, Vital(..))), "{seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn spells_can_kill_another_killer() {
+    for spell in [HARM_OTHER, SHOCK_WAVE] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(1), true).await;
+        mage.cast(spell, id).await;
+        let mut told = answers(&mage.ari.wake().await);
+        if spell == SHOCK_WAVE {
+            told = answers(&mage.ari.wake().await);
+        }
+        let kills = told.iter().filter(|it| matches!(it, Kills(_)));
+        assert_eq!(kills.count(), 1, "{told:?}");
+        let seen = answers(&bo.pushed());
+        assert!(seen.contains(&Dies(id)), "{seen:?}");
+        assert!(!seen.iter().any(|it| matches!(it, Says(..))), "{seen:?}");
+    }
+}
+
+/// The lifestone protects them, although they're ready for the next fight.
+#[tokio::test]
+async fn spells_do_nothing_to_those_who_just_died() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(1), true).await;
+    mage.cast(HARM_OTHER, id).await;
+    mage.ari.wake().await;
+    mage.ari.wake().await;
+    mage.pass(2);
+    bo.pushed();
     bo.send(loaded()).await;
+    bo.woken().await;
+    let [x, y, z] = SPAWN;
+    bo.send(stand_at(2, [x, y + 2.0, z])).await;
+    bo.send(pk_lite()).await;
+    bo.wake().await;
     mage.ari.pushed();
-    let text = "Harm Other I cannot be cast on Bo.".into();
+    let begins = mage.cast(HARM_OTHER, id).await;
+    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+    bo.pushed();
+    let told = answers(&mage.ari.wake().await);
+    assert!(told.contains(&Effect(id, 0x33, 1.0)), "{told:?}");
+    assert!(!told.iter().any(|it| matches!(it, Says(..))), "{told:?}");
+    let seen = answers(&bo.pushed());
+    let error = Error(WeenieError::LifestoneMagicProtectsYou);
+    assert!(seen.contains(&error), "{seen:?}");
+    assert!(!seen.iter().any(|it| matches!(it, Vital(..))), "{seen:?}");
+}
+
+/// As in ACE, that's only refused once the spell would work, and costs mana.
+#[tokio::test]
+async fn nobody_can_harm_other_players() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    let begins = mage.cast(HARM_OTHER, id).await;
+    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+    bo.pushed();
+    let told = mage.ari.wake().await;
+    let own = WeenieErrorWithString::YouFailToAffectYouAreNotPK;
+    assert_eq!(refusals(&told), [(own, "Bo".into())]);
+    let told = answers(&told);
+    assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
+    let seen = bo.pushed();
+    let theirs = WeenieErrorWithString::FailsToAffectYouTheyAreNotPK;
+    assert_eq!(refusals(&seen), [(theirs, "Ari".into())]);
+    let seen = answers(&seen);
+    assert!(!seen.iter().any(|it| matches!(it, Vital(..) | Effect(..))));
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+/// Players have no armor yet that it could weaken.
+#[tokio::test]
+async fn players_are_no_targets_for_imperil() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    let text = "Imperil Other I cannot be cast on Bo.".into();
     let refused = [Status(text), Done(WeenieError::None)];
-    assert_eq!(mage.cast(HARM_OTHER, id).await, refused);
+    assert_eq!(mage.cast(IMPERIL, id).await, refused);
     assert_eq!(answers(&bo.pushed()), []);
 }
 
@@ -1063,6 +1337,217 @@ async fn a_shock_wave_can_kill_only_once() {
         told = answers(&mage.ari.wake().await);
     }
     assert_eq!(told, [Bursts(second), Effect(second, 5, 0.0)]);
+}
+
+/// The registry of enchantments that a client gets when it enters the world.
+fn registry(received: &[Received]) -> Option<EnchantmentRegistry> {
+    let is_it =
+        |payload: &[u8]| payload[8..12] == (GameEvent::LoginPlayerDescription as u32).to_le_bytes();
+    let mut events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let (_, payload) = events.find(|(_, payload)| is_it(payload)).unwrap();
+    let description: LoginPlayerDescription = read(&payload[12..]);
+    description.qualities.enchantments
+}
+
+impl Mage {
+    /// Cast Invulnerability Self I. Returns what the player hears about it.
+    async fn protect(&mut self) -> Vec<Answer> {
+        let words = Words(self.me, "Malar Ozael".into());
+        let begins = [words, Gesture(self.me, Command::MagicSelfHead)];
+        assert_eq!(self.cast(INVULNERABILITY, self.me).await, begins);
+        let told = self.wait(0.45).await;
+        assert_eq!(self.wait(1.08).await, [Done(WeenieError::None)]);
+        told
+    }
+}
+
+impl Mage {
+    /// Play for this long. Clients send something every few seconds.
+    async fn play_for(&mut self, seconds: u64) -> Vec<Answer> {
+        const STEP: u64 = 50;
+        let mut told = Vec::new();
+        for _ in 0..seconds / STEP {
+            self.test.server.wait(STEP);
+            told.extend(self.send(loaded()).await);
+            if self.ari.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+                told.extend(answers(&self.ari.woken().await));
+            }
+        }
+        told
+    }
+}
+
+const PROTECTED: &str = "You cast Invulnerability Self I on yourself";
+
+#[tokio::test]
+async fn invulnerability_self_lasts_for_half_an_hour() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let mut bo = mage.watcher().await;
+    let me = mage.me;
+    let lands = |mana, text: String| {
+        [
+            Vital(CurVitalId::CurrentMana, mana),
+            Enchanted(INVULNERABILITY, 1800.0, 0.0),
+            Says(MAGIC, text),
+            Effect(me, 0x16, 0.0),
+            Stands(me, StanceMode::Magic),
+        ]
+    };
+    assert_eq!(mage.protect().await, lands(35, PROTECTED.into()));
+    let seen = answers(&bo.pushed());
+    assert!(seen.contains(&Effect(me, 0x16, 0.0)), "{seen:?}");
+    assert!(!seen.iter().any(|it| matches!(it, Enchanted(..))));
+
+    // The same spell begins again.
+    let refreshed = format!("{PROTECTED}, refreshing Invulnerability Self I");
+    assert_eq!(mage.protect().await, lands(20, refreshed));
+    let left = mage.ari.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((1797.0..=1800.0).contains(&left), "{left}");
+    assert_eq!(mage.play_for(1750).await, []);
+    let ends = [Expired(INVULNERABILITY), Sound(me, Sound::SpellExpire)];
+    assert_eq!(mage.play_for(50).await, ends);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+
+    let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments, Default::default());
+}
+
+/// They don't run out while the character isn't in the world.
+#[tokio::test]
+async fn enchantments_are_kept_across_logins() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    mage.protect().await;
+    mage.play_for(100).await;
+    mage.ari.log_off().await;
+    mage.test.server.wait(5000);
+    let entered = mage.ari.enter(mage.me).await;
+    let registry = registry(&entered).unwrap();
+    assert_eq!(registry.flags, EnchantmentRegistryFlags::CREATURE_SPELLS);
+    let spells = registry.creature_spells.unwrap().list;
+    let [Enchanted(INVULNERABILITY, 1800.0, begun)] =
+        spells.iter().map(enchanted).collect::<Vec<_>>()[..]
+    else {
+        panic!("{spells:?}");
+    };
+    assert!((99.0..=110.0).contains(&begun), "{begun}");
+    let left = mage.ari.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((left - (1800.0 - begun)).abs() < 2.0, "{left}");
+    let told = mage.play_for(1750).await;
+    assert!(told.contains(&Expired(INVULNERABILITY)), "{told:?}");
+
+    mage.ari.log_off().await;
+    let entered = mage.ari.enter(mage.me).await;
+    assert_eq!(self::registry(&entered), None);
+}
+
+#[tokio::test]
+async fn dying_ends_enchantments() {
+    let monster = killer();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.protect().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    let told = mage.pass(10);
+    assert!(told.contains(&Dies(mage.me)), "{told:?}");
+    let told = answers(&mage.ari.woken().await);
+    assert_eq!(told.iter().filter(|it| **it == Purged).count(), 1);
+    let stats = mage.test.store.inner.get_stats(mage.me).await;
+    let stats = stats.unwrap().unwrap();
+    assert_eq!(stats.enchantments, Default::default());
+    mage.pass(10);
+    let told = answers(&mage.ari.woken().await);
+    assert!(!told.contains(&Purged), "there's nothing left");
+}
+
+/// Whoever logs off right after dying doesn't keep them either.
+#[tokio::test]
+async fn logging_off_while_dead_ends_enchantments() {
+    let monster = killer();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.protect().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    let told = mage.pass(10);
+    assert!(told.contains(&Dies(mage.me)), "{told:?}");
+    let told = answers(&mage.ari.log_off().await);
+    assert!(!told.contains(&Purged), "it isn't back yet: {told:?}");
+    let stats = mage.test.store.inner.get_stats(mage.me).await;
+    let stats = stats.unwrap().unwrap();
+    assert_eq!(stats.enchantments, Default::default());
+    let entered = mage.ari.enter(mage.me).await;
+    assert_eq!(registry(&entered), None);
+}
+
+#[tokio::test]
+async fn nothing_lasts_if_it_cannot_be_stored() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let mut bo = mage.watcher().await;
+    mage.cast(INVULNERABILITY, mage.me).await;
+    mage.test.store.failing.store(true, Ordering::Relaxed);
+    let told = mage.wait(0.45).await;
+    assert!(told.contains(&Error(WeenieError::ActionCancelled)));
+    assert!(!told.iter().any(|it| matches!(it, Enchanted(..) | Says(..))));
+    let seen = answers(&bo.pushed());
+    assert!(!seen.contains(&Effect(mage.me, 0x16, 0.0)), "{seen:?}");
+    assert_eq!(mage.wait(1.08).await, [Done(WeenieError::None)]);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+#[tokio::test]
+async fn imperil_other_weakens_a_monster() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let me = mage.me;
+    let words = Words(me, "Cruath Quasith".into());
+    let begins = [words, Gesture(me, Command::MagicClap)];
+    let text = "You cast Imperil Other I on Drudge Skulker";
+    let again = format!("{text}, refreshing Imperil Other I");
+    for (mana, text) in [(40, text), (30, &again)] {
+        assert_eq!(mage.cast(IMPERIL, monster.id).await, begins);
+        let expected = [
+            Vital(CurVitalId::CurrentMana, mana),
+            Says(MAGIC, text.into()),
+            Stands(me, StanceMode::Magic),
+            Effect(monster.id, 0x38, 0.0),
+        ];
+        assert_eq!(mage.wait(0.94).await, expected);
+        assert_eq!(mage.wait(0.61).await, [Done(WeenieError::None)]);
+    }
+    let refused = mage.cast(IMPERIL, me).await;
+    let text = "Imperil Other I cannot be cast on Ari.";
+    assert_eq!(refused, [Status(text.into()), Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn monsters_can_resist_imperil() {
+    let mut monster = dummy();
+    monster.magic_defense = 100_000;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(IMPERIL, monster.id).await;
+    let told = mage.wait(0.94).await;
+    let text = "Drudge Skulker resists your spell";
+    assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+}
+
+/// The experience is stored later, and doesn't get in the way of the spell.
+#[tokio::test]
+async fn a_spell_works_while_a_bolt_kills_something() {
+    let mut monster = far_dummy();
+    monster.y = SPAWN[1] + 27.0;
+    monster.health = 3;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.launch(monster.id).await;
+    mage.wait(1.02).await; // Done
+    mage.cast(INVULNERABILITY, mage.me).await;
+    // Both are due now.
+    mage.test.server.wait(1);
+    let told = answers(&mage.ari.woken().await);
+    assert!(told.iter().any(|it| matches!(it, Kills(_))), "{told:?}");
+    assert!(told.contains(&Says(MAGIC, PROTECTED.into())), "{told:?}");
+
+    mage.ari.woken().await;
+    let stats = mage.test.store.inner.get_stats(mage.me).await;
+    let stats = stats.unwrap().unwrap();
+    assert!(stats.total_experience > 0);
+    assert_ne!(stats.enchantments, Default::default());
 }
 
 #[tokio::test]

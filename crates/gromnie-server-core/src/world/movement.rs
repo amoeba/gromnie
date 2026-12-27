@@ -198,15 +198,6 @@ impl Session {
 }
 
 impl Presence {
-    /// Set how fast the character runs from its next motion on.
-    pub(crate) fn set_run_rate(&self, rate: f32) {
-        if let Some(mut state) = self.world()
-            && let Some(session) = state.sessions.get_mut(&self.character)
-        {
-            session.body.run_rate = rate;
-        }
-    }
-
     /// Do what the client says that its character does, if it's plausible. That can
     /// take it into a portal.
     pub(crate) fn follow(&self, now: f64, report: &Report) -> Option<Followed> {
@@ -223,7 +214,7 @@ impl Presence {
             session.tell_about_players();
         }
         state.announce(self.character, now);
-        if let Some(order) = self.world.eviction(&state, &account, &to) {
+        if let Some(order) = self.world.eviction(&state, &account, self.character, &to) {
             state.evict(now, self.character, order);
             return Some(Followed {
                 correction: None,

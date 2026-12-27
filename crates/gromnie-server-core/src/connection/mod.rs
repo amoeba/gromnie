@@ -26,6 +26,7 @@ mod contracts;
 mod corpses;
 mod crafting;
 mod effects;
+mod enchantments;
 mod errands;
 mod examine;
 mod fellowship;
@@ -33,6 +34,7 @@ mod fixtures;
 mod friends;
 mod game_actions;
 mod gifts;
+mod guests;
 mod hand_ins;
 mod healing;
 mod houses;
@@ -685,11 +687,13 @@ impl Connection {
                         let unsaved = self.world.take_played(id, (self.now_fn)());
                         let progress = self.save_played(id, Some(unsaved)).await;
                         let heritage = self.flow.character_setup.heritage_group;
+                        let age = progress.map_or(0, |progress| progress.seconds);
                         let gained = match (&friends, &items, &progress, &tracker) {
                             (Some(_), Some(items), Some(_), Some(_)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
+                                    stats.enchantments.expire(age);
                                     let is_stored = |item| item == id || items.is_stored(item);
                                     stats.shortcuts.retain(is_stored);
                                     stats.welcome()
@@ -769,6 +773,7 @@ impl Connection {
                             parsed_enter.character_id,
                             &name,
                             &stats,
+                            age,
                             setup,
                             &items,
                         ));

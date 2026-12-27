@@ -162,6 +162,9 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
+        self.earned.entry(id).or_default().has_died = true;
+        // This ends its spells.
+        self.change_stats(now, id, |_| {});
         // Player Killers Lite lose nothing to each other.
         if !is_beaten {
             self.deaths.insert(id, died);

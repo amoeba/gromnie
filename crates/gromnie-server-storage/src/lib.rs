@@ -47,7 +47,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
-use gromnie_server_core::ownership::{self, OwnedHouse, Purchase, Rent, RentPayment};
+use gromnie_server_core::ownership::{self, Access, OwnedHouse, Purchase, Rent, RentPayment};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::rooms::store as room_store;
@@ -1419,6 +1419,7 @@ impl Store for SqliteStore {
                     bought_at: row.get(4)?,
                     rent_since: row.get(5)?,
                     rent_paid: row.get(6)?,
+                    access: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
                 })
             });
             houses.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -1483,6 +1484,23 @@ impl Store for SqliteStore {
         rent: &'a Rent,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move { self.take_house(rent) })
+    }
+
+    fn set_house_access<'a>(
+        &'a self,
+        house: u32,
+        owner: u32,
+        before: &'a Access,
+        after: &'a Access,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let before = serde_json::to_string(before).map_err(err)?;
+            let after = serde_json::to_string(after).map_err(err)?;
+            let params = (house, owner, before, after);
+            let conn = self.lock()?;
+            let changed = conn.query_row(&ownership::set_access(SHARD), params, |_| Ok(()));
+            Ok(changed.optional().map_err(err)?.is_some())
+        })
     }
 
     fn forget_loss(

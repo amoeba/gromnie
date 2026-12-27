@@ -7,11 +7,15 @@
 
 use std::collections::BTreeSet;
 
-use asheron_rs::enums::{Command, SkillAdvancementClass, SkillId, SpellBookFilterOptions};
+use asheron_rs::enums::{
+    Command, EnchantmentTypeFlags, SkillAdvancementClass, SkillId, SpellBookFilterOptions,
+    SpellCategory,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::bolts;
 use crate::emotes::Pose;
+use crate::enchantments::Change;
 use crate::npcs::{ANY, Column, table, table_name};
 use crate::skills::{self, Skills};
 
@@ -64,6 +68,16 @@ pub struct SpellRecord {
     pub returns: f32,
     /// If it throws a bolt: the number of the bolt's definition.
     pub bolt: u32,
+    /// If it lasts: which spells don't work at the same time, as in `SpellCategory`.
+    pub category: u16,
+    /// For how many seconds.
+    pub lasts: u32,
+    /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
+    /// number.
+    pub stat: u32,
+    pub stat_key: u32,
+    /// How much it adds, or takes if it's below 0.
+    pub points: f32,
 }
 
 /// What a spell does.
@@ -77,12 +91,19 @@ pub(crate) enum SpellEffect {
     DrainHealth = 3,
     /// Throws a bolt that hurts someone else.
     Bolt = 4,
+    /// Changes one of the caster's skills for some time.
+    EnchantSelf = 5,
+    /// Changes the armor of someone else for some time.
+    Imperil = 6,
 }
 
-/// `HealthUpRed` and `HealthDownRed` in ACE's `PlayScript`. asheron-rs has no names for
+/// `SkillUpYellow`, `HealthUpRed`, `HealthDownRed` and `ShieldDownGrey` in ACE's
+/// `PlayScript`. asheron-rs has no names for
 /// these.
+const SKILL_UP_YELLOW: u32 = 0x16;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
+const SHIELD_DOWN_GREY: u32 = 0x38;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
@@ -91,15 +112,23 @@ const LONGEST: i32 = 10;
 const FARTHEST: i32 = 75;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
+/// How long a spell can last, in seconds: a day.
+const MAX_LASTS: u32 = 86_400;
 
 impl SpellRecord {
     /// What casting it does, and how that looks. `None` if nobody can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
-        use SpellEffect::{Bolt, DrainHealth, Harm, HealSelf};
-        let effects = [HealSelf, Harm, DrainHealth, Bolt];
+        use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
+        let effects = [HealSelf, Harm, DrainHealth, Bolt, EnchantSelf, Imperil];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
-        if effect == Bolt {
-            self.bolt()?;
+        let is_complete = match effect {
+            Bolt => self.bolt().is_some(),
+            EnchantSelf => self.change().is_of_skill() && self.lasts > 0,
+            Imperil => self.change().is_of_armor() && self.lasts > 0,
+            HealSelf | Harm | DrainHealth => true,
+        };
+        if !is_complete {
+            return None;
         }
         Some((effect, Pose::casting(self.gesture)?))
     }
@@ -109,6 +138,15 @@ impl SpellRecord {
         bolts::Bolt::find(self.bolt)
     }
 
+    /// What it changes while it lasts.
+    pub(crate) fn change(&self) -> Change {
+        Change {
+            kind: self.stat,
+            key: self.stat_key,
+            points: self.points.round() as i32,
+        }
+    }
+
     /// How far away the target can be for someone with this much skill, in meters (ACE's
     /// `IsInRange` in `Player_Magic.cs`).
     pub(crate) fn reach(&self, skill: u32) -> f32 {
@@ -116,16 +154,12 @@ impl SpellRecord {
     }
 
     /// The points of health that a bolt takes (ACE's `CalculateDamage` in
-    /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it.
-    pub(crate) fn damage(&self, roll: f64, critical: bool, skill: u32, resistance: f32) -> u32 {
+    /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it. A critical hit
+    /// adds half of `critical`: for monsters that's `most`, and for players `least`.
+    pub(crate) fn damage(&self, roll: f64, critical: u32, skill: u32, resistance: f32) -> u32 {
         let spare = f64::from(skill.saturating_sub(self.power));
         let bonus = f64::from(self.least) * spare / 1000.0;
-        let more = if critical {
-            0.5 * f64::from(self.most)
-        } else {
-            0.0
-        };
-        let whole = f64::from(self.points(roll)) + bonus + more;
+        let whole = f64::from(self.points(roll)) + bonus + 0.5 * f64::from(critical);
         (whole * f64::from(resistance)).round() as u32
     }
 
@@ -294,9 +328,11 @@ pub fn temporary() -> [SpellRecord; 19] {
 /// words' parts from the components (0x0E00000F). What the spells do is from ACE World
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
-/// else followed at once. Those of Shock Wave I are from 76 bolts of level I.
+/// else followed at once. Those of Shock Wave I are from 76 bolts of level I, those of
+/// Invulnerability Self I from 30 other spells of level I on the caster, and those of
+/// Imperil Other I from about 200 spells with the same gesture.
 fn castable(spell: SpellRecord) -> SpellRecord {
-    use SpellEffect::{Bolt, DrainHealth, Harm, HealSelf};
+    use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
     match spell.id {
         6 => SpellRecord {
             effect: HealSelf as u32,
@@ -323,6 +359,46 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             script: HEALTH_DOWN,
             least: 4,
             most: 6,
+            ..spell
+        },
+        18 => SpellRecord {
+            effect: EnchantSelf as u32,
+            mana: 15,
+            power: 1,
+            words: "Malar Ozael".into(),
+            gesture: Command::MagicSelfHead as u32,
+            lands: 0.45,
+            recovers: 1.08,
+            script: SKILL_UP_YELLOW,
+            category: SpellCategory::MeleeDefenseRaising as u16,
+            lasts: 1800,
+            stat: (EnchantmentTypeFlags::SKILL
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: SkillId::MeleeDefense as u32,
+            points: 10.0,
+            ..spell
+        },
+        25 => SpellRecord {
+            effect: Imperil as u32,
+            mana: 10,
+            power: 25,
+            range: 5.0,
+            range_per_skill: 1.0,
+            words: "Cruath Quasith".into(),
+            gesture: Command::MagicClap as u32,
+            lands: 0.94,
+            recovers: 0.61,
+            script: SHIELD_DOWN_GREY,
+            category: SpellCategory::ArmorLowering as u16,
+            lasts: 60,
+            stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
+                | EnchantmentTypeFlags::MULTIPLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            points: -20.0,
             ..spell
         },
         64 => SpellRecord {
@@ -360,7 +436,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 20] = [
+const COLUMNS: [(&str, Column); 25] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -372,7 +448,7 @@ const COLUMNS: [(&str, Column); 20] = [
         ),
     ),
     ("place", Column::Number(0, u32::MAX)),
-    ("effect", Column::Number(0, SpellEffect::Bolt as u32)),
+    ("effect", Column::Number(0, SpellEffect::Imperil as u32)),
     ("mana", ANY),
     ("power", ANY),
     ("range", Column::Real(0, FARTHEST)),
@@ -387,6 +463,11 @@ const COLUMNS: [(&str, Column); 20] = [
     ("share", Column::Real(0, 1)),
     ("returns", Column::Real(0, 10)),
     ("bolt", ANY),
+    ("category", Column::Number(0, u16::MAX as u32)),
+    ("lasts", Column::Number(0, MAX_LASTS)),
+    ("stat", ANY),
+    ("stat_key", ANY),
+    ("points", Column::Real(-(MOST as i32), MOST as i32)),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -395,7 +476,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -414,6 +495,11 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.share,
             spell.returns,
             spell.bolt,
+            spell.category,
+            spell.lasts,
+            spell.stat,
+            spell.stat_key,
+            spell.points,
         )
     });
     table(&table_name(prefix, "spells"), &COLUMNS, 1, &rows)
@@ -516,13 +602,14 @@ mod tests {
             [30.7, 37.7, 75.0]
         );
         assert_eq!(
-            [0.0, 0.999].map(|roll| wave.damage(roll, false, 1, 1.0)),
+            [0.0, 0.999].map(|roll| wave.damage(roll, 0, 1, 1.0)),
             [16, 31]
         );
         // Half of the most is 15.5, and 500 points are half of the least.
-        assert_eq!(wave.damage(0.0, true, 1, 1.0), 32);
-        assert_eq!(wave.damage(0.0, false, 501, 1.0), 24);
-        assert_eq!(wave.damage(0.0, false, 1, 0.66), 11);
+        assert_eq!(wave.damage(0.0, wave.most, 1, 1.0), 32);
+        assert_eq!(wave.damage(0.0, wave.least, 1, 1.0), 24);
+        assert_eq!(wave.damage(0.0, 0, 501, 1.0), 24);
+        assert_eq!(wave.damage(0.0, 0, 1, 0.66), 11);
     }
 
     #[test]

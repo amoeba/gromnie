@@ -47,7 +47,7 @@ const RADIUS: f64 = 0.1;
 /// the radius of the sphere that others bump into, and that of all of them.
 ///
 /// TODO: Other heritages have other setups.
-const CASTER_HEIGHT: f64 = 1.835;
+pub(crate) const CASTER_HEIGHT: f64 = 1.835;
 const CASTER_RADIUS: f64 = 0.48;
 const CASTER_SIZE: f64 = 0.679;
 /// Bolts fly from here to here on a body, as a part of its height: ACE's `ProjHeight`.

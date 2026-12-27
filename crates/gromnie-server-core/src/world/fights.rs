@@ -23,6 +23,7 @@ use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::{Presence, Seen, Session, State};
+use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
 };
@@ -203,7 +204,7 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
-    /// The caster reads this about a spell.
+    /// The caster or the target reads this about a spell.
     Magic(String),
     /// Someone threw a bolt.
     Launched(Flying),
@@ -302,13 +303,16 @@ pub(super) enum Refusal {
 }
 
 /// Whom a player hits.
-struct Target {
-    name: String,
-    place: Position,
+pub(super) struct Target {
+    pub(super) name: String,
+    pub(super) place: Position,
+    /// How tall it is, in meters.
+    pub(super) height: f32,
     melee_defense: u32,
+    pub(super) magic_defense: u32,
     armor: f32,
-    resistance: f32,
-    max_health: u32,
+    pub(super) resistance: f32,
+    pub(super) max_health: u32,
 }
 
 /// What a player asked for.
@@ -562,7 +566,7 @@ impl State {
     }
 
     /// Where a player or a living monster is.
-    fn place_of(&self, id: u32) -> Option<Position> {
+    pub(super) fn place_of(&self, id: u32) -> Option<Position> {
         let player = self.sessions.get(&id).map(|it| *it.body.position());
         player.or_else(|| self.monsters.place(id))
     }
@@ -571,12 +575,14 @@ impl State {
     ///
     /// TODO: What protects players from monsters doesn't exist yet, and neither does it
     /// here: see `combat::monster_damage`.
-    fn target(&self, id: u32, kind: DamageType) -> Option<Target> {
+    pub(super) fn target(&self, now: f64, id: u32, kind: DamageType) -> Option<Target> {
         if let Some(player) = self.sessions.get(&id) {
             return Some(Target {
                 name: player.avatar.name.clone(),
                 place: *player.body.position(),
+                height: CASTER_HEIGHT as f32,
                 melee_defense: player.details.traits.melee_defense,
+                magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
                 resistance: 1.0,
                 max_health: player.health().1,
@@ -587,15 +593,17 @@ impl State {
         Some(Target {
             name: monster.name.clone(),
             place: monster.position,
+            height: monster.height * monster.scale,
             melee_defense: monster.melee_defense,
-            armor: protection.armor,
+            magic_defense: monster.magic_defense,
+            armor: protection.armor + self.monsters.more_armor(id, now),
             resistance: protection.resistance,
             max_health: monster.max_health,
         })
     }
 
     /// The health of a monster or a player, and the most that they can have.
-    fn health_of(&self, id: u32) -> Option<(u32, u32)> {
+    pub(super) fn health_of(&self, id: u32) -> Option<(u32, u32)> {
         let player = self.sessions.get(&id).map(Session::health);
         player.or_else(|| self.monsters.health(id))
     }
@@ -772,7 +780,7 @@ impl State {
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             (weapon.damage, weapon.kind)
         });
-        let hit = self.target(target, kind);
+        let hit = self.target(now, target, kind);
         let Some(hit) = hit.filter(|it| here.can_charge(&it.place)) else {
             return;
         };
@@ -1422,6 +1430,38 @@ mod tests {
         world.expire(202.0);
         player.attack(204.0, id, AttackHeight::High, 0.0);
         assert_eq!(count(&fights(&mut other, 204.0), is_swing), 1);
+    }
+
+    #[tokio::test]
+    async fn imperiled_monsters_lose_more_health() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        let spells = crate::spells::temporary();
+        let mut spell = spells.into_iter().find(|it| it.id == 25).unwrap();
+        // So much that it doesn't depend on luck
+        spell.points = -10_000.0;
+        let mut hits = Vec::new();
+        for start in [0.0, 20.0] {
+            player.attack(start, id, AttackHeight::High, 1.0);
+            for step in 0..50 {
+                let now = start + f64::from(step) * 0.2;
+                world.expire(now);
+                for fight in fights(&mut player, now) {
+                    if let Fight::Hit { damage, .. } = fight {
+                        hits.push((start, damage));
+                    }
+                }
+            }
+            player.stop_attacking();
+            let mut state = world.lock();
+            state
+                .monsters
+                .get_mut(id)
+                .unwrap()
+                .imperil(start + 19.0, &spell);
+        }
+        let of = |start: f64| hits.iter().filter(move |it| it.0 == start).map(|it| it.1);
+        let (most, least) = (of(0.0).max().unwrap(), of(20.0).min().unwrap());
+        assert!(least > 10 * most, "{hits:?}");
     }
 
     /// Two Player Killers Lite next to each other. The first is ready to fight.

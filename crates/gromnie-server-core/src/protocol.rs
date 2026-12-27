@@ -154,6 +154,16 @@ pub const GAME_ACTION_HOUSE_BUY_HOUSE: u32 = action_opcode!(HouseBuyHouse);
 pub const GAME_ACTION_HOUSE_RENT_HOUSE: u32 = action_opcode!(HouseRentHouse);
 pub const GAME_ACTION_HOUSE_ABANDON_HOUSE: u32 = action_opcode!(HouseAbandonHouse);
 pub const GAME_ACTION_HOUSE_QUERY_LORD: u32 = action_opcode!(HouseQueryLord);
+pub const GAME_ACTION_HOUSE_ADD_PERMANENT_GUEST: u32 = action_opcode!(HouseAddPermanentGuest);
+pub const GAME_ACTION_HOUSE_REMOVE_PERMANENT_GUEST: u32 = action_opcode!(HouseRemovePermanentGuest);
+pub const GAME_ACTION_HOUSE_REMOVE_ALL_PERMANENT_GUESTS: u32 =
+    action_opcode!(HouseRemoveAllPermanentGuests);
+pub const GAME_ACTION_HOUSE_SET_OPEN_HOUSE_STATUS: u32 = action_opcode!(HouseSetOpenHouseStatus);
+pub const GAME_ACTION_HOUSE_BOOT_SPECIFIC_HOUSE_GUEST: u32 =
+    action_opcode!(HouseBootSpecificHouseGuest);
+pub const GAME_ACTION_HOUSE_BOOT_EVERYONE: u32 = action_opcode!(HouseBootEveryone);
+pub const GAME_ACTION_HOUSE_REQUEST_FULL_GUEST_LIST: u32 =
+    action_opcode!(HouseRequestFullGuestList);
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
 pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
 pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);
@@ -1153,6 +1163,11 @@ pub(crate) fn parse_set_afk_message(action_data: &[u8]) -> Option<String> {
 /// The name in Social_AddFriend.
 pub(crate) fn parse_add_friend(action_data: &[u8]) -> Option<String> {
     safe_parse(|| read_short_string(&mut Cursor::new(action_data)))
+}
+
+/// The name in an action that only has one.
+pub(crate) fn parse_name(action_data: &[u8]) -> Option<String> {
+    parse_add_friend(action_data)
 }
 
 /// The ID in Social_RemoveFriend.

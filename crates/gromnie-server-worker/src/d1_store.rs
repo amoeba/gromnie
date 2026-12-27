@@ -30,7 +30,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
-use gromnie_server_core::ownership::{self, OwnedHouse, Purchase, Rent, RentPayment};
+use gromnie_server_core::ownership::{self, Access, OwnedHouse, Purchase, Rent, RentPayment};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::rooms::Rooms;
@@ -147,6 +147,19 @@ impl From<MemberRow> for MemberRecord {
 struct CharterRow {
     monarch_id: u32,
     charter: String,
+}
+
+#[derive(serde::Deserialize)]
+struct HouseRow {
+    house: u32,
+    owner: u32,
+    owner_name: String,
+    account: String,
+    bought_at: u32,
+    rent_since: u32,
+    rent_paid: u32,
+    /// JSON
+    access: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1478,7 +1491,18 @@ impl Store for D1Store {
         Box::pin(async move {
             let stmt = self.shard.prepare(ownership::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
-            result.results().map_err(err)
+            let rows: Vec<HouseRow> = result.results().map_err(err)?;
+            let houses = rows.into_iter().map(|row| OwnedHouse {
+                house: row.house,
+                owner: row.owner,
+                owner_name: row.owner_name,
+                account: row.account,
+                bought_at: row.bought_at,
+                rent_since: row.rent_since,
+                rent_paid: row.rent_paid,
+                access: serde_json::from_str(&row.access).unwrap_or_default(),
+            });
+            Ok(houses.collect())
         })
     }
 
@@ -1543,6 +1567,25 @@ impl Store for D1Store {
         rent: &'a Rent,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(self.take_house(rent))
+    }
+
+    fn set_house_access<'a>(
+        &'a self,
+        house: u32,
+        owner: u32,
+        before: &'a Access,
+        after: &'a Access,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let numbers = [house, owner].map(|it| JsValue::from_f64(it.into()));
+            let before = serde_json::to_string(before).map_err(err)?;
+            let after = serde_json::to_string(after).map_err(err)?;
+            let params = [&numbers[..], &[before.into(), after.into()]].concat();
+            let stmt = self.shard.prepare(ownership::set_access(None));
+            let stmt = stmt.bind(&params).map_err(err)?;
+            let changed = SendFuture::new(stmt.first::<u32>(Some("house"))).await;
+            Ok(changed.map_err(err)?.is_some())
+        })
     }
 
     fn forget_loss(

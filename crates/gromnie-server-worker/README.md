@@ -244,9 +244,14 @@ know those with a `place` above 0, if they trained the school as far as `trainin
 says: 2 is trained, 3 is specialized. `place` is also the order on their first spell
 bar. Changes to these apply to the next character that's created.
 
-`effect` says what casting the spell does: 1 heals the caster, 2 takes health from a
-monster, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
-in `crates/gromnie-server-core/src/bolts.rs`. With 0, nobody can cast it. The other columns
+`effect` says what casting the spell does: 1 heals the caster, 2 takes health from the
+target, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
+in `crates/gromnie-server-core/src/bolts.rs`. The target of 2, 3 and 4 is a monster, or a
+Player Killer Lite if the caster is one too. 5 changes one of the caster's skills, and 6
+a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
+say what changes, and `category` which spells are of the same sort: they're the numbers that
+clients get, as in ACE. The server doesn't use `category` itself yet, so different spells
+that change the same skill add up. With an `effect` of 0, nobody can cast the spell. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,

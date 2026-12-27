@@ -73,6 +73,21 @@ pub(super) struct Hurt {
     pub(super) is_fatal: bool,
 }
 
+/// What happened to a character in fights and isn't stored yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Earned {
+    pub(crate) experience: u64,
+    /// It died, which ends its spells.
+    pub(crate) has_died: bool,
+}
+
+impl Earned {
+    fn add(&mut self, other: Self) {
+        self.experience = self.experience.saturating_add(other.experience);
+        self.has_died |= other.has_died;
+    }
+}
+
 impl Living {
     pub(super) fn is_alive(&self) -> bool {
         self.fate == Fate::Alive
@@ -87,6 +102,7 @@ impl Living {
         self.is_roused = false;
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();
+        self.imperiled = None;
     }
 }
 
@@ -126,8 +142,10 @@ impl State {
             let session = self.sessions.get_mut(&player);
             if let Some(session) = session.filter(|it| it.leaves_at.is_none()) {
                 session.tell_about_players();
-                let earned = self.earned.entry(player).or_default();
-                *earned = earned.saturating_add(experience);
+                self.earned.entry(player).or_default().add(Earned {
+                    experience,
+                    has_died: false,
+                });
             }
         }
         for session in self.sessions.values_mut() {
@@ -178,22 +196,28 @@ impl World {
         session.is_some_and(|session| session.leaves_at.is_none())
     }
 
-    /// Take the experience that a character earned in fights and that isn't stored.
-    pub(crate) fn take_earned(&self, character: u32) -> u64 {
+    /// Take what happened to a character in fights and isn't stored.
+    pub(crate) fn take_earned(&self, character: u32) -> Earned {
         self.lock().earned.remove(&character).unwrap_or_default()
     }
 
     /// Give it back if it couldn't be stored. It counts for whoever plays the character
     /// now or next.
-    pub(crate) fn return_earned(&self, character: u32, experience: u64) {
+    pub(crate) fn return_earned(&self, character: u32, earned: Earned) {
         let mut state = self.lock();
-        let earned = state.earned.entry(character).or_default();
-        *earned = earned.saturating_add(experience);
+        state.earned.entry(character).or_default().add(earned);
     }
 }
 
 impl Presence {
-    /// Whether there's experience to store.
+    /// Whether the character died, and that isn't stored yet.
+    pub(crate) fn has_unstored_death(&self) -> bool {
+        let state = self.world();
+        let earned = state.and_then(|state| state.earned.get(&self.character).copied());
+        earned.is_some_and(|earned| earned.has_died)
+    }
+
+    /// Whether there's experience to store, or a death.
     pub(crate) fn has_earned(&self) -> bool {
         let state = self.world();
         state.is_some_and(|state| state.earned.contains_key(&self.character))
@@ -252,8 +276,8 @@ mod tests {
         assert!(state.may_attack(id, 1).is_err());
         assert_eq!(state.hurt_monster(0.0, 1, id + 1, 3), Hurt::default());
         drop(state);
-        assert_eq!(world.take_earned(1), 1000, "only once");
-        assert_eq!(world.take_earned(1), 0);
+        assert_eq!(world.take_earned(1).experience, 1000, "only once");
+        assert_eq!(world.take_earned(1), Earned::default());
     }
 
     #[tokio::test]
@@ -269,7 +293,10 @@ mod tests {
         state.hurt_monster(0.0, 2, id, 10);
         drop(state);
         assert!(players[0].has_earned() && !players[2].has_earned());
-        assert_eq!([1, 2, 3].map(|it| world.take_earned(it)), [500, 238, 0]);
+        assert_eq!(
+            [1, 2, 3].map(|it| world.take_earned(it).experience),
+            [500, 238, 0]
+        );
     }
 
     /// Neither the first one to hit it, nor the last.
@@ -338,7 +365,7 @@ mod tests {
         let earned = world.take_earned(1);
         assert!(!player.has_earned());
         world.return_earned(1, earned);
-        assert_eq!(world.take_earned(1), 1000);
+        assert_eq!(world.take_earned(1).experience, 1000);
     }
 
     #[tokio::test]

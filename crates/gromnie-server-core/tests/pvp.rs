@@ -8,6 +8,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, CombatMode, Command, GameAction, GameEvent,
@@ -554,6 +555,11 @@ async fn a_killer_who_loses_is_none_anymore() {
     assert_eq!(reasons, [Refused(WeenieError::YouAreNonPKAgain)]);
     assert_eq!(status_of(&mut ari, bo_id).await, Some(NOT_A_KILLER));
     assert_eq!(status_of(&mut bo, ari_id).await, Some(LITE));
+
+    // Hosts wake the connection now, to store that death ended their spells. There were
+    // none, so nobody is told.
+    assert_eq!(bo.conn.wakes_in(), Some(Duration::ZERO));
+    assert_eq!(bo.woken().await, []);
 
     // Nobody can attack them anymore, until they want to fight again.
     bo.send(loaded()).await;
