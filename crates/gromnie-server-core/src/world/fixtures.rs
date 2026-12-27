@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
+use super::homes::{self, Homes};
 use super::view::{Outlook, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::fixtures::{Fixture, Kind};
+use crate::houses::Grounds;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
@@ -70,6 +72,15 @@ impl Doors {
     }
 }
 
+/// What a client was told about a fixture last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Told {
+    /// `Door::moves`
+    moves: u16,
+    /// `Tenancy::changes`
+    tenancies: u16,
+}
+
 impl Fixtures {
     fn all(&self) -> impl Iterator<Item = &Arc<Fixture>> {
         self.0.get().into_iter().flat_map(BTreeMap::values)
@@ -84,31 +95,42 @@ impl Fixtures {
         &self,
         viewer: &Viewer,
         doors: &Doors,
+        homes: &Homes,
         seen: &mut BTreeMap<u32, Seen>,
     ) -> Vec<Sighting> {
-        let look = |fixture: &Arc<Fixture>| {
+        let mut sightings = Vec::new();
+        for fixture in self.all() {
             let id = fixture.id;
             let door = doors.get(id);
+            let tenancy = homes.get(fixture.house());
             let before = seen.remove(&id);
             let mut shown = before.map(|before| before.shown);
             let outlook = viewer.look(&fixture.position, &mut shown);
-            let moves = match (outlook, before) {
-                (Outlook::Forgotten, Some(before)) => before.moves,
-                _ => door.moves,
+            let news = match (outlook, before) {
+                (Outlook::Forgotten, Some(before)) => before.told,
+                _ => Told {
+                    moves: door.moves,
+                    tenancies: tenancy.changes,
+                },
             };
-            seen.extend(shown.map(|shown| (id, Seen { shown, moves })));
-            match outlook {
-                Outlook::New | Outlook::Again => {
-                    Some(Sighting::FixtureAppeared(fixture.clone(), door))
+            seen.extend(shown.map(|shown| (id, Seen { shown, told: news })));
+            match (outlook, before) {
+                (Outlook::New | Outlook::Again, _) => {
+                    sightings.push(Sighting::FixtureAppeared(fixture.clone(), door, tenancy));
                 }
-                Outlook::Gone => Some(Sighting::Left(id)),
-                Outlook::Known if before.is_some_and(|before| before.moves != moves) => {
-                    Some(Sighting::DoorMoved(id, door))
+                (Outlook::Gone, _) => sightings.push(Sighting::Left(id)),
+                (Outlook::Known, Some(Seen { told, .. })) => {
+                    if told.moves != news.moves {
+                        sightings.push(Sighting::DoorMoved(id, door));
+                    }
+                    if told.tenancies != news.tenancies {
+                        sightings.push(Sighting::TenancyChanged(fixture.clone(), tenancy));
+                    }
                 }
-                Outlook::Known | Outlook::Unseen | Outlook::Forgotten => None,
+                _ => {}
             }
-        };
-        self.all().filter_map(look).collect()
+        }
+        sightings
     }
 }
 
@@ -116,8 +138,7 @@ impl Fixtures {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Seen {
     shown: Shown,
-    /// How often it had moved when the client was told.
-    moves: u16,
+    told: Told,
 }
 
 impl World {
@@ -156,6 +177,8 @@ impl World {
                     None => problems.push(format!("UNUSABLE_FIXTURE 0x{id:08X}")),
                 }
             }
+            let homes = homes::load(store).await?;
+            self.lock().set_homes(homes);
             is_new = true;
             Ok(fixtures)
         };
@@ -167,6 +190,28 @@ impl World {
             }
         }
         Ok(problems)
+    }
+
+    /// Where the objects of this house are that show who owns it.
+    pub(super) fn places_of(&self, house: u32) -> Vec<Position> {
+        let parts = self.fixtures.all().filter(|it| it.house() == Some(house));
+        parts.map(|it| it.position).collect()
+    }
+
+    pub(crate) fn crystal_of(&self, house: u32) -> Option<Arc<Fixture>> {
+        let mut parts = self.fixtures.all();
+        let crystal =
+            parts.find(|it| matches!(&it.kind, Kind::Crystal(offer) if offer.number == house));
+        crystal.cloned()
+    }
+
+    /// The house that this cell belongs to.
+    pub(super) fn grounds_at(&self, cell: u32) -> Option<&Grounds> {
+        let mut grounds = self.fixtures.all().filter_map(|it| match &it.kind {
+            Kind::House(grounds) => grounds.as_ref(),
+            _ => None,
+        });
+        grounds.find(|it| it.cells.contains(&cell))
     }
 
     /// Close the doors that were open for long enough.

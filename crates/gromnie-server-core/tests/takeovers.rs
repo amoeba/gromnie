@@ -64,6 +64,7 @@ fn buckminster() -> NpcRecord {
 
 async fn meet() -> (Test, Player, Player, u32, Things) {
     let test = Test::with_npcs(vec![vendor(), flinrala(), buckminster()]).await;
+    test.learn_cooking().await;
     let bo = test.server.add("bob", "Bo").await;
     let things = Things {
         ari: test.ari,

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::fellowship::MAX_MESSAGE_LENGTH;
-use crate::houses::{self, HouseRecord, Offer};
+use crate::houses::{self, Grounds, GroundsRecord, HouseRecord, Offer};
 use crate::items::definitions::Definition;
 use crate::movement::Position;
 use crate::npcs::{
@@ -57,13 +57,16 @@ pub struct FixtureRecord {
     pub qz: f32,
     /// What a crystal sells.
     pub house: Option<HouseRecord>,
+    /// The house that this object stands for.
+    pub grounds: Option<GroundsRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Kind {
     Sign,
     Door,
-    House,
+    /// Without these, nobody can own it.
+    House(Option<Grounds>),
     Crystal(Offer),
 }
 
@@ -83,6 +86,17 @@ pub(crate) struct Fixture {
     pub(crate) position: Position,
 }
 
+impl Fixture {
+    /// The number of the house that this shows the owner of.
+    pub(crate) fn house(&self) -> Option<u32> {
+        match &self.kind {
+            Kind::House(grounds) => grounds.as_ref().map(|it| it.house),
+            Kind::Crystal(offer) => Some(offer.number),
+            Kind::Sign | Kind::Door => None,
+        }
+    }
+}
+
 impl FixtureRecord {
     /// `None` if clients couldn't be told about it. `definitions` has the items
     /// that houses cost, by class.
@@ -92,7 +106,10 @@ impl FixtureRecord {
         let kind = match self.kind {
             SIGN => Kind::Sign,
             DOOR => Kind::Door,
-            HOUSE => Kind::House,
+            HOUSE => Kind::House(match self.grounds {
+                Some(record) => Some(record.grounds()?),
+                None => None,
+            }),
             CRYSTAL => Kind::Crystal(self.house?.offer(definitions)?),
             _ => return None,
         };
@@ -126,6 +143,8 @@ impl FixtureRecord {
 /// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> Vec<FixtureRecord> {
     type Place = (u32, [f32; 3], [f32; 2]);
+    /// Retail numbered them in the order of their IDs.
+    const FIRST_HOUSE: u32 = 127;
     // Each has its cell in the landblock, its place, and which way it faces.
     const HOUSES: [Place; 8] = [
         (
@@ -234,6 +253,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
             qw: 1.0,
             qz: 0.0,
             house: None,
+            grounds: None,
         },
     );
     let plain = |class, kind, name: &str, setup, icon| FixtureRecord {
@@ -257,6 +277,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
     let houses = (0..).zip(HOUSES).map(|(i, at)| {
         let house = FixtureRecord {
             burden: 10,
+            grounds: Some(houses::temporary_grounds(FIRST_HOUSE + i)),
             ..plain(9819 + i, HOUSE, "Cottage", 0x0200_0A42, 0x2181)
         };
         place(0x9A + i, at, house)
@@ -264,7 +285,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
     let crystals = (0..).zip(CRYSTALS).map(|(i, at)| {
         let crystal = FixtureRecord {
             motions: 0x0900_00B8,
-            house: Some(houses::temporary(127 + i)),
+            house: Some(houses::temporary(FIRST_HOUSE + i)),
             ..plain(
                 houses::CRYSTAL_CLASS,
                 CRYSTAL,
@@ -353,8 +374,9 @@ pub fn list(prefix: Option<&str>) -> String {
         .collect();
     let fields = fields.join(", ");
     let house = houses::select(prefix, "p.id", "p.class");
+    let grounds = houses::select_grounds(prefix, "p.id");
     format!(
-        "SELECT json_object({fields}, 'house', {house}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'house', {house}, 'grounds', {grounds}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 

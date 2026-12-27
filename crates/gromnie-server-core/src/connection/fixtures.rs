@@ -4,11 +4,11 @@
 //! Settlement.
 
 use asheron_rs::enums::{
-    Command, GameEvent, HouseBitfield, ItemType, MovementOption, ObjectDescriptionFlag,
-    PhysicsState, Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, StanceMode,
-    Usable, WeenieError,
+    Command, HouseBitfield, ItemType, MovementOption, ObjectDescriptionFlag, PhysicsState,
+    Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, StanceMode, Usable,
+    WeenieError,
 };
-use asheron_rs::gameevents::{HouseHouseProfile, HouseHouseStatus, ItemSetAppraiseInfo};
+use asheron_rs::gameevents::{HouseHouseProfile, ItemSetAppraiseInfo};
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
 use asheron_rs::types::{
     DataId, HousePayment, HouseProfile, InterpretedMotionState, MovementData, MovementDataType0,
@@ -29,9 +29,11 @@ use crate::looks::tables::plain_description;
 use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
 use crate::world::Door;
+use crate::world::homes::{Home, Tenancy};
 
 // Which fields a PublicWeenieDesc has, from ACProtocol's protocol.xml. See those for
 // NPCs.
+const OWNER: u32 = 0x200_0000;
 const RESTRICTIONS: u32 = 0x400_0000;
 const PHYSICS_SCRIPT: u32 = 0x800_0000;
 /// A motion has a forward command: ACE's MovementStateFlag.ForwardCommand.
@@ -79,11 +81,13 @@ fn encode_pose(is_on: bool) -> PackableList<u8> {
     }
 }
 
-fn describe(fixture: &Fixture, door: Door) -> ItemCreateObject {
+fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObject {
+    let home = tenancy.home.as_deref();
+    let name = house_name(fixture, home);
     let mut object = describe_creature(Creature {
         id: fixture.id,
         class: fixture.class,
-        name: &fixture.name,
+        name: &name,
         icon: fixture.icon,
         looks: plain_description(),
         setup: fixture.setup,
@@ -141,7 +145,7 @@ fn describe(fixture: &Fixture, door: Door) -> ItemCreateObject {
             desc.behavior |= ObjectDescriptionFlag::DOOR;
             desc.use_radius = Some(DOOR_RADIUS);
         }
-        Kind::House => {
+        Kind::House(_) => {
             body.flags |= SCALE | ANIMATION_FRAME;
             body.state |= PhysicsState::ETHEREAL | PhysicsState::NO_DRAW;
             body.scale = Some(HOUSE_SCALE);
@@ -150,22 +154,15 @@ fn describe(fixture: &Fixture, door: Door) -> ItemCreateObject {
             desc.behavior |= ObjectDescriptionFlag::UI_HIDDEN;
             desc.useability = Some(Usable::SOURCE_UNUSABLE);
             desc.burden = Some(fixture.burden as u16);
-            // Nobody owns it, so everyone may go in.
-            desc.restrictions = Some(RestrictionDB {
-                version: RESTRICTIONS_VERSION,
-                flags: 0,
-                monarch_id: ObjectId(0),
-                permissions: PHashTable {
-                    packed_size: GUEST_BUCKETS << 16,
-                    table: Default::default(),
-                },
-            });
+            desc.restrictions = Some(restrictions(home));
             desc.physics_script = Some(RESTRICTION_EFFECT);
         }
         Kind::Crystal(_) => {
             body.flags |= MOTION_TABLE | MOVEMENT | SCALE;
             body.state |= PhysicsState::ETHEREAL | PhysicsState::GRAVITY;
-            body.movement_buffer = Some(encode_pose(false)); // Nobody owns its house
+            body.movement_buffer = Some(encode_pose(home.is_some()));
+            body.object_movement_sequence = tenancy.changes;
+            body.object_server_control_sequence = tenancy.changes;
             body.autonomous = Some(false);
             body.motion_id = Some(DataId(fixture.motions));
             body.scale = Some(CRYSTAL_SCALE);
@@ -174,10 +171,45 @@ fn describe(fixture: &Fixture, door: Door) -> ItemCreateObject {
             desc.use_radius = Some(CRYSTAL_RADIUS);
         }
     }
+    if let Some(home) = home {
+        desc.header |= OWNER;
+        desc.owner_id = Some(ObjectId(home.house.owner));
+    }
     object
 }
 
-pub(super) fn describe_examined(fixture: &Fixture, door: Door) -> ItemSetAppraiseInfo {
+/// What a crystal is called. Everything else keeps its name.
+pub(super) fn house_name(fixture: &Fixture, home: Option<&Home>) -> String {
+    match (home, &fixture.kind) {
+        (Some(home), Kind::Crystal(_)) => format!("{}'s {}", home.house.owner_name, fixture.name),
+        _ => fixture.name.clone(),
+    }
+}
+
+/// Who may go into a house. The client also lets the owner in, and everyone if there's
+/// none.
+pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
+    /// They may also use what's stored there. ACE has the same for the owner's other
+    /// characters, and says what it means: `RestrictionDB.cs`.
+    const WITH_STORAGE: u32 = 1;
+    let residents = home.map_or(&[][..], |home| &home.residents);
+    let table = residents.iter().map(|id| (ObjectId(*id), WITH_STORAGE));
+    RestrictionDB {
+        version: RESTRICTIONS_VERSION,
+        flags: 0,
+        monarch_id: ObjectId(0),
+        permissions: PHashTable {
+            packed_size: GUEST_BUCKETS << 16 | residents.len() as u32,
+            table: table.collect(),
+        },
+    }
+}
+
+pub(super) fn describe_examined(
+    fixture: &Fixture,
+    door: Door,
+    tenancy: &Tenancy,
+) -> ItemSetAppraiseInfo {
     let worth = || {
         vec![
             (PropertyInt::Value, int(fixture.value)),
@@ -187,7 +219,13 @@ pub(super) fn describe_examined(fixture: &Fixture, door: Door) -> ItemSetApprais
     let about = |text: &str| vec![(PropertyString::LongDesc, text.to_string())];
     match &fixture.kind {
         Kind::Sign => properties(fixture.id, worth(), about(&fixture.text)),
-        Kind::House => properties(fixture.id, worth(), vec![]),
+        Kind::House(_) => properties(fixture.id, worth(), vec![]),
+        // TODO: it can also have been paid, once players can pay rent.
+        Kind::Crystal(_) if tenancy.home.is_some() => properties(
+            fixture.id,
+            vec![],
+            about("The current maintenance has not been paid.\n"),
+        ),
         Kind::Crystal(offer) => properties(
             fixture.id,
             vec![(PropertyInt::MinLevel, int(offer.min_level))],
@@ -207,10 +245,10 @@ pub(super) fn describe_examined(fixture: &Fixture, door: Door) -> ItemSetApprais
     }
 }
 
-fn payments(costs: &[Cost]) -> PackableList<HousePayment> {
+pub(super) fn payments(costs: &[Cost], is_paid: bool) -> PackableList<HousePayment> {
     let list = costs.iter().map(|cost| HousePayment {
         required: cost.amount,
-        paid: 0,
+        paid: if is_paid { cost.amount } else { 0 },
         weenie_class_id: cost.item,
         name: cost.name.clone(),
         plural_name: cost.plural.clone().unwrap_or_default(),
@@ -222,13 +260,13 @@ fn payments(costs: &[Cost]) -> PackableList<HousePayment> {
     }
 }
 
-fn profile(crystal: u32, offer: &Offer) -> HouseHouseProfile {
+pub(super) fn profile(crystal: u32, offer: &Offer, home: Option<&Home>) -> HouseHouseProfile {
     const NO_LIMIT: i32 = -1;
     HouseHouseProfile {
         object_id: ObjectId(crystal),
         profile: HouseProfile {
             dwelling_id: offer.number,
-            owner_id: ObjectId(0),
+            owner_id: ObjectId(home.map_or(0, |home| home.house.owner)),
             flags: HouseBitfield::Active,
             min_level: int(offer.min_level),
             max_level: NO_LIMIT,
@@ -236,9 +274,9 @@ fn profile(crystal: u32, offer: &Offer) -> HouseHouseProfile {
             max_alleg_rank: NO_LIMIT,
             maintenance_free: false,
             type_: offer.kind.clone(),
-            owner_name: String::new(),
-            buy: payments(&offer.price),
-            rent: payments(&offer.rent),
+            owner_name: home.map_or(String::new(), |home| home.house.owner_name.clone()),
+            buy: payments(&offer.price, home.is_some()),
+            rent: payments(&offer.rent, false),
         },
     }
 }
@@ -253,23 +291,33 @@ impl Connection {
         }
     }
 
-    pub(super) fn build_fixture(&mut self, fixture: &Fixture, door: Door) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(fixture, door));
+    pub(super) fn build_fixture(
+        &mut self,
+        fixture: &Fixture,
+        door: Door,
+        tenancy: &Tenancy,
+    ) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&describe(fixture, door, tenancy));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
     /// Show the client that a door opened or closed.
     pub(super) fn build_door_moved(&mut self, id: u32, door: Door) -> Vec<Vec<u8>> {
+        self.build_pose(id, door.is_open(), door.moves)
+    }
+
+    /// Show the client that something is on or off now. `moves` is how often it changed.
+    pub(super) fn build_pose(&mut self, id: u32, is_on: bool, moves: u16) -> Vec<Vec<u8>> {
         let payload = protocol::encode_message(&MovementSetObjectMovement {
             object_id: ObjectId(id),
             object_instance_sequence: INSTANCE_SEQUENCE,
             movement_data: MovementData::Type0(MovementDataType0 {
-                object_movement_sequence: door.moves,
-                object_server_control_sequence: door.moves,
+                object_movement_sequence: moves,
+                object_server_control_sequence: moves,
                 autonomous: 0,
                 option_flags: MovementOption::None,
                 stance: StanceMode::NonCombat,
-                state: pose(door.is_open()),
+                state: pose(is_on),
                 sticky_object: None,
             }),
         });
@@ -281,7 +329,7 @@ impl Connection {
     pub(super) fn use_fixture(&mut self, now: f64, fixture: &Fixture) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         match &fixture.kind {
-            Kind::Sign | Kind::House => {}
+            Kind::Sign | Kind::House(_) => {}
             Kind::Door => {
                 if let Some(presence) = &self.presence {
                     presence.use_door(now, fixture);
@@ -289,29 +337,18 @@ impl Connection {
                 outputs.extend(self.drain_mailbox());
             }
             Kind::Crystal(offer) => {
-                let (id, _) = self.actor_identity();
-                let payload = protocol::encode_message(&profile(fixture.id, offer));
-                let event = GameEvent::HouseHouseProfile as u32;
-                outputs.extend(self.build_ordered_game_event(id, event, &payload));
+                outputs.extend(self.build_house_profile(fixture, offer));
             }
         }
         outputs.extend(self.build_use_done(WeenieError::None));
         outputs
     }
-
-    /// Answer which house the player has: none. The client asks when it enters the
-    /// world. For those without a house, retail always answered with this number.
-    pub(super) fn handle_query_house(&mut self) -> Vec<Vec<u8>> {
-        let (id, _) = self.actor_identity();
-        let payload = protocol::encode_message(&HouseHouseStatus {
-            notice_type: WeenieError::BadParam as u32,
-        });
-        self.build_ordered_game_event(id, GameEvent::HouseHouseStatus as u32, &payload)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use asheron_rs::enums::GameEvent;
+
     use super::*;
 
     #[test]

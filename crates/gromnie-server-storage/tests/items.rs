@@ -1053,6 +1053,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
         ("monster_definitions", "melee_attack"),
+        ("recipes", "failed_text"),
     ];
     for (table, column) in columns {
         let dir = TempDir::new(table);

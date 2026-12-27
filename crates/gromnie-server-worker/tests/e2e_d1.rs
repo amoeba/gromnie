@@ -1650,6 +1650,90 @@ async fn worker_d1_shows_fixtures() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// Paying and getting the house is one transaction, and giving it up another.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_sells_a_house_once() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-houses",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("houses", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let player = enter(port, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_placed_items(&file).await;
+    drop((player, worker));
+
+    // The operator gives them the price, and moves a crystal to where they are.
+    let fixtures = fixtures::temporary();
+    let crystal = fixtures.iter().find(|it| it.house.is_some()).unwrap();
+    let house = crystal.house.as_ref().unwrap().number;
+    let world = file_with(&persist, "fixture_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&world).unwrap();
+    let sql = "UPDATE fixture_placements SET cell = 0xA9B40019, x = 86.0, y = 7.1, z = 94.005, temporary = 0 WHERE id = ?1";
+    assert_eq!(world.execute(sql, [crystal.id]), Ok(1));
+    drop(world);
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "SELECT DISTINCT owner FROM items WHERE owner <> 1";
+    let owner: u32 = shard.query_row(sql, [], |row| row.get(0)).unwrap();
+    let sql = "UPDATE character_stats SET stats = json_set(stats, '$.level', 20)";
+    assert_eq!(shard.execute(sql, []), Ok(1));
+    let first = items(&file).unwrap();
+    let price = std::iter::repeat_n((273, 25_000), 12).chain([(11710, 1), (3672, 1)]);
+    let mut offered: Vec<u32> = Vec::new();
+    for (class, amount) in price {
+        let sql = "INSERT INTO items (class, amount, owner) VALUES (?1, ?2, ?3) RETURNING id";
+        let row = [class, amount, owner];
+        offered.push(shard.query_row(sql, row, |row| row.get(0)).unwrap());
+    }
+    drop(shard);
+    let owners = || {
+        let shard = rusqlite::Connection::open(&file).ok()?;
+        let mut stmt = shard
+            .prepare("SELECT house, owner FROM owned_houses")
+            .ok()?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
+    };
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let buy = GameAction::HouseBuyHouse as u32;
+    let count = offered.len() as u32;
+    let request = [&[0, buy, crystal.id, count], &offered[..]].concat();
+    client.send(0xF7B1, &words(&request));
+    client.send(0xF7B1, &words(&request));
+    client.wait_for(b"Congratulations!  You now own this dwelling.");
+    client.wait_for(b"You already own a house!");
+    wait_for_items(&file, &first).await;
+    assert_eq!(owners(), Some(vec![(house, owner)]));
+    drop((client, worker));
+
+    // It's still theirs after a restart.
+    let (worker, port) = start("later");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let abandon = GameAction::HouseAbandonHouse as u32;
+    client.send(0xF7B1, &words(&[0, abandon]));
+    client.wait_for(b"You abandon your house!");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while owners() != Some(vec![]) {
+        assert!(Instant::now() < deadline, "{:?}", owners());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// D1 has to store where and how characters are, and give it back.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]
@@ -1826,17 +1910,28 @@ async fn worker_d1_makes_deals_with_vendors() {
 async fn worker_d1_makes_things_out_of_items() {
     require_worker();
 
-    let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-crafting",
         std::process::id()
     ));
-    let mut worker = WorkerGuard::new("crafting", udp, http, &persist, "crafting");
-    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("crafting", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, udp) = start("crafting-new");
     let player = enter(udp, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
     wait_for_placed_items(&file).await;
-    drop(player);
+    drop((player, worker));
+    // This character can't cook, and nothing should fail by chance.
+    let world = file_with(&persist, "recipes").expect("a world database");
+    let world = rusqlite::Connection::open(&world).unwrap();
+    let sql = "UPDATE recipes SET skill = 0, temporary = 0";
+    assert_eq!(world.execute(sql, []), Ok(3));
+    drop(world);
+    let (worker, udp) = start("crafting");
     let owner: u32 = rusqlite::Connection::open(&file)
         .unwrap()
         .query_row(

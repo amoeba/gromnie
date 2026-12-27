@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::Connection;
 use super::allegiance::parse_action;
+use super::crafting;
 use super::friends::APPEAR_OFFLINE;
 use super::staff;
 use super::world_entry::{
@@ -31,7 +32,8 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
     GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
     GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
-    GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE, GAME_ACTION_HOUSE_QUERY_HOUSE,
+    GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE, GAME_ACTION_HOUSE_ABANDON_HOUSE,
+    GAME_ACTION_HOUSE_BUY_HOUSE, GAME_ACTION_HOUSE_QUERY_HOUSE, GAME_ACTION_HOUSE_QUERY_LORD,
     GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_INSCRIBE,
     GAME_ACTION_MERGE_STACKS, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
@@ -348,8 +350,8 @@ impl Connection {
     }
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
-    /// attacks, being examined and appearing offline do something. Returns what the
-    /// client is told.
+    /// attacks, crafting, being examined and appearing offline do something. Returns
+    /// what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -367,6 +369,7 @@ impl Connection {
             || self.handle_gift_option(option, on).await
             || self.handle_trade_option(option, on).await
             || self.handle_attack_option(option, on).await
+            || self.handle_craft_option(option, on).await
         {
             return Vec::new();
         }
@@ -413,6 +416,7 @@ impl Connection {
         self.set_gift_option(first).await;
         self.set_trade_option(first).await;
         self.set_attack_option(first).await;
+        self.set_craft_option(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -710,6 +714,11 @@ impl Connection {
                 outputs.extend(self.handle_staff_action(action).await);
                 return;
             }
+            if let Some(answer) = crafting::parse_answer(action.action_opcode, &action.action_data)
+            {
+                outputs.extend(self.handle_craft_answer(&answer).await);
+                return;
+            }
             match action.action_opcode {
                 GAME_ACTION_COMMUNICATION_TALK => {
                     outputs.extend(self.handle_talk(&action.action_data).await);
@@ -736,7 +745,6 @@ impl Connection {
                 GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA
                 | GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA
                 | GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE
-                | GAME_ACTION_HOUSE_TELE_TO_HOUSE
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
@@ -799,6 +807,19 @@ impl Connection {
                 }
                 GAME_ACTION_REMOVE_SHORTCUT => {
                     self.handle_remove_shortcut(&action.action_data).await;
+                }
+                GAME_ACTION_HOUSE_TELE_TO_HOUSE => {
+                    let name = name_of_game_action_opcode(action.action_opcode);
+                    outputs.extend(self.handle_house_recall(&name).await);
+                }
+                GAME_ACTION_HOUSE_BUY_HOUSE => {
+                    outputs.extend(self.handle_buy_house(&action.action_data).await);
+                }
+                GAME_ACTION_HOUSE_ABANDON_HOUSE => {
+                    outputs.extend(self.handle_abandon_house().await);
+                }
+                GAME_ACTION_HOUSE_QUERY_LORD => {
+                    outputs.extend(self.handle_query_lord(&action.action_data));
                 }
                 GAME_ACTION_HOUSE_QUERY_HOUSE => outputs.extend(self.handle_query_house()),
                 GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),

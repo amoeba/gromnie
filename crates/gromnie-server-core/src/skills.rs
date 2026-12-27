@@ -187,6 +187,13 @@ pub fn info(id: u32) -> Option<&'static SkillInfo> {
     SKILLS.iter().find(|skill| skill.id == id)
 }
 
+/// How likely someone with this skill is to succeed, from 0 to 1 (ACE's
+/// `WorldObjects/SkillCheck.cs`).
+pub(crate) fn chance(level: u32, difficulty: u32) -> f64 {
+    let ahead = f64::from(level) - f64::from(difficulty);
+    1.0 - 1.0 / (1.0 + (0.03 * ahead).exp())
+}
+
 /// How many skill credits a character has earned, spent or not.
 pub fn total_credits(heritage: u32, level: u32) -> u32 {
     let first = if heritage == OLTHOI_SOLDIER { 68 } else { 52 };
