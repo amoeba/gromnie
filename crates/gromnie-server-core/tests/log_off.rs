@@ -57,6 +57,7 @@ async fn logging_off_goes_back_to_character_select() {
 async fn logging_off_leaves_the_fellowship() {
     const CREATE: u32 = 0xA2;
     const RECRUIT: u32 = 0xA5;
+    const SET_OPTION: u32 = 0x5;
     const CONFIRMATION_REQUEST: u32 = 0x274;
     const CONFIRMATION_RESPONSE: u32 = 0x275;
     const QUIT: u32 = 0xA3;
@@ -74,6 +75,9 @@ async fn logging_off_leaves_the_fellowship() {
     let bo = server.add("two", "Bo").await;
     let mut leader = server.enter("one", ari).await;
     let mut friend = server.enter("two", bo).await;
+    // Others can invite this one: IgnoreFellowshipRequests in ACE's CharacterOption
+    let option = [2u32, 0].map(u32::to_le_bytes).concat();
+    friend.send(game_action(SET_OPTION, &option)).await;
     leader.pushed();
     let name = [&string_bytes("Us")[..], &1u32.to_le_bytes()].concat();
     leader.send(game_action(CREATE, &name)).await;

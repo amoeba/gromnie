@@ -41,14 +41,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use asheron_rs::enums::{Channel, CharGenResponseType, ConfirmationType, ObjectDescriptionFlag};
+use asheron_rs::enums::{
+    Channel, CharGenResponseType, CharacterOptions1, ConfirmationType, ObjectDescriptionFlag,
+};
 use asheron_rs::gameactions::{
-    CharacterConfirmationResponse, CharacterTeleToLifestone, CharacterTeleToMarketplace,
-    CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationChannelBroadcast,
-    CommunicationEmote, CommunicationSetAFKMessage, CommunicationSetAFKMode,
-    CommunicationSoulEmote, CommunicationTalk, CommunicationTalkDirectByName,
-    FellowshipChangeFellowOpeness, FellowshipCreate, FellowshipDismiss, FellowshipQuit,
-    FellowshipRecruit, HouseTeleToHouse, HouseTeleToMansion,
+    CharacterConfirmationResponse, CharacterPlayerOptionChangedEvent, CharacterTeleToLifestone,
+    CharacterTeleToMarketplace, CharacterTeleToPKArena, CharacterTeleToPKLArena,
+    CommunicationChannelBroadcast, CommunicationEmote, CommunicationSetAFKMessage,
+    CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
+    CommunicationTalkDirectByName, FellowshipChangeFellowOpeness, FellowshipCreate,
+    FellowshipDismiss, FellowshipQuit, FellowshipRecruit, HouseTeleToHouse, HouseTeleToMansion,
 };
 use asheron_rs::message::GameActionMessage;
 use asheron_rs::types::{CharacterIdentity, ObjectId};
@@ -750,6 +752,20 @@ impl GromnieClient {
         self.send_fellowship_action(GameActionMessage::FellowshipRecruit(FellowshipRecruit {
             object_id: ObjectId(character_id),
         }))
+    }
+
+    /// Choose whether nobody can invite this character to a fellowship. The server keeps
+    /// that. It's on for new characters.
+    pub async fn ignore_fellowship_requests(&self, on: bool) -> Result<(), ApiError> {
+        /// `IgnoreFellowshipRequests` in ACE's CharacterOption. The message has this number,
+        /// although asheron-rs has the type of the flags there.
+        const IGNORE_FELLOWSHIP_REQUESTS: u32 = 0x02;
+        self.send_fellowship_action(GameActionMessage::CharacterPlayerOptionChangedEvent(
+            CharacterPlayerOptionChangedEvent {
+                option: CharacterOptions1::from_bits_retain(IGNORE_FELLOWSHIP_REQUESTS),
+                value: on,
+            },
+        ))
     }
 
     /// Answer the fellowship invitation with this `context_id`, which comes

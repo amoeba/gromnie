@@ -16,6 +16,7 @@ use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::items::Definition;
 use crate::items::deals::Terms;
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
+use crate::salvage::UST;
 
 /// The IDs of what vendors sell. Items that someone has are never in this range,
 /// and neither are NPCs. Each good has its own while the server runs.
@@ -151,6 +152,8 @@ pub(crate) fn temporary() -> ShopRecord {
             TRAINING_SHORTBOW,
             // Nobody sells these there, but bowyers sell others for 1 pyreal.
             TRAINING_ARROW,
+            // Shopkeeper Renald sells these in ACE-World.
+            UST,
         ],
     }
 }

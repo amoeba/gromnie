@@ -22,7 +22,7 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `QualitiesPrivateUpdateInt`, `ItemCreateObject`, `ItemDeleteObject`,
 `CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
 listed under World entry, Seeing players and System messages. The options to accept
-gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
+gifts, and to ignore invitations to fellowships and trade requests, use `CharacterPlayerOptionChangedEvent` and
 `CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do options that only matter to the client, which
 are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
@@ -86,7 +86,8 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
 `CommunicationWeenieError`, and the messages of Carrying items. Its option to see the
 chance first uses the same messages as the one to accept gifts, and
-`LoginPlayerDescription`. Items also use `ItemAppraise`
+`LoginPlayerDescription`. Salvaging also uses `CommunicationWeenieError` and the messages of
+Carrying items. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that give a
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
 uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
@@ -188,6 +189,8 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Basic crafting | Action | `InventoryUseWithTargetEvent`, `CharacterConfirmationResponse` |
 | Basic crafting | Event | `CharacterConfirmationRequest` |
+| Salvaging | Action | `InventoryCreateTinkeringTool` |
+| Salvaging | Event | `InventorySalvageOperationsResultData` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList` |
@@ -244,8 +247,6 @@ needs messages from the other tables. Whoever builds that adds what else it need
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
-| Advanced crafting | Action | `InventoryCreateTinkeringTool` |
-| Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | Housing | Action | `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseAvailableHouses` |
 

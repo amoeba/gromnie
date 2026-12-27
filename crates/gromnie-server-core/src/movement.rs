@@ -409,10 +409,17 @@ impl Position {
         f64::atan2(x * cos + y * sin, y * cos - x * sin).abs()
     }
 
-    /// How far someone here has to turn to face north, in radians.
-    pub(crate) fn angle_to_north(&self) -> f64 {
+    /// Where this faces, in degrees clockwise from north.
+    pub(crate) fn degrees(&self) -> f64 {
         let [w, z] = self.heading.map(f64::from);
-        2.0 * f64::atan2(z.abs(), w.abs())
+        (-2.0 * f64::atan2(z, w)).to_degrees().rem_euclid(360.0)
+    }
+
+    /// How far someone here has to turn to face this many degrees clockwise from north, in
+    /// radians.
+    pub(crate) fn angle_to_heading(&self, degrees: f32) -> f64 {
+        let turn = (self.degrees() - f64::from(degrees)).rem_euclid(360.0);
+        turn.min(360.0 - turn).to_radians()
     }
 
     /// Whether `other` is within this many meters.
@@ -1981,6 +1988,18 @@ mod tests {
         let position = Position::new(0x1100_001D, [1.0; 3], [-0.771654, 0.0, 0.0, -0.636_042_5]);
         let [x, y] = position.unwrap().turn([0.0, 11.0]);
         assert!((x + 10.797705).abs() < 0.001 && (y - 2.0999).abs() < 0.001);
+    }
+
+    #[test]
+    fn turns_go_the_shorter_way() {
+        for degrees in [0.0, 90.0, 180.0, 270.0] {
+            let here = Position::HOLTBURG.heading_to(degrees);
+            assert!((here.degrees() - f64::from(degrees)).abs() < 1e-3);
+        }
+        let here = Position::HOLTBURG.heading_to(350.0);
+        for (to, turn) in [(10.0, 20.0f64), (300.0, 50.0), (350.0, 0.0)] {
+            assert!((here.angle_to_heading(to) - turn.to_radians()).abs() < 1e-3);
+        }
     }
 
     #[test]

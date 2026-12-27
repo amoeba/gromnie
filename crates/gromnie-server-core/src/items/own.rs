@@ -17,18 +17,22 @@ pub struct Values {
     pub damage: Option<u32>,
     /// `MaterialType`
     pub material: Option<u32>,
+    /// For a bag of salvage, that of all items in it together.
     pub workmanship: Option<u32>,
+    /// How many items were salvaged for it. Only bags of salvage have this.
+    pub items: Option<u32>,
 }
 
 impl Values {
     /// Each with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 5] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 6] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
             ("damage", &mut self.damage),
             ("material", &mut self.material),
             ("workmanship", &mut self.workmanship),
+            ("items", &mut self.items),
         ]
     }
 
@@ -85,10 +89,17 @@ impl Own {
         &self.values
     }
 
-    /// The definition as it is for this item. `None` if such items can be in stacks.
-    pub(super) fn apply(&self, definition: &Definition) -> Option<Definition> {
+    /// The definition as it is for this item, which has this many uses left. `None` if such
+    /// items can be in stacks.
+    pub(super) fn apply(&self, definition: &Definition, uses: Option<u16>) -> Option<Definition> {
         let own = &self.values;
+        let units = uses.or(definition.max_uses).unwrap_or_default();
         (definition.max_stack == 1).then(|| Definition {
+            name: match own.items {
+                // As in retail, whatever the material is
+                Some(_) => format!("Salvage ({units})"),
+                None => definition.name.clone(),
+            },
             value: own.value.unwrap_or(definition.value),
             armor: own.armor.or(definition.armor),
             damage: own.damage.or(definition.damage),

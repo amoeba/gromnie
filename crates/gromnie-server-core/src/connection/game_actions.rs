@@ -55,12 +55,13 @@ use crate::protocol::{
     GAME_ACTION_PERMIT, GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE,
     GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_CONSENT, GAME_ACTION_REMOVE_FRIEND,
     GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT, GAME_ACTION_REMOVE_SPELL_FAVORITE,
-    GAME_ACTION_RESET_TRADE, GAME_ACTION_REVOKE_PERMIT, GAME_ACTION_SET_AFK_MESSAGE,
-    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPELLBOOK_FILTER, GAME_ACTION_SPLIT_STACK,
-    GAME_ACTION_SPLIT_TO_GROUND, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
-    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE,
-    GAME_ACTION_USE_ON, GAME_ACTION_WEAR_ITEM, GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE,
+    GAME_ACTION_RESET_TRADE, GAME_ACTION_REVOKE_PERMIT, GAME_ACTION_SALVAGE,
+    GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION,
+    GAME_ACTION_SET_CHARACTER_OPTIONS, GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPELLBOOK_FILTER,
+    GAME_ACTION_SPLIT_STACK, GAME_ACTION_SPLIT_TO_GROUND, GAME_ACTION_TRAIN_ATTRIBUTE,
+    GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
+    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, GAME_ACTION_USE_ON,
+    GAME_ACTION_WEAR_ITEM, GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
@@ -364,9 +365,9 @@ impl Connection {
     }
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
-    /// attacks, crafting, defeats, looting corpses, being examined and appearing offline do
-    /// something here. The others are only stored: see `options`. Returns what the client is
-    /// told.
+    /// invitations to fellowships, attacks, crafting, defeats, looting corpses, being
+    /// examined and appearing offline do something here. The others are only stored: see
+    /// `options`. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -383,6 +384,7 @@ impl Connection {
         if self.handle_disclosure_option(action_data).await
             || self.handle_gift_option(option, on).await
             || self.handle_trade_option(option, on).await
+            || self.handle_invitation_option(option, on).await
             || self.handle_attack_option(option, on).await
             || self.handle_craft_option(option, on).await
             || self.handle_defeat_option(option, on).await
@@ -442,6 +444,7 @@ impl Connection {
         self.set_disclosure_options(first, options).await;
         self.set_gift_option(first).await;
         self.set_trade_option(first).await;
+        self.set_invitation_option(first).await;
         self.set_attack_option(first).await;
         self.set_craft_option(first).await;
         self.set_permit_option(first).await;
@@ -909,6 +912,9 @@ impl Connection {
                 }
                 GAME_ACTION_USE_ON => {
                     outputs.extend(self.handle_use_on(&action.action_data).await);
+                }
+                GAME_ACTION_SALVAGE => {
+                    outputs.extend(self.handle_salvage(&action.action_data).await);
                 }
                 GAME_ACTION_BOOK_PAGE => {
                     outputs.extend(self.handle_page_request(&action.action_data).await);

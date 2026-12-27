@@ -744,6 +744,42 @@ async fn an_item_keeps_its_own_values() {
     }
 }
 
+/// The only new items with uses are bags of salvage.
+#[tokio::test]
+async fn a_bag_of_salvage_replaces_what_went_into_it() {
+    let steel = 20993;
+    let values = Values {
+        value: Some(1681),
+        workmanship: Some(6),
+        items: Some(1),
+        ..Values::default()
+    };
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let new = [NewItem::new(BUCKLER, 1), NewItem::new(DAGGER, 1)];
+        let fill = Move::fill(Vec::new(), &new);
+        let made = store.move_items(ari, &fill).await.unwrap().unwrap();
+        let has = inventory(&*store, ari).await;
+        let definition = definition(&*store, steel).await.unwrap().into();
+        let bag = Stack::with_own(&definition, 1, Some(5), Own::new(values)).unwrap();
+        let salvaged = has.salvage(&made.new_ids[..1], bag.clone()).unwrap();
+        for ids in [&[][..], &[made.new_ids[0]; 2], &[LAST_ITEM_ID]] {
+            assert!(has.salvage(ids, bag.clone()).is_err(), "{ids:?}");
+        }
+        let done = store.make_deal(ari, &salvaged.deal).await.unwrap().unwrap();
+        // It's gone, so nobody gets a second bag for it.
+        assert_eq!(store.make_deal(ari, &salvaged.deal).await.unwrap(), None);
+        let items = store.list_items(ari).await.unwrap();
+        let items = items.iter().map(|it| (it.id, it.uses, it.own.as_deref()));
+        let text = "value=1681;workmanship=6;items=1";
+        let expected = [
+            (made.new_ids[1], None, None),
+            (done.new_ids[0], Some(5), Some(text)),
+        ];
+        assert_eq!(items.collect::<Vec<_>>(), expected);
+    }
+}
+
 /// Nobody can use a plan from before an item changed, whatever its text is. If that makes
 /// no sense, the character can still move everything else.
 #[tokio::test]
@@ -1297,7 +1333,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("monster_definitions", "war_magic"),
         ("spells", "loss"),
         ("monster_definitions", "falls_for"),
-        ("monster_definitions", "peaceful"),
+        ("monster_definitions", "idles_every"),
         ("recipes", "failed_text"),
         ("monster_drops", "own_values"),
     ];

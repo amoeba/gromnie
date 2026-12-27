@@ -25,6 +25,7 @@ use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW, YUMI};
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
+use crate::salvage::{STEEL_BAG, UST};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -111,6 +112,9 @@ pub struct Definition {
     pub spell: Option<u16>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
+    /// The same, but only for some. The first says how to use it.
+    pub use_text: Option<String>,
+    pub short_description: Option<String>,
     /// The most that it does, if it's a weapon. The rest of this is for those too:
     /// see `weapon`.
     pub damage: Option<u32>,
@@ -162,7 +166,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 59] = [
+const COLUMNS: [(&str, Column); 61] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -203,6 +207,8 @@ const COLUMNS: [(&str, Column); 59] = [
     ("healing_factor", Column::OptionalLength),
     ("spell", Column::OptionalShort),
     ("description", Column::OptionalText),
+    ("use_text", Column::OptionalText),
+    ("short_description", Column::OptionalText),
     ("damage", Column::OptionalNumber),
     ("damage_variance", Column::OptionalShade),
     ("damage_type", Column::OptionalNumber),
@@ -395,6 +401,10 @@ impl Definition {
             length(self.healing_factor),
             number(self.spell.map(Into::into)),
             self.description.as_deref().map_or("NULL".into(), quote),
+            self.use_text.as_deref().map_or("NULL".into(), quote),
+            self.short_description
+                .as_deref()
+                .map_or("NULL".into(), quote),
             number(self.damage),
             length(self.damage_variance),
             number(self.damage_type),
@@ -426,7 +436,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 53] {
+pub(crate) fn temporary() -> [Definition; 55] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -468,6 +478,8 @@ pub(crate) fn temporary() -> [Definition; 53] {
         healing_factor: None,
         spell: None,
         description: None,
+        use_text: None,
+        short_description: None,
         damage: None,
         damage_variance: None,
         damage_type: None,
@@ -992,6 +1004,39 @@ pub(crate) fn temporary() -> [Definition; 53] {
                 0x0200_0126,
             )
         },
+        Definition {
+            kind: ItemType::TINKERING_TOOL.bits(),
+            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::INSCRIBABLE).bits(),
+            value: 10,
+            burden: 10,
+            max_stack: 1,
+            hooks: Some(HookType::WALL.bits()),
+            use_text: Some("Use to salvage materials from treasure items.".into()),
+            short_description: Some(
+                "A tool used to extract materials from treasure items.".into(),
+            ),
+            ..food(UST, "Ust", None, 0x26BA, 0x0200_0D5C)
+        },
+        // Each has its own name, value and number of units.
+        // TODO: retail's also had palettes.
+        Definition {
+            kind: ItemType::TINKERING_MATERIAL.bits(),
+            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::INSCRIBABLE).bits(),
+            usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
+            target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING).bits()),
+            icon_overlay: Some(0x26D5),
+            value: 0,
+            burden: 100,
+            max_stack: 1,
+            max_uses: Some(100),
+            hooks: Some((HookType::FLOOR | HookType::YARD).bits()),
+            bonded: Some(BondedStatus::Bonded as u8),
+            use_text: Some("Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.".into()),
+            short_description: Some(
+                "A bar of steel material salvaged from old items.".into(),
+            ),
+            ..food(STEEL_BAG, "Salvaged Steel", None, 0x26C3, 0x0200_0181)
+        },
         // TODO: retail's also had palettes, textures and parts. ACE World says that
         // the bow weighs 400, and that it doesn't change the damage of its arrows. What an
         // arrow does is from there too.
@@ -1389,7 +1434,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' peaceful ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
     )
 }
 

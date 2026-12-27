@@ -75,7 +75,7 @@ so T is right only where they agree with it.
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item | All of it |
 | Spells on items | On most of the examined ones (C), using up their mana | None | Undecided |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
-| Salvage | From anything with workmanship (C) | In work: bags of one material | Other materials |
+| Salvage | From anything with workmanship (C) | From steel items (`salvage.rs`) | Other materials |
 
 The messages for opening, looking and taking are all there. asheron-rs also has the option for
 sharing loot. New messages are only needed for items' mana.

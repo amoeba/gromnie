@@ -497,6 +497,7 @@ mod tests {
     use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
     use gromnie_server_core::appearance::CharacterSetup;
     use gromnie_server_core::client_packets::PacketSealer;
+    use gromnie_server_core::experience::CharacterStats;
     use gromnie_server_core::protocol::{
         build_c2s_fragment_packet, build_c2s_packet, parse_fragment,
     };
@@ -584,6 +585,12 @@ mod tests {
                 panic!("adding a character: {added:?}");
             };
             client.id = id;
+            // Others can invite it to a fellowship.
+            let stats = CharacterStats {
+                accepts_invitations: true,
+                ..CharacterStats::new()
+            };
+            ctx.store.save_stats(id, &stats).await.unwrap();
             let mut enter = client.id.to_le_bytes().to_vec();
             enter.extend_from_slice(&[0; 4]); // No account name
             client.message(0xF657, &enter).await; // Login_SendEnterWorld

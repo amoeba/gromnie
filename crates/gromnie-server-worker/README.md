@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), Training Shortbow (12741) and its Arrow (31717), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993), Training Shortbow (12741) and its Arrow (31717), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -142,6 +142,11 @@ One item can also differ from others of its class: put that in its `own_values`,
 whole numbers. `material` is retail's number for it, such as 57 for brass. The rest is as
 in its definition. Items that come in stacks can't have any, and players don't see an item
 whose `own_values` make no sense, but keep it.
+
+Bags of salvage also have `items`, which is how many items went into them. Their
+`workmanship` is then that of all these items together, and the column `uses` has the
+units, up to 100: `value=1681;material=64;workmanship=6;items=1` with 5 `uses` is
+"Salvage (5)". A bag without `own_values` can't be combined with others.
 
 What kinds of items there are is in the `item_definitions` table of the
 `gromnie-world` database. The rows with `temporary` = 1 come with the server,
@@ -243,11 +248,14 @@ stays where it is. `walk_speed` and `run_speed` are those of its animations, in 
 it leaves between itself and a player. `turn_speed` is how fast it turns in its animation, in
 radians per second. A monster with 1 as `peaceful` only fights those who attacked it.
 
-`monster_idles` has what each class does every few seconds while it's calm. `chance` is how
-likely that is, and with what's left of 1, it does nothing. `kind` is 5 for a gesture, with
-its `command`, 11 for a turn to a `heading` in degrees, and 6 for a walk toward the point
-that's `x` and `y` meters away from its home, seen in the direction in which it was placed.
-Both can be up to 5. It stops about 2 m before that point.
+`monster_idles` has what each class does while it's calm, about every `idles_every` seconds: a
+second more or less. `chance` is how likely that is, and with what's left of 1, it does
+nothing. `kind` is 5 for a gesture, with its `command`, 11 for a turn to a `heading` in
+degrees, and 6 for a walk toward the point that's `x` and `y` meters away from its home, seen
+in the direction in which it was placed. Both can be up to 5. It stops about 2 m before that
+point. If it's more than 17 m away, plus the monster's radius, and both are up to 20, the
+monster runs there instead, and back the next time. The place where it stops, 2.55 m before
+the point, has to be within `home_radius`.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which
