@@ -43,6 +43,16 @@ impl Altar {
         }
     }
 
+    /// How far it reaches from its center, in meters, which the client takes into account
+    /// when it walks someone there. It's the radius of its model in `client_portal.dat`
+    /// (0x02000359 and 0x0200034E).
+    pub(crate) fn radius(self) -> f32 {
+        match self {
+            Self::BaelZharon => 2.506,
+            Self::Asheron => 1.43,
+        }
+    }
+
     /// What players read then.
     pub(crate) fn text(self, is_change: bool) -> &'static str {
         match (self, is_change) {

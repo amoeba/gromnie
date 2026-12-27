@@ -107,6 +107,16 @@ impl Kind {
             Self::Sign | Self::House(_) => None,
         }
     }
+
+    /// The same from its center. Only altars are so wide that players stop walking out of
+    /// reach.
+    pub(crate) fn use_radius_from_center(&self) -> Option<f32> {
+        let own = match self {
+            Self::Altar(altar) => altar.radius(),
+            _ => 0.0,
+        };
+        Some(self.use_radius()? + own)
+    }
 }
 
 /// A fixture that clients can be told about.
