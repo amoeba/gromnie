@@ -14,6 +14,7 @@ use common::items::*;
 use common::trading::{accept, offer, open};
 use common::vendors::{APPLES, buy, sell, vendor};
 use common::*;
+use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::store::Store;
 
 const LETTER: u32 = 30492;
@@ -47,8 +48,22 @@ struct Things {
     bread: u32,
 }
 
+/// He gives coins to anyone who uses him for the first time. Here he stands where
+/// `flinrala` does.
+fn buckminster() -> NpcRecord {
+    let npcs = temporary().into_iter();
+    let NpcRecord { cell, x, y, z, .. } = flinrala();
+    NpcRecord {
+        cell,
+        x,
+        y,
+        z,
+        ..{ npcs }.find(|npc| npc.name == "Buckminster").unwrap()
+    }
+}
+
 async fn meet() -> (Test, Player, Player, u32, Things) {
-    let test = Test::with_npcs(vec![vendor(), flinrala()]).await;
+    let test = Test::with_npcs(vec![vendor(), flinrala(), buckminster()]).await;
     let bo = test.server.add("bob", "Bo").await;
     let things = Things {
         ari: test.ari,
@@ -244,6 +259,10 @@ async fn a_new_client_knows_what_was_bought_and_sold() {
 async fn a_new_client_knows_what_an_npc_took_and_gave() {
     check(Replaced::Ari, || {
         doing(|things, _| give(flinrala().id, things.letter, 1))
+    })
+    .await;
+    check(Replaced::Ari, || {
+        doing(|_, _| action(GameAction::InventoryUseEvent, &[buckminster().id]))
     })
     .await;
 }

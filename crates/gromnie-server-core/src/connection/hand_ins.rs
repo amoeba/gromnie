@@ -333,7 +333,7 @@ impl Connection {
             old_stats,
             stats,
         };
-        let locks = self.lock_items(None).await.ok_or(failed.clone())?;
+        let locks = self.lock_items(None).await.ok_or_else(failed)?;
         // A lot can happen while the store is busy.
         self.npc_in_reach(npc.id)?;
         let now = (self.now_fn)();

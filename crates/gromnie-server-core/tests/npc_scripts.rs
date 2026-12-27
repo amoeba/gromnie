@@ -546,9 +546,11 @@ async fn two_sessions_get_one_reward() {
         let (test, mut old) = ready(&npc).await;
         let request = old.send(use_npc(&npc));
         let waiting = test.store.start_after(uses, request);
-        let mut new = test.play().await;
-        tell(&mut new, use_npc(&npc)).await;
-        waiting.await;
+        let again = async {
+            let mut new = test.play().await;
+            tell(&mut new, use_npc(&npc)).await
+        };
+        interrupt(waiting, again).await;
         assert_eq!(test.got().await, ONCE, "after {uses}");
     }
 }
