@@ -688,3 +688,16 @@ async fn a_player_follows_someone_who_walks_away() {
     let refused = [Told::Refused(more, WeenieError::NoObject)];
     assert_eq!(without_motions(received), refused);
 }
+
+#[tokio::test]
+async fn a_player_hears_that_whom_they_want_to_trade_with_left() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, mut bob) = someone(&test, &mut ari, 8.0).await;
+    ari.send(open(bo)).await;
+    bob.log_off().await;
+    ari.pushed();
+    let received = walk_to(&test, &mut ari, 1, 3.0).await;
+    assert!(stops(&received, test.ari));
+    assert_eq!(without_motions(received), [LOST]);
+    assert_eq!(ari.conn.wakes_in(), None);
+}

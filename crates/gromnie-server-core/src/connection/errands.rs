@@ -141,6 +141,11 @@ impl Connection {
         if is_near.is_none() && !moves {
             outputs.extend(self.halt());
         }
+        if is_near.is_none() && matches!(task, Task::Trade(_)) {
+            // Nobody is told anything about a trade with someone who isn't there.
+            outputs.extend(self.build_undone(&task, WeenieError::CantGetThere));
+            return outputs;
+        }
         outputs.extend(self.do_task(now, task).await);
         outputs
     }
