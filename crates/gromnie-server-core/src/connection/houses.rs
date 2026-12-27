@@ -50,7 +50,7 @@ impl Connection {
             return self.build_house_transaction(WeenieError::HouseBuyFailed);
         };
         let offered: Vec<u32> = request.items.list.iter().map(|id| id.0).collect();
-        let bought = if self.flow.item_moves.allow((self.now_fn)(), "") {
+        let bought = if !self.is_falling() && self.flow.item_moves.allow((self.now_fn)(), "") {
             self.buy_house(request.object_id.0, &offered).await
         } else {
             Err(Refused::WithoutReason)

@@ -29,6 +29,7 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, TEXT, events, words};
+use common::contracts::HIDEOUT_ITEM;
 use common::items::{
     APPLE, BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, give, put, read, stand_at,
     wanting, wear,
@@ -1437,4 +1438,29 @@ async fn nobody_deals_with_the_dead() {
         let refused: CommunicationTransientString = read(&refused[0]);
         assert_eq!(refused.message, "You're too busy. Try again in a moment.");
     }
+}
+
+#[tokio::test]
+async fn the_dead_use_nothing() {
+    let store = MemoryStore::new().with_monsters(vec![killer()]);
+    let test = Test::with_store(store).await;
+    let item = test.give(HIDEOUT_ITEM, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    get_killed(&test.server, &mut ari);
+    let using = || game_action(GameAction::InventoryUseEvent as u32, &words(&[item]));
+    let used = |received: &[Received]| -> Vec<WeenieError> {
+        let done = events(received, GameEvent::ItemUseDone as u32);
+        let done = done.iter().map(|it| read::<ItemUseDone>(it).failure_type);
+        done.collect()
+    };
+    let received = ari.send(using()).await;
+    assert_eq!(used(&received), [WeenieError::YoureTooBusy]);
+    assert_eq!(test.has().await, [(item, 1, 0)]);
+
+    pass(&test.server, &mut ari, 2);
+    ari.send(loaded()).await;
+    let received = ari.send(using()).await;
+    assert_eq!(used(&received), [WeenieError::None]);
+    assert_eq!(test.has().await, []);
 }
