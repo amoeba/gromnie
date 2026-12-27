@@ -519,18 +519,6 @@ fn trade_trade_failure_game_handler(
     );
 }
 
-/// The retail client empties the trade window too, and ACE forgets what's offered.
-fn trade_clear_trade_acceptance_game_handler(
-    client: &mut Client,
-    message: &RawMessage,
-    object_id: u32,
-    sequence: u32,
-    tx: &EventSender,
-) {
-    client.clear_trade_items();
-    parse_game_event_message(client, message, object_id, sequence, tx);
-}
-
 /// Decode a game event with `gromnie_events::wire`, because asheron-rs rejects
 /// types and codes that it doesn't know, and emit it as a typed event.
 fn wire_decoded_game_handler(
@@ -1163,9 +1151,19 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::TradeTradeFailure => GameEventCoverage::Typed(trade_trade_failure_game_handler),
 
-        GameEvent::TradeClearTradeAcceptance => {
-            GameEventCoverage::Parsed(trade_clear_trade_acceptance_game_handler)
-        }
+        // This doesn't change the trade that the client remembers. The retail client only
+        // empties the trade window: the items and whether the partner has accepted stay
+        // until the trade is reset or closed.
+        //
+        // Source: Mag-nus/acclient-AI-RE, commit 6d74cf58, 2013-09 build, TradeSystem.c,
+        // `ClientTradeSystem::Handle_Trade__Recv_ClearTradeAcceptance`. Compare
+        // `Handle_Trade__Recv_ResetTrade` and `Handle_Trade__Recv_CloseTrade` there, which
+        // do empty it. The 2015-10 build does the same.
+        //
+        // Retail servers sent this 11 times in the captures from January 2017. The four
+        // accepts that players sent later in those trades show that their clients still had
+        // the old items.
+        GameEvent::TradeClearTradeAcceptance => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::HouseHouseProfile => GameEventCoverage::Parsed(parse_game_event_message),
 
