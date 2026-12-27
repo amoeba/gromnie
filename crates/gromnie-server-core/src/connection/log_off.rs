@@ -154,15 +154,17 @@ impl Connection {
     pub(super) fn build_log_off(&mut self, log_off: &LogOff) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let LogOff { shown, state, .. } = log_off;
-        let shown = shown.map(|shown| self.build_visibility(id, shown));
-        let mut shown = shown.unwrap_or_default();
-        if !log_off.is_delayed {
-            shown.extend(self.build_own_log_out(id, state));
-            return shown;
+        let mut outputs = Vec::new();
+        if log_off.is_delayed {
+            outputs.extend(self.build_typed_textbox_string(DELAYED, ChatFragmentType::Default));
+            outputs.extend(self.build_own_motion(state, &state.motion));
         }
-        let mut outputs = self.build_typed_textbox_string(DELAYED, ChatFragmentType::Default);
-        outputs.extend(self.build_own_motion(state, &state.motion));
-        outputs.extend(shown);
+        if let Some(shown) = shown {
+            outputs.extend(self.build_visibility(id, *shown));
+        }
+        if !log_off.is_delayed {
+            outputs.extend(self.build_own_log_out(id, state));
+        }
         outputs
     }
 
