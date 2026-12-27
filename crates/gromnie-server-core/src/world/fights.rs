@@ -208,6 +208,17 @@ impl Session {
         }
     }
 
+    /// Stop attacking. A swing that began goes on.
+    fn stop_attacking(&mut self) {
+        match &mut self.attack {
+            Some(attack) if matches!(attack.stage, Stage::Swinging(..)) => {
+                attack.is_cancelled = true;
+                attack.next = None;
+            }
+            _ => self.give_up(),
+        }
+    }
+
     /// Stop fighting if there's anything in the character's hands.
     pub(super) fn fight_only_with_bare_hands(&mut self) {
         if !self.held.is_empty() && self.body.state().motion.fights {
@@ -495,7 +506,11 @@ impl Presence {
         let is_near = monster.is_some_and(|(monster, _)| here.can_charge(&monster.position));
         let can_fight = body.motion.fights && !body.hidden && session.leaves_at.is_none();
         if !is_near || !can_fight {
-            session.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
+            if session.attack.is_some() {
+                session.stop_attacking();
+            } else {
+                session.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
+            }
             return;
         }
         let order = Order {
@@ -536,15 +551,8 @@ impl Presence {
         state.go_on(self.character, now);
     }
 
-    /// Stop attacking. A swing that began goes on.
     pub(crate) fn stop_attacking(&self) {
-        self.in_fight(|session| match &mut session.attack {
-            Some(attack) if matches!(attack.stage, Stage::Swinging(..)) => {
-                attack.is_cancelled = true;
-                attack.next = None;
-            }
-            _ => session.give_up(),
-        });
+        self.in_fight(Session::stop_attacking);
     }
 
     /// Set whether the player only swings once per attack. Returns whether it's still
@@ -829,6 +837,30 @@ mod tests {
         assert!(swings_at(&mut player, 2.2).is_empty());
         world.expire(2.4);
         assert_eq!(swings_at(&mut player, 2.4), [far]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_attack_ends_the_one_before() {
+        let cancelled = Fight::Done(Some(WeenieError::ActionCancelled));
+        for (at, expected) in [
+            (0.1, Fight::Done(None)), // In the swing, which goes on
+            (1.4, cancelled),         // While the power bar fills
+        ] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            player.attack(0.0, id, AttackHeight::High, 1.0);
+            world.expire(at);
+            fights(&mut player, at);
+            player.attack(at, id + 5, AttackHeight::High, 1.0);
+            let mut seen = Vec::new();
+            for step in 0..50 {
+                let now = at + f64::from(step) * 0.2;
+                world.expire(now);
+                seen.extend(fights(&mut player, now));
+            }
+            assert_eq!(count(&seen, is_swing), 0, "{at}");
+            seen.retain(|fight| matches!(fight, Fight::Done(_)));
+            assert_eq!(seen, [expected], "{at}");
+        }
     }
 
     #[tokio::test]
