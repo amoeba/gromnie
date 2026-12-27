@@ -171,7 +171,7 @@ pub(crate) struct Swing {
 pub(crate) fn swing(stance: Stance, height: &AttackHeight, power: f32) -> Swing {
     let is_weak = power < 0.33;
     let (command, lands, lasts) = match stance {
-        Stance::Peace | Stance::BareHands | Stance::Magic => punch(height, is_weak),
+        Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow => punch(height, is_weak),
         Stance::OneHanded => slash(height, is_weak),
         Stance::OneHandedAndShield => (slash(height, is_weak).0, 0.472, 1.611),
     };

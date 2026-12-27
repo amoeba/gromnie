@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use asheron_rs::enums::EquipMask;
+use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 
 use super::{Presence, Session, Sighting, State};
-use crate::items::{Item, Stack, hand};
+use crate::items::{Item, NOCKED, Stack, hand};
 use crate::movement::Position;
 
 /// An item in someone's hand.
@@ -14,6 +14,7 @@ pub(crate) struct Held {
     pub(crate) item: Item,
     pub(crate) by: u32,
     pub(crate) slots: EquipMask,
+    pub(crate) hand: (ParentLocation, Placement),
     /// Where they are.
     pub(crate) position: Position,
 }
@@ -22,18 +23,30 @@ pub(crate) struct Held {
 /// they hold them.
 pub(super) type SeenHeld = BTreeMap<u32, EquipMask>;
 
-fn in_hands(items: &[Item]) -> impl Iterator<Item = (&Item, EquipMask)> {
-    let worn = items
-        .iter()
-        .filter_map(|item| Some((item, item.worn_in()?)));
-    worn.filter(|(_, slots)| hand(*slots).is_some())
+/// What someone fights with: what's in their hands, and ammunition.
+fn for_fights(items: &[Item]) -> impl Iterator<Item = &Item> {
+    let is_for_fights = |slots| hand(slots).is_some() || slots == EquipMask::AMMUNITION;
+    let items = items.iter();
+    items.filter(move |item| item.worn_in().is_some_and(is_for_fights))
+}
+
+/// What others see in someone's hands: each item, its slots, and which hand it's in.
+fn in_hands(
+    session: &Session,
+) -> impl Iterator<Item = (&Item, EquipMask, (ParentLocation, Placement))> {
+    let nocked = session.nocked();
+    session.held.iter().filter_map(move |item| {
+        let slots = item.worn_in()?;
+        let nocked = (nocked == Some(item.id)).then_some(NOCKED);
+        Some((item, slots, hand(slots).or(nocked)?))
+    })
 }
 
 /// Bring `seen` up to date with what `session` holds. Returns the IDs of what
 /// they put away, and what they hold now.
 pub(super) fn look(session: &Session, seen: &mut SeenHeld) -> (Vec<u32>, Vec<Sighting>) {
-    let now: SeenHeld = in_hands(&session.held)
-        .map(|(item, slots)| (item.id, slots))
+    let now: SeenHeld = in_hands(session)
+        .map(|(item, slots, _)| (item.id, slots))
         .collect();
     let before = std::mem::replace(seen, now);
     let is_new = |id: u32, slots: EquipMask| before.get(&id) != Some(&slots);
@@ -41,12 +54,13 @@ pub(super) fn look(session: &Session, seen: &mut SeenHeld) -> (Vec<u32>, Vec<Sig
         .iter()
         .filter(|(id, slots)| seen.get(id) != Some(slots));
     let gone = gone.map(|(id, _)| *id).collect();
-    let new = in_hands(&session.held).filter(|(item, slots)| is_new(item.id, *slots));
-    let new = new.map(|(item, slots)| {
+    let new = in_hands(session).filter(|(item, slots, _)| is_new(item.id, *slots));
+    let new = new.map(|(item, slots, hand)| {
         Sighting::Holds(Held {
             item: item.clone(),
             by: session.avatar.id,
             slots,
+            hand,
             position: *session.body.position(),
         })
     });
@@ -85,8 +99,8 @@ impl Presence {
                 let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
                 gave.any(|item| item.id == id)
             };
-            let held = in_hands(items).filter(|(item, _)| !taken(item.id));
-            held.map(|(item, _)| item.clone()).collect()
+            let held = for_fights(items).filter(|item| !taken(item.id));
+            held.cloned().collect()
         });
     }
 
@@ -94,8 +108,12 @@ impl Presence {
     /// can see where that is now: a client has one place for an item.
     pub(crate) fn let_go(&self, items: &[Item]) {
         self.change_held(|session| {
-            let held = session.held.iter().filter(|item| items.contains(item));
-            held.cloned().collect()
+            // Fewer arrows are still the same ones.
+            let stays = |held: &&Item| {
+                let mut items = items.iter();
+                items.any(|item| item.id == held.id && item.worn_in() == held.worn_in())
+            };
+            session.held.iter().filter(stays).cloned().collect()
         });
     }
 

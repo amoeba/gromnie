@@ -37,6 +37,7 @@ use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
+mod archery;
 pub(crate) mod casting;
 pub(crate) mod character_locks;
 mod chests;
@@ -449,6 +450,7 @@ struct Session {
     refuses_gifts: bool,
     /// What happened in fights since the last look.
     fights: Vec<fights::Fight>,
+    nocking: archery::Nocking,
     /// What the character is doing to a monster.
     attack: Option<fights::Attack>,
     /// When its last swing ended.
@@ -568,6 +570,7 @@ impl World {
         let mut state = self.lock();
         self.close_doors(&mut state, now);
         state.finish_leaving(now);
+        state.go_on_nocking(now);
         state.go_on_fighting(now);
         state.go_on_with_bolts(now);
         state.go_on_with_the_dead(now);
@@ -792,6 +795,7 @@ impl World {
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
                 fights: Vec::new(),
+                nocking: archery::Nocking::default(),
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
                 mode_after_meal: None,

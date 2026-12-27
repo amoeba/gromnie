@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), Training Shortbow (12741) and its Arrow (31717), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),

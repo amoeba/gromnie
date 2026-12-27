@@ -14,13 +14,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId, DamageType,
-    EquipMask, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable,
+    AmmoType, AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId,
+    DamageType, EquipMask, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable,
 };
 use serde::Deserialize;
 
 use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
+use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::Damage;
 use crate::stamps;
@@ -120,6 +121,8 @@ pub struct Definition {
     pub weapon_skill: Option<u32>,
     /// The higher, the slower.
     pub weapon_time: Option<u32>,
+    /// `AmmoType`: what it shoots, or what it is if something else shoots it.
+    pub ammunition_type: Option<u16>,
 }
 
 /// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
@@ -135,7 +138,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 45] = [
+const COLUMNS: [(&str, Column); 46] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -174,13 +177,14 @@ const COLUMNS: [(&str, Column); 45] = [
     ("max_uses", Column::OptionalAmount),
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
-    ("spell", Column::OptionalSpell),
+    ("spell", Column::OptionalShort),
     ("description", Column::OptionalText),
     ("damage", Column::OptionalNumber),
     ("damage_variance", Column::OptionalShade),
     ("damage_type", Column::OptionalNumber),
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
+    ("ammunition_type", Column::OptionalShort),
 ];
 
 #[derive(Clone, Copy)]
@@ -195,7 +199,7 @@ enum Column {
     Amount,
     OptionalAmount,
     OptionalCapacity,
-    OptionalSpell,
+    OptionalShort,
 }
 
 impl Column {
@@ -230,7 +234,7 @@ impl Column {
                 "{name} INTEGER CHECK ({name} IS NULL OR {})",
                 number(u8::MAX.into())
             ),
-            Self::OptionalSpell => format!(
+            Self::OptionalShort => format!(
                 "{name} INTEGER CHECK ({name} IS NULL OR {})",
                 number(u16::MAX.into())
             ),
@@ -335,6 +339,7 @@ impl Definition {
             number(self.damage_type),
             number(self.weapon_skill),
             number(self.weapon_time),
+            number(self.ammunition_type.map(Into::into)),
         ];
         values.join(", ")
     }
@@ -343,7 +348,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 48] {
+pub(crate) fn temporary() -> [Definition; 50] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -390,6 +395,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
         damage_type: None,
         weapon_skill: None,
         weapon_time: None,
+        ammunition_type: None,
     };
     let restoring = |vital: CurVitalId, restores, definition| Definition {
         vital: Some(vital as u32),
@@ -810,6 +816,39 @@ pub(crate) fn temporary() -> [Definition; 48] {
                 stamps::LETTER_QUEST,
                 "A very old, torn and stained letter, penned in a hasty hand.",
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
+            )
+        },
+        // TODO: retail's also had palettes, textures and parts. The bow's time is from ACE
+        // World, which says that it weighs 400.
+        Definition {
+            value: 25,
+            burden: 100,
+            weapon_time: Some(40),
+            combat_use: Some(CombatUse::Missile as u8),
+            ammunition_type: Some(AmmoType::ARROW.bits()),
+            ..wearable(
+                TRAINING_SHORTBOW,
+                "Training Shortbow",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::MISSILE_WEAPON,
+                0x15A2,
+                0x0200_0129,
+            )
+        },
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            value: 1,
+            burden: 7,
+            max_stack: 1000,
+            combat_use: Some(CombatUse::Ammo as u8),
+            ammunition_type: Some(AmmoType::ARROW.bits()),
+            ..wearable(
+                TRAINING_ARROW,
+                "Arrow",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::AMMUNITION,
+                0x10E6,
+                0x0200_0124,
             )
         },
         // For casting spells. This is from ACE World.

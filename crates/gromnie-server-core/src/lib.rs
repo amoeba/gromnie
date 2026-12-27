@@ -77,6 +77,7 @@
 mod allegiance;
 pub mod appearance;
 mod bolts;
+mod bows;
 mod charter;
 pub mod chests;
 pub mod client_packets;

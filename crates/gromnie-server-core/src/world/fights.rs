@@ -28,7 +28,7 @@ use crate::combat::{
     stamina_cost, swing, swing_speed,
 };
 use crate::deaths::describe_kill;
-use crate::items::{Item, Weapon};
+use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Position, Sequences, Snapshot, Stance};
 use crate::skills::{ENDURANCE, MELEE_DEFENSE, QUICKNESS, STRENGTH};
@@ -85,6 +85,12 @@ pub(crate) enum Fight {
         /// Whether that isn't what the client asked for.
         is_forced: bool,
     },
+    /// The player's character has the next of these arrows ready to shoot, or doesn't
+    /// anymore.
+    Nocked(u32),
+    Unnocked(u32),
+    /// The player's character has no arrows for its bow.
+    OutOfArrows,
     /// Someone has to get closer to their target. That doesn't have to be for a
     /// fight: see `errands`.
     Approach {
@@ -390,10 +396,15 @@ impl Session {
         if self.held.iter().any(has_caster) {
             return Stance::Magic;
         }
+        if self.bow().is_some() {
+            return self.arrows().map_or(Stance::Peace, |_| Stance::Bow);
+        }
+        let mut hands = self.held.iter().filter_map(Item::worn_in);
+        let is_empty_handed = hands.all(|slots| hand(slots).is_none());
         match (self.weapon(), has_shield) {
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,
-            (None, _) if self.held.is_empty() => Stance::BareHands,
+            (None, _) if is_empty_handed => Stance::BareHands,
             // TODO: Fighting with only a shield.
             (None, _) => Stance::Peace,
         }
@@ -425,7 +436,9 @@ impl Session {
 
     /// How much stamina it costs to swing with this much of the power bar.
     fn swing_cost(&self, power: f32) -> u32 {
-        let burden = self.held.iter().map(|item| item.stack.burden());
+        let held = self.held.iter();
+        let held = held.filter(|item| item.worn_in().and_then(hand).is_some());
+        let burden = held.map(|item| item.stack.burden());
         let burden = burden.fold(0, u32::saturating_add);
         stamina_cost(burden, power, self.base_endurance(), roll())
     }
@@ -452,6 +465,9 @@ impl Session {
         }
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
+        if stance != Stance::Bow {
+            self.put_arrow_away();
+        }
     }
 
     /// Put the hands down for a while. The client stays in its mode.
@@ -462,12 +478,13 @@ impl Session {
 
     /// Get ready to fight again after a meal, if the player still wants that and can.
     /// Returns whether they are.
-    pub(super) fn finish_meal(&mut self) -> bool {
+    pub(super) fn finish_meal(&mut self, now: f64) -> bool {
         let mode = self.mode_after_meal.take();
         let mode = mode.unwrap_or(CombatMode::NON_COMBAT);
         let stance = self.stance_for(mode);
         if mode != CombatMode::NON_COMBAT {
             self.change_stance(stance, stance.mode() != mode);
+            self.raise_bow(now);
         }
         stance.fights()
     }
@@ -959,7 +976,11 @@ impl Presence {
             if !stance.fights() {
                 session.give_up();
             }
+            if mode == CombatMode::MISSLE && session.lacks_arrows() {
+                session.tell_own(Fight::OutOfArrows);
+            }
             session.change_stance(stance, stance.mode() != mode);
+            session.raise_bow(now);
         });
         if let Some(mut state) = self.world() {
             state.announce(self.character, now);

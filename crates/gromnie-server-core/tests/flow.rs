@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use asheron_rs::enums::{NetAuthType, SkillAdvancementClass, SkillId};
+use asheron_rs::enums::{HeritageGroup, NetAuthType, SkillAdvancementClass, SkillId};
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::contracts::{ContractRecord, Tracked};
@@ -581,29 +581,53 @@ async fn character_creation_sends_roster() {
     assert!(has_token, "one of the starting items");
 }
 
-/// As in ACE's `starterGear.json`. Retail's new characters had as many scarabs and tapers
-/// for one school.
-#[tokio::test]
-async fn new_mages_start_with_what_their_spells_need() {
+/// Create a character of this heritage with these skills. Returns the class and amount of
+/// what it has besides what everyone starts with.
+async fn starting_gear(heritage: u32, skills: &[SkillId]) -> Vec<(u32, u32)> {
     let store = Arc::new(MemoryStore::new());
     let mut t = TestConn::with_store(store.clone());
-    t.handle(&login_request_datagram("flow-mage", "pw")).await;
+    t.handle(&login_request_datagram("flow-gear", "pw")).await;
     t.handle(&connect_response_datagram(1)).await;
-    let mut payload = chargen_payload("flow-mage", "Magus");
-    let skills = payload.len() - string_bytes("Magus").len() - 4 * 4 - 55 * 4;
-    for skill in [SkillId::LifeMagic, SkillId::WarMagic] {
-        let at = skills + 4 * skill as usize;
+    let name = "Novice";
+    let mut payload = chargen_payload_with_setup("flow-gear", name, heritage, 1);
+    let first = payload.len() - string_bytes(name).len() - 4 * 4 - 55 * 4;
+    for skill in skills {
+        let at = first + 4 * skill.clone() as usize;
         let trained = SkillAdvancementClass::Trained as u32;
         payload[at..at + 4].copy_from_slice(&trained.to_le_bytes());
     }
     let replies = t.handle(&c2s_fragment(0xF656, &payload)).await;
     assert_eq!(t.codes(&replies), [0xF643, 0xF658]);
     let items = store.list_items(FIRST_ID).await.unwrap();
-    let items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
+    let mut items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
     let everyones = [(258, 5), (259, 5), (273, 100), (33613, 1)];
+    assert_eq!(items[..4], everyones);
+    items.split_off(4)
+}
+
+/// As in ACE's `starterGear.json`. Retail's new characters had as many scarabs and tapers
+/// for one school.
+#[tokio::test]
+async fn new_mages_start_with_what_their_spells_need() {
+    let gear = starting_gear(1, &[SkillId::LifeMagic, SkillId::WarMagic]).await;
     // A wand, both foci, scarabs and tapers
-    let mages = [(12748, 1), (15270, 1), (691, 10), (20631, 50), (15271, 1)];
-    assert_eq!(items, [&everyones[..], &mages[..]].concat());
+    let expected = [(12748, 1), (15270, 1), (691, 10), (20631, 50), (15271, 1)];
+    assert_eq!(gear, expected);
+}
+
+/// As in ACE's `starterGear.json`.
+#[tokio::test]
+async fn new_archers_start_with_a_bow_if_their_heritage_uses_it() {
+    let bow = vec![(12741, 1), (31717, 250)];
+    let archer = [SkillId::MissleWeapons];
+    for (heritage, gear) in [
+        (HeritageGroup::Aluvian, bow.clone()),
+        (HeritageGroup::Sho, bow),
+        (HeritageGroup::Gharundim, Vec::new()),
+    ] {
+        assert_eq!(starting_gear(heritage as u32, &archer).await, gear);
+    }
+    assert_eq!(starting_gear(1, &[]).await, []);
 }
 
 #[tokio::test]

@@ -215,6 +215,8 @@ pub(crate) struct FlowState {
     pub(crate) item_sequences: HashMap<u32, ItemSequences>,
     /// What the player carries, as far as the client knows.
     pub(crate) load: Load,
+    /// The arrows that the client shows in the character's hand.
+    pub(crate) nocked: Option<u32>,
     /// What the character wears and looks like.
     pub(crate) wardrobe: Wardrobe,
     /// Update sequence numbers of what all items weigh and are worth, by
@@ -279,6 +281,7 @@ impl FlowState {
             page_changes: Throttle::new(PAGE_CHANGES.0, PAGE_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),
+            nocked: None,
             wardrobe: Wardrobe::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
@@ -308,6 +311,7 @@ impl FlowState {
         self.motion_table_sequence = 0;
         self.item_sequences.clear();
         self.load = Load::default();
+        self.nocked = None;
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();
