@@ -630,27 +630,88 @@ fn modes(received: &[Received]) -> Vec<i32> {
     modes.map(|int| int.value).collect()
 }
 
-/// The dagger can strike twice at once, which nobody can do yet.
+/// In the captures, thrusts always pierced and slashes never did. How much of the power bar
+/// makes the difference, and that a dagger only thrusts with a shield, is as in ACE.
 #[tokio::test]
-async fn nobody_can_fight_with_what_has_no_numbers() {
+async fn a_dagger_thrusts_or_slashes() {
+    use Command::{BackhandMed, SlashMed, ThrustMed};
+    for (with_shield, power, command, kind, most, critical) in [
+        (false, 0.2, ThrustMed, DamageType::PIERCING, 2, 4),
+        (false, 0.5, BackhandMed, DamageType::SLASHING, 4, 7),
+        (false, 0.9, SlashMed, DamageType::SLASHING, 5, 9),
+        (true, 0.2, ThrustMed, DamageType::PIERCING, 2, 4),
+        (true, 0.9, ThrustMed, DamageType::PIERCING, 4, 8),
+    ] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let dagger = test.give(DAGGER, 1).await;
+        let shield = test.give(BUCKLER, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(wear(dagger, HAND)).await;
+        if with_shield {
+            ari.send(wear(shield, SHIELD)).await;
+        }
+        let received = ari.send(change_mode(CombatMode::MELEE)).await;
+        assert!(modes(&received).is_empty(), "the client was right");
+
+        // Without a pause for the power bar
+        test.server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, power))
+            .await;
+        // They may miss for a while.
+        for second in 0..120 {
+            if second >= 20 && !events(&received, HIT).is_empty() {
+                break;
+            }
+            received.extend(pass(&test.server, &mut ari, 1));
+        }
+        let swings = swings(&received, test.ari);
+        assert!(swings.len() > 3);
+        assert!(swings.iter().all(|it| it.0 == command), "{swings:?}");
+        // Quickness 10, and the dagger's 20
+        let speed = 1.0 / (1.0 - 10.0 / 300.0 + 20.0 / 150.0);
+        assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
+        let hits = events(&received, HIT);
+        assert!(!hits.is_empty());
+        for hit in &hits {
+            // 1 to 4, or 8 for a critical hit, times the power bar and what the drudge's armor
+            // of 5 and its resistance of 0.75 or 0.86 leave
+            let hit: CombatHandleAttackerNotificationEvent = read(hit);
+            assert_eq!(hit.type_, kind);
+            let expected = if hit.critical {
+                critical..=critical
+            } else {
+                1..=most
+            };
+            assert!(expected.contains(&hit.damage), "{}", hit.damage);
+        }
+    }
+}
+
+/// TODO: In ACE, they can.
+#[tokio::test]
+async fn nobody_can_fight_with_only_a_shield() {
     let test = Test::new().await;
-    let dagger = test.give(DAGGER, 1).await;
+    let shield = test.give(BUCKLER, 1).await;
     let mut ari = test.play().await;
-    ari.send(wear(dagger, HAND)).await;
+    ari.send(wear(shield, SHIELD)).await;
     let peace = CombatMode::NON_COMBAT.bits() as i32;
     let received = ari.send(change_mode(CombatMode::MELEE)).await;
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::NonCombat);
     assert_eq!(modes(&received), [peace]);
 
-    ari.send(put(dagger, test.ari, 0)).await;
+    ari.send(put(shield, test.ari, 0)).await;
     let received = ari.send(change_mode(CombatMode::MELEE)).await;
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::HandCombat);
     assert!(modes(&received).is_empty());
 
     // Holding something ends it.
-    let mut received = ari.send(wear(dagger, HAND)).await;
+    let mut received = ari.send(wear(shield, SHIELD)).await;
     received.extend(ari.pushed());
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::NonCombat);
