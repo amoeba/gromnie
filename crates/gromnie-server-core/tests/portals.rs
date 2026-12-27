@@ -30,7 +30,8 @@ const EXAMINED: u32 = GameEvent::ItemSetAppraiseInfo as u32;
 const ERROR: u32 = GameEvent::CommunicationWeenieError as u32;
 const AUTONOMOUS_POSITION: u32 = GameAction::MovementAutonomousPosition as u32;
 const JUMP: u32 = GameAction::MovementJump as u32;
-const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
+/// This one takes no time.
+const RECALL: u32 = GameAction::CharacterTeleToMarketplace as u32;
 const LOADED: u32 = GameAction::CharacterLoginCompleteNotification as u32;
 const TELEPORT: u32 = 0xF751;
 const POSITION: u32 = 0xF748;

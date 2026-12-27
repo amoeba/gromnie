@@ -20,7 +20,8 @@ use gromnie_server_core::store::MemoryStore;
 
 const AUTONOMOUS_POSITION: u32 = GameAction::MovementAutonomousPosition as u32;
 const JUMP: u32 = GameAction::MovementJump as u32;
-const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
+/// This one takes no time.
+const RECALL: u32 = GameAction::CharacterTeleToMarketplace as u32;
 const USE: u32 = GameAction::InventoryUseEvent as u32;
 const TELEPORT: u32 = 0xF751;
 const POSITION: u32 = 0xF748;
