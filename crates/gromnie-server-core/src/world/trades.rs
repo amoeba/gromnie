@@ -7,7 +7,7 @@
 //! the items. The trade can still end until that starts, but not change.
 
 use super::gifts::NoRecipient;
-use super::{Delivery, Presence, State, World, squelch};
+use super::{Delivery, Presence, State, squelch};
 use crate::items::{Item, Stack};
 
 /// How far apart the stamps of two trades are at least, in seconds.
@@ -219,17 +219,6 @@ impl Trades {
         others.flat_map(|side| &side.items)
     }
 
-    /// Whether a player offers this item, or is about to get it.
-    fn involve(&self, player: u32, item: u32) -> bool {
-        // Nobody can do something with what they're about to get, or they'd hear
-        // of that first.
-        let mut swaps = self.open.iter().filter(|trade| trade.swapping);
-        let swap = swaps.find(|trade| trade.has(player));
-        let mut swapped = swap.into_iter().flat_map(|trade| &trade.sides);
-        swapped.any(|side| side.items.iter().any(|offered| offered.id == item))
-            || self.offers_of(player).contains(&item)
-    }
-
     /// The trade of a player, if it can change now.
     fn get(&mut self, player: u32) -> Option<&mut Trade> {
         let mut open = self.open.iter_mut();
@@ -306,13 +295,6 @@ impl State {
     }
 }
 
-impl World {
-    /// Whether a character offers this item in a trade, or is about to get it.
-    pub(crate) fn is_traded(&self, character: u32, item: u32) -> bool {
-        self.lock().trades.involve(character, item)
-    }
-}
-
 impl Presence {
     /// Start to trade with another player. Both are told.
     ///
@@ -369,7 +351,13 @@ impl Presence {
         let Some(state) = self.world() else {
             return false;
         };
-        state.trades.involve(self.character, item)
+        // Nobody can do something with what they're about to get, or they'd hear
+        // of that first.
+        let mut swaps = state.trades.open.iter().filter(|trade| trade.swapping);
+        let swap = swaps.find(|trade| trade.has(self.character));
+        let mut swapped = swap.into_iter().flat_map(|trade| &trade.sides);
+        swapped.any(|side| side.items.iter().any(|offered| offered.id == item))
+            || state.trades.offers_of(self.character).contains(&item)
     }
 
     /// Offer an item of the player to the other one. Both are told, unless it's

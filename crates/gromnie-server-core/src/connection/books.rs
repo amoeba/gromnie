@@ -240,17 +240,32 @@ impl Connection {
     /// The client can't turn pages until there's an answer, unless the player opens
     /// the book again. So there always is one, even if it's late or a refusal.
     async fn handle_ask(&mut self, ask: Ask) -> Vec<Vec<u8>> {
+        let mut outputs = self.finish_started_work().await;
         // The client only waits for one answer, so it gave up on any before this.
         self.waiting = None;
         if !self.has_character() {
-            return Vec::new();
+            return outputs;
         }
         if !self.allow(&ask) {
             self.wait_with(ask);
-            return Vec::new();
+            return outputs;
         }
         let answer = self.work_on(&ask).await;
-        self.build_answer(&ask, answer)
+        outputs.extend(self.build_answer(&ask, answer));
+        outputs
+    }
+
+    /// If the server has started on what the client waits for, finish that and send
+    /// it. Otherwise a page could still be added to a book after the player did
+    /// something else with it.
+    pub(super) async fn finish_started_work(&mut self) -> Vec<Vec<u8>> {
+        match &mut self.waiting {
+            Some(waiting) if waiting.work.is_some() => {
+                let answer = waiting.answer().await;
+                self.finish_waiting_work(answer)
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the client may have this now. If so, that counts.
@@ -299,11 +314,14 @@ impl Connection {
     /// meantime.
     fn work_on(&self, ask: &Ask) -> impl Future<Output = Answer> + Send + 'static {
         let (character_id, name) = self.actor_identity();
+        let is_traded = matches!(ask, Ask::AddPage(id) if self.is_traded(*id));
         let (helper, ask) = (self.helper(), ask.clone());
         async move {
             match ask {
                 Ask::Page(ask) => Answer::Page(helper.find_page(character_id, &ask).await),
-                Ask::AddPage(id) => Answer::AddPage(helper.add_page(character_id, &name, id).await),
+                Ask::AddPage(id) => {
+                    Answer::AddPage(helper.add_page(character_id, &name, id, is_traded).await)
+                }
                 Ask::Book(id) => {
                     let open = helper.load_open(character_id, id).await;
                     Answer::Book(open.ok().flatten())
@@ -346,11 +364,15 @@ impl Connection {
     }
 
     /// Returns the same as `Answer::AddPage`.
-    async fn add_page(&self, character_id: u32, author: &str, id: u32) -> Option<(u32, Added)> {
+    async fn add_page(
+        &self,
+        character_id: u32,
+        author: &str,
+        id: u32,
+        is_traded: bool,
+    ) -> Option<(u32, Added)> {
         let book = self.find_book(character_id, id).await.ok().flatten()?;
         let number = book.pages.len() as u32;
-        // This comes after loading the book, as the player can offer it until then.
-        let is_traded = self.world.is_traded(character_id, id);
         if !book.is_writable || number >= book.max_pages || is_traded {
             return Some((number, Added::Refused));
         }
