@@ -26,6 +26,12 @@ const HEARING_RANGE: f64 = 96.0;
 /// the server walks a player to within 2 m. This one doesn't walk anyone, and
 /// it can be behind on where they are.
 const REACH: f64 = 5.0;
+/// How close a player has to be to a monster to hit it, in meters. It's ACE's
+/// `StickyDistance` (`Player_Melee.cs`), but between their centers.
+const STRIKING_RANGE: f64 = 4.0;
+/// From how far away a player walks up to what they attack, in meters. It's how far
+/// retail let clients walk for that before they gave up.
+pub(crate) const CHARGING_RANGE: f32 = 15.0;
 /// How near someone has to come to be seen. It's the size of a landblock.
 const SIGHT_RANGE: f64 = 192.0;
 /// How far away someone who's in sight has to go to get out of it. The
@@ -238,6 +244,24 @@ impl Position {
         self.is_within(REACH, other)
     }
 
+    pub(crate) fn can_strike(&self, other: &Self) -> bool {
+        self.is_within(STRIKING_RANGE, other)
+    }
+
+    pub(crate) fn can_charge(&self, other: &Self) -> bool {
+        self.is_within(f64::from(CHARGING_RANGE), other)
+    }
+
+    /// Whether `other` is to the right of where this faces, and whether it's in
+    /// front.
+    pub(crate) fn side_of(&self, other: &Self) -> [bool; 2] {
+        let [x, y, _] = self.offset_to(other);
+        // The same as `turn`, but the other way around
+        let [w, z] = self.heading.map(f64::from);
+        let (cos, sin) = (w * w - z * z, 2.0 * w * z);
+        [x * cos + y * sin > 0.0, y * cos - x * sin >= 0.0]
+    }
+
     /// Whether `other` is in sight, given whether it was already.
     pub(crate) fn can_see(&self, other: &Self, already: bool) -> bool {
         self.is_within(if already { LOST_RANGE } else { SIGHT_RANGE }, other)
@@ -294,6 +318,23 @@ pub(crate) struct Motion {
     pub(crate) runs: bool,
     /// Whether the player holds the jump key while standing still.
     pub(crate) charging_jump: bool,
+    /// Whether the character is ready to fight with bare hands. Only the server
+    /// changes it.
+    pub(crate) fights: bool,
+}
+
+impl Motion {
+    /// Standing still in the same stance.
+    pub(crate) fn standing(&self) -> Self {
+        Self {
+            fights: self.fights,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_standing(&self) -> bool {
+        *self == self.standing()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -389,7 +430,7 @@ impl Snapshot {
     /// Whether it does anything that others don't see in the jump. They see
     /// it stop first.
     fn moves_since(&self, jump: &Jump) -> bool {
-        self.motion != Motion::default() || self.sequences.gestures != jump.gestures
+        !self.motion.is_standing() || self.sequences.gestures != jump.gestures
     }
 }
 
@@ -467,8 +508,8 @@ impl Reader<'_> {
         let mut cursor = Cursor::new(self.0);
         let raw = RawMotionState::read(&mut cursor).ok()?;
         self.0 = self.0.get(cursor.position() as usize..)?;
-        // The stance doesn't matter, as others always see the same one. Each
-        // direction also has a key and a speed. ACE ignores them, except for
+        // The stance is left out, as only the server decides that: `follow` keeps
+        // it. Each direction also has a key and a speed. ACE ignores them, except for
         // how fast the mouse turns the character.
         let RawMotionState {
             forward_command: forward,
@@ -504,6 +545,7 @@ impl Reader<'_> {
             },
             runs: false,
             charging_jump: false,
+            fights: false,
         };
         let walks = !matches!(motion.forward, None | Some(Forward::Pose(_)));
         let motion = Motion {
@@ -655,6 +697,10 @@ pub(crate) struct Body {
     /// The number of the last position that its own client was told. Others
     /// aren't told as often, so theirs are numbered separately.
     own_position: u16,
+    /// The numbers of the last motion that its own client was told, and of the last
+    /// action in one. Others also get those that the client started itself.
+    own_movement: u16,
+    own_actions: u16,
     /// What its own client was told last about whether it's hidden. That's each
     /// time it's teleported.
     own_visibility: Visibility,
@@ -705,6 +751,8 @@ impl Body {
             last_reports: [None; 3],
             corrected_at: f64::NEG_INFINITY,
             own_position: 0,
+            own_movement: 0,
+            own_actions: 0,
             own_visibility: Visibility {
                 hidden: true,
                 number: 0,
@@ -814,7 +862,10 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
-                self.state.motion = motion;
+                self.state.motion = Motion {
+                    fights: self.state.motion.fights,
+                    ..motion
+                };
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
                 if self.resumes_at.is_none() {
@@ -935,9 +986,74 @@ impl Body {
         self.has_news = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_jump(&mut self, jump: Option<Jump>) {
+        self.state.jump = jump;
+    }
+
+    /// Stop, but stay ready to fight.
+    fn stand(&mut self) {
+        self.state.motion = self.state.motion.standing();
+    }
+
+    /// Get ready to fight with bare hands, or stop that. Returns what to tell its
+    /// own client, which needs to hear it even if nothing changed.
+    pub(crate) fn fight(&mut self, fights: bool) -> Snapshot {
+        if self.state.motion.fights != fights {
+            self.state.motion.fights = fights;
+            bump(&mut self.state.sequences.movement);
+            self.has_news = true;
+        }
+        self.take_control()
+    }
+
+    /// Swing at something. Returns what to tell its own client, and what to tell
+    /// others, who also hear where it is.
+    pub(crate) fn strike(&mut self) -> [Snapshot; 2] {
+        self.stand_for_fight();
+        self.state.gestures.skip();
+        self.state.sequences.gestures = self.state.gestures.count();
+        bump(&mut self.own_actions);
+        [self.take_control(), self.state]
+    }
+
+    /// Walk up to something to hit it. Returns the same as `strike`, but nothing for
+    /// others if they heard too much already: a client can ask for this at any time.
+    pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {
+        self.stand_for_fight();
+        self.state.run_rate = self.run_rate;
+        let own = self.take_control();
+        if self.news.spend(now, 1.0) {
+            (own, Some(self.state))
+        } else {
+            self.has_news = true;
+            (own, None)
+        }
+    }
+
+    /// Stop for something in a fight that others are told with where it is.
+    fn stand_for_fight(&mut self) {
+        self.stand();
+        bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.position);
+        self.told = self.state.position;
+        self.needs_position = self.state.sequences.position;
+    }
+
+    /// The server says how the character moves now. Returns what to tell its client,
+    /// with the numbers of the motion and the action.
+    fn take_control(&mut self) -> Snapshot {
+        bump(&mut self.own_movement);
+        bump(&mut self.state.sequences.server_control);
+        let mut state = self.state;
+        state.sequences.movement = self.own_movement;
+        state.sequences.gestures = self.own_actions;
+        state
+    }
+
     /// Others have to know where it is after this.
     fn stop(&mut self) {
-        self.state.motion = Motion::default();
+        self.stand();
         self.state.jump = None;
         self.hidden_since = None;
         self.resumes_at = None;
@@ -1006,26 +1122,30 @@ impl Body {
     }
 
     /// Clap while crafting. If that happens too often, others don't see each time.
-    pub(crate) fn clap(&mut self, now: f64) {
-        bump(&mut self.state.sequences.server_control);
+    /// Returns what to tell its own client.
+    pub(crate) fn clap(&mut self, now: f64) -> Snapshot {
         if self.gestures.spend(now, 1.0) {
             self.state.gestures.clap();
             self.state.sequences.gestures = self.state.gestures.count();
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
         }
+        bump(&mut self.own_actions);
+        self.take_control()
     }
 
     /// Stop, and start the animation for logging off. Someone who was hidden
-    /// shows.
-    pub(crate) fn log_out(&mut self) {
+    /// shows. Returns what to tell its own client.
+    pub(crate) fn log_out(&mut self) -> Snapshot {
         if self.loading {
             self.show();
         }
+        self.state.motion.fights = false;
         self.stop();
         self.state.gestures.log_out();
         self.state.sequences.gestures = self.state.gestures.count();
-        bump(&mut self.state.sequences.server_control);
+        bump(&mut self.own_actions);
+        self.take_control()
     }
 
     /// Whether the client has to be told that its character isn't hidden
@@ -1101,6 +1221,22 @@ mod tests {
             force_position: 0,
             airborne: false,
         }
+    }
+
+    #[test]
+    fn sides_are_seen_from_the_one_who_was_hit() {
+        // A drudge in a capture faced almost north, and the player was at its left
+        // and behind it.
+        let place = |x, y, heading| Position {
+            origin: [x, y, 0.0],
+            heading,
+            ..Position::HOLTBURG
+        };
+        let drudge = place(111.2, 158.8, [0.9994, 0.0333]);
+        let player = place(109.2, 157.5, [1.0, 0.0]);
+        assert_eq!(drudge.side_of(&player), [false, false]);
+        let east = place(111.2, 158.8, [0.5_f32.sqrt(), -(0.5_f32.sqrt())]);
+        assert_eq!(east.side_of(&place(115.0, 157.0, [1.0, 0.0])), [true, true]);
     }
 
     // These are messages of retail clients, from captures of January 2017.

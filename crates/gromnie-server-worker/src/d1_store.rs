@@ -997,13 +997,10 @@ impl Store for D1Store {
         character_id: u32,
         contract: u32,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
-        Box::pin(async move {
+        Box::pin(SendFuture::new(async move {
             let key = [character_id.into(), contract.into()];
-            let stmt = self.shard.prepare(contracts::abandon(None));
-            let stmt = stmt.bind(&key).map_err(err)?;
-            SendFuture::new(stmt.run()).await.map_err(err)?;
-            Ok(())
-        })
+            self.run_on_shard(&contracts::abandon(None), &key).await
+        }))
     }
 
     fn hand_in<'a>(

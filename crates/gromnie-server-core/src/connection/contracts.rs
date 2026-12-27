@@ -1,5 +1,6 @@
 //! What the client is told about contracts, and abandoning them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use asheron_rs::enums::{ContractStage, GameEvent};
@@ -11,6 +12,7 @@ use asheron_rs::types::{ContractTracker, ContractTrackerTable, PackableHashTable
 use super::Connection;
 use crate::contracts::{Contract, Tracker};
 use crate::protocol;
+use crate::store::StoreError;
 
 /// How many buckets the client's table has, as in all 2,164 that retail sent in the
 /// captures.
@@ -34,7 +36,7 @@ impl Connection {
             let (all, problems) = self.world.contracts(&*self.store).await?;
             problems.iter().for_each(|problem| self.log(problem));
             let tracked = self.store.tracked(id).await?;
-            Ok::<_, crate::store::StoreError>(Tracker::new(tracked, all))
+            Ok::<_, StoreError>(Tracker::new(tracked, all))
         };
         let loaded = loaded.await;
         loaded
@@ -47,7 +49,7 @@ impl Connection {
     pub(super) fn build_contracts(&mut self) -> Vec<Vec<u8>> {
         let contracts = self.flow.tracker.contracts();
         let contracts = contracts.map(|(it, stage)| (it.number(), describe(it, stage)));
-        let table: std::collections::HashMap<_, _> = contracts.collect();
+        let table: HashMap<_, _> = contracts.collect();
         let Some(count) = u16::try_from(table.len()).ok().filter(|count| *count > 0) else {
             return Vec::new();
         };
@@ -124,6 +126,9 @@ impl Connection {
             return Vec::new();
         }
         self.log(&format!("ABANDONED_CONTRACT {contract} by {character_id}"));
+        for talk in &mut self.flow.talks {
+            talk.forget_contract(contract);
+        }
         match self.flow.tracker.remove(contract) {
             Some((contract, stage)) => self.build_contract(&contract, stage, true, false),
             None => Vec::new(),

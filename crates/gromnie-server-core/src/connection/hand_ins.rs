@@ -68,6 +68,8 @@ enum News {
     Contract(Arc<Contract>),
     /// The player did this quest, which their contracts can be about.
     Stamp(String),
+    /// Only its pause is left.
+    Nothing,
 }
 
 /// What an NPC gives, in the order of its steps.
@@ -94,6 +96,16 @@ impl Talk {
             _ => 0,
         });
         experience.sum()
+    }
+
+    /// The player abandoned this contract, so it isn't theirs anymore when the NPC gets
+    /// to it.
+    pub(super) fn forget_contract(&mut self, number: u32) {
+        for line in &mut self.lines {
+            if matches!(&line.news, News::Contract(contract) if contract.number() == number) {
+                line.news = News::Nothing;
+            }
+        }
     }
 
     /// How long until the next line.
@@ -516,7 +528,7 @@ impl Connection {
             Some(News::Gift(label, item)) => self.build_npc_gift(&npc, &label, item),
             Some(News::Contract(contract)) => self.build_new_contract(contract),
             Some(News::Stamp(quest)) => self.build_stamped(quest),
-            None => Vec::new(),
+            Some(News::Nothing) | None => Vec::new(),
         }
     }
 

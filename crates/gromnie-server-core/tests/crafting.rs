@@ -9,7 +9,7 @@ mod common;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use asheron_rs::enums::{Command, GameAction, GameEvent, S2CMessage, WeenieError};
+use asheron_rs::enums::{CombatMode, Command, GameAction, GameEvent, S2CMessage, WeenieError};
 use asheron_rs::gameevents::{CommunicationTransientString, CommunicationWeenieError, ItemUseDone};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::MovementData;
@@ -553,6 +553,10 @@ async fn others_see_the_clap() {
     assert_eq!(read_answers(&ari.pushed()), []);
 }
 
+fn motion(received: &[Received]) -> MovementSetObjectMovement {
+    read(only(received, S2CMessage::MovementSetObjectMovement as u32))
+}
+
 /// Logging off is another motion of the player's own character, so its number has
 /// to be higher.
 #[tokio::test]
@@ -560,9 +564,6 @@ async fn the_logout_animation_comes_after_the_claps() {
     let test = Test::new().await;
     let flour = test.give(FLOUR, 2).await;
     let mut ari = test.play().await;
-    let motion = |received: &[Received]| -> MovementSetObjectMovement {
-        read(only(received, S2CMessage::MovementSetObjectMovement as u32))
-    };
     let clap = motion(&ari.send(use_on(flour, flour)).await);
     let log_out = motion(&ari.start_log_off().await);
     let numbers = [clap, log_out].map(|event| match event.movement_data {
@@ -722,4 +723,43 @@ async fn items_that_cannot_be_read_after_the_clap_are_not_used() {
     assert_eq!(read_answers(&ari.wake().await), done);
     failing.store(false, Ordering::Relaxed);
     assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+}
+
+/// Say whether the character is ready to fight.
+async fn fight(player: &mut Player, mode: CombatMode) -> Vec<Received> {
+    let kind = GameAction::CombatChangeCombatMode;
+    player.send(action(kind, &[mode.bits()])).await
+}
+
+/// As in ACE (`RecipeManager.UseObjectOnTarget`).
+#[tokio::test]
+async fn nobody_crafts_while_ready_to_fight() {
+    let test = Test::new().await;
+    let flour = test.give(FLOUR, 3).await;
+    let water = test.give(WATER, 2).await;
+    let mut ari = test.play().await;
+    fight(&mut ari, CombatMode::MELEE).await;
+    assert_eq!(
+        craft(&mut ari, flour, water).await,
+        [Done(WeenieError::YouMustBeInPeaceModeToTrade)]
+    );
+    fight(&mut ari, CombatMode::NON_COMBAT).await;
+    let made = Item(Told::Text("You make dough.".into()));
+    assert!(craft(&mut ari, flour, water).await.contains(&made));
+}
+
+/// The client ignores motions with old numbers.
+#[tokio::test]
+async fn claps_and_changes_of_stance_share_their_numbers() {
+    let test = Test::new().await;
+    let flour = test.give(FLOUR, 3).await;
+    let mut ari = test.play().await;
+    let number = |received: &[Received]| match motion(received).movement_data {
+        MovementData::Type0(data) => data.object_movement_sequence,
+        other => panic!("{other:?}"),
+    };
+    let ready = number(&fight(&mut ari, CombatMode::MELEE).await);
+    let calm = number(&fight(&mut ari, CombatMode::NON_COMBAT).await);
+    let clap = number(&ari.send(use_on(flour, flour)).await);
+    assert_eq!([ready, calm, clap], [1, 2, 3]);
 }

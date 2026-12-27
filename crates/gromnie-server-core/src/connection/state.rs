@@ -181,9 +181,6 @@ pub(crate) struct FlowState {
     pub(crate) talks: Vec<Talk>,
     /// The player's contracts, as far as the client knows.
     pub(crate) tracker: Tracker,
-    /// The number of the last motion of the player's own character that the client
-    /// was told.
-    pub(crate) own_motions: u16,
     /// How often the player can choose a title.
     pub(crate) title_changes: Throttle,
     /// When the character was created, in seconds.
@@ -257,7 +254,6 @@ impl FlowState {
             motion_table_sequence: 0,
             talks: Vec::new(),
             tracker: Tracker::default(),
-            own_motions: 0,
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
@@ -294,7 +290,6 @@ impl FlowState {
         self.login_complete = false;
         self.at_barber = false;
         self.motion_table_sequence = 0;
-        self.own_motions = 0;
         self.item_sequences.clear();
         self.load = Load::default();
         self.wardrobe = Wardrobe::default();

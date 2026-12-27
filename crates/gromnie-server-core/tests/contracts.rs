@@ -95,6 +95,34 @@ async fn an_npc_can_give_a_contract_and_nothing_else() {
     assert_eq!(contracts(&ari.enter(test.ari).await), Some(has));
 }
 
+/// Otherwise the client would show one that's gone at the next login.
+#[tokio::test]
+async fn a_contract_that_is_abandoned_in_time_is_not_given_again() {
+    let gives = EmoteRecord {
+        category: EmoteCategory::UseEmoteCategory as u32,
+        action: EmoteType::AddContractEmoteType as u32,
+        amount: PATHWARDEN,
+        delay: 1.0,
+        ..Default::default()
+    };
+    let npc = NpcRecord {
+        emotes: vec![gives],
+        ..near("Alcott")
+    };
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let mut ari = test.server.enter("alice", test.ari).await;
+    ari.pushed();
+    assert_eq!(talk(&mut ari, &npc).await, [starts(PATHWARDEN)]);
+    tell(&mut ari, use_npc(&npc)).await;
+    let gone = [ends(PATHWARDEN, NEW)];
+    assert_eq!(tell(&mut ari, abandon(PATHWARDEN)).await, gone);
+    assert_eq!(next(&mut ari).await, (1.0, vec![]));
+    let tracked = test.store.inner.tracked(test.ari).await.unwrap();
+    assert_eq!(tracked.contracts, []);
+    // The next one counts again.
+    assert_eq!(talk(&mut ari, &npc).await, [starts(PATHWARDEN)]);
+}
+
 /// It's stored before the NPC says anything.
 #[tokio::test]
 async fn those_who_leave_while_an_npc_talks_have_their_contract() {

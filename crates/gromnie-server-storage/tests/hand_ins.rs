@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use asheron_rs::enums::ContractId;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::Tracked;
 use gromnie_server_core::experience::CharacterStats;
@@ -21,9 +22,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 const AXE: u32 = 5027;
 const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
-/// Find the Barkeeper, and Find the Pathwarden
-const CONTRACT: u32 = 185;
-const OTHER_CONTRACT: u32 = 189;
+const CONTRACT: u32 = ContractId::Contract185FindTheBarkeeper as u32;
+const OTHER_CONTRACT: u32 = ContractId::Contract189FindThePathwarden as u32;
 const QUEST: &str = "BartenderFound1111";
 const NOON: f64 = 1_798_286_400.25;
 
