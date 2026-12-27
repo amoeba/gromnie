@@ -134,6 +134,8 @@ pub(crate) enum News {
     Assessed(String),
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
+    /// It may be time for what the player waits for to turn the pages of a book.
+    PageDue,
     /// Someone tried to give this player something, but they don't want gifts.
     Offered {
         from: String,
@@ -309,6 +311,9 @@ struct State {
     examinations: Throttle,
     /// By account.
     uses: Throttle,
+    /// NPCs who take something, and when they're done with it. `None` is while it's
+    /// being stored: see `npcs::Talking`.
+    talking: HashMap<u32, Option<f64>>,
     /// By account.
     haircuts: Throttle,
     /// By account.
@@ -358,6 +363,9 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
+    /// Whether the player waits to turn the pages of a book, and hasn't got
+    /// `News::PageDue` for it.
+    waits_for_page: bool,
     /// What others did with the player since the last look.
     deliveries: Vec<Delivery>,
     refuses_gifts: bool,
@@ -396,6 +404,7 @@ impl Default for World {
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
+                talking: HashMap::new(),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
@@ -444,6 +453,12 @@ impl World {
         state.announce_all(now);
         state.tell_friends(now);
         state.expire_offers(now);
+        for session in state.sessions.values_mut() {
+            // If the mailbox is full, this has to wait for another call.
+            if session.waits_for_page {
+                session.waits_for_page = session.mailbox.try_send(News::PageDue).is_err();
+            }
+        }
     }
 
     /// The same, for a host where every connection does it. It costs no more
@@ -619,6 +634,7 @@ impl World {
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
+                waits_for_page: false,
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
                 held: Vec::new(),
@@ -895,6 +911,15 @@ impl Presence {
                 outbox.retain(|(id, event)| !matches!(event, Event::Chat { .. }) || !blocks(id));
             }
             state.deliver(outbox);
+        }
+    }
+
+    /// Get `News::PageDue` when the world is next kept current.
+    pub(crate) fn wait_for_page(&self) {
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.waits_for_page = true;
         }
     }
 
@@ -1398,6 +1423,23 @@ mod tests {
         }
         assert!(news.contains(&News::Players), "{news:?}");
         assert_eq!(names(&watcher.look(0.0)), ["+2"]);
+    }
+
+    #[test]
+    fn a_full_mailbox_does_not_lose_the_page_that_a_player_waits_for() {
+        let world = Arc::new(World::new());
+        let mut reader = enter(&world, fellow(1), 0);
+        for _ in 0..MAILBOX_SIZE {
+            reader.act(0.0, Action::SetOpen(true)); // An error, without a fellowship
+        }
+        reader.wait_for_page();
+        world.expire(0.0);
+        let mut news = std::iter::from_fn(|| reader.try_next());
+        assert!(news.all(|news| news != News::PageDue), "there was no room");
+        world.expire(1.0);
+        assert_eq!(reader.try_next(), Some(News::PageDue));
+        world.expire(2.0);
+        assert_eq!(reader.try_next(), None, "once is enough");
     }
 
     #[test]

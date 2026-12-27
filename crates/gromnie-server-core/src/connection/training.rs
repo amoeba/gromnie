@@ -75,10 +75,10 @@ impl Connection {
         playing
     }
 
-    /// `update_stats` for a request to train something, unless the player is
-    /// replaced while the store is busy. A write that began before that can
-    /// still succeed, but not if the new session changed something: then it
-    /// fails, and the next attempt notices it here.
+    /// `update_stats` for a request to train something, unless another connection
+    /// plays the character by then. One that comes later waits until it's stored. If
+    /// that takes so long that it doesn't wait anymore, this can still succeed, but not
+    /// if the new session changed something: then the next attempt notices it here.
     pub(crate) async fn train<T>(
         &self,
         character_id: u32,

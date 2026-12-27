@@ -1,4 +1,4 @@
-//! Giving items to other players. For NPCs, see `quests`.
+//! Giving items to other players. For NPCs, see `hand_ins`.
 
 use asheron_rs::enums::{CharacterOptions1, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryGiveObjectRequest;

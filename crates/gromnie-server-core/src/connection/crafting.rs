@@ -13,6 +13,7 @@ use asheron_rs::gameevents::CommunicationWeenieError;
 
 use super::Connection;
 use super::items::{parse, total_burden};
+use super::waking::time_left;
 use crate::items::Item;
 use crate::items::deals::NoDeal;
 use crate::items::moves::Inventory;
@@ -35,6 +36,12 @@ pub(super) struct Crafting {
     source: u32,
     target: u32,
     ends_at: f64,
+}
+
+impl Crafting {
+    pub(super) fn time_left(&self, now: f64) -> Duration {
+        time_left(self.ends_at, now, CLAP_TIME)
+    }
 }
 
 /// What a player wants to use on what, with everything else that they have.
@@ -81,31 +88,8 @@ impl Connection {
         self.clap()
     }
 
-    /// How long until the character is done with what it's doing. A host should call
-    /// `wake` then. This changes with every datagram.
-    pub fn wakes_in(&self) -> Option<Duration> {
-        let left = self.crafting.as_ref()?.ends_at - (self.now_fn)();
-        // If it's more, someone set the clock back.
-        let left = Some(left).filter(|left| (0.0..=CLAP_TIME).contains(left));
-        Some(Duration::from_secs_f64(left.unwrap_or(0.0)))
-    }
-
-    /// Finish what the character was doing, if it's time for that. Returns the
-    /// datagrams to send to the client. Unlike `next_push`, this must not be
-    /// cancelled, or the client doesn't find out what happened.
-    pub async fn wake(&mut self) -> Vec<Vec<u8>> {
-        if self.wakes_in() != Some(Duration::ZERO) {
-            return Vec::new();
-        }
-        match self.crafting.take() {
-            // Another connection may play the character now.
-            Some(crafting) if self.is_in_world() => self.finish_craft(&crafting).await,
-            _ => Vec::new(),
-        }
-    }
-
     /// The clap is over. A lot can have happened to the items in the meantime.
-    async fn finish_craft(&mut self, crafting: &Crafting) -> Vec<Vec<u8>> {
+    pub(super) async fn finish_craft(&mut self, crafting: &Crafting) -> Vec<Vec<u8>> {
         let attempt = self.attempt(crafting.source, crafting.target).await;
         let found = match attempt {
             Ok(attempt) => self.find_recipe(&attempt).await.map(|it| (attempt, it)),

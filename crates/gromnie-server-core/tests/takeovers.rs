@@ -15,6 +15,8 @@ use common::vendors::{APPLES, buy, sell, vendor};
 use common::*;
 use gromnie_server_core::store::Store;
 
+const LETTER: u32 = 30492;
+
 /// Two players next to each other, and what the first one does.
 struct Scene {
     test: Test,
@@ -31,23 +33,25 @@ enum Act {
     Wake,
 }
 
-/// Ari has 5 apples, 100 pyreals, a flour and a water. Bo has 4 loaves.
+/// Ari has 5 apples, 100 pyreals, a flour, a water, and the letter that Flinrala wants. Bo has 4 loaves.
 struct Things {
     ari: u32,
     apples: u32,
     flour: u32,
     water: u32,
+    letter: u32,
     bread: u32,
 }
 
 async fn meet() -> (Test, Player, Player, u32, Things) {
-    let test = Test::with_npcs(vec![vendor()]).await;
+    let test = Test::with_npcs(vec![vendor(), flinrala()]).await;
     let bo = test.server.add("bob", "Bo").await;
     let things = Things {
         ari: test.ari,
         apples: test.give(APPLE, 5).await,
         flour: test.give(FLOUR, 1).await,
         water: test.give(WATER, 1).await,
+        letter: test.give(LETTER, 1).await,
         bread: test.give_to("Bo", BREAD, 4).await,
     };
     test.give(PYREAL, 100).await;
@@ -203,6 +207,10 @@ async fn check(replaced: Replaced, set: impl AsyncFn() -> Scene) {
         received.extend(other.pushed());
         let now = stored(test, id).await;
         assert_eq!(knows(id, &received), now, "{replaced:?} after {uses} uses");
+        received.retain(|(opcode, _)| *opcode == S2CMessage::QualitiesPrivateUpdateInt64 as u32);
+        let stats = test.store.inner.get_stats(id).await.unwrap().unwrap();
+        let experience = Told::Experience(stats.total_experience as i64);
+        assert!(told(&received).contains(&experience), "after {uses} uses");
     }
 }
 
@@ -224,6 +232,14 @@ async fn a_new_client_knows_what_was_bought_and_sold() {
     check(Replaced::Ari, || doing(|_, _| buy(&[(APPLES, 2)]))).await;
     check(Replaced::Ari, || {
         doing(|things, _| sell(&[(things.apples, 2)]))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_new_client_knows_what_an_npc_took_and_gave() {
+    check(Replaced::Ari, || {
+        doing(|things, _| give(flinrala().id, things.letter, 1))
     })
     .await;
 }

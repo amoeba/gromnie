@@ -338,6 +338,27 @@ async fn someone_who_was_replaced_changes_nothing() {
     assert_eq!(stored(&shop.server, shop.id).await, before);
 }
 
+/// Whenever another connection takes over, its client shows what's stored.
+#[tokio::test]
+async fn a_new_client_shows_the_look_that_was_stored() {
+    let mut has_waited = false;
+    for uses in 0.. {
+        let mut shop = Shop::new(CHOICE).await;
+        shop.open().await;
+        let mut other = shop.server.log_in("Bones").await;
+        let finishing = shop.player.send(finish(NEW_FORM));
+        let Ok(finishing) = shop.store.pause_after(uses, finishing) else {
+            assert!(has_waited);
+            return;
+        };
+        let (_, received, waited) = interrupt(finishing, other.enter(shop.id)).await;
+        has_waited |= waited;
+        let mut later = shop.server.log_in("Bones").await;
+        let stored = look(&later.enter(shop.id).await, shop.id);
+        assert_eq!(look(&received, shop.id), stored, "after {uses} uses");
+    }
+}
+
 #[tokio::test]
 async fn the_barber_doesnt_open_for_someone_who_was_replaced() {
     let mut shop = Shop::new(CHOICE).await;

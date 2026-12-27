@@ -142,7 +142,7 @@ impl Connection {
         self.flow.client_keys = Some(PacketKeys::new(incoming_seed));
 
         // The retail client requires the connect request to carry sequence 0
-        // (retail: ClientNet::HandleConnectionRequest); the low 16 bits of the
+        // (retail: SharedNet::ProcessNewSeqNum); the low 16 bits of the
         // server's seconds are the header time, as ACE does.
         Some(protocol::build_connect_request_packet(
             protocol::ConnectRequestParams {
