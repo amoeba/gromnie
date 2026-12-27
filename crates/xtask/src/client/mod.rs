@@ -390,6 +390,7 @@ impl Client {
         fs::create_dir_all(dir()?.join("prefixes"))?;
         let prefix = self.prefix()?;
         clone_prefix(source, &prefix)?;
+        self.quiet_rendering()?;
 
         spawn(
             Command::new("alembic")
@@ -414,6 +415,16 @@ impl Client {
         self.window = window.handle;
         self.wine_pid = window.pid;
         self.wait_for_character_screen(true)
+    }
+
+    /// Turns off Wine's separate Direct3D thread, only in the clone. It keeps more than
+    /// half a processor core busy, even while it waits.
+    fn quiet_rendering(&self) -> Result<()> {
+        let key = r"HKCU\Software\Wine\Direct3D";
+        let value = ["/v", "csmt", "/t", "REG_DWORD", "/d", "0", "/f"];
+        output(self.wine()?.args(["reg", "add", key]).args(value))
+            .context("couldn't change Wine's settings")?;
+        Ok(())
     }
 
     /// The client's process id in macOS, while it's running.

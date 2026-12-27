@@ -77,8 +77,13 @@ fn a_player_can_be_driven_from_login_to_chat() {
         "Talk from Harness (1342177281): hello from the harness",
     );
 
-    // The character is still there after a restart.
     client(&["stop"]);
+    // Wine writes its settings when it ends.
+    let settings = fs::read(dir.join("prefixes/harness/user.reg")).unwrap();
+    let settings = String::from_utf8_lossy(&settings);
+    assert!(settings.contains("\"csmt\"=dword:00000000"));
+
+    // The character is still there after a restart.
     client(&["start"]);
     client(&["enter-world"]);
     client(&["chat", "back again"]);
