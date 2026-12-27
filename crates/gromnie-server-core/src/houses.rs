@@ -4,8 +4,9 @@
 //! the same class sell on the same terms: `house_terms` and `house_costs`. See
 //! `fixtures` for where the crystals and the houses are.
 //!
-//! `house_objects` says which object stands for which house. See `ownership` for who
-//! owns them.
+//! `house_objects` says which object stands for which house, and where those go who
+//! have to leave it. `house_cells` has the cells that belong to it: its rooms and its
+//! yard. See `ownership` for who owns them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +16,8 @@ use serde::Deserialize;
 
 use crate::fixtures::FixtureRecord;
 use crate::items::definitions::Definition;
-use crate::npcs::{ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, table, table_name};
+use crate::movement::Position;
+use crate::npcs::{ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, table, table_name};
 
 /// The crystals of cottages that cost an Iron Heart.
 pub(crate) const CRYSTAL_CLASS: u32 = 11711;
@@ -41,6 +43,45 @@ pub struct CostRecord {
     /// The class of the item.
     pub item: u32,
     pub amount: u32,
+}
+
+/// The house that an object stands for, as it's stored.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct GroundsRecord {
+    /// As in `HouseRecord::number`.
+    pub house: u32,
+    /// Those that the client's data reserves for the house: only its owner and guests
+    /// can go in. Outdoors, a cell is 24 m wide.
+    pub cells: Vec<u32>,
+    /// Where others go who are in there, in the same way as a fixture's place.
+    pub cell: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub qw: f32,
+    pub qz: f32,
+}
+
+/// What belongs to a house.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Grounds {
+    pub(crate) house: u32,
+    pub(crate) cells: Vec<u32>,
+    pub(crate) exit: Position,
+}
+
+impl GroundsRecord {
+    /// `None` if nobody could go to the place outside, or if it's inside.
+    pub(crate) fn grounds(self) -> Option<Grounds> {
+        let turn = [self.qw, 0.0, 0.0, self.qz];
+        let exit = Position::new(self.cell, [self.x, self.y, self.z], turn)?;
+        let is_outside = !self.cells.contains(&exit.cell);
+        is_outside.then_some(Grounds {
+            house: self.house,
+            cells: self.cells,
+            exit,
+        })
+    }
 }
 
 /// What a crystal sells, and for what.
@@ -104,14 +145,55 @@ pub(crate) fn temporary(number: u32) -> HouseRecord {
     }
 }
 
+/// What belongs to one of Evensong Settlement's cottages.
+///
+/// The cells are those that the last client's `client_cell_1.dat` reserves for each: the
+/// table of landblock 0xB2B3 for the yards, and the rooms' own entries. The place
+/// outside is that of the settlement's boot spot in ACE-World-Database, 0x7B2B30AA. In
+/// Verdantine's captures, someone was put on the boot spot of their landblock.
+pub(crate) fn temporary_grounds(number: u32) -> GroundsRecord {
+    let (yard, first, last) = match number {
+        127 => (0x0B, 0x130, 0x137),
+        128 => (0x0D, 0x138, 0x13E),
+        129 => (0x0F, 0x100, 0x108),
+        130 => (0x1F, 0x109, 0x111),
+        131 => (0x2F, 0x112, 0x118),
+        132 => (0x2D, 0x119, 0x11F),
+        133 => (0x2B, 0x120, 0x126),
+        134 => (0x1B, 0x127, 0x12F),
+        _ => unreachable!("there's no such cottage"),
+    };
+    let cells = std::iter::once(yard).chain(first..=last);
+    GroundsRecord {
+        house: number,
+        cells: cells.map(|cell| 0xB2B3_0000 | cell).collect(),
+        cell: 0xB2B3_001D,
+        x: 76.5724,
+        y: 118.478,
+        z: 116.079,
+        qw: 0.976042,
+        qz: 0.217582,
+    }
+}
+
 // The columns of the tables, apart from `temporary`.
 const HOUSES: [(&str, Column); 2] = [
     ("crystal", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
     ("number", ANY),
 ];
-const OBJECTS: [(&str, Column); 2] = [
+const OBJECTS: [(&str, Column); 8] = [
     ("object", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
     ("house", ANY),
+    ("cell", ANY),
+    ("x", LENGTH),
+    ("y", LENGTH),
+    ("z", LENGTH),
+    ("qw", LENGTH),
+    ("qz", LENGTH),
+];
+const CELLS: [(&str, Column); 2] = [
+    ("cell", ANY),
+    ("object", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
 ];
 const TERMS: [(&str, Column); 3] = [
     ("class", CLASS),
@@ -147,13 +229,23 @@ pub(crate) fn schema(prefix: Option<&str>, fixtures: &[FixtureRecord]) -> String
             costs.push(format!("{class}, {rent}, {place}, {item}, {amount}"));
         }
     }
-    let objects = fixtures
+    let grounds = fixtures
         .iter()
-        .filter_map(|it| Some((it.id, it.stands_for?)));
-    let objects = objects.map(|(id, number)| format!("{id}, {number}"));
-    let objects: Vec<_> = objects.collect();
+        .filter_map(|it| Some((it.id, it.grounds.as_ref()?)));
+    let (mut objects, mut cells) = (Vec::new(), Vec::new());
+    for (id, it) in grounds {
+        let place = [it.x, it.y, it.z, it.qw, it.qz].map(|number| format!("{number:?}"));
+        objects.push(format!(
+            "{id}, {}, {}, {}",
+            it.house,
+            it.cell,
+            place.join(", ")
+        ));
+        cells.extend(it.cells.iter().map(|cell| format!("{cell}, {id}")));
+    }
     [
         table(&table_name(prefix, "house_objects"), &OBJECTS, 1, &objects),
+        table(&table_name(prefix, "house_cells"), &CELLS, 1, &cells),
         table(&table_name(prefix, "houses"), &HOUSES, 1, &numbers),
         table(&table_name(prefix, "house_terms"), &TERMS, 1, &terms),
         table(&table_name(prefix, "house_costs"), &COSTS, 3, &costs),
@@ -161,11 +253,17 @@ pub(crate) fn schema(prefix: Option<&str>, fixtures: &[FixtureRecord]) -> String
     .join(" ")
 }
 
-/// An expression: the number of the house that the object with the ID `id` stands for, or
-/// null.
-pub(crate) fn select_number(prefix: Option<&str>, id: &str) -> String {
-    let objects = table_name(prefix, "house_objects");
-    format!("(SELECT house FROM {objects} WHERE object = {id})")
+/// An expression: the `GroundsRecord` of the object with the ID `id`, as JSON, or null.
+pub(crate) fn select_grounds(prefix: Option<&str>, id: &str) -> String {
+    let [objects, cells] = ["house_objects", "house_cells"].map(|name| table_name(prefix, name));
+    let fields = OBJECTS[1..].iter();
+    let fields: Vec<_> = fields
+        .map(|(name, _)| format!("'{name}', {name}"))
+        .collect();
+    let fields = fields.join(", ");
+    format!(
+        "json((SELECT json_object({fields}, 'cells', json((SELECT json_group_array(cell) FROM (SELECT cell FROM {cells} WHERE object = {id} ORDER BY cell)))) FROM {objects} WHERE object = {id}))"
+    )
 }
 
 /// An expression: the `HouseRecord` of the crystal with the ID `id` and the class
@@ -182,6 +280,17 @@ pub(crate) fn select(prefix: Option<&str>, id: &str, class: &str) -> String {
 mod tests {
     use super::*;
     use crate::items::definitions;
+
+    #[test]
+    fn people_can_only_leave_to_a_place_outside() {
+        let known = temporary_grounds(130);
+        assert_eq!(known.clone().grounds().unwrap().house, 130);
+        let mut inside = known.clone();
+        inside.cells.push(inside.cell);
+        assert_eq!(inside.grounds(), None);
+        let nowhere = GroundsRecord { cell: 0, ..known };
+        assert_eq!(nowhere.grounds(), None);
+    }
 
     #[test]
     fn an_offer_needs_a_kind_and_known_items() {

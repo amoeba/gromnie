@@ -187,6 +187,7 @@ impl Connection {
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
+                Sighting::Evicted(evicted) => self.build_evicted(evicted),
                 Sighting::Shown(shown) => {
                     let (id, _) = self.actor_identity();
                     self.build_visibility(id, shown)

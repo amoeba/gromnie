@@ -213,6 +213,13 @@ house's object by its ID, and lets nobody in without it, so keep retail's IDs.
 `houses` says which house a crystal sells, by retail's number. `house_terms` and
 `house_costs` have the level that a buyer needs and what the house costs, for all
 crystals of a class. The items have to be in `item_definitions`.
+`house_objects` says which house an object stands for, and where those go who have to
+leave it. `house_cells` has the cells of the house and its yard. Those are the ones
+that the client's own data reserves for it, so there's no point in changing them.
+
+`owned_houses` in the shard database says who owns a house, and `house_purchases`
+when each account last bought one: it can't buy another for 30 days. To free a house,
+stop the server and delete its row in `owned_houses`.
 
 ## Spells
 

@@ -11,6 +11,7 @@ use super::homes::{self, Homes};
 use super::view::{Outlook, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::fixtures::{Fixture, Kind};
+use crate::houses::Grounds;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
@@ -202,6 +203,15 @@ impl World {
         let crystal =
             parts.find(|it| matches!(&it.kind, Kind::Crystal(offer) if offer.number == house));
         crystal.cloned()
+    }
+
+    /// The house that this cell belongs to.
+    pub(super) fn grounds_at(&self, cell: u32) -> Option<&Grounds> {
+        let mut grounds = self.fixtures.all().filter_map(|it| match &it.kind {
+            Kind::House(grounds) => grounds.as_ref(),
+            _ => None,
+        });
+        grounds.find(|it| it.cells.contains(&cell))
     }
 
     /// Close the doors that were open for long enough.

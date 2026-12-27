@@ -252,6 +252,8 @@ pub(crate) enum TellError {
 /// A change in what a player sees.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
+    /// The player had to leave a house.
+    Evicted(homes::Evicted),
     /// The player's own character isn't hidden anymore.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
@@ -419,6 +421,8 @@ struct Session {
     leaves_at: Option<f64>,
     /// When the character last went through a portal.
     passed_portal_at: Option<f64>,
+    /// The character had to leave a house, and its client doesn't know yet.
+    evicted: Option<homes::Evicted>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -643,6 +647,11 @@ impl World {
         clock.put_back(unsaved.seconds);
         // The session before it can have moved after `place` was stored.
         let place = unsaved.place.or(place).unwrap_or(home);
+        // The house may have been sold since.
+        let place = match self.eviction(&state, &account, &place) {
+            Some(order) => order.exit,
+            None => place,
+        };
         let mut body = Body::enter(now, home, place);
         body.run_rate = stats.run_rate();
         state.last_token += 1;
@@ -699,6 +708,7 @@ impl World {
                 has_allegiance_news: false,
                 leaves_at: None,
                 passed_portal_at: None,
+                evicted: None,
                 behind: false,
             },
         );
@@ -1189,7 +1199,11 @@ impl Presence {
         let here = *session.body.position();
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
-        let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
+        let evicted = session.evicted.take().map(Sighting::Evicted);
+        let mut sightings: Vec<_> = evicted
+            .into_iter()
+            .chain(own.map(Sighting::Shown))
+            .collect();
         let deliveries = std::mem::take(&mut session.deliveries);
         let fights = std::mem::take(&mut session.fights);
         // These come first, as whoever swings can move on afterwards.
@@ -1503,6 +1517,7 @@ mod tests {
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),
+            Sighting::Evicted(_) => "evicted".into(),
             Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),

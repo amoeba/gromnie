@@ -182,6 +182,20 @@ impl Visitor {
             .await
     }
 
+    /// Say that the character is at this place now.
+    async fn walk(&mut self, settlement: &Settlement, cell: u32, at: [f32; 3]) -> Vec<Received> {
+        const AUTONOMOUS_POSITION: u32 = GameAction::MovementAutonomousPosition as u32;
+        settlement.server.wait(1);
+        self.sequence += 1;
+        let mut data = words(&[self.sequence, AUTONOMOUS_POSITION, cell]);
+        let [x, y, z] = at;
+        let place = [x, y, z, 1.0, 0.0, 0.0, 0.0];
+        data.extend(place.into_iter().flat_map(f32::to_le_bytes));
+        let stamps = [1u16, 0, 0, 0, 1, 0]; // The last two are the contact.
+        data.extend(stamps.into_iter().flat_map(u16::to_le_bytes));
+        self.player.send(message(0xF7B1, &data)).await
+    }
+
     async fn has(&self, settlement: &Settlement) -> usize {
         let items = settlement.store.list_items(self.id).await;
         items.unwrap().len()
@@ -584,4 +598,96 @@ async fn nothing_is_paid_while_the_store_fails() {
     assert_eq!(all(&bo.player.pushed(), OWNER).len(), 0);
     settlement.store.failing.store(false, Ordering::Relaxed);
     assert_eq!(settlement.owned().await, [(NUMBER, ari.id)]);
+}
+
+/// The place in the settlement where retail put those who had to leave a house.
+const EXIT: (u32, [f32; 3]) = (0xB2B3_001D, [76.5724, 118.478, 116.079]);
+
+fn booted_from(owner: &str) -> String {
+    format!("You have been booted out of {owner}'s house!")
+}
+
+/// Verdantine's captures have both sides of this: the buyer, and who was there.
+#[tokio::test]
+async fn strangers_have_to_leave_a_house_that_is_sold() {
+    let settlement = Settlement::new();
+    let mut inside = settlement
+        .visitor("Bo", "2998075661 86.3 156 116.1 1 0")
+        .await;
+    let mut in_the_yard = settlement.visitor("Cy", FRONT).await;
+    let mut on_the_road = settlement.visitor("Di", ROAD).await;
+    let (mut ari, items) = settlement.buyer("Ari", FRONT).await;
+    for visitor in [&mut inside, &mut in_the_yard, &mut on_the_road] {
+        visitor.player.pushed();
+    }
+    let received = ari.buy(CRYSTAL, &items).await;
+    let mut said = texts(&received);
+    said.sort_unstable();
+    assert_eq!(
+        said,
+        [
+            "Booted Bo from your house.",
+            "Booted Cy from your house.",
+            CONGRATULATIONS
+        ]
+    );
+    assert_eq!(place_of(&received, ari.id), None);
+    for visitor in [&mut inside, &mut in_the_yard] {
+        let received = visitor.player.pushed();
+        assert_eq!(texts(&received), [booted_from("Ari")]);
+        assert_eq!(place_of(&received, visitor.id), Some(EXIT));
+        let order = [0xF7E0, 0xF751, POSITION, RESTRICTIONS];
+        let order = order.map(|kind| received.iter().position(|(it, _)| *it == kind));
+        assert!(order.is_sorted() && order[0].is_some(), "{order:?}");
+    }
+    let received = on_the_road.player.pushed();
+    assert_eq!(texts(&received), [""; 0]);
+    assert_eq!(place_of(&received, on_the_road.id), None);
+}
+
+/// Their client wouldn't show them anything there.
+#[tokio::test]
+async fn strangers_do_not_come_back_into_a_house_that_was_sold() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let bo = settlement.add("Bo", "Bo", 20, FRONT).await;
+    let (_bo, received) = settlement.enter("Bo", bo).await;
+    let own = shown(&received, bo).physics_description.position.unwrap();
+    let place = own.frame.origin;
+    assert_eq!((own.landcell.0, [place.x, place.y, place.z]), EXIT);
+
+    // The owner and the account's other characters do.
+    ari.player.log_off().await;
+    let (mut ari, received) = settlement.enter("Ari", ari.id).await;
+    let own = shown(&received, ari.id).physics_description.position;
+    assert_eq!(own.unwrap().landcell.0, 0xB2B3_001F);
+    ari.player.log_off().await;
+    let two = settlement.add("Ari", "Ari Two", 1, FRONT).await;
+    let (_two, received) = settlement.enter("Ari", two).await;
+    let own = shown(&received, two).physics_description.position;
+    assert_eq!(own.unwrap().landcell.0, 0xB2B3_001F);
+}
+
+/// Retail's client doesn't let them, but others could.
+#[tokio::test]
+async fn strangers_cannot_walk_into_a_house() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let edge = "2998075422 86 143 116 1 0";
+    let mut bo = settlement.visitor("Bo", edge).await;
+    settlement.server.wait(10);
+    let received = bo
+        .walk(&settlement, 0xB2B3_001F, [86.0, 145.0, 116.0])
+        .await;
+    assert_eq!(texts(&received), [booted_from("Ari")]);
+    assert_eq!(place_of(&received, bo.id), Some(EXIT));
+
+    // They can once nobody owns it.
+    ari.act(ABANDON, &[]).await;
+    let mut cy = settlement.visitor("Cy", edge).await;
+    settlement.server.wait(10);
+    let received = cy
+        .walk(&settlement, 0xB2B3_001F, [86.0, 145.0, 116.0])
+        .await;
+    assert_eq!(texts(&received), [""; 0]);
 }

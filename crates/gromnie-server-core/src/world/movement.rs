@@ -165,6 +165,8 @@ impl State {
         let session = self.sessions.get_mut(&character)?;
         let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
         session.give_up();
+        // This would take the client back there.
+        session.evicted = None;
         let correction = session.body.teleport(now, to);
         let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told
@@ -208,10 +210,18 @@ impl Presence {
         let setup = session.avatar.appearance.setup;
         let correction = session.body.follow(now, report);
         let to = *session.body.position();
+        let account = session.account.clone();
         if session.body.owes_visibility() {
             session.tell_about_players();
         }
         state.announce(self.character, now);
+        if let Some(order) = self.world.eviction(&state, &account, &to) {
+            state.evict(now, self.character, order);
+            return Some(Followed {
+                correction: None,
+                passage: None,
+            });
+        }
         let body = body_for(setup.heritage_group, setup.gender);
         let way = Way {
             body,

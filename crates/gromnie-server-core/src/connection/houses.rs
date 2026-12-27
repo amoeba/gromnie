@@ -28,7 +28,7 @@ use crate::items::Item;
 use crate::ownership::{OwnedHouse, Purchase, WAIT};
 use crate::protocol;
 use crate::world::Used;
-use crate::world::homes::{Home, Tenancy};
+use crate::world::homes::{Evicted, Home, Tenancy};
 
 /// Why someone can't buy a house. Retail's captures only have refusals without a reason.
 /// The reasons are ACE's.
@@ -138,7 +138,7 @@ impl Connection {
                 .filter(|it| *it != id)
                 .collect(),
         };
-        self.world.set_home(offer.number, Some(home.clone()));
+        let booted = self.world.sell_home((self.now_fn)(), home.clone());
         self.log(&format!("{name} ({id}) bought house {}", offer.number));
 
         let received = self.presence.as_mut().map(|it| it.take_deliveries());
@@ -149,6 +149,9 @@ impl Connection {
         outputs.extend(self.build_item_total(PropertyInt::HousePurchaseTimestamp, int(now)));
         outputs.extend(self.build_textbox_string("Congratulations!  You now own this dwelling."));
         outputs.extend(self.build_house_data(&home, &crystal, offer));
+        for name in booted {
+            outputs.extend(self.build_textbox_string(&format!("Booted {name} from your house.")));
+        }
         outputs.extend(self.build_house_profile(&crystal, offer));
         outputs.extend(self.drain_mailbox());
         Ok(outputs)
@@ -243,6 +246,14 @@ impl Connection {
         let mut outputs = self.build_correction(correction);
         self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
+        outputs
+    }
+
+    /// Tell the client that its character had to leave a house. The text is retail's.
+    pub(super) fn build_evicted(&mut self, evicted: Evicted) -> Vec<Vec<u8>> {
+        let text = format!("You have been booted out of {}'s house!", evicted.owner);
+        let mut outputs = self.build_textbox_string(&text);
+        outputs.extend(self.build_correction(evicted.correction));
         outputs
     }
 

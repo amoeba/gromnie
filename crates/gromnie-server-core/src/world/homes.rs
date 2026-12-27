@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{Presence, State, World};
-use crate::movement::Correction;
+use crate::movement::{Correction, Position};
 use crate::ownership::OwnedHouse;
 use crate::store::{Store, StoreError};
 
@@ -62,7 +62,34 @@ pub(super) async fn load(store: &dyn Store) -> Result<Homes, StoreError> {
     Ok(homes)
 }
 
+/// Someone has to leave a house.
+pub(super) struct Eviction {
+    /// Where they go.
+    pub(super) exit: Position,
+    home: Arc<Home>,
+}
+
+/// What the client of someone is told who had to leave a house.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Evicted {
+    pub(crate) owner: String,
+    pub(crate) correction: Correction,
+}
+
 impl State {
+    /// Have someone leave a house.
+    pub(super) fn evict(&mut self, now: f64, character: u32, order: Eviction) {
+        let Some(correction) = self.teleport(now, character, order.exit) else {
+            return;
+        };
+        if let Some(session) = self.sessions.get_mut(&character) {
+            session.evicted = Some(Evicted {
+                owner: order.home.house.owner_name.clone(),
+                correction,
+            });
+        }
+    }
+
     pub(super) fn set_homes(&mut self, homes: Homes) {
         self.homes = homes;
     }
@@ -81,7 +108,38 @@ impl World {
         self.lock().homes.get(Some(house))
     }
 
-    /// Someone bought or abandoned a house. Call this once it's stored.
+    /// Someone bought this house. Call this once it's stored. Everyone who isn't
+    /// welcome anymore has to leave. Returns their names.
+    pub(crate) fn sell_home(&self, now: f64, home: Home) -> Vec<String> {
+        self.set_home(home.house.house, Some(home));
+        let mut state = self.lock();
+        let intruders = state.sessions.iter().filter_map(|(id, session)| {
+            let order = self.eviction(&state, &session.account, session.body.position())?;
+            Some((*id, session.avatar.name.clone(), order))
+        });
+        let mut intruders: Vec<_> = intruders.collect();
+        intruders.sort_unstable_by_key(|(id, ..)| *id);
+        let names = intruders.into_iter().map(|(id, name, order)| {
+            state.evict(now, id, order);
+            name
+        });
+        names.collect()
+    }
+
+    /// Whether players of this account can't be at this place, as it belongs to
+    /// someone's house. The retail client doesn't let them in either, and doesn't show
+    /// them anything if they're there anyway.
+    pub(super) fn eviction(&self, state: &State, account: &str, at: &Position) -> Option<Eviction> {
+        let grounds = self.grounds_at(at.cell)?;
+        let home = state.homes.get(Some(grounds.house)).home?;
+        (home.house.account != account).then_some(Eviction {
+            exit: grounds.exit,
+            home,
+        })
+    }
+
+    /// Someone else owns a house now, or nobody does, or others can go in. Call this
+    /// once it's stored.
     pub(crate) fn set_home(&self, house: u32, home: Option<Home>) {
         let mut state = self.lock();
         state.homes.set(house, home);
