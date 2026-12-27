@@ -3,18 +3,11 @@
 use asheron_rs::enums::WeenieError;
 
 use super::fights::Fight;
-use super::{News, Presence, Session};
+use super::recalls::Start;
+use super::{Presence, Session};
+use crate::emotes::Deed;
 use crate::killers::KillerStatus;
-use crate::movement::{Position, Snapshot};
-
-/// Someone who starts to become a Player Killer Lite.
-#[derive(Debug)]
-pub(crate) struct Start {
-    /// What to tell their own client about the motion.
-    pub(crate) state: Snapshot,
-    /// They have to be near here at the end.
-    pub(crate) from: Position,
-}
+use crate::movement::Position;
 
 impl Session {
     /// Returns the number of the change.
@@ -42,29 +35,11 @@ impl Presence {
     /// connection plays the character now.
     pub(crate) fn start_pk_lite(&self, now: f64) -> Option<Result<Start, WeenieError>> {
         let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
+        let session = state.sessions.get(&self.character)?;
         if session.avatar.killer_status != KillerStatus::Harmless {
             return Some(Err(WeenieError::OnlyNonPKsMayEnterPKLite));
         }
-        // As in ACE. The client is still loading then.
-        if session.body.state().hidden {
-            return Some(Err(WeenieError::YoureTooBusy));
-        }
-        session.stop_fighting();
-        let start = Start {
-            state: session.body.start_pk_lite(now),
-            from: *session.body.position(),
-        };
-        let name = session.avatar.name.clone();
-        state.announce(self.character, now);
-        if let Some(own) = state.sessions.get(&self.character) {
-            for (id, session) in &state.sessions {
-                if *id != self.character && session.is_near(own) {
-                    session.chat(News::LooksForFight(name.clone()));
-                }
-            }
-        }
-        Some(Ok(start))
+        state.start(now, self.character, Deed::ENTER_PK_LITE)
     }
 
     /// Become a Player Killer Lite, for someone who started that at `from`. Returns

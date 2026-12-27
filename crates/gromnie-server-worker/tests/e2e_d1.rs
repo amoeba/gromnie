@@ -1036,7 +1036,8 @@ async fn held_back_movement_is_told_when_nobody_sends_anything() {
     let mover = QuietClient::enter(port_udp, "quiet-mover", ids[0]);
     let watcher = QuietClient::enter(port_udp, "quiet-watcher", ids[1]);
     // More than others are told about at once
-    let recall = [[0; 4], 0x63u32.to_le_bytes()].concat();
+    let recall = GameAction::CharacterTeleToMarketplace as u32; // It takes no time.
+    let recall = [[0; 4], recall.to_le_bytes()].concat();
     for _ in 0..100 {
         mover.message(0xF7B1, &recall);
     }
@@ -1845,6 +1846,10 @@ async fn worker_d1_remembers_who_used_the_lifestone() {
     let (worker, port) = start("again");
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", id);
+    act(&client, GameAction::CharacterLoginCompleteNotification, &[]);
+    // This takes 15 seconds.
+    let patience = Some(Duration::from_secs(25));
+    client.0.set_read_timeout(patience).unwrap();
     act(&client, GameAction::CharacterTeleToLifestone, &[]);
     let origin = [83.5f32, 10.5, 94.005].map(f32::to_le_bytes).concat();
     client.wait_for(&[words(&[2847146009]), origin].concat());

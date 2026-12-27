@@ -52,6 +52,8 @@ pub struct MonsterRecord {
     pub health: u32,
     /// How good it is at evading melee attacks, attributes included.
     pub melee_defense: u32,
+    /// How good it is at resisting spells
+    pub magic_defense: u32,
     /// What protects it from bludgeoning, which bare hands do.
     ///
     /// TODO: In ACE and probably in retail, each part of the body has its own.
@@ -178,6 +180,7 @@ pub(crate) struct Monster {
     pub(crate) level: u32,
     pub(crate) max_health: u32,
     pub(crate) melee_defense: u32,
+    pub(crate) magic_defense: u32,
     /// Against bludgeoning
     bludgeon: Protection,
     slash: Protection,
@@ -228,6 +231,7 @@ impl MonsterRecord {
             level: self.level,
             max_health: self.health,
             melee_defense: self.melee_defense,
+            magic_defense: self.magic_defense,
             bludgeon: Protection {
                 armor: self.bludgeon_armor as f32,
                 resistance: self.bludgeon_resistance,
@@ -298,6 +302,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         level: 8,
         health: 42,
         melee_defense: 72,
+        magic_defense: 9,
         bludgeon_armor: 6,
         bludgeon_resistance: 0.66,
         slash_armor: 5,
@@ -337,6 +342,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         level: 8,
         health: 15,
         melee_defense: 33,
+        magic_defense: 22,
         bludgeon_armor: 4,
         bludgeon_resistance: 1.6,
         slash_armor: 8,
@@ -381,13 +387,14 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 23] = [
+const DEFINITIONS: [(&str, Column); 24] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
     ("level", ANY),
     ("health", Column::Number(1, MAX_HEALTH)),
     ("melee_defense", ANY),
+    ("magic_defense", ANY),
     ("bludgeon_armor", ANY),
     (
         "bludgeon_resistance",
@@ -445,12 +452,13 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
             monster.health,
             monster.melee_defense,
+            monster.magic_defense,
             monster.bludgeon_armor,
             monster.bludgeon_resistance,
             monster.slash_armor,

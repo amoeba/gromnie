@@ -21,7 +21,8 @@ use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
     GAME_ACTION_ACCEPT_TRADE, GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_PAGE,
     GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_ADD_SPELL_FAVORITE, GAME_ACTION_ADD_TO_TRADE,
-    GAME_ACTION_APPRAISE, GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_APPRAISE, GAME_ACTION_BOOK_PAGE, GAME_ACTION_CAST_TARGETED,
+    GAME_ACTION_CAST_UNTARGETED, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
     GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
@@ -809,11 +810,11 @@ impl Connection {
                 }
                 GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_lifestone_recall(&name).await);
+                    outputs.extend(self.handle_lifestone_recall(&name));
                 }
                 GAME_ACTION_HOUSE_TELE_TO_HOUSE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_house_recall(&name).await);
+                    outputs.extend(self.handle_house_recall(&name));
                 }
                 GAME_ACTION_HOUSE_BUY_HOUSE => {
                     outputs.extend(self.handle_buy_house(&action.action_data).await);
@@ -874,6 +875,10 @@ impl Connection {
                 }
                 GAME_ACTION_CHANGE_COMBAT_MODE => {
                     outputs.extend(self.handle_combat_mode(&action.action_data));
+                }
+                opcode @ (GAME_ACTION_CAST_TARGETED | GAME_ACTION_CAST_UNTARGETED) => {
+                    let targeted = opcode == GAME_ACTION_CAST_TARGETED;
+                    outputs.extend(self.handle_cast(targeted, &action.action_data).await);
                 }
                 GAME_ACTION_MELEE_ATTACK => {
                     outputs.extend(self.handle_attack(&action.action_data));

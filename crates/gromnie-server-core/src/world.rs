@@ -38,6 +38,7 @@ use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
+pub(crate) mod casting;
 pub(crate) mod character_locks;
 mod contracts;
 mod deaths;
@@ -60,6 +61,7 @@ mod npcs;
 mod oaths;
 pub(crate) mod player_deaths;
 mod portals;
+pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
 mod staff;
@@ -125,6 +127,7 @@ pub struct World {
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
+    spells: casting::Spells,
     contracts: contracts::Known,
     portals: portals::Portals,
     /// Which rooms can be seen from which. It has its own lock.
@@ -154,8 +157,9 @@ pub(crate) enum News {
     Fireworks(u32),
     /// Someone near uses this lifestone.
     Attunes(u32),
-    /// Someone near with this name becomes a Player Killer Lite.
-    LooksForFight(String),
+    /// Someone near starts something that takes a while, such as recalling. This is what
+    /// players read about it.
+    Starts(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
     /// `Presence::look` to find out who.
     Players,
@@ -495,6 +499,7 @@ impl Default for World {
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
+            spells: casting::Spells::default(),
             contracts: contracts::Known::default(),
             portals: portals::Portals::default(),
             blocks: view::Blocks::default(),

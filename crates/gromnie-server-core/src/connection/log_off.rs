@@ -100,8 +100,10 @@ impl Connection {
         self.meal = None;
         self.healing = None;
         self.reading = None;
+        self.casting = None;
         self.attuning = None;
         self.errand = None;
+        self.recalling = None;
         self.turning = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
@@ -121,8 +123,10 @@ impl Connection {
         self.meal = None;
         self.healing = None;
         self.reading = None;
+        self.casting = None;
         self.attuning = None;
         self.errand = None;
+        self.recalling = None;
         self.turning = None;
         self.count_time();
         let played = self.take_played();

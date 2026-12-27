@@ -98,6 +98,13 @@ const POSE: u32 = 0x4300;
 /// The same for `ATOYOT` only.
 const ATOYOT_POSE: u32 = 0x4200;
 
+/// The gestures for spells.
+const CASTING: [Command; 3] = [
+    Command::MagicSelfHeart,
+    Command::MagicHarm,
+    Command::MagicTransfer,
+];
+
 /// A command that's in one of the lists.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pose(&'static Command);
@@ -121,8 +128,29 @@ impl Pose {
     /// Reading a scroll. That's the server's doing, so no client can ask for it.
     pub(crate) const READING: Self = Self(&Command::Reading);
 
+    /// The gesture for a spell. That's the server's doing too.
+    pub(crate) fn casting(number: u32) -> Option<Self> {
+        let command = CASTING.iter().find(|it| (*it).clone() as u32 == number);
+        command.map(Self)
+    }
+
+    /// Whether the server has the character do this, for some time.
+    pub(crate) fn is_servers(self) -> bool {
+        self == Self::READING || self.is_casting()
+    }
+
+    /// Whether it's the gesture of a spell.
+    pub(crate) fn is_casting(self) -> bool {
+        CASTING.contains(self.0)
+    }
+
     pub(crate) fn command(self) -> Command {
         self.0.clone()
+    }
+
+    /// How fast it is. In the captures, all spells had twice the usual speed.
+    pub(crate) fn speed(self) -> f32 {
+        if self.is_casting() { 2.0 } else { 1.0 }
     }
 }
 
@@ -165,11 +193,49 @@ static CLAP: Command = Command::ClapHands;
 static EAT: Command = Command::Eat;
 static ENTER_PK_LITE: Command = Command::EnterPKLite;
 static ATTUNE: Command = Command::Sanctuary;
+static LIFESTONE_RECALL: Command = Command::LifestoneRecall;
+static HOUSE_RECALL: Command = Command::HouseRecall;
 static HEAL_SELF: Command = Command::SkillHealSelf;
 static HEAL_OTHER: Command = Command::SkillHealOther;
 
 /// What a character only does because the server says so. Others are told that too.
-static SERVERS_DOING: [&Command; 5] = [&LOG_OUT, &ENTER_PK_LITE, &ATTUNE, &HEAL_SELF, &HEAL_OTHER];
+static SERVERS_DOING: [&Command; 7] = [
+    &LOG_OUT,
+    &ENTER_PK_LITE,
+    &ATTUNE,
+    &LIFESTONE_RECALL,
+    &HOUSE_RECALL,
+    &HEAL_SELF,
+    &HEAL_OTHER,
+];
+
+/// Something that takes a character a while, and that everyone in earshot reads about.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Deed {
+    command: &'static Command,
+    /// What they read, after the character's name.
+    pub(crate) does: &'static str,
+}
+
+impl Deed {
+    pub(crate) const ENTER_PK_LITE: Self = Self {
+        command: &ENTER_PK_LITE,
+        does: "is looking for a fight!",
+    };
+    pub(crate) const RECALL_TO_LIFESTONE: Self = Self {
+        command: &LIFESTONE_RECALL,
+        does: "is recalling to the lifestone.",
+    };
+    pub(crate) const RECALL_TO_HOUSE: Self = Self {
+        command: &HOUSE_RECALL,
+        does: "is recalling home.",
+    };
+
+    /// The motion for it, for the character's own client.
+    pub(crate) fn command(self, number: u16) -> PackedMotionCommand {
+        by_server(self.command, number)
+    }
+}
 
 /// What the server has a character do.
 fn by_server(command: &Command, number: u16) -> PackedMotionCommand {
@@ -189,11 +255,6 @@ pub(crate) fn log_out_command(number: u16) -> PackedMotionCommand {
 /// The clap of someone who crafts, for their own client. The server starts it.
 pub(crate) fn clap_command(number: u16) -> PackedMotionCommand {
     by_server(&CLAP, number)
-}
-
-/// The motion of someone who becomes a Player Killer Lite, for their own client.
-pub(crate) fn pk_lite_command(number: u16) -> PackedMotionCommand {
-    by_server(&ENTER_PK_LITE, number)
 }
 
 /// The motion of someone who uses a lifestone, for their own client.
@@ -250,19 +311,18 @@ impl Gestures {
         });
     }
 
-    /// Become a Player Killer Lite. That's the server's doing, so no client can make
-    /// it look like that.
-    pub(crate) fn enter_pk_lite(&mut self) {
-        self.add(&Gesture {
-            command: &ENTER_PK_LITE,
-            number: 0,
-        });
-    }
-
     /// Use a lifestone. That's the server's doing, too.
     pub(crate) fn attune(&mut self) {
         self.add(&Gesture {
             command: &ATTUNE,
+            number: 0,
+        });
+    }
+
+    /// Start this. That's the server's doing, so no client can make it look like that.
+    pub(crate) fn start(&mut self, deed: Deed) {
+        self.add(&Gesture {
+            command: deed.command,
             number: 0,
         });
     }

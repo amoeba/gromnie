@@ -324,7 +324,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 30] {
+pub(crate) fn temporary() -> [Definition; 31] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -743,6 +743,21 @@ pub(crate) fn temporary() -> [Definition; 30] {
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
             )
         },
+        // For casting spells. This is from ACE World.
+        Definition {
+            target_kind: Some(ItemType::CREATURE.bits()),
+            value: 25,
+            burden: 50,
+            clothing_id: Some(0x1000_0442),
+            ..wearable(
+                12748,
+                "Training Wand",
+                ItemType::CASTER,
+                EquipMask::WAND,
+                0x2A3C,
+                0x0200_0ED7,
+            )
+        },
         // These two are for buying a house: see `houses`.
         Definition {
             kind: ItemType::MISC.bits(),
@@ -826,7 +841,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 4') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' magic_defense ') = 0) OR (name = 'spells' AND instr(sql, ' recovers ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 4') = 0))"
     )
 }
 
