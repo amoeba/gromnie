@@ -4,7 +4,9 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{EquipMask, GameEvent, ParentLocation, PropertyString, WeenieError};
+use asheron_rs::enums::{
+    EquipMask, GameEvent, ParentLocation, PropertyString, WeaponType, WeenieError,
+};
 use asheron_rs::gameevents::LoginPlayerDescription;
 use common::examining::*;
 use common::items::*;
@@ -221,7 +223,8 @@ async fn others_see_what_a_player_holds() {
     assert_eq!(hears(&mut bob), []);
     // Everyone who sees it can examine it, but it stays unknown in a pack.
     let known = examine(&mut bob, dagger).await;
-    assert_eq!(known, Seen::new(&[(VALUE, 40), (BURDEN, 135)], &[]));
+    let expected = Seen::new(&[(VALUE, 40), (BURDEN, 135)], &[]);
+    assert_eq!(known, expected.weapon(WeaponType::Dagger));
     for hidden in [shirt_id, other] {
         assert_eq!(examine(&mut bob, hidden).await, Seen::default());
     }
@@ -318,7 +321,7 @@ async fn worn_items_can_be_examined_and_inscribed() {
         ];
         let written = Seen::new(&[], &text);
         let inscribed = Seen {
-            flags: written.flags,
+            flags: before.flags | written.flags,
             strings: written.strings,
             ..before
         };

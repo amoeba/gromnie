@@ -136,13 +136,13 @@ impl Presence {
         }
     }
 
-    /// What someone in sight holds, if the client was told about it.
-    pub(super) fn held_in_sight(
+    /// What someone in sight holds, if the client was told about it, and who.
+    pub(super) fn held_in_sight<'a>(
         &self,
-        sessions: &HashMap<u32, Session>,
+        sessions: &'a HashMap<u32, Session>,
         here: &Position,
         id: u32,
-    ) -> Option<Stack> {
+    ) -> Option<(&'a Session, &'a Stack)> {
         let mut holders = self.seen.iter().filter(|(_, seen)| {
             let is_told = seen.held.contains_key(&id);
             is_told && seen.gone_at.is_none()
@@ -152,7 +152,25 @@ impl Presence {
             let is_there =
                 session.token == seen.token && here.can_see(session.body.position(), true);
             let mut held = session.held.iter().filter(|_| is_there);
-            Some(held.find(|item| item.id == id)?.stack.clone())
+            Some((session, &held.find(|item| item.id == id)?.stack))
         })
+    }
+
+    /// What spells add to the damage of a weapon that the character or someone in sight
+    /// holds.
+    pub(crate) fn weapon_bonus(&self, id: u32) -> f32 {
+        let Some(state) = self.world() else {
+            return 0.0;
+        };
+        let Some(own) = state.sessions.get(&self.character) else {
+            return 0.0;
+        };
+        let holder = if own.held.iter().any(|item| item.id == id) {
+            Some(own)
+        } else {
+            let held = self.held_in_sight(&state.sessions, own.body.position(), id);
+            held.map(|(holder, _)| holder)
+        };
+        holder.map_or(0.0, |holder| holder.details.traits.weapon_damage)
     }
 }
