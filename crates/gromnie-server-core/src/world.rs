@@ -446,6 +446,8 @@ struct Session {
     /// The server took the character somewhere else, and its client doesn't know yet.
     displaced: Option<homes::Displaced>,
     life: player_deaths::Life,
+    /// Whether another player killed them, while they fall.
+    is_beaten: bool,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -757,6 +759,7 @@ impl World {
                 passed_portal_at: None,
                 displaced: None,
                 life: Default::default(),
+                is_beaten: false,
                 behind: false,
             },
         );

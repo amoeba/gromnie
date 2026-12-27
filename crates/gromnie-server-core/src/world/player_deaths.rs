@@ -93,8 +93,9 @@ impl State {
     }
 
     /// A player loses this much health, whatever does that. They die if they have none
-    /// left, and everyone near reads about that. Whoever calls this tells them about the
-    /// hit if it isn't fatal, and checks before whether it can hurt them at all.
+    /// left, and everyone near reads about that, and the killer too if that's a player.
+    /// Whoever calls this tells them about the hit if it isn't fatal, and checks before
+    /// whether it can hurt them at all.
     pub(super) fn hurt_player(&mut self, now: f64, id: u32, damage: u32, blow: &Blow) -> Hurt {
         let session = self.sessions.get_mut(&id);
         let Some(session) = session.filter(|it| !it.is_falling()) else {
@@ -115,11 +116,13 @@ impl State {
 
     fn fell(&mut self, now: f64, id: u32, blow: &Blow) {
         self.end_trade(id);
+        let is_beaten = self.sessions.contains_key(&blow.by);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         let name = &session.avatar.name;
         let death = describe_death(name, blow.name, blow.kind, blow.is_critical, roll());
+        session.is_beaten = is_beaten;
         session.give_up();
         session.mode_after_meal = None;
         session.life = Life::Falling(now + FALLING_TIME);
@@ -130,6 +133,9 @@ impl State {
             state,
         }));
         let here = *session.body.position();
+        if let Some(killer) = self.sessions.get_mut(&blow.by) {
+            killer.tell_own(Fight::Killed(death.for_killer));
+        }
         let dies = Fight::PlayerDied {
             message: death.for_others,
             killed: id,
@@ -167,6 +173,9 @@ impl State {
             return;
         };
         session.life = Life::Mortal;
+        if std::mem::take(&mut session.is_beaten) {
+            session.pacify();
+        }
         let home = session.body.home;
         let vitals = session.vitals_after_death();
         session.details.traits.vitals = vitals;
@@ -211,6 +220,7 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::killers::KillerStatus;
     use crate::movement::{Forward, Position};
     use crate::store::Played;
     use crate::world::fights::MAX_WAITING;
@@ -413,5 +423,34 @@ mod tests {
         assert!(player.refuses_to_heal(1).is_some());
         assert_eq!(other.heal(0.0, 1, 10, 0), 0);
         assert_eq!(player.vitals().unwrap()[0], 0);
+    }
+
+    /// As in ACE. In the captures, all 14 who weren't player killers anymore after a
+    /// death had been killed by a player.
+    #[test]
+    fn only_a_player_takes_away_that_someone_is_a_killer() {
+        for (by, left) in [(9, KillerStatus::Lite), (2, KillerStatus::Harmless)] {
+            let world = Arc::new(World::new());
+            let _player = enter(&world);
+            let stats = CharacterStats::new();
+            let fellow = Fellow::new(2, "Bo", &stats);
+            let setup = CharacterSetup::default();
+            let _other = world.enter(0.0, fellow, setup, "b".into(), stats, None);
+            let status = || world.lock().sessions[&1].avatar.killer_status;
+            {
+                let mut state = world.lock();
+                state.sessions.get_mut(&1).unwrap().avatar.killer_status = KillerStatus::Lite;
+                let blow = Blow {
+                    by,
+                    name: "Someone",
+                    kind: DamageType::SLASHING,
+                    is_critical: false,
+                };
+                assert!(state.hurt_player(0.0, 1, u32::MAX, &blow).is_fatal);
+            }
+            assert_eq!(status(), KillerStatus::Lite, "they're still falling");
+            world.expire(1.1);
+            assert_eq!(status(), left);
+        }
     }
 }
