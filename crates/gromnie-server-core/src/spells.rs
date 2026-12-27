@@ -85,9 +85,9 @@ impl Spellbook {
         SpellBookFilterOptions::from_bits_truncate(self.filter)
     }
 
-    /// Put a spell on a bar before the one that's at `index` now, or at the end.
-    /// If it's there already, it moves. Does nothing without such a bar, or if the
-    /// character doesn't know the spell.
+    /// Take a spell off a bar if it's there, then put it before the one that's at
+    /// `index`, or at the end. Does nothing without such a bar, or if the character
+    /// doesn't know the spell.
     pub(crate) fn add_to_bar(&mut self, bar: usize, index: usize, spell: u16) {
         if !self.known.contains(&spell) {
             return;
