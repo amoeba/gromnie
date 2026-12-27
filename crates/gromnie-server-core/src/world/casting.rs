@@ -156,7 +156,7 @@ impl Presence {
             .in_sight(&here, &self.seen_monsters, cast.target);
         let monster = monster.map(|(it, _)| (it.position, it.name.clone(), true));
         let player = self.player_in_sight(state, &here, cast.target);
-        // TODO: Imperil works on players once they have armor.
+        // TODO: Imperil weakens the armor of players too: see `Session::protection`.
         let takes_players = cast.effect != SpellEffect::Imperil;
         let player = player.map(|it| {
             let name = it.avatar.name.clone();
