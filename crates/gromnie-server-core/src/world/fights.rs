@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{AttackHeight, Command, DamageLocation, DamageType, WeenieError};
+use asheron_rs::enums::{
+    AttackHeight, Command, DamageLocation, DamageType, EquipMask, WeenieError,
+};
 
 use super::examine::roll;
 use super::monsters::share;
@@ -18,6 +20,7 @@ use super::{Presence, Seen, Session, State};
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
 };
+use crate::items::{Item, Weapon};
 use crate::movement::{Position, Sequences, Snapshot, Stance};
 use crate::skills::{QUICKNESS, STRENGTH};
 
@@ -91,6 +94,7 @@ pub(crate) enum Fight {
     Began,
     Hit {
         name: String,
+        kind: DamageType,
         damage: u32,
         /// How much that is of the target's health, from 0 to 1.
         share: f64,
@@ -255,11 +259,21 @@ impl Session {
 
     /// How the character fights with what it holds. `Peace` if it can't.
     fn stance_with_held(&self) -> Stance {
-        if self.held.is_empty() {
-            Stance::BareHands
-        } else {
-            Stance::Peace
+        let mut slots = self.held.iter().filter_map(Item::worn_in);
+        let has_shield = slots.any(|slots| slots == EquipMask::SHIELD);
+        match (self.weapon(), has_shield) {
+            (Some(_), false) => Stance::OneHanded,
+            (Some(_), true) => Stance::OneHandedAndShield,
+            (None, _) if self.held.is_empty() => Stance::BareHands,
+            // TODO: In retail, a shield alone was fine too.
+            (None, _) => Stance::Peace,
         }
+    }
+
+    /// The weapon that the character holds, if it's one to fight with.
+    fn weapon(&self) -> Option<Weapon> {
+        let mut held = self.held.iter();
+        held.find_map(|item| item.stack.definition.weapon())
     }
 
     fn change_stance(&mut self, stance: Stance, is_forced: bool) {
@@ -432,6 +446,7 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
         };
+        let weapon_time = session.weapon().map_or(UNARMED_TIME, |weapon| weapon.time);
         let Some(attack) = &mut session.attack else {
             return false;
         };
@@ -472,9 +487,13 @@ impl State {
             }
             return false;
         }
-        let swing = swing(&attack.order.height, attack.order.power);
+        let swing = swing(
+            state.motion.stance,
+            &attack.order.height,
+            attack.order.power,
+        );
         let quickness = session.details.traits.attributes[QUICKNESS];
-        let speed = swing_speed(quickness, UNARMED_TIME);
+        let speed = swing_speed(quickness, weapon_time);
         let after = |seconds: f64| at + seconds / f64::from(speed);
         attack.stage = Stage::Swinging(Some(after(swing.lands)), after(swing.lasts));
         if attack.is_repeated {
@@ -524,25 +543,32 @@ impl State {
         let monster = living.monster.clone();
         let name = monster.name.clone();
         let traits = &session.details.traits;
-        let (skill, strength) = (traits.unarmed, traits.attributes[STRENGTH]);
+        let weapon = session.weapon();
+        let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
+        let strength = traits.attributes[STRENGTH];
+        let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
+            (weapon.damage, weapon.kind)
+        });
+        let protection = monster.protection(kind);
         if roll() >= hit_chance(skill, monster.melee_defense) {
             session.tell_own(Fight::Missed(name));
             return;
         }
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
         let damage = damage(
-            UNARMED,
+            whole,
             roll() as f32,
             is_critical,
             power,
             strength,
-            monster.bludgeon_armor as f32,
-            monster.bludgeon_resistance,
+            protection.armor,
+            protection.resistance,
         );
         let share = f64::from(damage) / f64::from(monster.max_health);
         let there = monster.position;
         session.tell_own(Fight::Hit {
             name,
+            kind,
             damage,
             share,
             is_critical,
@@ -552,7 +578,7 @@ impl State {
             height,
             side: there.side_of(&here),
             blood: 1.0,
-            wound: (share >= WOUND).then_some(DamageType::BLUDGEONING),
+            wound: (share >= WOUND).then_some(kind),
         };
         self.hurt_monster(target, damage);
         self.show_fight(&there, None, &struck);
@@ -634,7 +660,8 @@ impl Presence {
         let here = &body.position;
         let monster = state.monsters.in_sight(here, &self.seen_monsters, target);
         let is_near = monster.is_some_and(|(monster, _)| here.can_charge(&monster.position));
-        let can_fight = body.motion.stance.fights() && !body.hidden && session.leaves_at.is_none();
+        let can_fight =
+            body.motion.stance.is_melee() && !body.hidden && session.leaves_at.is_none();
         if refusal.is_some() || !is_near || !can_fight {
             if session.attack.is_some() {
                 session.stop_attacking();

@@ -39,13 +39,23 @@ pub(crate) struct Traits {
     pub(crate) titles: u32,
     pub(crate) assess_person: u32,
     pub(crate) deception: u32,
-    /// How good the character is at fighting with bare hands.
-    pub(crate) unarmed: u32,
+    /// How good the character is at fighting with one hand: Heavy, Light and Finesse
+    /// Weapons.
+    pub(crate) one_handed: [u32; 3],
     /// How good it is at evading melee attacks.
     pub(crate) melee_defense: u32,
 }
 
 impl Traits {
+    /// How good the character is with a weapon that takes this skill, or with bare
+    /// hands. Those are as good as the best skill with weapons for one hand (ACE's
+    /// `GetCurrentWeaponSkill` in `Player_Combat.cs`).
+    pub(crate) fn melee_attack(&self, skill: Option<u32>) -> u32 {
+        let index = skills::ONE_HANDED.iter().position(|id| Some(*id) == skill);
+        let best = self.one_handed.iter().copied().max();
+        index.map_or(best.unwrap_or_default(), |index| self.one_handed[index])
+    }
+
     pub(crate) fn of(stats: &CharacterStats) -> Self {
         // Neither of these skills has attributes that add to it, so it's 0 for
         // someone who hasn't trained it.
@@ -61,7 +71,7 @@ impl Traits {
             titles: u32::try_from(stats.titles.earned().len()).unwrap_or(u32::MAX),
             assess_person: skill(ASSESS_PERSON),
             deception: skill(DECEPTION),
-            unarmed: stats.unarmed_skill(),
+            one_handed: stats.one_handed_skills(),
             melee_defense: stats.melee_defense(),
         }
     }

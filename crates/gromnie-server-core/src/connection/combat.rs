@@ -64,7 +64,7 @@ fn wound_sound(kind: &DamageType) -> Sound {
 }
 
 impl Connection {
-    /// Get ready to fight, or stop that. Only bare hands can fight. Returns what the
+    /// Get ready to fight, or stop that. Only melee works so far. Returns what the
     /// client is told.
     pub(super) fn handle_combat_mode(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(CombatChangeCombatMode { mode }) = parse(action_data) else {
@@ -144,7 +144,9 @@ impl Connection {
                     // Mag-nus/acclient-AI-RE at 6d74cf5).
                     let mode = match state.motion.stance {
                         Stance::Peace => CombatMode::NON_COMBAT,
-                        Stance::BareHands => CombatMode::MELEE,
+                        Stance::BareHands | Stance::OneHanded | Stance::OneHandedAndShield => {
+                            CombatMode::MELEE
+                        }
                     };
                     let mode = mode.bits() as i32;
                     outputs.extend(self.build_item_total(PropertyInt::CombatMode, mode));
@@ -166,6 +168,7 @@ impl Connection {
             ),
             Fight::Hit {
                 name,
+                kind,
                 damage,
                 share,
                 is_critical,
@@ -173,7 +176,7 @@ impl Connection {
                 GameEvent::CombatHandleAttackerNotificationEvent,
                 &CombatHandleAttackerNotificationEvent {
                     defender_name: name,
-                    type_: DamageType::BLUDGEONING,
+                    type_: kind,
                     damage_percent: share,
                     damage,
                     critical: is_critical,

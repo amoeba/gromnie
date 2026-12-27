@@ -354,11 +354,22 @@ pub(crate) enum Stance {
     #[default]
     Peace,
     BareHands,
+    /// With a weapon in one hand
+    OneHanded,
+    OneHandedAndShield,
 }
 
 impl Stance {
     pub(crate) fn fights(self) -> bool {
         self != Self::Peace
+    }
+
+    /// Whether it's one to swing at others from.
+    pub(crate) fn is_melee(self) -> bool {
+        match self {
+            Self::Peace => false,
+            Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => true,
+        }
     }
 }
 

@@ -39,7 +39,7 @@ pub(crate) const ASSESS_PERSON: u32 = 19;
 pub(crate) const DECEPTION: u32 = 20;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
-const ONE_HANDED: [u32; 3] = [44, 45, 46];
+pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
 const MELEE_DEFENSE: u32 = 6;
 
 // Where the attributes are in `CharacterStats::attributes`.
@@ -428,15 +428,16 @@ impl CharacterStats {
         sum.saturating_add(skill.divisor / 2) / skill.divisor
     }
 
-    /// How good the character is at hitting with bare hands: as good as at its best
-    /// skill with weapons for one hand (ACE's `GetCurrentWeaponSkill` in
-    /// `Player_Combat.cs`). Without training, only the attributes count.
-    pub(crate) fn unarmed_skill(&self) -> u32 {
-        let levels = ONE_HANDED.iter().filter_map(|id| info(*id)).map(|skill| {
-            let trained = self.skill_level(skill);
-            trained.unwrap_or_else(|| self.attributes_share(skill))
-        });
-        levels.max().unwrap_or_default()
+    /// How good the character is with each kind of `ONE_HANDED`. Without training, only
+    /// the attributes count.
+    pub(crate) fn one_handed_skills(&self) -> [u32; ONE_HANDED.len()] {
+        ONE_HANDED.map(|id| {
+            let level = info(id).map(|skill| {
+                let trained = self.skill_level(skill);
+                trained.unwrap_or_else(|| self.attributes_share(skill))
+            });
+            level.unwrap_or_default()
+        })
     }
 
     /// How good the character is at evading melee attacks. Everyone can do that
@@ -493,21 +494,24 @@ mod tests {
     }
 
     #[test]
-    fn bare_hands_are_as_good_as_the_best_weapon_skill() {
+    fn attributes_make_everyone_good_with_weapons() {
         let mut stats = CharacterStats::new();
         stats.skills = Skills::default();
         for attribute in &mut stats.attributes {
             attribute.innate = 60;
         }
         // Heavy and Light Weapons: (Strength + Coordination) / 3
-        assert_eq!(stats.unarmed_skill(), 40);
+        assert_eq!(stats.one_handed_skills()[..2], [40, 40]);
         stats.attributes[QUICKNESS].innate = 90;
         // Finesse Weapons: (Quickness + Coordination) / 3
-        assert_eq!(stats.unarmed_skill(), 50);
+        assert_eq!(stats.one_handed_skills(), [40, 40, 50]);
+        let traits = crate::examine::Traits::of(&stats);
+        assert_eq!(traits.melee_attack(Some(45)), 40);
+        assert_eq!(traits.melee_attack(None), 50, "the best one");
         for attribute in &mut stats.attributes {
             attribute.innate = u32::MAX;
         }
-        assert!(stats.unarmed_skill() >= u32::MAX / 3);
+        assert!(stats.one_handed_skills()[0] >= u32::MAX / 3);
     }
 
     #[test]
