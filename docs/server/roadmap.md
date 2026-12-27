@@ -7,6 +7,10 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 ## Loot
 
+**Random loot is planned for a later phase of the project** (the maintainer's decision of
+2026-12-27). Phases 3 to 5, 7 and 8 below depend on it, so don't start them until the
+maintainer says so. The recommendations in them are for when that time comes.
+
 Written on 2026-12-27.
 
 Where a claim is from:
@@ -124,8 +128,8 @@ mostly because they touch something that `mechanics.md` calls undecided.
   About ten items. The roll itself, which 4 and 5 use too.
 - **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: nothing here
   has mana, and splitting peas is a recipe that we don't have.
-- **To decide:** is random treasure in? `mechanics.md` says two things: it's still to do for Corpses of
-  monsters, but undecided under Advanced crafting. *Recommended: in, for tier 1, as T has the numbers.*
+- **To decide:** when to start with random loot, which is for later, and with which tiers.
+  *Recommended: only tier 1, as T has the numbers.*
 
 #### 4. Random plain items, tier 1
 
@@ -158,8 +162,8 @@ mostly because they touch something that `mechanics.md` calls undecided.
 - **Data:** the treasure type and the time for refilling of a chest class, tier 2 for the tables of
   3 and 4, and the chests' places.
 - **Leaves out:** chests that also give things of quests, and those of casinos.
-- **To decide:** are open chests in? They're listed as still to do, but filling them is random
-  loot. *Recommended: yes, those in the Cave of Alabree.*
+- **To decide:** which chests, as filling them is random loot, which is for later.
+  *Recommended: those in the Cave of Alabree.*
 
 #### 6. Picking locks
 
