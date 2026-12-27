@@ -1,16 +1,19 @@
-//! Bolts on their way. What they do is decided when they arrive.
+//! Bolts and arrows on their way. What they do is decided when they arrive.
 //!
-//! The caster's connection wakes up for that. `World::expire` does the rest.
+//! The connection of whoever threw them wakes up for that. `World::expire` does the rest.
 
-use asheron_rs::enums::{AttackHeight, Sound};
+use std::sync::Arc;
+
+use asheron_rs::enums::{AttackHeight, DamageType, Sound};
 
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, is_due};
 use super::player_deaths::Blow;
+use super::shots::Shot;
 use super::{Presence, State};
-use crate::bolts::{Bolt, Path, path};
+use crate::bolts::{BOLT, Ballistics, Bolt, Path, path};
 use crate::combat::splatter;
-use crate::items::LAST_ITEM_ID;
+use crate::items::{Definition, LAST_ITEM_ID};
 use crate::movement::Position;
 use crate::spells::SpellRecord;
 
@@ -23,12 +26,19 @@ const BURNT_OUT: f64 = 5.0;
 const FIRST_ID: u32 = LAST_ITEM_ID + 1;
 const IDS: u32 = u32::MAX - FIRST_ID;
 
-/// A bolt that clients are told about.
+/// Something that flies.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Missile {
+    /// A bolt of the spell with this number.
+    Bolt(&'static Bolt, u16),
+    Arrow(Arc<Definition>),
+}
+
+/// The same, as clients are told about it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Flying {
     pub(crate) id: u32,
-    pub(crate) bolt: &'static Bolt,
-    pub(crate) spell: u16,
+    pub(crate) missile: Missile,
     pub(crate) path: Path,
 }
 
@@ -51,13 +61,57 @@ pub(super) struct Throw {
     pub(super) skill: u32,
 }
 
+/// What someone sends on its way.
+#[derive(Debug)]
+pub(super) enum Load {
+    Bolt(Throw),
+    Arrow(Shot),
+}
+
+impl Load {
+    fn by(&self) -> u32 {
+        match self {
+            Self::Bolt(throw) => throw.by,
+            Self::Arrow(shot) => shot.by,
+        }
+    }
+
+    fn target(&self) -> u32 {
+        match self {
+            Self::Bolt(throw) => throw.target,
+            Self::Arrow(shot) => shot.target,
+        }
+    }
+
+    fn kind(&self) -> DamageType {
+        match self {
+            Self::Bolt(throw) => throw.bolt.kind,
+            Self::Arrow(shot) => shot.kind,
+        }
+    }
+
+    fn missile(&self) -> Missile {
+        match self {
+            Self::Bolt(throw) => Missile::Bolt(throw.bolt, throw.spell.id),
+            Self::Arrow(shot) => Missile::Arrow(shot.arrow.clone()),
+        }
+    }
+
+    fn ballistics(&self) -> Ballistics {
+        match self {
+            Self::Bolt(_) => BOLT,
+            Self::Arrow(shot) => shot.ballistics,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Flight {
     id: u32,
-    throw: Throw,
+    load: Load,
     from: Position,
     stage: Stage,
-    /// Whose clients know the bolt.
+    /// Whose clients know it.
     watchers: Vec<u32>,
 }
 
@@ -69,28 +123,28 @@ pub(super) struct Flights {
 }
 
 impl State {
-    /// Throw a bolt at a player or a living monster, and show that to everyone near,
-    /// apart from whoever throws it. `None` if it isn't there.
-    pub(super) fn launch(&mut self, now: f64, here: &Position, throw: Throw) -> Option<Flying> {
-        let target = self.target(now, throw.target, throw.bolt.kind)?;
+    /// Send something to a player or a living monster, and show that to everyone near,
+    /// apart from whoever does it. `None` if the target isn't there.
+    pub(super) fn launch(&mut self, now: f64, here: &Position, load: Load) -> Option<Flying> {
+        let by = load.by();
+        let target = self.target(now, load.target(), load.kind())?;
         let flying = Flying {
             id: FIRST_ID + self.flights.count % IDS,
-            bolt: throw.bolt,
-            spell: throw.spell.id,
-            path: path(here, &target.place, target.height),
+            missile: load.missile(),
+            path: path(here, &target.place, target.height, load.ballistics()),
         };
         self.flights.count = self.flights.count.wrapping_add(1);
-        let mut watchers = vec![throw.by];
+        let mut watchers = vec![by];
         for (id, session) in &mut self.sessions {
             let is_near = session.body.position().can_see(here, true);
-            if *id != throw.by && is_near && session.fights.len() < MAX_WAITING {
+            if *id != by && is_near && session.fights.len() < MAX_WAITING {
                 session.tell_own(Fight::Launched(flying.clone()));
                 watchers.push(*id);
             }
         }
         self.flights.all.push(Flight {
             id: flying.id,
-            throw,
+            load,
             from: *here,
             stage: Stage::Flies(now + flying.path.lasts),
             watchers,
@@ -98,7 +152,7 @@ impl State {
         Some(flying)
     }
 
-    /// Have the bolts hit that arrived, and take away those that did a while ago.
+    /// Have those hit that arrived, and take away the bolts that did a while ago.
     /// Returns whether any did either.
     pub(super) fn go_on_with_bolts(&mut self, now: f64) -> bool {
         let due = self.flights.all.extract_if(.., |flight| {
@@ -108,17 +162,22 @@ impl State {
         let due: Vec<Flight> = due.collect();
         let is_any = !due.is_empty();
         for flight in due {
-            let bolt = flight.id;
-            match flight.stage {
-                Stage::Flies(_) => {
-                    self.tell_watchers(&flight, &Fight::Burst(bolt));
-                    self.hit(now, &flight.throw, &flight.from);
+            let id = flight.id;
+            match (&flight.load, flight.stage) {
+                (Load::Arrow(shot), _) => {
+                    self.tell_watchers(&flight, &Fight::Landed(id));
+                    self.try_to_hit(now, shot.attempt(flight.from));
+                    self.tell_watchers(&flight, &Fight::BurntOut(id));
+                }
+                (Load::Bolt(throw), Stage::Flies(_)) => {
+                    self.tell_watchers(&flight, &Fight::Burst(id));
+                    self.hit(now, throw, &flight.from);
                     self.flights.all.push(Flight {
                         stage: Stage::Burst(now + BURNT_OUT),
                         ..flight
                     });
                 }
-                Stage::Burst(_) => self.tell_watchers(&flight, &Fight::BurntOut(bolt)),
+                (_, Stage::Burst(_)) => self.tell_watchers(&flight, &Fight::BurntOut(id)),
             }
         }
         is_any
@@ -206,11 +265,11 @@ impl State {
 }
 
 impl Presence {
-    /// How many seconds it is until the next of the player's bolts arrives.
+    /// How many seconds it is until the next of the player's bolts or arrows arrives.
     pub(crate) fn next_hit(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
         let own = state.flights.all.iter();
-        let own = own.filter(|flight| flight.throw.by == self.character);
+        let own = own.filter(|flight| flight.load.by() == self.character);
         let times = own.filter_map(|flight| match flight.stage {
             Stage::Flies(at) if is_due(at, now) => Some(0.0),
             Stage::Flies(at) => Some(at - now),
@@ -228,8 +287,6 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
@@ -270,7 +327,7 @@ mod tests {
             skill: 1_000_000,
         };
         let here = *state.sessions[&1].body.position();
-        state.launch(0.0, &here, throw).unwrap();
+        state.launch(0.0, &here, Load::Bolt(throw)).unwrap();
         state.teleport(0.1, 2, place);
         drop(state);
         players[1].finish_loading(0.2);

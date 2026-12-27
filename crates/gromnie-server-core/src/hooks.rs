@@ -29,7 +29,7 @@ pub(crate) struct Hook {
 impl Hook {
     /// Whether this can hang there.
     pub(crate) fn takes(&self, item: &Definition) -> bool {
-        let fits = item.hooks.map(|hooks| hooks & u32::from(self.kind.bits()));
+        let fits = item.hooks.map(|hooks| hooks & self.kind.bits());
         fits.is_some_and(|fits| fits != 0)
     }
 }

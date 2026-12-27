@@ -391,6 +391,7 @@ async fn the_database_refuses_definitions_that_cannot_be() {
         "max_pages = 256",
         "max_uses = 0",
         "max_uses = 65536",
+        "hooks = 65536",
         "temporary = 2",
     ] {
         let sql = format!("UPDATE item_definitions SET {change} WHERE class = 258");
@@ -1198,6 +1199,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
         ("monster_definitions", "height"),
+        ("monster_definitions", "pierce_armor"),
         ("spells", "loss"),
         ("monster_definitions", "falls_for"),
         ("recipes", "failed_text"),

@@ -89,8 +89,7 @@ pub(super) fn describe_hook(
 
 /// Which hooks an item can hang on. The client refuses all others by itself.
 pub(super) fn hook_type(definition: &Definition) -> Option<HookType> {
-    let hooks = u16::try_from(definition.hooks?).ok()?;
-    Some(HookType::from_bits_retain(hooks))
+    definition.hooks.map(HookType::from_bits_retain)
 }
 
 /// Whether an item can go into what the player looks into, if that's a hook.
