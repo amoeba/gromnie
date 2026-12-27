@@ -12,9 +12,10 @@ use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
     CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationPopUpString,
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
-    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, ItemUseDone, ItemWearItem,
-    SocialSendClientContractTracker, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
-    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
+    ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem,
+    ItemStopViewingObjectContents, ItemUseDone, ItemWearItem, SocialSendClientContractTracker,
+    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
+    TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
@@ -163,6 +164,8 @@ pub enum Told {
     Dropped(u32),
     /// What's in a pack. Without this, the client can't put anything in it.
     Holds(u32, Vec<u32>),
+    /// The player doesn't look into this container anymore.
+    Closes(u32),
     /// The player has it now, so it isn't in the world anymore.
     Taken(u32),
     /// An item disappeared from the world.
@@ -333,6 +336,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let list: ItemOnViewContents = read(&payload[12..]);
             let items = list.items.list.iter().map(|item| item.object_id.0);
             return Told::Holds(list.container_id.0, items.collect());
+        }
+        if event == GameEvent::ItemStopViewingObjectContents as u32 {
+            let closed: ItemStopViewingObjectContents = read(&payload[12..]);
+            return Told::Closes(closed.object_id.0);
         }
         if event == GameEvent::CommunicationWeenieErrorWithString as u32 {
             let error: CommunicationWeenieErrorWithString = read(&payload[12..]);

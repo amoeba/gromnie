@@ -15,7 +15,7 @@ use crate::looks::tables::{plain_description, without_type};
 use crate::monsters::Monster;
 use crate::protocol;
 
-fn looks(monster: &Monster) -> ObjDesc {
+pub(super) fn looks(monster: &Monster) -> ObjDesc {
     let plain = plain_description();
     let Some([base_palette, palette]) = monster.colors else {
         return plain;

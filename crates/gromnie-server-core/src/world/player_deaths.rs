@@ -222,6 +222,8 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::items::definitions::temporary;
+    use crate::items::{Item, Stack};
     use crate::killers::KillerStatus;
     use crate::movement::{Forward, Position};
     use crate::store::Played;
@@ -302,6 +304,35 @@ mod tests {
         assert!(!player.is_falling());
         assert_eq!(player.vitals(), Some(after_death(&world)));
         assert_eq!(player.position(), Some(Position::HOLTBURG));
+    }
+
+    #[test]
+    fn the_dead_do_not_look_into_corpses() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        let [drudge, _] = crate::monsters::temporary();
+        let mut monster = drudge.monster().unwrap();
+        monster.position = player.position().unwrap();
+        world.lock().leave_corpse(0.0, Arc::new(monster), Some(1));
+        player.look(0.0);
+        let corpse = 0x6000_0000;
+        assert!(player.open(0.0, corpse).is_some());
+        world.expire(0.2);
+        assert!(world.lock().opened.has(corpse));
+        let [apple, ..] = temporary();
+        let apple = Item {
+            id: 5,
+            stack: Stack::new(apple, 1).unwrap(),
+            container: 0,
+            place: 0,
+        };
+        player.look_into(corpse, vec![apple]);
+        assert_eq!(player.reach_into(5), Some(Ok(corpse)));
+        hurt(&world, 0.3, u32::MAX);
+        world.expire(0.4);
+        assert!(!world.lock().opened.has(corpse));
+        // Someone else can have dropped it on the ground since then.
+        assert_eq!(player.reach_into(5), None);
     }
 
     #[test]

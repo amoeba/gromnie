@@ -203,7 +203,8 @@ the one that an item gives. Who has which is in `character_contracts` in the sha
 Monsters work the same way as NPCs, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
 NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
-doesn't fight back. `experience` is what killing one gives, all in all, and `respawn` is
+doesn't fight back. `monster_drops` has what each class leaves in its corpse: from `least`
+to `most` of an `item`, by its class. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
 `magic_defense` is how good it is at resisting spells.
 
