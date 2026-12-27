@@ -18,12 +18,11 @@ pub(super) const RETRY_AFTER: f64 = 5.0;
 impl Connection {
     /// How long until there's something to store that happened in fights: experience, or
     /// a death, which ends all spells. That waits until the character is back, as retail
-    /// told players then. While the character
-    /// logs off, that's up to `store_log_off`. It can hold the character's lock, and
+    /// told players then. While `store_log_off` works, it can hold the character's lock, and
     /// doesn't go on while this connection waits for that.
     pub(super) fn earned_in(&self, now: f64) -> Option<Duration> {
         let has_earned = self.presence.as_ref().is_some_and(|it| it.has_earned());
-        let is_mine = has_earned && self.logging_off.is_none() && !self.is_falling();
+        let is_mine = has_earned && self.can_store_death() && !self.is_falling();
         is_mine.then(|| time_left(self.earning_waits_until, now, RETRY_AFTER))
     }
 

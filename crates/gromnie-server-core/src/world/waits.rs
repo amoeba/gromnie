@@ -12,6 +12,7 @@
 use tokio::sync::mpsc;
 
 use super::fights::Fight;
+use super::player_deaths::Life;
 use super::{LEAVING_TIME, Presence, Session, State, World};
 use crate::movement::{Snapshot, Visibility};
 use crate::store::Played;
@@ -47,12 +48,15 @@ impl Session {
     }
 
     /// The player died, so there's no fight to get away from. In GDLE, that ends the wait
-    /// too (`CPlayerWeenie::OnDeath` in `Player.cpp`). If they were frozen, they're gone
-    /// at `gone_at`.
-    pub(super) fn stop_waiting(&mut self, gone_at: f64) {
+    /// too (`CPlayerWeenie::OnDeath` in `Player.cpp`). They fall until this time.
+    ///
+    /// The rest is as in ACE (`LogOut` in `Player.cs` and `ThreadSafeTeleportOnDeath` in
+    /// `Player_Death.cs`): whoever is frozen stays that, so they come back first and log
+    /// off from there. Whoever was logging off already is gone once they fell.
+    pub(super) fn stop_waiting(&mut self, falls_until: f64) {
         self.fought_at = None;
-        if self.frozen_until.take().is_some() {
-            self.leaves_at = Some(gone_at);
+        if self.frozen_until.is_none() && self.leaves_at.is_some() {
+            self.leaves_at = Some(falls_until);
         }
     }
 }
@@ -107,6 +111,11 @@ impl State {
         let mut thawed = Vec::new();
         for (id, session) in &mut self.sessions {
             if session.frozen_until.take_if(is_due).is_some() {
+                // As in ACE, there's no animation then.
+                if let Life::Falling(until) = session.life {
+                    session.leaves_at = Some(until);
+                    continue;
+                }
                 let state = session.body.log_out();
                 let shown = session.body.take_visibility();
                 session.tell_own(Fight::LogsOff(LogOff {
@@ -181,7 +190,6 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
-    use crate::world::Sighting;
     use crate::world::player_deaths::Blow;
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {
@@ -231,24 +239,58 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_frozen_player_who_dies_is_gone_soon() {
+    /// Two players who fought at 0, of whom the second logs off a second later.
+    fn frozen() -> (Arc<World>, Presence, Presence) {
         let world = Arc::new(World::new());
-        let [ari, mut bo] = [1, 2].map(|id| enter(&world, id));
+        let [ari, bo] = [1, 2].map(|id| enter(&world, id));
         hurt(&world, 0.0, 1, 2, 1);
         assert!(bo.log_off(1.0).unwrap().shown.unwrap().frozen);
-        bo.look(1.0);
+        (world, ari, bo)
+    }
+
+    #[test]
+    fn a_frozen_player_who_dies_comes_back_and_waits_on() {
+        let (world, ari, bo) = frozen();
         hurt(&world, 2.0, 1, 2, 1000);
-        // Others see them fall, which they couldn't while frozen.
-        assert!(!world.lock().sessions[&2].body.state().frozen);
-        let seen = bo.look(2.0);
-        let is_free = |it: &Sighting| matches!(it, Sighting::Shown(it) if !it.frozen);
-        assert!(seen.iter().any(is_free), "{seen:?}");
-        world.expire(3.0);
-        assert!(world.has(2));
+        assert!(world.lock().sessions[&2].body.state().frozen);
         world.expire(3.2);
+        assert!(!bo.is_falling());
+        assert!(bo.vitals().unwrap()[0] > 0);
+        assert!(world.lock().sessions[&2].body.state().frozen);
+        assert!(world.keeps_out(20.9, 2));
+        assert!(!world.keeps_out(21.0, 2), "only the animation is left");
+        assert!(!world.lock().sessions[&2].body.state().frozen);
+        world.expire(25.9);
+        assert!(world.has(2));
+        world.expire(26.0);
         assert!(!world.has(2));
         assert!(ari.cannot_escape(3.0));
+    }
+
+    /// Their connection stores what they lose. If it's gone, someone else has to.
+    #[test]
+    fn a_frozen_player_leaves_the_corpse_when_they_are_back() {
+        let (world, _ari, bo) = frozen();
+        hurt(&world, 2.0, 9, 2, 1000); // A monster
+        assert!(!bo.has_died());
+        world.expire(3.2);
+        assert!(bo.has_died());
+        assert!(world.lock().dead_who_left().is_empty());
+        drop(bo);
+        assert_eq!(world.lock().dead_who_left(), [2]);
+    }
+
+    /// As in ACE, there's no animation then.
+    #[test]
+    fn a_player_who_still_falls_when_the_wait_ends_is_gone_after_that() {
+        let (world, _ari, bo) = frozen();
+        hurt(&world, 20.5, 1, 2, 1000);
+        world.expire(21.0);
+        assert!(bo.is_falling() && world.has(2));
+        world.expire(21.5);
+        assert!(bo.is_falling() && world.has(2));
+        world.expire(21.7);
+        assert!(!world.has(2));
     }
 
     #[test]

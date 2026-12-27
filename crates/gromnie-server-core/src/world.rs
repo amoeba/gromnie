@@ -5,6 +5,7 @@
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
+pub(crate) mod altars;
 mod movement;
 
 pub(crate) use movement::Changes;
@@ -78,7 +79,6 @@ mod view;
 pub(crate) mod waits;
 
 pub(crate) use examine::Examined;
-use fixtures::Conditions;
 pub(crate) use fixtures::Door;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
@@ -169,6 +169,8 @@ pub(crate) enum News {
     Fireworks(u32),
     /// Someone near uses this lifestone.
     Attunes(u32),
+    /// An altar is done with this character.
+    Answered(u32),
     /// Someone near starts something that takes a while, such as recalling. This is what
     /// players read about it.
     Starts(String),
@@ -304,6 +306,8 @@ pub(crate) enum Sighting {
     DoorMoved(u32, Door),
     /// This chest was locked or unlocked.
     LockTurned(u32, Door),
+    /// Someone used this altar. This is how often that happened.
+    AltarUsed(u32, u16),
     /// Someone bought this house or abandoned it: its crystal, or its own object.
     TenancyChanged(Arc<Fixture>, homes::Tenancy),
     /// The same owner lets others into this house than before.
@@ -367,6 +371,7 @@ struct State {
     doors: fixtures::Doors,
     chests: chests::Chests,
     hooks: hooks::Hooks,
+    altars: altars::Altars,
     homes: homes::Homes,
     sessions: HashMap<u32, Session>,
     last_token: u64,
@@ -517,6 +522,7 @@ impl Default for World {
                 doors: fixtures::Doors::default(),
                 chests: chests::Chests::default(),
                 hooks: hooks::Hooks::default(),
+                altars: altars::Altars::default(),
                 homes: homes::Homes::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
@@ -769,7 +775,7 @@ impl World {
                     id: character,
                     name: fellow.name.clone(),
                     appearance,
-                    killer_status: KillerStatus::default(),
+                    killer_status: KillerStatus::of(&stats),
                 },
                 killer_changes: 0,
                 member: MemberRecord {
@@ -1490,17 +1496,7 @@ impl Presence {
         sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         let fixtures = &self.world.fixtures;
-        sightings.extend(fixtures.look(
-            &viewer,
-            Conditions {
-                doors: &state.doors,
-                chests: &state.chests,
-                hooks: &state.hooks,
-                homes: &state.homes,
-            },
-            &mut self.seen_fixtures,
-            &mut self.pace,
-        ));
+        sightings.extend(fixtures.look(&viewer, &state, &mut self.seen_fixtures, &mut self.pace));
         sightings
     }
 
@@ -1659,6 +1655,7 @@ mod tests {
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
             Sighting::HookChanged(fixture, ..) => format!("hook {}", fixture.id),
+            Sighting::AltarUsed(id, _) => format!("altar {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),

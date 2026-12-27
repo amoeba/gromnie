@@ -400,7 +400,7 @@ async fn fixtures_that_make_no_sense_are_left_out() {
     );
     records[house].id = portals::temporary()[0].id;
     records[crystal].house.as_mut().unwrap().costs[1].item = 999_999; // No such item
-    records[door].kind = 11; // No such kind
+    records[door].kind = 13; // No such kind
     let store = MemoryStore::new()
         .with_portals(portals::temporary().to_vec())
         .with_fixtures(records);

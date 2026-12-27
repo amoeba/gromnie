@@ -221,15 +221,20 @@ players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
 
-Signs, doors, lifestones, chests and houses work the same way, with
+Signs, doors, lifestones, chests, altars and houses work the same way, with
 `fixture_definitions` and `fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2
 for the object that stands for a house, 3 for the crystal that sells one, 4 for a
-lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in,
-and 7 to 10 for a hook on a wall, on the floor, on the ceiling and in the yard. Chests of
-kind 6 and hooks are for whoever may use the house whose cells they're in. `hooks` in
-`item_definitions` says which hooks an item can hang on, as the sum of the client's
-numbers: 1 for floors, 2 for walls, 4 for ceilings and 8 for yards. The client knows each house's object
+lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in, 7 for
+an altar that makes Player Killers, 8 for one that takes that away, and 9 to 12 for a hook
+on a wall, on the floor, on the ceiling and in the yard. `text` is what a sign or an altar
+says when players examine it. Chests of kind 6 and hooks are for whoever may use the house
+whose cells they're in. `hooks` in `item_definitions` says which hooks an item can hang on,
+as the sum of the client's numbers: 1 for floors, 2 for walls, 4 for ceilings and 8 for
+yards. The client knows each house's object
 by its ID, and lets nobody in without it, so keep retail's IDs.
+A `cell` indoors has to be the room that has these coordinates in the last client's
+`client_cell_1.dat`, or players see nothing there. ACE-World has outdated numbers for
+some dungeons.
 `chests` has the lock of each class of chest with one: it opens with items that have the
 same in `unlocks` in `item_definitions`. `resistance` is how hard the lock is to pick,
 which players see when they examine it. `chest_contents` has what's in it whenever

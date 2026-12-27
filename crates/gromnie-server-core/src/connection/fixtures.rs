@@ -14,7 +14,8 @@ use asheron_rs::gameevents::{HouseHouseProfile, ItemSetAppraiseInfo};
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
 use asheron_rs::types::{
     DataId, HousePayment, HouseProfile, InterpretedMotionState, MovementData, MovementDataType0,
-    ObjectId, PHashTable, PackableList, PhysicsDesc, PublicWeenieDesc, RestrictionDB,
+    ObjectId, PHashTable, PackableList, PackedMotionCommand, PhysicsDesc, PublicWeenieDesc,
+    RestrictionDB,
 };
 
 use super::Connection;
@@ -29,6 +30,7 @@ use super::portals::{MOVEMENT, stands};
 use crate::chests::Chest;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::{Cost, Offer};
+use crate::killers::Altar;
 use crate::looks::tables::plain_description;
 use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
@@ -43,6 +45,10 @@ const RESTRICTIONS: u32 = 0x400_0000;
 const PHYSICS_SCRIPT: u32 = 0x800_0000;
 /// A motion has a forward command: ACE's MovementStateFlag.ForwardCommand.
 const FORWARD_COMMAND: u32 = 0x2;
+/// How many commands follow is in the bits from this one on.
+const ONE_COMMAND: u32 = 1 << 7;
+/// The highest bit of a command's number says that it was the player's doing.
+const MAX_COMMAND_NUMBER: u16 = 0x7FFF;
 
 const HOUSE_SCALE: f32 = 0.1;
 /// The effect that the client plays when a house doesn't let someone in: ACE's
@@ -60,6 +66,8 @@ const DOOR_SOUNDS: u32 = 0x2000_0023;
 const DOOR_EFFECTS: u32 = 0x3400_002B;
 const CRYSTAL_SCALE: f32 = 1.2;
 const LIFESTONE_SOUNDS: u32 = 0x2000_0014;
+const DARK_ALTAR_SOUNDS: u32 = 0x2000_0034;
+const BRIGHT_ALTAR_SOUNDS: u32 = 0x2000_0035;
 const CHEST_SOUNDS: u32 = 0x2000_0021;
 const CHEST_EFFECTS: u32 = 0x3400_002B;
 
@@ -209,6 +217,27 @@ pub(super) fn describe(
             desc.burden = Some(fixture.burden as u16);
         }
         Kind::Hook(hook) => hooks::describe_hook(fixture, *hook, hung, body, desc),
+        Kind::Altar(altar) => {
+            body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
+            body.state |= PhysicsState::GRAVITY;
+            body.movement_buffer = Some(stands());
+            body.object_movement_sequence = door.moves;
+            body.object_server_control_sequence = door.moves;
+            body.autonomous = Some(false);
+            body.motion_id = Some(DataId(fixture.motions));
+            let (sounds, does) = match altar {
+                Altar::BaelZharon => {
+                    // Only this one had it.
+                    body.state |= PhysicsState::HAS_PHYSICS_BSP;
+                    (DARK_ALTAR_SOUNDS, ObjectDescriptionFlag::PK_SWITCH)
+                }
+                Altar::Asheron => (BRIGHT_ALTAR_SOUNDS, ObjectDescriptionFlag::NPK_SWITCH),
+            };
+            body.sound_id = Some(DataId(sounds));
+            desc.header |= USE_RADIUS | BURDEN;
+            desc.behavior |= does;
+            desc.burden = Some(fixture.burden as u16);
+        }
         Kind::Lifestone => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
             body.state |= PhysicsState::GRAVITY;
@@ -366,6 +395,10 @@ pub(super) fn describe_examined(
                 ..answer
             }
         }
+        Kind::Altar(_) => {
+            let text = vec![(PropertyString::ShortDesc, fixture.text.clone())];
+            properties(fixture.id, worth(), text)
+        }
         Kind::Lifestone => {
             let usage = "Use this item to set your resurrection point.";
             texts(fixture.id, vec![(PropertyString::Use, usage.to_string())])
@@ -448,6 +481,15 @@ impl Connection {
 
     /// Show the client that something is on or off now. `moves` is how often it changed.
     pub(super) fn build_pose(&mut self, id: u32, is_on: bool, moves: u16) -> Vec<Vec<u8>> {
+        self.build_fixture_motion(id, moves, pose(switch(is_on)))
+    }
+
+    fn build_fixture_motion(
+        &mut self,
+        id: u32,
+        moves: u16,
+        state: InterpretedMotionState,
+    ) -> Vec<Vec<u8>> {
         let payload = protocol::encode_message(&MovementSetObjectMovement {
             object_id: ObjectId(id),
             object_instance_sequence: INSTANCE_SEQUENCE,
@@ -457,14 +499,29 @@ impl Connection {
                 autonomous: 0,
                 option_flags: MovementOption::None,
                 stance: StanceMode::NonCombat,
-                state: pose(switch(is_on)),
+                state,
                 sticky_object: None,
             }),
         });
         self.build_object_message(protocol::OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
     }
 
-    /// Use a door, a crystal or a lifestone. As in retail, the client is told that this is done
+    /// Show the client that someone used an altar, for the nth time.
+    pub(super) fn build_altar_used(&mut self, id: u32, uses: u16) -> Vec<Vec<u8>> {
+        let moves = InterpretedMotionState {
+            flags: ONE_COMMAND,
+            forward_command: None,
+            commands: vec![PackedMotionCommand {
+                command_id: Command::Twitch1,
+                packed_sequence: uses & MAX_COMMAND_NUMBER,
+                speed: 1.0,
+            }],
+            ..pose(Command::Ready)
+        };
+        self.build_fixture_motion(id, uses, moves)
+    }
+
+    /// Use a door, a crystal, a lifestone or an altar. As in retail, the client is told that this is done
     /// after what came of it.
     pub(super) fn use_fixture(&mut self, now: f64, fixture: &Fixture) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
@@ -472,6 +529,7 @@ impl Connection {
             // Chests and hooks are in `containers`.
             Kind::Sign | Kind::House(_) | Kind::Chest(_) | Kind::Hook(_) => {}
             Kind::Lifestone => return self.start_attuning(now, fixture),
+            Kind::Altar(altar) => return self.start_praying(now, fixture, *altar),
             Kind::Door => {
                 if let Some(presence) = &self.presence {
                     presence.use_door(now, fixture);
@@ -505,14 +563,39 @@ mod tests {
     /// nothing in it, from the same.
     const STORAGE: &str = "10302B7B1100000003980100180400000C00000000003D00020000000C000000000000000601B3B2993B1E424EA219438300E04208D44FBF0000000000000000277A153F04000009210000202B000034970A000200000200000000000000020000000000775300003E002000070053746F72616765000000D7258D2100020000150000001A01C8000000300000000000803F7017";
 
+    /// Two altars of the same kinds as those in Hotel Swank, but somewhere else.
+    const ALTARS: [&str; 2] = [
+        "20901F701100000003880100100401000800000000003D000000000000000000DF01F9016ABC4442000070C23CDF3F41F30435BF0000000000000000F30435BF2E000009340000205903000201000100000000000000010000000000BB010000300020001400416C746172206F66204261656C275A6861726F6E000056034F138000000014040000200000000000A04032000000",
+        "03D01F701100000003880100100400000800000000003D0000000000000000000201FD010000B4420000DCC2F4FDBFC1F30435BF0000000000000000F30435BF2D000009350000204E03000201000100000000000000010000000000CE050000300020001000416C746172206F662041736865726F6E000057034F138000000014080000200000000000A04064000000",
+    ];
+
+    #[test]
+    fn altars_look_as_in_retail() {
+        for (altar, id) in ALTARS.into_iter().zip([0x7018_A10B, 0x7018_A10C]) {
+            let mut retail = parse(altar);
+            retail.object_id = ObjectId(id);
+            let (mut ours, retail) = compare_with(retail, Door::default());
+            // The server rounds which way something faces.
+            ours.physics_description.position = retail.physics_description.position.clone();
+            assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+        }
+    }
+
+    fn parse(message: &str) -> ItemCreateObject {
+        let bytes: Vec<u8> = (0..message.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&message[at..at + 2], 16).unwrap())
+            .collect();
+        ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap()
+    }
+
     /// How this looks to a client, and what a retail server sent for the same object.
     /// Each server counts how often it changed, so those numbers are made the same.
     fn compare(retail: &str, door: Door) -> (ItemCreateObject, ItemCreateObject) {
-        let bytes: Vec<u8> = (0..retail.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&retail[at..at + 2], 16).unwrap())
-            .collect();
-        let retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
+        compare_with(parse(retail), door)
+    }
+
+    fn compare_with(retail: ItemCreateObject, door: Door) -> (ItemCreateObject, ItemCreateObject) {
         let items = definitions::by_class(definitions::temporary().to_vec());
         let mut fixtures = crate::fixtures::temporary().into_iter();
         let fixture = fixtures.find(|it| it.id == retail.object_id.0).unwrap();

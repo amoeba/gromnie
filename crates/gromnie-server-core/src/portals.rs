@@ -190,8 +190,13 @@ fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f6
 /// The first ones: into the Cave of Alabree, west of Holtburg, and out of it.
 /// Everything about them is from retail captures of January 2017.
 ///
+/// Then the way into Hotel Swank, where altars make players Player Killers, and out of it.
+/// These aren't in the captures, but in ACE-World, except for the rooms' numbers, which are the
+/// last client's (see the test in `fixtures`), and for the way in: nobody knows
+/// where it stood, so the place in Holtburg is this server's own choice.
+///
 /// TODO: These are temporary, until there's data for all of them.
-pub fn temporary() -> [PortalRecord; 2] {
+pub fn temporary() -> [PortalRecord; 4] {
     let cave = PortalRecord {
         id: 0x7A7B_3007,
         class: 4937,
@@ -236,7 +241,48 @@ pub fn temporary() -> [PortalRecord; 2] {
         qw: -std::f32::consts::FRAC_1_SQRT_2,
         qz: -std::f32::consts::FRAC_1_SQRT_2,
     };
-    [cave, surface]
+    let hotel = PortalRecord {
+        id: 0x7A9B_4F00,
+        class: 6827,
+        name: "Hotel Swank! Portal".into(),
+        description: String::new(),
+        leads_to: String::new(),
+        min_level: 0,
+        max_level: 0,
+        setup: 0x0200_01B3,
+        to_cell: 0x018A_0273,
+        to_x: 120.0,
+        to_y: -79.9,
+        to_z: 0.0,
+        to_qw: -std::f32::consts::FRAC_1_SQRT_2,
+        to_qz: -std::f32::consts::FRAC_1_SQRT_2,
+        cell: 0xA9B4_0019,
+        x: 92.0,
+        y: 4.0,
+        z: 94.0,
+        qw: 1.0,
+        qz: 0.0,
+    };
+    let way_out = PortalRecord {
+        id: 0x7018_A0F0,
+        class: 22760,
+        name: "Surface".into(),
+        leads_to: "Surface (88.8N, 0.1E).".into(),
+        to_cell: 0x7FEE_0024,
+        to_x: 102.3,
+        to_y: 73.5,
+        to_z: 108.0,
+        to_qw: -0.95882,
+        to_qz: -0.284015,
+        cell: 0x018A_029C,
+        x: 136.464,
+        y: -96.3597,
+        z: 0.004999,
+        qw: 0.382683,
+        qz: -0.92388,
+        ..hotel.clone()
+    };
+    [cave, surface, hotel, way_out]
 }
 
 /// The columns of `portal_definitions`, apart from `temporary`.
@@ -320,19 +366,44 @@ pub fn list(prefix: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::body_for;
 
     #[test]
     fn nobody_arrives_inside_of_the_next_portal() {
-        let [cave, surface] = temporary().map(|record| record.portal().unwrap());
+        let [cave, surface, ..] = temporary().map(|record| record.portal().unwrap());
         for (from, to) in [(&cave, &surface), (&surface, &cave)] {
             let distance = from.destination.distance(&to.position);
             assert!(distance > 5.0, "{}: {distance}", from.name);
         }
     }
 
+    /// The portal to Hotel Swank takes everyone, so nobody should get into it by accident.
+    #[test]
+    fn no_portal_is_on_the_way_from_the_start_to_anything_in_holtburg() {
+        let npcs = crate::npcs::temporary().map(|it| (it.cell, [it.x, it.y, it.z]));
+        let monsters = crate::monsters::temporary().map(|it| (it.cell, [it.x, it.y, it.z]));
+        let fixtures = crate::fixtures::temporary().into_iter();
+        let fixtures = fixtures.map(|it| (it.cell, [it.x, it.y, it.z]));
+        let places = npcs.into_iter().chain(monsters).chain(fixtures);
+        let near = places.filter(|(cell, _)| cell >> 16 == Position::HOLTBURG.cell >> 16);
+        let near: Vec<_> = near.collect();
+        assert!(near.len() >= 7);
+        for portal in temporary().map(|record| record.portal().unwrap()) {
+            for (cell, place) in &near {
+                let way = Way {
+                    body: body_for(1, 1),
+                    from: Position::HOLTBURG,
+                    to: Position::new(*cell, *place, [1.0, 0.0, 0.0, 0.0]).unwrap(),
+                    jump: None,
+                };
+                assert!(!portal.is_entered_on(&way), "{}: {place:?}", portal.name);
+            }
+        }
+    }
+
     #[test]
     fn clients_are_not_told_about_portals_that_would_confuse_them() {
-        let [good, _] = temporary();
+        let [good, ..] = temporary();
         assert!(good.clone().portal().is_some());
         let changes: [fn(&mut PortalRecord); 14] = [
             |portal| portal.id = 0x5000_0001, // A player's

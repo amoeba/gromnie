@@ -39,8 +39,8 @@ async fn portals(store: &dyn Store) -> Vec<PortalRecord> {
 
 #[tokio::test]
 async fn every_store_has_the_temporary_portals() {
-    let [cave, surface] = temporary();
-    let expected = [surface, cave]; // By ID
+    let mut expected = temporary();
+    expected.sort_by_key(|it| it.id);
     let reversed = expected.iter().rev().cloned().collect();
     let memory = MemoryStore::new().with_portals(reversed);
     assert_eq!(portals(&memory).await, expected);
@@ -51,7 +51,7 @@ async fn every_store_has_the_temporary_portals() {
 #[tokio::test]
 async fn the_operator_can_replace_and_move_portals() {
     let dir = TempDir::new("replace");
-    let [first, second] = temporary();
+    let [first, second, hotel, way_out] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -76,7 +76,10 @@ async fn the_operator_can_replace_and_move_portals() {
         ..mine.clone()
     };
     let moved = PortalRecord { x: 1.0, ..second };
-    assert_eq!(portals(&dir.open()).await, [moved, mine, copy]);
+    assert_eq!(
+        portals(&dir.open()).await,
+        [moved, way_out, mine, copy, hotel]
+    );
 }
 
 #[test]
