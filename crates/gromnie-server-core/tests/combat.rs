@@ -23,7 +23,9 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
-use common::items::{DAGGER, HAND, SPAWN, SPAWN_CELL, Test, put, read, stand_at, wear};
+use common::items::{
+    BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, put, read, stand_at, wear,
+};
 use common::looks::{self, CHOICE, Choice};
 use common::*;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
@@ -506,40 +508,133 @@ async fn clients_know_how_their_character_fights() {
     }
 }
 
-/// Nobody can fight with a weapon yet.
+/// Brogord's Axe, which uses Light Weapons.
+const AXE: u32 = 5027;
+
 #[tokio::test]
-async fn hands_have_to_be_empty() {
+async fn players_fight_with_the_weapon_that_they_hold() {
+    for (with_shield, stance, lasts) in [
+        (false, StanceMode::SwordCombat, 1.528),
+        (true, StanceMode::SwordShieldCombat, 1.611),
+    ] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let axe = test.give(AXE, 1).await;
+        let shield = test.give(BUCKLER, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(wear(axe, HAND)).await;
+        if with_shield {
+            ari.send(wear(shield, SHIELD)).await;
+        }
+        let received = ari.send(change_mode(CombatMode::MELEE)).await;
+        let motion = &free_motions(&received, test.ari)[0];
+        assert_eq!(motion.stance, stance);
+        assert_eq!(motion.state.current_style, Some(stance.clone()));
+        assert!(modes(&received).is_empty(), "the client was right");
+
+        // Without a pause for the power bar
+        test.server.wait(5);
+        let received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.9))
+            .await;
+        let swing = free_motions(&received, test.ari).pop().unwrap();
+        assert_eq!(swing.stance, stance);
+        let command = &swing.state.commands[0];
+        assert_eq!(command.command_id, Command::SlashMed);
+        // Quickness 10, and the axe's 60
+        let speed = 1.0 / (1.0 - 10.0 / 300.0 + 60.0 / 150.0);
+        assert!((command.speed - speed).abs() < 1e-5, "{}", command.speed);
+
+        let mut received = Vec::new();
+        let seconds = 60;
+        for _ in 0..seconds {
+            received.extend(pass(&test.server, &mut ari, 1));
+        }
+        let hits = events(&received, HIT);
+        assert!(!hits.is_empty());
+        for hit in &hits {
+            let hit: CombatHandleAttackerNotificationEvent = read(hit);
+            assert_eq!(hit.type_, DamageType::SLASHING);
+            // 6.5 to 13, or 26 for a critical hit. The power bar makes it 1.4 times as
+            // much, and the drudge's armor of 5 and its resistance of 0.86 take some.
+            let expected = if hit.critical { 30..=30 } else { 8..=15 };
+            assert!(expected.contains(&hit.damage), "{}", hit.damage);
+        }
+        // Each takes the animation, and the time that the power bar takes to fill.
+        let swings = swings(&received, test.ari).len();
+        let each = lasts / f64::from(speed) + 0.9;
+        let expected = f64::from(seconds) / each;
+        assert!(
+            (swings as f64 - expected).abs() <= 2.0,
+            "{swings} {expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn putting_the_weapon_away_ends_the_fight() {
+    let test = Test::new().await;
+    let axe = test.give(AXE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(axe, HAND)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let mut received = ari.send(put(axe, test.ari, 0)).await;
+    received.extend(ari.pushed());
+    let stance = &free_motions(&received, test.ari)[0].stance;
+    assert_eq!(*stance, StanceMode::NonCombat);
+    assert_eq!(modes(&received), [CombatMode::NON_COMBAT.bits() as i32]);
+}
+
+/// Clients only ask for these with a bow or a wand, which nobody can fight with yet.
+#[tokio::test]
+async fn nobody_shoots_or_casts_with_an_axe() {
+    let test = Test::new().await;
+    let axe = test.give(AXE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(axe, HAND)).await;
+    for mode in [CombatMode::MISSLE, CombatMode::MAGIC] {
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        let received = ari.send(change_mode(mode)).await;
+        let stance = &free_motions(&received, test.ari)[0].stance;
+        assert_eq!(*stance, StanceMode::NonCombat);
+        assert_eq!(modes(&received), [CombatMode::NON_COMBAT.bits() as i32]);
+    }
+}
+
+/// The combat modes that the server set.
+fn modes(received: &[Received]) -> Vec<i32> {
+    let ints = all::<QualitiesPrivateUpdateInt>(received, INT).into_iter();
+    let modes = ints.filter(|int| int.key == PropertyInt::CombatMode);
+    modes.map(|int| int.value).collect()
+}
+
+/// The dagger can strike twice at once, which nobody can do yet.
+#[tokio::test]
+async fn nobody_can_fight_with_what_has_no_numbers() {
     let test = Test::new().await;
     let dagger = test.give(DAGGER, 1).await;
     let mut ari = test.play().await;
     ari.send(wear(dagger, HAND)).await;
-    let told_mode = |received: &[Received]| {
-        let ints = received.iter().filter(|(opcode, _)| *opcode == INT);
-        let ints = ints.map(|(_, payload)| read::<QualitiesPrivateUpdateInt>(payload));
-        let modes: Vec<i32> = ints
-            .filter(|int| int.key == PropertyInt::CombatMode)
-            .map(|int| int.value)
-            .collect();
-        modes
-    };
     let peace = CombatMode::NON_COMBAT.bits() as i32;
     let received = ari.send(change_mode(CombatMode::MELEE)).await;
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::NonCombat);
-    assert_eq!(told_mode(&received), [peace]);
+    assert_eq!(modes(&received), [peace]);
 
     ari.send(put(dagger, test.ari, 0)).await;
     let received = ari.send(change_mode(CombatMode::MELEE)).await;
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::HandCombat);
-    assert!(told_mode(&received).is_empty());
+    assert!(modes(&received).is_empty());
 
     // Holding something ends it.
     let mut received = ari.send(wear(dagger, HAND)).await;
     received.extend(ari.pushed());
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::NonCombat);
-    assert_eq!(told_mode(&received), [peace]);
+    assert_eq!(modes(&received), [peace]);
 }
 
 /// All messages of one kind.
