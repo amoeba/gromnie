@@ -312,9 +312,8 @@ impl Connection {
     /// Show the client that a house has another owner, or none anymore. For the house's
     /// own object, this also changes who can go in.
     ///
-    /// TODO: retail had the property before the object when it renamed a crystal. The
-    /// library has them the other way around until that's fixed in ACProtocol. The retail
-    /// client didn't show a new name before the crystal appeared again, with either.
+    /// The retail client doesn't show a crystal's new name before the crystal appears
+    /// again.
     ///
     /// TODO: Retail also said this about doors, chests and hooks.
     pub(super) fn build_tenancy(&mut self, fixture: &Fixture, tenancy: &Tenancy) -> Vec<Vec<u8>> {
