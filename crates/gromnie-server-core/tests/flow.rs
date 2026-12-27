@@ -11,6 +11,7 @@ use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::contracts::{ContractRecord, Tracked};
+use gromnie_server_core::corpses::CorpseRecord;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
@@ -1593,6 +1594,18 @@ impl Store for FlakyStore {
 
     fn forget_loss(&self, id: u32) -> StoreFuture<'_, bool> {
         self.inner.forget_loss(id)
+    }
+
+    fn corpses(&self) -> StoreFuture<'_, Vec<CorpseRecord>> {
+        self.inner.corpses()
+    }
+
+    fn add_corpse<'a>(&'a self, corpse: &'a CorpseRecord) -> StoreFuture<'a, ()> {
+        self.inner.add_corpse(corpse)
+    }
+
+    fn remove_corpse(&self, id: u32) -> StoreFuture<'_, ()> {
+        self.inner.remove_corpse(id)
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {

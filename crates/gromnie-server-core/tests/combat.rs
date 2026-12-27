@@ -37,6 +37,7 @@ use common::items::{
 use common::looks::{self, CHOICE, Choice};
 use common::*;
 use common::{trading, vendors};
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -686,7 +687,15 @@ async fn monsters_attack_players_who_come_close() {
     // Far enough away to be left alone
     bo.send(stand_at(2, [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]]))
         .await;
-    let (mut ari, id) = enter(&server, "ari").await;
+    // So much health that the monster can't kill them
+    let id = server.add("ari", "ari").await;
+    let mut stats = CharacterStats::new();
+    stats.vitals[0].innate = 995;
+    stats.vitals[0].current = 500;
+    assert_eq!(stats.max_vital(0), 1000);
+    server.store.save_stats(id, &stats).await.unwrap();
+    let mut ari = server.enter("ari", id).await;
+    ari.send(loaded()).await;
     pass(&server, &mut bo, 1);
     let (mut received, mut seen) = (Vec::new(), Vec::new());
     for _ in 0..25 {
@@ -737,7 +746,7 @@ async fn monsters_attack_players_who_come_close() {
     assert!(hits.len() + evaded.len() <= swung.len());
     let evaded: CombatHandleEvasionDefenderNotificationEvent = read(&evaded[0]);
     assert_eq!(evaded.attacker_name, "Drudge Skulker");
-    let mut health = 50;
+    let mut health = 500;
     let mut levels = own_health(&received).into_iter().peekable();
     let mut blood = all::<EffectsPlayScriptType>(&received, SCRIPT).into_iter();
     for hit in &hits {
@@ -747,10 +756,10 @@ async fn monsters_attack_players_who_come_close() {
         // 2 or 3 at most, or twice that, with strength 70
         assert!((1..=7).contains(&hit.damage), "{}", hit.damage);
         assert_eq!(hit.critical, hit.damage > 3);
-        assert_eq!(hit.damage_percent, f64::from(hit.damage) / 55.0);
+        assert_eq!(hit.damage_percent, f64::from(hit.damage) / 1000.0);
         // The player may have got some back.
         health += u32::from(levels.next_if_eq(&(health + 1)).is_some());
-        health = u32::max(health - hit.damage, 1);
+        health -= hit.damage;
         assert_eq!(levels.next(), Some(health));
 
         let blood = blood.next().expect("blood for each hit");
@@ -762,8 +771,8 @@ async fn monsters_attack_players_who_come_close() {
         let location = hit.location.clone() as u32;
         let parts = if is_low { 6..=8 } else { 1..=6 };
         assert!(parts.contains(&location), "{location}");
-        let expected = 2.0 * hit.damage as f32 / 55.0;
-        assert!((blood.speed - expected).abs() <= 1.0 / 55.0, "{blood:?}");
+        let expected = 2.0 * hit.damage as f32 / 1000.0;
+        assert!((blood.speed - expected).abs() <= 1.0 / 1000.0, "{blood:?}");
     }
     for received in [&received, &seen] {
         let sounds: Vec<EffectsSoundEvent> = all(received, SOUND);

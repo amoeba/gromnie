@@ -12,6 +12,7 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
+use gromnie_server_core::corpses::{self, CorpseRecord};
 use gromnie_server_core::experience::{CharacterStats, VITALS_COUNT};
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
@@ -1616,6 +1617,50 @@ impl Store for D1Store {
             let stmt = stmt.bind(&[id]).map_err(err)?;
             let owner = SendFuture::new(stmt.first::<u32>(Some("owner"))).await;
             Ok(owner.map_err(err)?.is_some())
+        })
+    }
+
+    fn corpses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CorpseRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(corpses::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            result.results().map_err(err)
+        })
+    }
+
+    fn add_corpse<'a>(
+        &'a self,
+        corpse: &'a CorpseRecord,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let number = |number: u32| JsValue::from_f64(number.into());
+            let fields = [
+                number(corpse.id),
+                number(corpse.character_id),
+                JsValue::from_str(&corpse.name),
+                number(corpse.heritage_group),
+                number(corpse.gender),
+                JsValue::from_str(&corpse.killer),
+                JsValue::from_str(&corpse.place),
+                JsValue::from_f64(corpse.since),
+                JsValue::from_f64(corpse.until),
+            ];
+            let stmt = self.shard.prepare(corpses::add(None));
+            let stmt = stmt.bind(&fields).map_err(err)?;
+            SendFuture::new(stmt.run()).await.map(drop).map_err(err)
+        })
+    }
+
+    fn remove_corpse(
+        &self,
+        id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(corpses::remove(None));
+            let stmt = stmt.bind(&[JsValue::from_f64(id.into())]).map_err(err)?;
+            SendFuture::new(stmt.run()).await.map(drop).map_err(err)
         })
     }
 

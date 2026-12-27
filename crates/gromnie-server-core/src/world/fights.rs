@@ -23,6 +23,7 @@ use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::{Presence, Seen, Session, State};
+use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
 };
@@ -203,7 +204,7 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
-    /// The caster reads this about a spell.
+    /// The caster or the target reads this about a spell.
     Magic(String),
     /// Someone threw a bolt.
     Launched(Flying),
@@ -302,13 +303,16 @@ pub(super) enum Refusal {
 }
 
 /// Whom a player hits.
-struct Target {
-    name: String,
-    place: Position,
+pub(super) struct Target {
+    pub(super) name: String,
+    pub(super) place: Position,
+    /// How tall it is, in meters.
+    pub(super) height: f32,
     melee_defense: u32,
+    pub(super) magic_defense: u32,
     armor: f32,
-    resistance: f32,
-    max_health: u32,
+    pub(super) resistance: f32,
+    pub(super) max_health: u32,
 }
 
 /// What a player asked for.
@@ -562,7 +566,7 @@ impl State {
     }
 
     /// Where a player or a living monster is.
-    fn place_of(&self, id: u32) -> Option<Position> {
+    pub(super) fn place_of(&self, id: u32) -> Option<Position> {
         let player = self.sessions.get(&id).map(|it| *it.body.position());
         player.or_else(|| self.monsters.place(id))
     }
@@ -571,12 +575,14 @@ impl State {
     ///
     /// TODO: What protects players from monsters doesn't exist yet, and neither does it
     /// here: see `combat::monster_damage`.
-    fn target(&self, now: f64, id: u32, kind: DamageType) -> Option<Target> {
+    pub(super) fn target(&self, now: f64, id: u32, kind: DamageType) -> Option<Target> {
         if let Some(player) = self.sessions.get(&id) {
             return Some(Target {
                 name: player.avatar.name.clone(),
                 place: *player.body.position(),
+                height: CASTER_HEIGHT as f32,
                 melee_defense: player.details.traits.melee_defense,
+                magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
                 resistance: 1.0,
                 max_health: player.health().1,
@@ -587,7 +593,9 @@ impl State {
         Some(Target {
             name: monster.name.clone(),
             place: monster.position,
+            height: monster.height * monster.scale,
             melee_defense: monster.melee_defense,
+            magic_defense: monster.magic_defense,
             armor: protection.armor + self.monsters.more_armor(id, now),
             resistance: protection.resistance,
             max_health: monster.max_health,
@@ -595,7 +603,7 @@ impl State {
     }
 
     /// The health of a monster or a player, and the most that they can have.
-    fn health_of(&self, id: u32) -> Option<(u32, u32)> {
+    pub(super) fn health_of(&self, id: u32) -> Option<(u32, u32)> {
         let player = self.sessions.get(&id).map(Session::health);
         player.or_else(|| self.monsters.health(id))
     }

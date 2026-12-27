@@ -61,6 +61,20 @@ impl Locks {
     }
 }
 
+impl Locks {
+    fn try_lock(&self, character: u32, now: f64) -> Option<OwnedMutexGuard<()>> {
+        let mut locks = self.all();
+        locks.retain(|_, lock| lock.lock.strong_count() > 0);
+        if locks.contains_key(&character) {
+            return None;
+        }
+        let new: Arc<tokio::sync::Mutex<()>> = Arc::default();
+        let lock = Arc::downgrade(&new);
+        locks.insert(character, Lock { lock, since: now });
+        new.try_lock_owned().ok()
+    }
+}
+
 /// The locks of one or more characters, until this is dropped. So they're also free
 /// after an error, or if whatever holds them is cancelled.
 #[must_use]
@@ -85,7 +99,7 @@ impl World {
     /// The order of all locks, to keep sessions from waiting for each other:
     ///
     /// 1. These, all at once. This takes the lowest ID first.
-    /// 2. `oaths_known`, `ground_known` or `monsters_known`, one at a time.
+    /// 2. `oaths_known`, `ground_known`, `corpses_known` or `monsters_known`, one at a time.
     /// 3. `state`, which nobody holds while awaiting anything.
     ///
     /// If the store doesn't answer, whoever waits already keeps waiting. But after
@@ -109,6 +123,14 @@ impl World {
             guards.push(self.locks.lock(character, clock).await);
         }
         CharacterLocks { _guards: guards }
+    }
+
+    /// The same for one character, but `None` if someone has it or waits for it.
+    pub(super) fn try_lock_character(&self, character: u32, now: f64) -> Option<CharacterLocks> {
+        let guard = self.locks.try_lock(character, now)?;
+        Some(CharacterLocks {
+            _guards: vec![guard],
+        })
     }
 }
 
@@ -135,6 +157,22 @@ mod tests {
         let held = run(world.lock_characters(&[100], &|| 0.0));
         assert_eq!(world.locks.all().len(), 1);
         drop(held);
+    }
+
+    #[test]
+    fn trying_does_not_wait() {
+        let world = World::new();
+        let held = run(world.lock_characters(&[1], &|| 0.0));
+        assert!(world.try_lock_character(1, 0.0).is_none());
+        drop(held);
+        let held = world.try_lock_character(1, 0.0).unwrap();
+        assert!(world.try_lock_character(1, 0.0).is_none());
+        let clock = || 0.0;
+        let mut waits = pin!(world.lock_characters(&[1], &clock));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(waits.as_mut().poll(&mut context).is_pending());
+        drop(held);
+        assert!(waits.as_mut().poll(&mut context).is_ready());
     }
 
     #[test]

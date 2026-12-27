@@ -6,11 +6,11 @@ use std::panic::AssertUnwindSafe;
 use asheron_rs::enums::{DamageType, Sound, WeenieError};
 use tokio::sync::OnceCell;
 
-use super::deaths::Hurt;
 use super::examine::roll;
-use super::fights::Fight;
+use super::fights::{self, Fight, MAX_WAITING};
 use super::flights::{Flying, Throw};
 use super::healing::{HEALTH, MANA};
+use super::player_deaths::Blow;
 use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
@@ -99,6 +99,10 @@ pub(crate) enum Landing {
     /// The target isn't there anymore, or can't be attacked now.
     Failed(WeenieError),
     Resisted(String),
+    /// They can't harm this player, and both were told why.
+    Refused,
+    /// The lifestone protects the target, as everyone near sees.
+    Shielded,
     Healed(u32),
     Harmed(String, u32, Option<Kill>),
     /// It's on its way now.
@@ -150,13 +154,17 @@ impl Presence {
         let monster = state
             .monsters
             .in_sight(&here, &self.seen_monsters, cast.target);
-        let Some((monster, _)) = monster else {
-            // TODO: Player killers can't cast spells at each other yet. That needs their
-            // Magic Defense, `State::is_shielded`, and what the target reads.
-            let player = self.player_in_sight(state, &here, cast.target);
-            let player = player.map(|player| player.avatar.name.clone());
+        let monster = monster.map(|(it, _)| (it.position, it.name.clone(), true));
+        let player = self.player_in_sight(state, &here, cast.target);
+        // TODO: Imperil works on players once they have armor.
+        let takes_players = cast.effect != SpellEffect::Imperil;
+        let player = player.map(|it| {
+            let name = it.avatar.name.clone();
+            (*it.body.position(), name, takes_players)
+        });
+        let Some((there, name, is_possible)) = monster.or(player) else {
             let own = state.sessions.get(&self.character).filter(|_| is_own);
-            let name = player.or_else(|| Some(own?.avatar.name.clone()));
+            let name = own.map(|it| it.avatar.name.clone());
             let npc = self.npc_in_sight(&here, cast.target);
             let name = name.or_else(|| Some(npc?.name.clone()));
             return Err(match name {
@@ -164,15 +172,17 @@ impl Presence {
                 None => WeenieError::TargetNotAcquired.into(),
             });
         };
-        if is_for_self {
-            return Err(Refusal::WrongTarget(monster.name.clone()));
+        if is_for_self || !is_possible {
+            return Err(Refusal::WrongTarget(name));
         }
-        let allowed = state.may_attack(self.character, cast.target);
-        allowed.map_err(|_| WeenieError::ActionCancelled)?;
-        if !here.is_in_range(&monster.position, cast.spell.reach(cast.skill)) {
+        // As in ACE, only the end of the spell shows whether both are killers.
+        if state.may_attack(self.character, cast.target) == Err(fights::Refusal::Impossible) {
+            return Err(WeenieError::ActionCancelled.into());
+        }
+        if !here.is_in_range(&there, cast.spell.reach(cast.skill)) {
             return Err(WeenieError::MissileOutOfRange.into());
         }
-        Ok(here.angle_to(&monster.position))
+        Ok(here.angle_to(&there))
     }
 
     /// The lifestone doesn't protect those who cast spells. In ACE, that ends when they
@@ -213,7 +223,7 @@ impl Presence {
         let session = state.sessions.get(&self.character);
         session.ok_or(WeenieError::ActionCancelled)?.check_magic()?;
         self.angle_to_target(&state, cast)?;
-        let target = state.monsters.place(cast.target);
+        let target = state.place_of(cast.target);
         let session = state.sessions.get_mut(&self.character);
         let session = session.ok_or(WeenieError::ActionCancelled)?;
         if let Some(target) = target {
@@ -251,7 +261,7 @@ impl Presence {
             sound: Sound::ResistSpell,
         };
         // It can die now.
-        let there = state.monsters.place(cast.target);
+        let there = state.place_of(cast.target);
         let landing = if cast.fizzles || !is_ready || !has_mana {
             Landing::Fizzled(roll() as f32)
         } else {
@@ -260,6 +270,7 @@ impl Presence {
         let seen = match &landing {
             // `State::launch` told everyone, and `show_enchanted` does once it's stored.
             Landing::Failed(_) | Landing::Launched(_) | Landing::Enchanted => None,
+            Landing::Refused | Landing::Shielded => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
@@ -321,34 +332,117 @@ impl Presence {
             let gone = Landing::Failed(WeenieError::TargetNotAcquired);
             return launched.map_or(gone, Landing::Launched);
         }
-        let Some(living) = state.monsters.get_mut(cast.target) else {
+        let me = self.character;
+        if let Err(refusal) = state.may_attack(me, cast.target) {
+            state.refuse_hit(me, cast.target, refusal);
+            return Landing::Refused;
+        }
+        let caster = session.avatar.name.clone();
+        let target = state.target(now, cast.target, LOST_HEALTH);
+        let Some((target, (health, _))) = target.zip(state.health_of(cast.target)) else {
             return Landing::Failed(WeenieError::TargetNotAcquired);
         };
-        let (me, name) = (self.character, living.monster.name.clone());
-        // The same chance as in melee: ACE's `MagicDefenseCheck` in `WorldObject_Magic.cs`.
-        if roll() >= hit_chance(cast.skill, living.monster.magic_defense) {
+        if state.is_shielded(cast.target) {
+            return Landing::Shielded;
+        }
+        let name = target.name;
+        if state.resists(&caster, cast.target, cast.skill, target.magic_defense) {
             return Landing::Resisted(name);
         }
         if cast.effect == SpellEffect::Imperil {
+            let Some(living) = state.monsters.get_mut(cast.target) else {
+                return Landing::Failed(WeenieError::TargetNotAcquired);
+            };
             let is_refreshed = living.imperil(now, &cast.spell);
             return Landing::Imperiled(name, is_refreshed);
         }
+        let blow = Blow {
+            by: me,
+            name: &caster,
+            kind: LOST_HEALTH,
+            is_critical: false,
+        };
+        let spell = &cast.spell.name;
         if cast.effect == SpellEffect::Harm {
-            let hurt = state.hurt_monster(now, me, cast.target, cast.spell.points(roll()));
-            let kill = describe(&name, hurt);
-            return Landing::Harmed(name, hurt.taken, kill);
+            let points = cast.spell.points(roll());
+            let (taken, kill) = state.strike_with_magic(now, cast.target, points, &blow, |taken| {
+                let taken = count(taken);
+                format!("{caster} casts {spell} and drains {taken} of your health.")
+            });
+            return Landing::Harmed(name, taken, kill);
         }
-        let [taken, gained] = cast.spell.drained(living.health, missing);
-        let hurt = state.hurt_monster(now, me, cast.target, taken);
+        let [points, gained] = cast.spell.drained(health, missing);
+        let (_, kill) = state.strike_with_magic(now, cast.target, points, &blow, |taken| {
+            let taken = count(taken);
+            format!("You lose {taken} of health due to {caster} casting {spell} on you")
+        });
         state.restore(now, me, HEALTH, gained);
-        let kill = describe(&name, hurt);
         Landing::Drained(name, gained, kill)
     }
 }
 
-fn describe(name: &str, hurt: Hurt) -> Option<Kill> {
-    let kill = || describe_kill(name, LOST_HEALTH, false, roll());
-    hurt.is_fatal.then(kill)
+impl State {
+    /// See whether the target resists a spell of someone with this name. If that's a
+    /// player, they read it. The chance is the same as in melee: ACE's
+    /// `MagicDefenseCheck` in `WorldObject_Magic.cs`.
+    pub(super) fn resists(&mut self, caster: &str, target: u32, skill: u32, defense: u32) -> bool {
+        let resists = roll() >= hit_chance(skill, defense);
+        if resists {
+            self.tell_target(target, format!("You resist the spell cast by {caster}"));
+        }
+        resists
+    }
+
+    /// Take this much health from a monster or a player with a spell. A player reads
+    /// `text` about what they lost, unless that kills them. Returns how much it was, and
+    /// what the caster reads if it's fatal.
+    pub(super) fn strike_with_magic(
+        &mut self,
+        now: f64,
+        target: u32,
+        points: u32,
+        blow: &Blow,
+        text: impl FnOnce(u32) -> String,
+    ) -> (u32, Option<Kill>) {
+        if !self.sessions.contains_key(&target) {
+            let name = self.monsters.living(target).map(|it| it.name.clone());
+            let hurt = self.hurt_monster(now, blow.by, target, points);
+            let name = name.filter(|_| hurt.is_fatal);
+            let kill = name.map(|it| describe_kill(&it, blow.kind, blow.is_critical, roll()));
+            return (hurt.taken, kill);
+        }
+        let hurt = self.hurt_player(now, target, points, blow);
+        if hurt.is_fatal {
+            // The caster reads about the spell first.
+            let caster = self.sessions.get_mut(&blow.by);
+            return (hurt.taken, caster.and_then(Session::take_kill));
+        }
+        if let Some(session) = self.sessions.get_mut(&target) {
+            let health = session.details.traits.vitals[HEALTH];
+            session.tell_own(Fight::OwnVital(HEALTH, health));
+        }
+        // Like the caster, who reads nothing about a drain that did nothing.
+        if hurt.taken > 0 {
+            self.tell_target(target, text(hurt.taken));
+        }
+        (hurt.taken, None)
+    }
+
+    /// Someone with a lot of news waiting misses it.
+    fn tell_target(&mut self, target: u32, text: String) {
+        if let Some(session) = self.sessions.get_mut(&target)
+            && session.fights.len() < MAX_WAITING
+        {
+            session.tell_own(Fight::Magic(text));
+        }
+    }
+}
+
+pub(crate) fn count(points: u32) -> String {
+    match points {
+        1 => "1 point".into(),
+        _ => format!("{points} points"),
+    }
 }
 
 fn effect(on: u32, script: i32, speed: f32) -> Fight {
@@ -356,6 +450,16 @@ fn effect(on: u32, script: i32, speed: f32) -> Fight {
 }
 
 impl Session {
+    /// What the player would read next about whom they killed last.
+    fn take_kill(&mut self) -> Option<Kill> {
+        let is_kill = |fight: &Fight| matches!(fight, Fight::Killed(_));
+        let index = self.fights.iter().rposition(is_kill)?;
+        match self.fights.remove(index) {
+            Fight::Killed(text) => Some(text),
+            _ => None,
+        }
+    }
+
     /// Whether the character can cast spells now.
     fn check_magic(&self) -> Result<(), WeenieError> {
         let body = self.body.state();
