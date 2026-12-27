@@ -724,9 +724,65 @@ async fn owners_are_right_again_after_an_answer_was_lost() {
     ari.act(ABANDON, &[]).await;
     lost.store(false, Ordering::Relaxed);
     assert_eq!(settlement.owned().await, []);
+    assert_free(&bo.player.pushed(), "right away");
     let received = ari.act(ABANDON, &[]).await;
-    assert_eq!(texts(&received), ["You abandon your house!"]);
-    let owners = all(&bo.player.pushed(), OWNER);
-    assert_eq!(owners.len(), 2);
-    assert!(owners.iter().all(|it| word(it, 9) == 0));
+    assert_eq!(
+        errors(&received),
+        [WeenieError::YouMustOwnHouseToUseCommand as u32]
+    );
+    let (mut cy, items) = settlement.buyer("Cy", FRONT).await;
+    assert!(bought(&cy.buy(CRYSTAL, &items).await));
+}
+
+/// The client was told once that nobody owns the house anymore.
+fn assert_free(received: &[Received], why: &str) {
+    let owners = all(received, OWNER);
+    let owners: Vec<u32> = owners.iter().map(|it| word(it, 9)).collect();
+    assert_eq!(owners, [0, 0], "{why}");
+}
+
+#[tokio::test]
+async fn a_house_is_free_after_its_owners_removal_was_not_heard_of() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    ari.player.log_off().await;
+    bo.player.pushed();
+    let now = settlement.server.now();
+    let deleted = settlement.store.delete_character("Ari", ari.id, now + 60.0);
+    deleted.await.unwrap();
+    settlement.server.wait(61);
+    let lost = &settlement.store.lost_houses;
+    lost.store(true, Ordering::Relaxed);
+    settlement.server.log_in("Ari").await;
+    lost.store(false, Ordering::Relaxed);
+    assert_eq!(settlement.owned().await, []);
+    let (mut cy, items) = settlement.buyer("Cy", FRONT).await;
+    assert_free(&bo.player.pushed(), "once someone else logs in");
+    assert!(bought(&cy.buy(CRYSTAL, &items).await));
+}
+
+/// Whatever the store said about a house before it was abandoned doesn't count anymore.
+#[tokio::test]
+async fn an_abandoned_house_stays_free_while_someone_reads_who_owned_it() {
+    for uses in 0.. {
+        let settlement = Settlement::new();
+        let mut ari = settlement.owner("Ari").await;
+        let mut bo = settlement.visitor("Bo", ROAD).await;
+        // From now on, the world isn't sure who owns what.
+        let lost = &settlement.store.lost_houses;
+        lost.store(true, Ordering::Relaxed);
+        settlement.server.log_in("Cy").await;
+        lost.store(false, Ordering::Relaxed);
+        bo.player.pushed();
+        let login = settlement.server.log_in("Dee");
+        let Ok(login) = settlement.store.pause_after(uses, login) else {
+            assert!(uses > 2, "it has to read the owners");
+            break;
+        };
+        interrupt(login, ari.act(ABANDON, &[])).await;
+        assert_eq!(settlement.owned().await, []);
+        let why = format!("after {uses} uses");
+        assert_free(&bo.player.pushed(), &why);
+    }
 }

@@ -188,7 +188,7 @@ pub struct FlakyStore {
     pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
-    /// The same for buying and abandoning houses.
+    /// The same for buying and abandoning houses, and for removing characters.
     pub lost_houses: AtomicBool,
     /// Only for inscriptions.
     pub failing_inscriptions: AtomicBool,
@@ -438,7 +438,7 @@ impl Store for FlakyStore {
     }
 
     fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
-        self.unless_failing(self.inner.remove_deleted(now))
+        self.unless_failing(self.unless_lost(self.inner.remove_deleted(now)))
     }
 
     fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {

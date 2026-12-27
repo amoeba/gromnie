@@ -99,7 +99,7 @@ impl Connection {
         let last = last.map_err(|it| failed(it, "last_house_purchase"))?;
         if last.is_some_and(|at| at.saturating_add(WAIT) > now) {
             // That may have been this house, without anyone here hearing about it.
-            self.refresh_home(offer.number).await;
+            self.refresh_homes().await;
             return Err(Refused::TooSoon);
         }
         let characters = self.store.list_characters(&account).await;
@@ -126,7 +126,7 @@ impl Connection {
             if bought.is_ok() {
                 self.log(&format!("OUTDATED_HOUSE_PURCHASE of {id}"));
             }
-            self.refresh_home(offer.number).await;
+            self.refresh_homes().await;
             return Err(Refused::WithoutReason);
         }
 
@@ -163,11 +163,12 @@ impl Connection {
         Ok(outputs)
     }
 
-    /// The store may know another owner of a house than the world does: its answer to an
-    /// earlier change can have been lost.
-    async fn refresh_home(&self, house: u32) {
+    /// Find out who owns the houses, as the store may know other owners than the world
+    /// does. If that fails, it's done when the next account logs in.
+    async fn refresh_homes(&self) {
         let now = (self.now_fn)();
-        if let Err(err) = self.world.refresh_home(&*self.store, now, house).await {
+        self.world.doubt_homes();
+        if let Err(err) = self.world.refresh_homes(&*self.store, now).await {
             self.log(&format!("STORE_ERROR owned_houses: {err}"));
         }
     }
@@ -207,10 +208,12 @@ impl Connection {
             return Vec::new();
         };
         match self.store.abandon_house(id).await {
-            // Without one, it was given up before, but the answer was lost.
-            Ok(_) => self.world.set_home(home.house.house, None),
+            // Without one, it was given up before, but the answer was lost. Someone else
+            // may own it by now.
+            Ok(_) => self.world.forget_owners(&[id]),
             Err(err) => {
                 self.log(&format!("STORE_ERROR abandon_house({id}): {err}"));
+                self.refresh_homes().await;
                 return Vec::new();
             }
         }

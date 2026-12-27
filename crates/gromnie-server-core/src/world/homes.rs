@@ -1,6 +1,6 @@
 //! Who owns which house, as players see it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::{Presence, State, World};
@@ -27,22 +27,26 @@ pub(crate) struct Tenancy {
 
 /// The houses that somebody owns, or did since the world started, by number.
 #[derive(Default)]
-pub(super) struct Homes(HashMap<u32, Tenancy>);
+pub(super) struct Homes {
+    known: HashMap<u32, Tenancy>,
+    /// Whether the store may know other owners, as its answer to a change was lost.
+    doubted: bool,
+}
 
 impl Homes {
     pub(super) fn get(&self, house: Option<u32>) -> Tenancy {
-        let known = house.and_then(|house| self.0.get(&house));
+        let known = house.and_then(|house| self.known.get(&house));
         known.cloned().unwrap_or_default()
     }
 
     fn set(&mut self, house: u32, home: Option<Home>) {
-        let tenancy = self.0.entry(house).or_default();
+        let tenancy = self.known.entry(house).or_default();
         tenancy.home = home.map(Arc::new);
         tenancy.changes = tenancy.changes.wrapping_add(1);
     }
 
     fn all(&self) -> impl Iterator<Item = &Arc<Home>> {
-        self.0.values().filter_map(|it| it.home.as_ref())
+        self.known.values().filter_map(|it| it.home.as_ref())
     }
 }
 
@@ -57,7 +61,7 @@ pub(super) async fn load(store: &dyn Store) -> Result<Homes, StoreError> {
         let changes = 0;
         let number = home.house.house;
         let home = Some(home);
-        homes.0.insert(number, Tenancy { home, changes });
+        homes.known.insert(number, Tenancy { home, changes });
     }
     Ok(homes)
 }
@@ -111,10 +115,13 @@ impl World {
     /// Someone bought this house. Call this once it's stored. Everyone who isn't
     /// welcome anymore has to leave. Returns their names.
     pub(crate) fn sell_home(&self, now: f64, home: Home) -> Vec<String> {
-        let mut state = self.lock();
-        self.change_home(&mut state, home.house.house, Some(home));
+        self.sell(&mut self.lock(), now, home)
+    }
+
+    fn sell(&self, state: &mut State, now: f64, home: Home) -> Vec<String> {
+        self.change_home(state, home.house.house, Some(home));
         let intruders = state.sessions.iter().filter_map(|(id, session)| {
-            let order = self.eviction(&state, &session.account, session.body.position())?;
+            let order = self.eviction(state, &session.account, session.body.position())?;
             Some((*id, session.avatar.name.clone(), order))
         });
         let mut intruders: Vec<_> = intruders.collect();
@@ -126,20 +133,44 @@ impl World {
         names.collect()
     }
 
-    /// Have the world know what the store says about who owns this house.
-    pub(crate) async fn refresh_home(
+    /// The store may know other owners than the world does: its answer to a change was
+    /// lost. `refresh_homes` finds out.
+    pub(crate) fn doubt_homes(&self) {
+        self.lock().homes.doubted = true;
+    }
+
+    /// If there are doubts about who owns which house, have the world know what the
+    /// store says.
+    pub(crate) async fn refresh_homes(
         &self,
         store: &dyn Store,
         now: f64,
-        house: u32,
     ) -> Result<(), StoreError> {
-        let stored = load(store).await?.get(Some(house)).home;
-        let known = self.tenancy(house).home;
-        let owner = |home: &Option<Arc<Home>>| home.as_ref().map(|it| it.house.owner);
-        if owner(&stored) != owner(&known) {
-            match stored {
-                Some(home) => drop(self.sell_home(now, Home::clone(&home))),
-                None => self.set_home(house, None),
+        let before = {
+            let homes = &mut self.lock().homes;
+            if !std::mem::take(&mut homes.doubted) {
+                return Ok(());
+            }
+            homes.known.clone()
+        };
+        let stored = load(store).await.inspect_err(|_| self.doubt_homes())?;
+        let mut state = self.lock();
+        let houses: BTreeSet<u32> = stored.known.keys().chain(before.keys()).copied().collect();
+        for house in houses {
+            let home = stored.get(Some(house)).home;
+            let known = state.homes.get(Some(house));
+            let owner = |home: &Option<Arc<Home>>| home.as_ref().map(|it| it.house.owner);
+            if owner(&home) == owner(&known.home) {
+                continue;
+            }
+            // What was read is older than a change since then.
+            if before.get(&house).map_or(0, |it| it.changes) != known.changes {
+                state.homes.doubted = true;
+                continue;
+            }
+            match home {
+                Some(home) => drop(self.sell(&mut state, now, Home::clone(&home))),
+                None => self.change_home(&mut state, house, None),
             }
         }
         Ok(())
@@ -157,12 +188,7 @@ impl World {
         })
     }
 
-    /// Someone else owns a house now, or nobody does, or others can go in. Call this
-    /// once it's stored.
-    pub(crate) fn set_home(&self, house: u32, home: Option<Home>) {
-        self.change_home(&mut self.lock(), house, home);
-    }
-
+    /// Someone else owns a house now, or nobody does, or others can go in.
     fn change_home(&self, state: &mut State, house: u32, home: Option<Home>) {
         state.homes.set(house, home);
         for place in self.places_of(house) {
@@ -186,7 +212,7 @@ impl World {
         }
     }
 
-    /// Characters were removed for good. Their houses are free again.
+    /// Characters were removed for good, or gave up their houses. Those are free again.
     pub(crate) fn forget_owners(&self, removed: &[u32]) {
         let mut state = self.lock();
         let homes = state.homes.all().map(|home| &home.house);
