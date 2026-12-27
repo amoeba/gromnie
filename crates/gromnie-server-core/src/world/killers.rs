@@ -2,11 +2,32 @@
 
 use asheron_rs::enums::WeenieError;
 
-use super::Presence;
+use super::fights::Fight;
 use super::recalls::Start;
+use super::{Presence, Session};
 use crate::emotes::Deed;
 use crate::killers::KillerStatus;
 use crate::movement::Position;
+
+impl Session {
+    /// Returns the number of the change.
+    fn set_killer_status(&mut self, status: KillerStatus) -> u8 {
+        self.avatar.killer_status = status;
+        self.killer_changes = self.killer_changes.wrapping_add(1);
+        self.killer_changes
+    }
+
+    /// The player lost a fight with another one, and isn't a player killer anymore. In
+    /// the captures, that was when they came back, and in ACE too
+    /// (`SetMinimumTimeSincePK` in `Player_Death.cs`). Others see it when they look.
+    pub(super) fn pacify(&mut self) {
+        if self.avatar.killer_status != KillerStatus::Harmless {
+            let status = KillerStatus::Harmless;
+            let number = self.set_killer_status(status);
+            self.tell_own(Fight::Pacified { status, number });
+        }
+    }
+}
 
 impl Presence {
     /// Start to become a Player Killer Lite. Everyone near sees it, and those in
@@ -33,9 +54,7 @@ impl Presence {
             return Some(Err(WeenieError::YouHaveMovedTooFar));
         }
         let status = KillerStatus::Lite;
-        session.avatar.killer_status = status;
-        session.killer_changes = session.killer_changes.wrapping_add(1);
-        let number = session.killer_changes;
+        let number = session.set_killer_status(status);
         let places = [*session.body.announced(), *session.body.position()];
         state.tell_near(places, Some(self.character));
         Some(Ok((status, number)))
