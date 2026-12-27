@@ -351,6 +351,35 @@ async fn a_portal_on_the_way_to_an_npc_ends_the_walk() {
     assert_eq!(ari.player.conn.wakes_in(), None);
 }
 
+/// The player stays, so the walk goes on.
+#[tokio::test]
+async fn a_portal_that_refuses_someone_does_not_end_their_walk() {
+    let [greeter, ..] = npcs::temporary();
+    let npc = npcs::NpcRecord {
+        x: START[0] + 12.0,
+        y: START[1],
+        shop: None,
+        emotes: Vec::new(),
+        ..greeter
+    };
+    let strict = PortalRecord {
+        min_level: 6,
+        ..portal(6.0)
+    };
+    let store = MemoryStore::new()
+        .with_portals(vec![strict])
+        .with_npcs(vec![npc.clone()]);
+    let server = Server::with_store(Arc::new(store));
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
+    ari.act(USE, &words(&[npc.id])).await;
+    let received = ari.go(1, [6.0, 0.0, 0.0]).await;
+    let refusal = [WeenieError::YouAreNotPowerfulEnoughToUsePortal];
+    assert_eq!(errors(&received), refusal);
+    assert!(!is_done(&received));
+    assert!(!opcodes(&received).contains(&MOTION), "they go on");
+    assert!(is_done(&ari.go(1, [9.0, 0.0, 0.0]).await));
+}
+
 /// The body of an Olthoi is wider than a human's.
 #[tokio::test]
 async fn a_portal_takes_those_whose_own_body_touches_it() {

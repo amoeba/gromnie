@@ -42,11 +42,27 @@ async fn walk_to(test: &Test, player: &mut Player, number: u32, meters: f32) -> 
     player.send(stand_at(number, [x, y + meters, z])).await
 }
 
-/// Say that the player presses a key, `meters` north.
-async fn press(player: &mut Player, number: u32, key: Option<u32>, meters: f32) -> Vec<Received> {
-    let standing = stand_at(number, [SPAWN[0], SPAWN[1] + meters, SPAWN[2]]);
+/// The number that a client reports once it heard about this. In the captures, all did.
+fn control(received: &[Received], id: u32) -> u16 {
+    let motions = received.iter().filter(|(opcode, _)| *opcode == MOTION);
+    let motions = motions.map(|(_, payload)| read::<MovementSetObjectMovement>(payload));
+    let last = motions
+        .filter(|motion| motion.object_id.0 == id)
+        .next_back();
+    match last.unwrap().movement_data {
+        MovementData::Type0(motion) => motion.object_server_control_sequence,
+        MovementData::Type6(walk) => walk.object_server_control_sequence,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Say that the player presses a key or none, and what the client heard about last.
+async fn press(player: &mut Player, number: u32, key: Option<u32>, control: u16) -> Vec<Received> {
+    let mut standing = stand_at(number, SPAWN);
+    let end = standing.len();
+    standing[end - 10..end - 8].copy_from_slice(&control.to_le_bytes());
     // What comes after the number and the kind of the action is the same.
-    let place = &standing[standing.len() - 44..];
+    let place = &standing[end - 44..];
     let flag = match key {
         None => 0,
         Some(TURN_RIGHT) => 0x100,
@@ -60,9 +76,11 @@ async fn press(player: &mut Player, number: u32, key: Option<u32>, meters: f32) 
 }
 
 /// Say that the character jumps where characters enter the world.
-fn jump(number: u32) -> Vec<u8> {
-    let standing = stand_at(number, SPAWN);
-    let place = &standing[standing.len() - 44..standing.len() - 4];
+fn jump(number: u32, control: u16) -> Vec<u8> {
+    let mut standing = stand_at(number, SPAWN);
+    let end = standing.len();
+    standing[end - 10..end - 8].copy_from_slice(&control.to_le_bytes());
+    let place = &standing[end - 44..end - 4];
     let mut data = words(&[number, JUMP]);
     data.extend([0.5f32, 0.0, 0.0, 5.0].map(f32::to_le_bytes).concat());
     data.extend(place);
@@ -237,11 +255,11 @@ async fn moving_ends_the_walk() {
     let npc = npc(12.0);
     for key in [WALK_FORWARD, TURN_RIGHT] {
         let (test, mut ari) = ready(vec![npc.clone()]).await;
-        ari.send(use_it(npc.id)).await;
+        let control = control(&ari.send(use_it(npc.id)).await, test.ari);
         // The player let go of a key before the walk began.
-        let received = press(&mut ari, 1, None, 0.0).await;
+        let received = press(&mut ari, 1, None, control).await;
         assert_eq!(without_motions(received), []);
-        let received = press(&mut ari, 2, Some(key), 0.0).await;
+        let received = press(&mut ari, 2, Some(key), control).await;
         assert!(motions(&received, test.ari).is_empty(), "they go on");
         assert_eq!(without_motions(received), [DONE], "{key:x}");
         let received = walk_to(&test, &mut ari, 3, 10.0).await;
@@ -253,8 +271,8 @@ async fn moving_ends_the_walk() {
 async fn jumping_ends_the_walk() {
     let npc = npc(12.0);
     let (test, mut ari) = ready(vec![npc.clone()]).await;
-    ari.send(use_it(npc.id)).await;
-    let received = ari.send(jump(1)).await;
+    let control = control(&ari.send(use_it(npc.id)).await, test.ari);
+    let received = ari.send(jump(1, control)).await;
     assert_eq!(without_motions(received), [DONE]);
     let received = walk_to(&test, &mut ari, 2, 10.0).await;
     assert_eq!(without_motions(received), []);
@@ -455,7 +473,7 @@ async fn others_see_someone_walk_who_was_in_the_air() {
     let (test, mut ari) = ready(vec![npc.clone()]).await;
     let bo = test.server.add("bob", "Bo").await;
     let mut bob = test.server.enter("bob", bo).await;
-    ari.send(jump(1)).await;
+    ari.send(jump(1, 0)).await;
     bob.pushed();
     ari.send(use_it(npc.id)).await;
     let mut seen = bob.pushed();
@@ -472,15 +490,42 @@ async fn letting_go_of_a_key_does_not_hide_the_walk_from_others() {
     let (test, mut ari) = ready(vec![npc.clone()]).await;
     let bo = test.server.add("bob", "Bo").await;
     let mut bob = test.server.enter("bob", bo).await;
-    press(&mut ari, 1, Some(WALK_FORWARD), 0.0).await;
+    press(&mut ari, 1, Some(WALK_FORWARD), 0).await;
     bob.pushed();
-    ari.send(use_it(npc.id)).await;
+    let control = control(&ari.send(use_it(npc.id)).await, test.ari);
     walk(&bob.pushed(), test.ari);
-    press(&mut ari, 2, None, 0.0).await;
+    press(&mut ari, 2, None, control).await;
     test.server.wait(1);
     assert_eq!(motions(&bob.pushed(), test.ari).len(), 0);
     // Moving still shows.
-    press(&mut ari, 3, Some(WALK_FORWARD), 0.0).await;
+    press(&mut ari, 3, Some(WALK_FORWARD), control).await;
     let seen = motions(&bob.pushed(), test.ari);
     assert!(matches!(seen[..], [MovementData::Type0(_)]), "{seen:?}");
+}
+
+/// The client starts to walk when it hears about that, whatever it did before.
+#[tokio::test]
+async fn what_the_player_did_before_the_client_heard_of_the_walk_does_not_end_it() {
+    let npc = npc(12.0);
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    for jumps in [false, true] {
+        let (test, mut ari) = ready(vec![npc.clone()]).await;
+        let bo = test.server.add("bob", "Bo").await;
+        let mut bob = test.server.enter("bob", bo).await;
+        bob.pushed();
+        let before = control(&ari.send(use_it(npc.id)).await, test.ari) - 1;
+        walk(&bob.pushed(), test.ari);
+        let received = if jumps {
+            ari.send(jump(1, before)).await
+        } else {
+            press(&mut ari, 1, Some(WALK_FORWARD), before).await
+        };
+        assert_eq!(without_motions(received), []);
+        if !jumps {
+            test.server.wait(1);
+            assert_eq!(motions(&bob.pushed(), test.ari).len(), 0);
+        }
+        let received = walk_to(&test, &mut ari, 2, 10.0).await;
+        assert_eq!(without_motions(received), [DONE, said.clone()]);
+    }
 }

@@ -254,7 +254,7 @@ impl Connection {
             }
             outputs.extend(self.build_correction(correction));
         }
-        let passes = followed.passage.is_some();
+        let passes = matches!(followed.passage, Some(Ok(_)));
         if let Some(passage) = followed.passage {
             outputs.extend(self.build_passage(passage));
         }
@@ -263,7 +263,7 @@ impl Connection {
         outputs.extend(if passes {
             self.end_errand()
         } else {
-            self.go_on_with_errand(report.takes_over()).await
+            self.go_on_with_errand(followed.takes_over).await
         });
         outputs
     }

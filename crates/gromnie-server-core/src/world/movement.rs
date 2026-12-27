@@ -107,6 +107,8 @@ pub(crate) struct Followed {
     pub(crate) correction: Option<Correction>,
     /// If the character got into a portal.
     pub(crate) passage: Option<Passage>,
+    /// Whether the player moves the character now, instead of the server.
+    pub(crate) takes_over: bool,
 }
 
 impl State {
@@ -208,6 +210,7 @@ impl Presence {
         let session = state.sessions.get_mut(&self.character)?;
         let (from, jump) = (*session.body.position(), session.body.state().jump);
         let setup = session.avatar.appearance.setup;
+        let takes_over = session.body.is_taken_over_by(report);
         let correction = session.body.follow(now, report);
         let to = *session.body.position();
         let account = session.account.clone();
@@ -220,6 +223,7 @@ impl Presence {
             return Some(Followed {
                 correction: None,
                 passage: None,
+                takes_over,
             });
         }
         let body = body_for(setup.heritage_group, setup.gender);
@@ -234,6 +238,7 @@ impl Presence {
         Some(Followed {
             correction,
             passage,
+            takes_over,
         })
     }
 

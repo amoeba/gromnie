@@ -19,6 +19,7 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::items::Position;
+use gromnie_server_core::npcs;
 use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const BUY_HOUSE: u32 = GameAction::HouseBuyHouse as u32;
@@ -34,6 +35,8 @@ const STATUS: u32 = GameEvent::HouseHouseStatus as u32;
 const TRANSACTION: u32 = GameEvent::HouseHouseTransaction as u32;
 const ERROR: u32 = GameEvent::CommunicationWeenieError as u32;
 const ERROR_ABOUT: u32 = GameEvent::CommunicationWeenieErrorWithString as u32;
+const USE: u32 = GameAction::InventoryUseEvent as u32;
+const USED: u32 = GameEvent::ItemUseDone as u32;
 const EXAMINED: u32 = GameEvent::ItemSetAppraiseInfo as u32;
 const OWNER: u32 = S2CMessage::QualitiesUpdateInstanceId as u32;
 const NAME: u32 = S2CMessage::QualitiesUpdateString as u32;
@@ -81,8 +84,12 @@ struct Settlement {
 
 impl Settlement {
     fn new() -> Self {
+        Self::with(|store| store)
+    }
+
+    fn with(more: impl FnOnce(MemoryStore) -> MemoryStore) -> Self {
         let mut store = FlakyStore::default();
-        store.inner = MemoryStore::new().with_fixtures(temporary());
+        store.inner = more(MemoryStore::new().with_fixtures(temporary()));
         let store = Arc::new(store);
         let server = Server::with_store(store.clone());
         Self { server, store }
@@ -655,6 +662,29 @@ async fn strangers_have_to_leave_a_house_that_is_sold() {
     let received = on_the_road.player.pushed();
     assert_eq!(texts(&received), [""; 0]);
     assert_eq!(place_of(&received, on_the_road.id), None);
+}
+
+/// The teleport ends the walk, and the client waits for an answer.
+#[tokio::test]
+async fn who_has_to_leave_a_house_does_not_walk_on() {
+    let [greeter, ..] = npcs::temporary();
+    let npc = npcs::NpcRecord {
+        cell: 0xB2B3_001D, // The same as `ROAD`
+        x: 84.0,
+        y: 110.0,
+        z: 116.0,
+        ..greeter
+    };
+    let settlement = Settlement::with(|store| store.with_npcs(vec![npc.clone()]));
+    let mut bo = settlement.visitor("Bo", FRONT).await;
+    let (mut ari, items) = settlement.buyer("Ari", FRONT).await;
+    bo.act(USE, &[npc.id]).await;
+    assert!(bo.player.conn.wakes_in().is_some());
+    ari.buy(CRYSTAL, &items).await;
+    let received = bo.player.pushed();
+    assert_eq!(place_of(&received, bo.id), Some(EXIT));
+    assert_eq!(events(&received, USED).len(), 1);
+    assert_eq!(bo.player.conn.wakes_in(), None);
 }
 
 /// Their client wouldn't show them anything there.

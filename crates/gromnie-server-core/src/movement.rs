@@ -522,6 +522,9 @@ pub(crate) struct Report {
     /// `None` if there can't be such a position.
     position: Option<Position>,
     instance: u16,
+    /// The last time the client heard that the server moves the character. In the
+    /// captures, that's always the latest, except within moments after one.
+    server_control: u16,
     teleport: u16,
     force_position: u16,
     airborne: bool,
@@ -620,13 +623,14 @@ impl Reader<'_> {
     fn report(mut self, sequence: u32, kind: Kind) -> Option<Report> {
         let position = self.position()?;
         let instance = self.u16()?;
-        self.u16()?; // Server control, which ACE ignores too
+        let server_control = self.u16()?;
         let mut report = Report {
             kind,
             gestures: Vec::new(),
             sequence,
             position,
             instance,
+            server_control,
             teleport: self.u16()?,
             force_position: self.u16()?,
             airborne: false,
@@ -667,7 +671,7 @@ impl Report {
 
     /// Whether the player does something that ends what the server has the character
     /// do. Letting go of a key doesn't.
-    pub(crate) fn takes_over(&self) -> bool {
+    fn takes_over(&self) -> bool {
         match self.kind {
             Kind::Position => false,
             Kind::Motion(motion) => !motion.is_standing(),
@@ -877,8 +881,20 @@ impl Body {
         &self.announced
     }
 
+    /// Whether the client sent this before it heard what the server has the character do.
+    fn is_late(&self, report: &Report) -> bool {
+        let latest = self.state.sequences.server_control;
+        (1..0x8000).contains(&latest.wrapping_sub(report.server_control))
+    }
+
+    /// Whether the player does something that ends what the server has the character do.
+    pub(crate) fn is_taken_over_by(&self, report: &Report) -> bool {
+        report.takes_over() && !self.is_late(report)
+    }
+
     /// Do what the client says that the character does, if it's plausible.
     pub(crate) fn follow(&mut self, now: f64, report: &Report) -> Option<Correction> {
+        let is_late = self.is_late(report);
         if !self.is_next(report) || report.instance != INSTANCE_SEQUENCE {
             return None;
         }
@@ -941,6 +957,10 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
+                let motion = match self.walks_on && is_late {
+                    true => motion.standing(), // The client starts to walk any moment.
+                    false => motion,
+                };
                 self.walks_on &= motion.is_standing();
                 let gestures = self.state.sequences.gestures;
                 self.state.motion = Motion {
@@ -1322,6 +1342,7 @@ mod tests {
             sequence,
             position: Position::new(Position::HOLTBURG.cell, origin, [1.0, 0.0, 0.0, 0.0]),
             instance: INSTANCE_SEQUENCE,
+            server_control: 0,
             teleport: 0,
             force_position: 0,
             airborne: false,

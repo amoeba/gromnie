@@ -266,6 +266,7 @@ impl Connection {
         let text = format!("You have been booted out of {}'s house!", evicted.owner);
         let mut outputs = self.build_textbox_string(&text);
         outputs.extend(self.build_correction(evicted.correction));
+        outputs.extend(self.forget_errand());
         outputs
     }
 
