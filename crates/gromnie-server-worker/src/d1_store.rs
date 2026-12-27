@@ -12,6 +12,7 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
@@ -32,8 +33,8 @@ use gromnie_server_core::shard_sql;
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
-    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
+    auth_schema, old_accounts_sql, save_played_sql, shard_schema, world_schema,
 };
 use worker::{
     Env,
@@ -52,6 +53,12 @@ struct Row {
     name: String,
     password_hash: String,
     created_at: f64,
+}
+
+#[derive(serde::Deserialize)]
+struct PlayedRow {
+    seconds: u32,
+    place: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -796,21 +803,22 @@ impl Store for D1Store {
         })
     }
 
-    fn add_time_played(
+    fn save_played(
         &self,
         character_id: u32,
         seconds: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        place: Option<Position>,
+    ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
+            let place = place.map_or(JsValue::NULL, |place| place.to_text().into());
             let stmt = self
                 .shard
-                .prepare(add_time_played_sql(None))
-                .bind(&[character_id, seconds].map(|value| JsValue::from_f64(value.into())))
+                .prepare(save_played_sql(None))
+                .bind(&[character_id.into(), seconds.into(), place])
                 .map_err(err)?;
-            let total: Option<u32> = SendFuture::new(stmt.first(Some("seconds")))
-                .await
-                .map_err(err)?;
-            total.ok_or_else(|| StoreError::new("add_time_played returned nothing"))
+            let row: Option<PlayedRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
+            let row = row.ok_or_else(|| StoreError::new("save_played returned nothing"))?;
+            Ok(Played::from_row(row.seconds, row.place.as_deref()))
         })
     }
 
