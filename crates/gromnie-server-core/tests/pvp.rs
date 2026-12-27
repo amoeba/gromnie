@@ -8,19 +8,21 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask,
-    GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage, Sound, WeenieError,
-    WeenieErrorWithString,
+    AttackHeight, CharacterErrorType, CharacterOptions2, ChatFragmentType, CombatMode, Command,
+    CurVitalId, EquipMask, GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage,
+    Sound, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
     CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
-    CombatHandleVictimNotificationEventSelf, CommunicationWeenieError,
-    CommunicationWeenieErrorWithString, ItemSetAppraiseInfo, LoginPlayerDescription,
+    CombatHandleVictimNotificationEventSelf, CommunicationTransientString,
+    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemSetAppraiseInfo,
+    LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
@@ -48,6 +50,7 @@ const DEATH: u32 = 0x019E;
 
 // ACE's PlayerKillerStatus
 const NOT_A_KILLER: i32 = 0x2;
+const KILLER: i32 = 0x4;
 const LITE: i32 = 0x40;
 
 const LITE_FLAG: ObjectDescriptionFlag = ObjectDescriptionFlag::PK_LITE_STATUS;
@@ -932,35 +935,237 @@ async fn endanger(store: &MemoryStore, name: &str, id: u32) {
         .unwrap();
 }
 
+/// Two Player Killers next to each other who have something to lose, and their IDs.
+async fn enemies(store: &MemoryStore, server: &Server) -> (Player, u32, Player, u32) {
+    let [ari_id, bo_id] = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    endanger(store, "Ari", ari_id).await;
+    endanger(store, "Bo", bo_id).await;
+    let mut ari = server.enter("Ari", ari_id).await;
+    let mut bo = server.enter("Bo", bo_id).await;
+    ari.send(loaded()).await;
+    bo.send(loaded()).await;
+    (ari, ari_id, bo, bo_id)
+}
+
 /// Unlike Player Killers Lite, they lose what everyone loses who dies.
 #[tokio::test]
 async fn player_killers_lose_things_to_each_other() {
     let store = MemoryStore::new();
     let server = Server::with_store(Arc::new(store.clone()));
-    let [ari_id, bo_id] = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
-    endanger(&store, "Ari", ari_id).await;
-    endanger(&store, "Bo", bo_id).await;
-    let mut ari = server.enter("Ari", ari_id).await;
-    let mut bo = server.enter("Bo", bo_id).await;
-    ari.send(loaded()).await;
-    bo.send(loaded()).await;
+    let (mut ari, ari_id, mut bo, bo_id) = enemies(&store, &server).await;
     defeat(&server, &mut ari, &mut bo, bo_id).await;
     pass(&server, 2, [&mut ari, &mut bo]);
     bo.woken().await;
-    assert_eq!(store.corpses().await.unwrap().len(), 1);
+    let corpses = store.corpses().await.unwrap();
+    assert_eq!(corpses.len(), 1);
+    assert_eq!(corpses[0].looter, Some(ari_id));
     assert_eq!(store.list_items(bo_id).await.unwrap()[0].amount, 3);
     let stats = store.get_stats(bo_id).await.unwrap().unwrap();
     assert_eq!(stats.enchantments.vitae(), 5);
     assert!(stats.is_player_killer);
+
+    // Nobody gets experience for it, but Asheron's altar knows about it.
+    let experience = |stats: Option<CharacterStats>| stats.unwrap().total_experience;
+    let before = experience(store.get_stats(ari_id).await.unwrap());
+    ari.woken().await;
+    let stats = store.get_stats(ari_id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, before);
+    assert!(stats.killed_at.is_some());
+}
+
+/// The lines about who defeated whom, which everyone gets.
+fn defeats(received: &[Received]) -> Vec<String> {
+    let texts = received.iter().filter(|(opcode, _)| *opcode == TEXT);
+    let texts = texts.map(|(_, payload)| read::<CommunicationTextboxString>(payload));
+    let defeats = texts.filter(|it| it.text.contains(" has defeated "));
+    defeats
+        .map(|it| {
+            assert_eq!(it.type_, ChatFragmentType::Default);
+            it.text
+        })
+        .collect()
+}
+
+/// The text is that of the captures from Darktide, where it came right before the news
+/// for whoever died.
+#[tokio::test]
+async fn everyone_reads_who_defeated_a_player_killer() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut cid, _) = enter(&server, "Cid").await;
+    cid.send(stand_at(1, [10.0, 10.0, 94.005])).await;
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    cid.pushed();
+    let [by_ari, by_bo] = defeat(&server, &mut ari, &mut bo, bo_id).await;
+    let line = "Ari has defeated Bo! The kill occurred at 42.1N, 33.6E\n[PKDe]";
+    for told in [&by_ari, &by_bo, &cid.pushed()] {
+        assert_eq!(defeats(told), [line]);
+    }
+    let line = by_bo
+        .iter()
+        .position(|it| it.0 == TEXT && !defeats(std::slice::from_ref(it)).is_empty());
+    let own = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+    let fell = |it: &Received| !events(std::slice::from_ref(it), own).is_empty();
+    assert!(line.unwrap() < by_bo.iter().position(fell).unwrap());
+}
+
+/// Clients leave out the lines unless this option is on. As in ACE, it is for new
+/// characters, which had it in retail (`CharacterCreateSetDefaultCharacterOptions`).
+#[tokio::test]
+async fn players_can_choose_not_to_read_who_was_defeated() {
+    let server = Server::new();
+    let id = server.add("Ari", "Ari").await;
+    let mut ari = server.log_in("Ari").await;
+    let reads = |received: &[Received]| {
+        let [description]: [LoginPlayerDescription; 1] =
+            all(received, GameEvent::LoginPlayerDescription)
+                .try_into()
+                .unwrap();
+        let options = description.player_module.option_flags.unwrap();
+        CharacterOptions2::from_bits_retain(options).contains(CharacterOptions2::HEAR_PKDEATH)
+    };
+    assert!(reads(&ari.enter(id).await));
+    let one = |on: bool| {
+        // The number is from ACE's CharacterOption (`ListenToPKDeathMessages`).
+        let data = words(&[0x34, on.into()]);
+        game_action(GameAction::CharacterPlayerOptionChangedEvent as u32, &data)
+    };
+    let all_at_once = |options: CharacterOptions2| {
+        // Flags for the second set, an empty first set, no spells, and the second set
+        let data = words(&[0x40, 0, 0, options.bits()]);
+        game_action(GameAction::CharacterCharacterOptionsEvent as u32, &data)
+    };
+    for (choice, expected) in [
+        (one(false), false),
+        (one(true), true),
+        (all_at_once(CharacterOptions2::empty()), false),
+        (all_at_once(CharacterOptions2::HEAR_PKDEATH), true),
+    ] {
+        ari.send(loaded()).await;
+        assert_eq!(ari.send(choice).await, []);
+        ari.log_off().await;
+        assert_eq!(reads(&ari.enter(id).await), expected);
+    }
+}
+
+#[tokio::test]
+async fn nobody_else_reads_about_player_killers_lite() {
+    let server = Server::new();
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    let [by_ari, by_bo] = defeat(&server, &mut ari, &mut bo, bo_id).await;
+    assert_eq!(defeats(&by_ari), [""; 0]);
+    assert_eq!(defeats(&by_bo), [""; 0]);
+}
+
+/// From when they're back, nobody can attack them for 5 minutes, as in the captures from
+/// Darktide.
+#[tokio::test]
+async fn a_player_killer_who_dies_has_a_respite() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    let of_bo = |told: &[Received]| -> Vec<Told> {
+        let is_other = |it: &Told| matches!(it, Status(of, ..) if *of != bo_id);
+        let all = statuses(told).into_iter();
+        all.filter(|it| !is_other(it)).collect()
+    };
+    let [by_ari, by_bo] = pass(&server, 2, [&mut ari, &mut bo]);
+    let begins = Refused(WeenieError::YouAreTemporarilyNoLongerPK);
+    let harmless = Status(bo_id, NOT_A_KILLER, 1);
+    assert_eq!(of_bo(&by_bo), [begins, harmless.clone()]);
+    assert!(of_bo(&by_ari).contains(&harmless));
+    let started = server.now();
+    bo.woken().await;
+    bo.send(loaded()).await;
+
+    // Nor can they become a Player Killer Lite meanwhile, as in ACE.
+    let refused = told(&bo.send(pk_lite()).await);
+    assert_eq!(refused, [Refused(WeenieError::OnlyNonPKsMayEnterPKLite)]);
+    ari.pushed();
+    let refused = ari.send(attack(bo_id)).await;
+    let error = WeenieErrorWithString::YouFailToAffectTheyAreNotPK;
+    assert_eq!(refusals(&refused), [(error, "Bo".into())]);
+
+    for _ in 0..400 {
+        bo.send(loaded()).await; // Clients never stay silent for long.
+        let [by_ari, by_bo] = pass(&server, 1, [&mut ari, &mut bo]);
+        let by_bo = of_bo(&by_bo);
+        if !by_bo.is_empty() {
+            let ends = Refused(WeenieError::YouArePKAgain);
+            assert_eq!(by_bo, [ends, Status(bo_id, KILLER, 2)]);
+            assert_eq!(of_bo(&by_ari), [Status(bo_id, KILLER, 2)]);
+            let lasted = server.now() - started;
+            assert!((297.0..=301.0).contains(&lasted), "{lasted}");
+            return;
+        }
+    }
+    panic!("it never ended");
+}
+
+/// The rest of the respite waits until they're back in the world.
+#[tokio::test]
+async fn logging_off_does_not_end_a_respite() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+    bo.conn.close().await;
+    for _ in 0..600 {
+        server.wait(1);
+        server.world.expire(server.now());
+    }
+    let mut bo = server.enter("Bo", bo_id).await;
+    ari.pushed();
+    assert_eq!(status_of(&mut ari, bo_id).await, Some(NOT_A_KILLER));
+    let [_, by_bo] = pass(&server, 5, [&mut ari, &mut bo]);
+    assert_eq!(statuses(&by_bo), []);
+}
+
+/// Nobody but the two of them can open the corpse, until one of them has closed it. The
+/// text is that of the captures from Darktide.
+#[tokio::test]
+async fn only_the_killer_and_its_owner_can_loot_the_corpse() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    let (mut cid, _) = enter(&server, "Cid").await;
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+    let corpse = store.corpses().await.unwrap()[0].id;
+    let open = || game_action(GameAction::InventoryUseEvent as u32, &words(&[corpse]));
+    let contents =
+        |received: &[Received]| events(received, GameEvent::ItemOnViewContents as u32).len();
+
+    cid.pushed();
+    let refused = cid.send(open()).await;
+    assert_eq!(contents(&refused), 0);
+    let [status]: [CommunicationTransientString; 1] =
+        all(&refused, GameEvent::CommunicationTransientString)
+            .try_into()
+            .unwrap();
+    let text = "You may not loot the Corpse of Bo because the death was caused by a player killer.";
+    assert_eq!(status.message, text);
+
+    // Winners get closer first if they have to.
+    ari.send(change_mode(CombatMode::NON_COMBAT)).await;
+    assert_eq!(contents(&ari.send(open()).await), 1);
+    ari.send(open()).await; // This closes it.
+    assert_eq!(contents(&cid.send(open()).await), 1);
 }
 
 /// The second of these players hits the first, logs off and is killed while frozen.
-/// They're Player Killers already, or become Lite ones.
+/// They're Player Killers already, or become Lite ones. Instead of logging off, the
+/// player can lose the connection.
 async fn killed_while_frozen(
     store: &MemoryStore,
     server: &Server,
     [ari_id, bo_id]: [u32; 2],
     is_lite: bool,
+    is_cut_off: bool,
 ) -> [Player; 2] {
     let nearly_dead = Played {
         vitals: Some([1, 100, 100]),
@@ -980,11 +1185,15 @@ async fn killed_while_frozen(
         hit(server, &mut bo, &mut ari, ari_id).await;
         ari.send(change_mode(CombatMode::MELEE)).await;
         ari.pushed();
-        bo.start_log_off().await;
+        if is_cut_off {
+            bo.conn.close().await;
+        } else {
+            bo.start_log_off().await;
+        }
         bo.pushed(); // This stores what they played.
         ari.send(attack(bo_id)).await;
         for _ in 0..17 {
-            let [_, told] = pass(server, 1, [&mut ari, &mut bo]);
+            let [told, _] = pass(server, 1, [&mut ari, &mut bo]);
             if !deaths(&told).is_empty() {
                 return [ari, bo];
             }
@@ -1006,7 +1215,7 @@ async fn someone_killed_while_frozen_comes_back_before_logging_off() {
     let store = MemoryStore::new();
     let server = Server::with_store(Arc::new(store.clone()));
     let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
-    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, true).await;
+    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, true, false).await;
     let bo_id = ids[1];
     let [own, _] = pass(&server, 2, [&mut bo, &mut ari]);
     assert!(opcodes(&own).contains(&TELEPORT));
@@ -1032,7 +1241,7 @@ async fn someone_killed_while_frozen_leaves_a_corpse() {
     let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
     endanger(&store, "Ari", ids[0]).await;
     endanger(&store, "Bo", ids[1]).await;
-    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, false).await;
+    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, false, false).await;
     assert_eq!(store.corpses().await.unwrap(), []);
     pass(&server, 2, [&mut ari, &mut bo]);
     assert_eq!(bo.conn.wakes_in(), Some(Duration::ZERO));
@@ -1040,6 +1249,84 @@ async fn someone_killed_while_frozen_leaves_a_corpse() {
     assert_eq!(store.corpses().await.unwrap().len(), 1);
     let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
     assert_eq!(stats.enchantments.vitae(), 5);
+}
+
+/// Nobody stored their death then, as their connection was gone.
+#[tokio::test]
+async fn someone_killed_after_losing_the_connection_has_a_respite_too() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    endanger(&store, "Ari", ids[0]).await;
+    endanger(&store, "Bo", ids[1]).await;
+    let [mut ari, _bo] = killed_while_frozen(&store, &server, ids, false, true).await;
+    for _ in 0..60 {
+        server.wait(1);
+        server.world.expire(server.now());
+    }
+    let mut bo = server.enter("Bo", ids[1]).await;
+    ari.pushed();
+    assert_eq!(status_of(&mut bo, ids[1]).await, Some(NOT_A_KILLER));
+    bo.woken().await;
+    let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 5);
+    assert!(stats.respite_until.is_some());
+    let [_, by_bo] = pass(&server, 5, [&mut ari, &mut bo]);
+    assert_eq!(statuses(&by_bo), []);
+}
+
+/// Their old connection still plays them until they're in the world.
+#[tokio::test]
+async fn someone_killed_while_they_log_in_again_has_a_respite_too() {
+    let mut killed = 0;
+    for uses in 0.. {
+        let inner = MemoryStore::new();
+        let mut store = FlakyStore::default();
+        store.inner = inner.clone();
+        let store = Arc::new(store);
+        // Whoever comes next loads them, which takes a while.
+        store.failing_portals.store(true, Ordering::Relaxed);
+        let server = Server::with_store(store.clone());
+        let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+        endanger(&inner, "Ari", ids[0]).await;
+        endanger(&inner, "Bo", ids[1]).await;
+        let bo_id = ids[1];
+        let nearly_dead = Played {
+            vitals: Some([1, 100, 100]),
+            ..Played::default()
+        };
+        inner.save_played(bo_id, nearly_dead).await.unwrap();
+        let mut ari = server.enter("Ari", ids[0]).await;
+        let mut old = server.enter("Bo", bo_id).await;
+        ari.send(loaded()).await;
+        old.send(loaded()).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.pushed();
+        ari.send(attack(bo_id)).await;
+
+        store.failing_portals.store(false, Ordering::Relaxed);
+        let mut bo = server.log_in("Bo").await;
+        let Ok(entering) = store.pause_after(uses, bo.enter(bo_id)) else {
+            break;
+        };
+        let mut is_dead = false;
+        for _ in 0..600 {
+            server.wait_millis(100);
+            server.world.expire(server.now());
+            is_dead = is_dead || !deaths(&ari.pushed()).is_empty();
+            if is_dead {
+                break;
+            }
+        }
+        let is_in = entered(&entering.await);
+        if !is_dead || !is_in {
+            continue;
+        }
+        killed += 1;
+        let status = status_of(&mut bo, bo_id).await;
+        assert_eq!(status, Some(NOT_A_KILLER), "after {uses}");
+    }
+    assert!(killed > 0);
 }
 
 /// Closing the client is no way out, and neither is coming back at once.
@@ -1096,6 +1383,7 @@ async fn the_loser_does_not_have_to_wait() {
 fn values_have_the_numbers_of_retail_captures() {
     assert_eq!(TOO_RECENTLY.map(|it| it as u32), [0x4CC]);
     assert_eq!(Command::LogOut as u16, 0x11E);
+    assert_eq!(CharacterOptions2::HEAR_PKDEATH.bits(), 0x200_0000);
     assert_eq!(CharacterErrorType::EnterGameCharacterInWorld as u32, 0xD);
     assert_eq!(GameAction::CharacterEnterPKLite as u32, 0x28F);
     assert_eq!(Command::EnterPKLite as u16, 0x167);
