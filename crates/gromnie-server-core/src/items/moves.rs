@@ -358,9 +358,14 @@ impl Inventory {
         let mut new_ids = new_ids.iter().copied();
         for new in &planned.changed {
             let mut known = self.items.iter().chain(others);
-            // Its definition is that of its class, with its own values.
-            let known = known
-                .find(|item| item.stack.class() == new.class && item.stack.own_text() == new.own);
+            // Its definition is that of its class, with its own values. The name of a bag of
+            // salvage says how many units it has, too.
+            let known = known.find(|item| {
+                let stack = &item.stack;
+                stack.class() == new.class
+                    && stack.own_text() == new.own
+                    && (stack.salvaged_items().is_none() || stack.uses == new.uses)
+            });
             let id = new.id.or_else(|| new_ids.next());
             let (Some(known), Some(id), true) = (known, id, new.theirs == theirs) else {
                 continue;
@@ -1005,6 +1010,7 @@ mod tests {
     use crate::items::definitions::{by_class, temporary};
     use crate::items::own::Values;
     use crate::items::store::Items;
+    use crate::salvage::STEEL_BAG;
 
     const OWNER: u32 = 7;
     const SACK: u32 = 166;
@@ -1589,6 +1595,42 @@ mod tests {
             let (planned, moved) = inventory.wear(item.id, EquipMask::MELEE_WEAPON).unwrap();
             assert_eq!(moved.stack, item.stack);
             assert_eq!(worth(&inventory.after(&planned, &[])), expected);
+        }
+    }
+
+    /// Two bags can be the same apart from how many units they have, which is in the name.
+    #[test]
+    fn a_bag_of_salvage_keeps_its_name() {
+        let own = Own::new(Values {
+            value: Some(11),
+            workmanship: Some(3),
+            items: Some(1),
+            ..Values::default()
+        });
+        let own = own.map(|own| own.text().clone());
+        let bag = |id, units| ItemRecord {
+            id,
+            class: STEEL_BAG,
+            amount: 1,
+            container: 0,
+            place: id,
+            uses: Some(units),
+            own: own.clone(),
+        };
+        let known = by_class(temporary().into());
+        let (inventory, _) = Inventory::new(vec![bag(1, 2), bag(2, 3)], &known);
+        let names = |items: &[Item]| {
+            let mut items: Vec<_> = items.iter().collect();
+            items.sort_by_key(|item| item.id);
+            let items = items.into_iter();
+            let names = items.map(|item| item.stack.definition.name.clone());
+            names.collect::<Vec<_>>()
+        };
+        let expected = ["Salvage (2)", "Salvage (3)"];
+        assert_eq!(names(inventory.items()), expected);
+        for id in [1, 2] {
+            let (planned, _) = inventory.put(id, 0, 1).unwrap();
+            assert_eq!(names(&inventory.after(&planned, &[])), expected);
         }
     }
 
