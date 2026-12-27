@@ -99,8 +99,8 @@ cycles.
   not yet understand the requirement.
 - One logical change per cycle. If you are changing more than one behavior at a
   time, split it.
-- Run only the relevant test after each green step, then the full suite before
-  each commit-worthy checkpoint.
+- While you work, also for commits along the way, run only the tests that your
+  change needs. Run the full suite once, before finishing the PR.
 - If a refactor breaks a test, revert the refactor — do not fix forward.
 - Treat a surprise failure (wrong message, wrong location) as information:
   re-read it, adjust your understanding, then proceed.
