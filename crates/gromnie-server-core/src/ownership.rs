@@ -6,7 +6,9 @@
 //! SQL that both database adapters use. As in `store::shard_schema`, `prefix` is the
 //! alias of an attached SQLite database, or `None` for D1.
 
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 use crate::items::deals::Deal;
 use crate::items::store::{
@@ -30,7 +32,7 @@ pub const WAIT: u32 = 30 * 24 * 60 * 60;
 pub const PERIOD: u32 = 30 * 24 * 60 * 60;
 
 /// A house that somebody owns.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OwnedHouse {
     /// Retail's number for the house.
     pub house: u32,
@@ -43,6 +45,19 @@ pub struct OwnedHouse {
     /// See `Rent`.
     pub rent_since: u32,
     pub rent_paid: u32,
+    /// Stored as JSON. If that can't be read, nobody else can go in.
+    pub access: Access,
+}
+
+/// Who else can go into a house, apart from the characters of the owner's account. It's
+/// one value in the house's row, so it's gone when the house has no owner anymore.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Access {
+    /// Whether everyone can.
+    pub is_open: bool,
+    /// Characters and their names, by ID. Those who were removed for good stay, as with
+    /// friends. Nobody gets their ID again.
+    pub guests: BTreeMap<u32, String>,
 }
 
 impl OwnedHouse {
@@ -100,13 +115,16 @@ fn tables(prefix: Option<&str>) -> [String; 4] {
     .map(|name| table_name(prefix, name))
 }
 
+/// `Access::default` as JSON.
+const NOBODY: &str = r#"{"is_open":false,"guests":{}}"#;
+
 /// `mark` is only set while `buy` or `pay` runs. `house_purchases` has when each account
 /// last bought a house, also if it doesn't have it anymore. `lost_houses` has the
 /// characters who lost theirs and don't know yet.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let [owned, purchases, _, lost] = tables(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {owned} (house INTEGER PRIMARY KEY, owner INTEGER NOT NULL UNIQUE, bought_at INTEGER NOT NULL, rent_since INTEGER NOT NULL, rent_paid INTEGER NOT NULL DEFAULT 0, mark INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS {purchases} (account TEXT PRIMARY KEY, bought_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS {lost} (owner INTEGER PRIMARY KEY);"
+        "CREATE TABLE IF NOT EXISTS {owned} (house INTEGER PRIMARY KEY, owner INTEGER NOT NULL UNIQUE, bought_at INTEGER NOT NULL, rent_since INTEGER NOT NULL, rent_paid INTEGER NOT NULL DEFAULT 0, access TEXT NOT NULL DEFAULT '{NOBODY}', mark INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS {purchases} (account TEXT PRIMARY KEY, bought_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS {lost} (owner INTEGER PRIMARY KEY);"
     )
 }
 
@@ -114,7 +132,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 pub fn list(prefix: Option<&str>) -> String {
     let [owned, _, characters, _] = tables(prefix);
     format!(
-        "SELECT o.house, o.owner, c.name AS owner_name, c.account, o.bought_at, o.rent_since, o.rent_paid FROM {owned} o JOIN {characters} c ON c.id = o.owner ORDER BY o.house"
+        "SELECT o.house, o.owner, c.name AS owner_name, c.account, o.bought_at, o.rent_since, o.rent_paid, o.access FROM {owned} o JOIN {characters} c ON c.id = o.owner ORDER BY o.house"
     )
 }
 
@@ -128,6 +146,16 @@ pub fn last_purchase(prefix: Option<&str>) -> String {
 pub fn abandon(prefix: Option<&str>) -> String {
     let [owned, ..] = tables(prefix);
     format!("DELETE FROM {owned} WHERE owner = ?1 RETURNING house")
+}
+
+/// Changes who can go into a house, unless its owner or that changed since it was read.
+/// Returns a row if it did. Parameters: the house, the owner, and `Access` before and after
+/// it as JSON.
+pub fn set_access(prefix: Option<&str>) -> String {
+    let [owned, ..] = tables(prefix);
+    format!(
+        "UPDATE {owned} SET access = ?4 WHERE house = ?1 AND owner = ?2 AND access = ?3 RETURNING house"
+    )
 }
 
 /// Statements that have to run in one transaction, in this order. The first gives the

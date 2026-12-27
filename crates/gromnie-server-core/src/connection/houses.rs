@@ -31,7 +31,7 @@ use crate::fixtures::{Fixture, Kind};
 use crate::houses::Offer;
 use crate::items::Item;
 use crate::items::moves::Inventory;
-use crate::ownership::{OwnedHouse, Purchase, RentPayment, WAIT};
+use crate::ownership::{Access, OwnedHouse, Purchase, RentPayment, WAIT};
 use crate::protocol;
 use crate::world::Used;
 use crate::world::homes::{Displaced, Home, RentNews, Tenancy};
@@ -142,6 +142,7 @@ impl Connection {
                 bought_at: now,
                 rent_since: now,
                 rent_paid: 0,
+                access: Access::default(),
             },
             residents: characters
                 .iter()
@@ -161,9 +162,7 @@ impl Connection {
         outputs.extend(self.build_item_total(PropertyInt::HousePurchaseTimestamp, int(now)));
         outputs.extend(self.build_textbox_string("Congratulations!  You now own this dwelling."));
         outputs.extend(self.build_house_data(&home, &crystal, offer));
-        for name in booted {
-            outputs.extend(self.build_textbox_string(&format!("Booted {name} from your house.")));
-        }
+        outputs.extend(self.build_booted(&booted));
         outputs.extend(self.build_house_profile(&crystal, offer));
         outputs.extend(self.drain_mailbox());
         Ok(outputs)
@@ -171,7 +170,7 @@ impl Connection {
 
     /// Find out who owns the houses, as the store may know other owners than the world
     /// does. If that fails, it's done when the next account logs in.
-    async fn refresh_homes(&self) {
+    pub(super) async fn refresh_homes(&self) {
         let now = (self.now_fn)();
         self.world.doubt_homes();
         if let Err(err) = self.world.refresh_homes(&*self.store, now).await {
@@ -533,14 +532,26 @@ impl Connection {
             outputs.extend(self.build_ui_message(S2CMessage::QualitiesUpdateString as u32, &name));
             outputs.extend(self.build_pose(fixture.id, home.is_some(), tenancy.changes));
         } else {
-            let rules = protocol::encode_message(&HouseUpdateRestrictions {
-                sequence,
-                sender_id: object_id,
-                restrictions: restrictions(home),
-            });
-            let opcode = S2CMessage::HouseUpdateRestrictions as u32;
-            outputs.extend(self.build_ui_message(opcode, &rules));
+            outputs.extend(self.build_restrictions(fixture, tenancy));
         }
         outputs
+    }
+
+    /// Show the client that others can go into a house than before. It only needs that for
+    /// the house's own object.
+    pub(super) fn build_restrictions(
+        &mut self,
+        fixture: &Fixture,
+        tenancy: &Tenancy,
+    ) -> Vec<Vec<u8>> {
+        if let Kind::Crystal(_) = &fixture.kind {
+            return Vec::new();
+        }
+        let rules = protocol::encode_message(&HouseUpdateRestrictions {
+            sequence: tenancy.changes as u8,
+            sender_id: ObjectId(fixture.id),
+            restrictions: restrictions(tenancy.home.as_deref()),
+        });
+        self.build_ui_message(S2CMessage::HouseUpdateRestrictions as u32, &rules)
     }
 }

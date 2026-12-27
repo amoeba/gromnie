@@ -147,6 +147,7 @@ impl Settlement {
             player,
             sequence,
             id,
+            teleports: 0,
         };
         (visitor, received)
     }
@@ -204,12 +205,23 @@ pub struct Visitor {
     pub player: Player,
     pub sequence: u32,
     pub id: u32,
+    /// The number of the last teleport that `pushed` or `walk` saw. The server ignores
+    /// where a client says that it is until it knows that.
+    pub teleports: u16,
 }
 
 impl Visitor {
     pub async fn act(&mut self, opcode: u32, data: &[u32]) -> Vec<Received> {
         self.sequence += 1;
         let data = words(&[&[self.sequence, opcode], data].concat());
+        self.player.send(message(0xF7B1, &data)).await
+    }
+
+    /// Do something that only takes a name.
+    pub async fn act_on(&mut self, opcode: u32, name: &str) -> Vec<Received> {
+        self.sequence += 1;
+        let mut data = words(&[self.sequence, opcode]);
+        data.extend(string_bytes(name));
         self.player.send(message(0xF7B1, &data)).await
     }
 
@@ -247,9 +259,27 @@ impl Visitor {
         let [x, y, z] = at;
         let place = [x, y, z, 1.0, 0.0, 0.0, 0.0];
         data.extend(place.into_iter().flat_map(f32::to_le_bytes));
-        let stamps = [1u16, 0, 0, 0, 1, 0]; // The last two are the contact.
+        let stamps = [1u16, 0, self.teleports, 0, 1, 0]; // The last two are the contact.
         data.extend(stamps.into_iter().flat_map(u16::to_le_bytes));
-        self.player.send(message(0xF7B1, &data)).await
+        let received = self.player.send(message(0xF7B1, &data)).await;
+        self.follow(&received);
+        received
+    }
+
+    /// What the server sent by itself since the last time.
+    pub fn pushed(&mut self) -> Vec<Received> {
+        let received = self.player.pushed();
+        self.follow(&received);
+        received
+    }
+
+    fn follow(&mut self, received: &[Received]) {
+        let mut positions = all(received, POSITION).into_iter();
+        if let Some(last) = positions.rfind(|it| word(it, 0) == self.id) {
+            // Behind it, there's only the number of forced positions.
+            let number = &last[last.len() - 4..last.len() - 2];
+            self.teleports = u16::from_le_bytes(number.try_into().unwrap());
+        }
     }
 
     /// How many pyreals they have.

@@ -184,19 +184,28 @@ Players can own the 8 cottages of Evensong Settlement:
 - **Owner:** everyone sees whose cottage it is by its crystal, which sparkles and has
   the owner's name. As in retail, those who are near already only see the new name
   once they come back.
-- **Who can go in:** only the characters of the owner's account. As in retail, that's
-  also true for the yard, which is 24 m wide. The client keeps others out. When the
-  house is sold, and when they enter the world in there, the server puts them in the
-  middle of the settlement, on the spot that ACE's data has for that. It also does that
-  to clients that walk in anyway.
+- **Who can go in:** only the characters of the owner's account and the guests, or
+  everyone if the owner opened the house to the public. As in retail, that's also true
+  for the yard, which is 24 m wide. The client keeps others out. When the house is sold,
+  and when they enter the world in there, the server puts them in the middle of the
+  settlement, on the spot that ACE's data has for that. It also does that to clients
+  that walk in anyway.
+- **Guests:** the owner can add up to 128 characters by name, as in ACE, also those who
+  aren't in the world, see the list, and remove one or all. Those who are in the world
+  read that. The owner can also open the house to everyone, and close it again. The next
+  owner starts without guests.
+- **Booting:** the owner can move one player or everyone out of the house and its yard.
+  They can come back if they're welcome. Guests who are removed are booted, too, and so is
+  everyone but the guests when the house is closed. Retail's captures show that for
+  removing all guests, and ACE does it in the other cases.
 - **Rent:** 30,000 pyreals every 30 days, as in retail. The first period starts when the
-  house is bought. Anyone who gets to the crystal can pay, also in parts, but not for the
-  next period yet. That's the account's characters for now, as nobody else can go in. An
-  account whose rent isn't paid is warned whenever it enters the world. After 30 days,
-  the rent is collected, or the owner loses the house and everything in it, and reads
-  about that at once or at the next login. That also counts for the time when the server
-  was off. There's no timer: the server checks it when someone enters the world, uses or
-  examines a crystal, or does something else about a house.
+  house is bought. Anyone who gets to the crystal can pay, also in parts, but not for
+  the next period yet. An account whose rent isn't paid is warned whenever it enters the
+  world. After 30 days, the rent is collected, or the owner loses the house and
+  everything in it, and reads about that at once or at the next login. That also counts
+  for the time when the server was off. There's no timer: the server checks it when
+  someone enters the world, uses or examines a crystal, or does something else about a
+  house.
 - **Giving it up:** the owner can do that with `/house abandon`. The price isn't
   returned. A house is also free again when its owner's character is removed for good.
 - **Going home:** `/house recall` takes all of the account's characters to the
@@ -268,7 +277,7 @@ need the maintainer first.
 | PvP | Player killers, with retail's altars in Hotel Swank, and no recalls, portals or quick logging off after a fight between players. Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering, salvage and imbues, with the chance shown first. Skill checks, failures and the dialog work already, see Basic crafting above | Random loot, augmentations, dyes, tailoring, lockpicking |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
-| Housing | Everything else about the cottages of Evensong Settlement, which players can [buy and pay rent for](#houses) already: guests and storage. Whoever doesn't pay the rent also loses what's stored. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
+| Housing | Everything else about the cottages of Evensong Settlement, which players can [buy and pay rent for](#houses) already: storage, and which guests can use it. Whoever doesn't pay the rent also loses what's stored. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
 | Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 
 ## Out

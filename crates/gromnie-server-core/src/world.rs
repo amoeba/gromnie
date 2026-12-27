@@ -180,6 +180,11 @@ pub(crate) enum News {
     },
     /// Something happened to this player's house.
     Rent(homes::RentNews),
+    /// The owner of a house made this player a guest, or changed their mind.
+    Guest {
+        owner: String,
+        is_welcome: bool,
+    },
 }
 
 /// Chat that everyone near, or in a channel, gets.
@@ -291,6 +296,8 @@ pub(crate) enum Sighting {
     LockTurned(u32, Door),
     /// Someone bought this house or abandoned it: its crystal, or its own object.
     TenancyChanged(Arc<Fixture>, homes::Tenancy),
+    /// The same owner lets others into this house than before.
+    AccessChanged(Arc<Fixture>, homes::Tenancy),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -714,7 +721,7 @@ impl World {
         // The session before it can have moved after its place was stored.
         let place = unsaved.place.or(stored.place).unwrap_or(town);
         // The house may have been sold since.
-        let place = match self.eviction(&state, &account, &place) {
+        let place = match self.eviction(&state, &account, character, &place) {
             Some(order) => order.exit,
             None => place,
         };
@@ -1628,6 +1635,7 @@ mod tests {
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
+            Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),

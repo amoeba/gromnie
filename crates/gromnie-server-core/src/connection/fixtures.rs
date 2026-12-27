@@ -3,6 +3,8 @@
 //! All of this is what retail servers sent in January 2017 about those of Evensong
 //! Settlement, about lifestones, and about the chest in Holtburg.
 
+use std::collections::HashMap;
+
 use asheron_rs::enums::{
     Command, HouseBitfield, ItemType, MovementOption, ObjectDescriptionFlag, PhysicsState,
     Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, RadarColor, StanceMode,
@@ -45,7 +47,10 @@ const HOUSE_SCALE: f32 = 0.1;
 /// `PlayScript.RestrictionEffectBlue`.
 const RESTRICTION_EFFECT: u16 = 0x98;
 /// Retail's `RestrictionDB` always had this version.
-const RESTRICTIONS_VERSION: u32 = 0x1000_0002;
+pub(super) const RESTRICTIONS_VERSION: u32 = 0x1000_0002;
+/// In its flags, and in those of the guest list: everyone can go in. As in the captures of
+/// an owner who opened and closed a house.
+pub(super) const OPEN_HOUSE: u32 = 1;
 /// How many buckets the table of guests has.
 const GUEST_BUCKETS: u32 = 768;
 
@@ -230,15 +235,21 @@ pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
     /// They may also use what's stored there. ACE has the same for the owner's other
     /// characters, and says what it means: `RestrictionDB.cs`.
     const WITH_STORAGE: u32 = 1;
+    const WITHOUT_STORAGE: u32 = 0;
+    let access = home.map(|home| home.house.access.clone());
+    let access = access.unwrap_or_default();
     let residents = home.map_or(&[][..], |home| &home.residents);
-    let table = residents.iter().map(|id| (ObjectId(*id), WITH_STORAGE));
+    let residents = residents.iter().map(|id| (ObjectId(*id), WITH_STORAGE));
+    let guests = access.guests.keys();
+    let guests = guests.map(|id| (ObjectId(*id), WITHOUT_STORAGE));
+    let table: HashMap<_, _> = residents.chain(guests).collect();
     RestrictionDB {
         version: RESTRICTIONS_VERSION,
-        flags: 0,
+        flags: if access.is_open { OPEN_HOUSE } else { 0 },
         monarch_id: ObjectId(0),
         permissions: PHashTable {
-            packed_size: GUEST_BUCKETS << 16 | residents.len() as u32,
-            table: table.collect(),
+            packed_size: GUEST_BUCKETS << 16 | table.len() as u32,
+            table,
         },
     }
 }

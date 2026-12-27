@@ -25,7 +25,7 @@ use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
-use gromnie_server_core::ownership::{OwnedHouse, Purchase, Rent, RentPayment};
+use gromnie_server_core::ownership::{Access, OwnedHouse, Purchase, Rent, RentPayment};
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
@@ -1573,6 +1573,16 @@ impl Store for FlakyStore {
 
     fn lose_house<'a>(&'a self, rent: &'a Rent) -> StoreFuture<'a, bool> {
         self.inner.lose_house(rent)
+    }
+
+    fn set_house_access<'a>(
+        &'a self,
+        house: u32,
+        owner: u32,
+        before: &'a Access,
+        after: &'a Access,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.set_house_access(house, owner, before, after)
     }
 
     fn forget_loss(&self, id: u32) -> StoreFuture<'_, bool> {

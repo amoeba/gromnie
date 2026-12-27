@@ -35,6 +35,7 @@ mod fixtures;
 mod friends;
 mod game_actions;
 mod gifts;
+mod guests;
 mod hand_ins;
 mod healing;
 mod houses;
