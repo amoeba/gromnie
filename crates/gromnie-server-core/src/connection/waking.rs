@@ -43,6 +43,11 @@ impl Connection {
     /// the client. Unlike `next_push`, this must not be cancelled, or the client
     /// doesn't find out what happened.
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
+        // The same as in `handle_datagram`
+        Box::pin(self.do_next()).await
+    }
+
+    async fn do_next(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());

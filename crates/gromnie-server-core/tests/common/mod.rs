@@ -828,7 +828,7 @@ impl Server {
             self.store.clone(),
         );
         Player {
-            conn: conn.with_world(self.world.clone()),
+            conn: Box::new(conn.with_world(self.world.clone())),
             sealer: PacketSealer::default(),
             account: account.to_string(),
             partial: HashMap::new(),
@@ -886,7 +886,8 @@ pub fn error(received: &[Received]) -> u32 {
 }
 
 pub struct Player {
-    pub conn: Connection,
+    /// In a box, as tests move players around, and this takes 7 KB.
+    pub conn: Box<Connection>,
     pub sealer: PacketSealer,
     pub account: String,
     partial: HashMap<u32, Vec<u8>>,

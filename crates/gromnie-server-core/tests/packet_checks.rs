@@ -198,7 +198,7 @@ async fn a_repeated_login_gets_the_whole_answer_without_a_world_port() {
     let server = Server::new();
     server.add("one", "Ari").await;
     let mut player = server.connect("one");
-    player.conn = player.conn.without_world_port();
+    *player.conn = player.conn.without_world_port();
     let login = forge(&login_request("one"));
     let first = player.conn.handle_datagram(&login).await;
     assert_eq!(first.len(), 3);
