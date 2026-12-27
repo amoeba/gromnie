@@ -12,7 +12,7 @@ use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
-use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::experience::{CharacterStats, VITALS_COUNT};
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
 use gromnie_server_core::items::Position;
@@ -40,7 +40,8 @@ use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
     FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
-    auth_schema, old_accounts_sql, save_played_sql, shard_schema, world_schema,
+    auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema, vitals_text,
+    world_schema,
 };
 use worker::{
     Env,
@@ -437,6 +438,40 @@ impl D1Store {
             vec![change, self.shard.prepare(clean_up)]
         };
         let rows: Vec<MovedRow> = self.change_rows(statements).await?;
+        item_store::moved(planned, &rows)
+    }
+
+    /// The same, for a character who has these vitals after it.
+    async fn change_items_and_vitals(
+        &self,
+        character_id: u32,
+        planned: &Move,
+        vitals: [u32; VITALS_COUNT],
+    ) -> Result<Option<Moved>, StoreError> {
+        let statements = {
+            let params = item_store::move_parameters(character_id, planned);
+            let [owners, before, changed] = params.map(JsValue::from);
+            let [change, clean_up] = item_store::move_items(None);
+            let bind = |sql, params: &[JsValue]| self.shard.prepare(sql).bind(params).map_err(err);
+            vec![
+                bind(
+                    save_vitals_sql(None),
+                    &[
+                        character_id.into(),
+                        vitals_text(vitals).into(),
+                        owners.clone(),
+                        before.clone(),
+                    ],
+                )?,
+                bind(change, &[owners, before, changed])?,
+                self.shard.prepare(clean_up),
+            ]
+        };
+        let results = self.run_batch(statements).await?;
+        let [_, moved, _] = &results[..] else {
+            return Err(StoreError::new("a batch returned nothing"));
+        };
+        let rows: Vec<MovedRow> = moved.results().map_err(err)?;
         item_store::moved(planned, &rows)
     }
 
@@ -1001,7 +1036,13 @@ impl Store for D1Store {
         character_id: u32,
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.change_items(character_id, deal.change()).await })
+        Box::pin(async move {
+            let Some(vitals) = deal.vitals() else {
+                return self.change_items(character_id, deal.change()).await;
+            };
+            self.change_items_and_vitals(character_id, deal.change(), vitals)
+                .await
+        })
     }
 
     fn item_placements(

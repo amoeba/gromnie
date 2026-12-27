@@ -125,10 +125,10 @@ enum Decision<'a> {
 impl Connection {
     /// Whether the character does something that has to be over before anything like it.
     pub(super) fn is_busy(&self) -> bool {
-        self.crafting.is_some() || self.is_occupied()
+        self.crafting.is_some() || self.meal.is_some() || self.is_occupied()
     }
 
-    /// The same, but not for crafting. This also keeps the character from recalling and
+    /// The same, but not for crafting and eating. This also keeps the character from recalling and
     /// from getting ready to fight, as in ACE.
     pub(super) fn is_occupied(&self) -> bool {
         self.turning.is_some() || self.reading.is_some() || self.attuning.is_some()

@@ -29,7 +29,8 @@ also uses the messages about items, and `CommunicationWeenieError`. NPCs also us
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 `ItemDeleteObject` and the messages of Examining players too. Fights with them also
 use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
-`EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, and the option to repeat
+`EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, monsters that die use
+`QualitiesPrivateUpdateInt64`, and the option to repeat
 attacks uses the same messages as the one to accept gifts. The spellbook and spell bars also use
 `LoginPlayerDescription`, which is the only message that tells clients about the bars.
 Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
@@ -60,7 +61,10 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 chance first uses the same messages as the one to accept gifts, and
 `LoginPlayerDescription`. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that give a
-contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Player Killer
+contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
+uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
+`CommunicationWeenieError`, `EffectsSoundEvent` and
+`QualitiesPrivateUpdateAttribute2ndLevel`. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
 `LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
@@ -132,6 +136,7 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Fighting monsters in melee | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
 | Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
+| Monsters that die | Event | `CombatHandleVictimNotificationEventOther` |
 | Passive regeneration | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
@@ -169,9 +174,8 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-Food, potions, healing kits, and monsters that move aren't in this table: as far as is
-known, they only need messages from the other tables. Whoever builds one adds what else
-it needs.
+Healing kits and monsters that move aren't in this table: as far as is known, they only
+need messages from the other tables. Whoever builds one adds what else it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -193,13 +197,12 @@ it needs.
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 | Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
-| Combat | Event | `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther` |
 | Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | Death | Action | `InventoryNoLongerViewingContents` |
-| Death | Event | `ItemStopViewingObjectContents` |
+| Death | Event | `CombatHandleVictimNotificationEventSelf`, `ItemStopViewingObjectContents` |
 | Death | S2C | `CombatHandlePlayerDeathEvent` |
 | Housing | Action | `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseAvailableHouses` |

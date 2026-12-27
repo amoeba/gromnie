@@ -14,7 +14,7 @@ use gromnie_server_core::items::{
     Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
     NewItem, Position, Spot, Stack,
 };
-use gromnie_server_core::store::{AddCharacter, MemoryStore, Store, StoreError};
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Played, Store, StoreError};
 use gromnie_server_storage::SqliteStore;
 
 const APPLE: u32 = 258;
@@ -591,6 +591,48 @@ async fn deals_never_create_value() {
     assert!(done.iter().all(|done| *done > 10), "{done:?}");
 }
 
+/// Nobody gets anything for food that they don't have any more, nor loses it for
+/// nothing.
+#[tokio::test]
+async fn food_is_used_up_for_what_it_restores() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        store.give("Ari", stack(APPLE, 2).await).unwrap();
+        let has = async || {
+            let progress = store.save_played(ari, Played::default()).await.unwrap();
+            let items = store.list_items(ari).await.unwrap();
+            let amounts: Vec<_> = items.iter().map(|it| it.amount).collect();
+            (progress.seconds, progress.vitals, amounts)
+        };
+        let plan = async |vitals| {
+            let has = inventory(&*store, ari).await;
+            let eaten = has.hand_in(Some(has.items()[0].id), &[]).unwrap();
+            eaten.deal.restoring(vitals)
+        };
+
+        // The character may not have played yet.
+        let first = plan([50, 14, 50]).await;
+        assert!(store.make_deal(ari, &first).await.unwrap().is_some());
+        assert_eq!(has().await, (0, Some([50, 14, 50]), vec![1]));
+
+        let played = Played {
+            seconds: 7,
+            ..Played::default()
+        };
+        store.save_played(ari, played).await.unwrap();
+        let second = plan([50, 18, 50]).await;
+        assert!(store.make_deal(ari, &second).await.unwrap().is_some());
+        let after = (7, Some([50, 18, 50]), vec![]);
+        assert_eq!(has().await, after);
+
+        for outdated in [first, second] {
+            let outdated = outdated.restoring([99, 99, 99]);
+            assert_eq!(store.make_deal(ari, &outdated).await.unwrap(), None);
+            assert_eq!(has().await, after);
+        }
+    }
+}
+
 /// Two connections could plan a move at the same time, or one could repeat it.
 #[tokio::test]
 async fn only_the_first_of_two_moves_is_made() {
@@ -1056,7 +1098,7 @@ fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
-        ("monster_definitions", "slash_armor"),
+        ("monster_definitions", "falls_for"),
         ("recipes", "failed_text"),
     ];
     for (table, column) in columns {

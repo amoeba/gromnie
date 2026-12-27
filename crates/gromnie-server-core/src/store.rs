@@ -48,7 +48,7 @@ use crate::items::books::{self, Page, PageChange};
 use crate::items::deals::Deal;
 use crate::items::inscriptions::{self, Inscription};
 use crate::items::placements::{self, PlacementRecord};
-use crate::items::store::{Items, Moved};
+use crate::items::store::{Items, Moved, has_all};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
@@ -388,8 +388,9 @@ pub trait Store: Send + Sync + 'static {
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
 
-    /// Buy items, in the same way: completely or not at all, and only if the
-    /// character has exactly what the deal was planned with.
+    /// Buy, make or use up items, in the same way: completely or not at all, and only if
+    /// the character has exactly what the deal was planned with. That includes the
+    /// character's vitals, if the deal has any.
     fn make_deal<'a>(
         &'a self,
         character_id: u32,
@@ -708,8 +709,7 @@ impl Played {
 
     /// The vitals as they're stored.
     pub fn vitals_text(&self) -> Option<String> {
-        let vitals = self.vitals?;
-        Some(vitals.map(|vital| vital.to_string()).join(" "))
+        self.vitals.map(vitals_text)
     }
 
     /// A stored place that makes no sense counts as none. So do such vitals.
@@ -731,6 +731,11 @@ impl Played {
             lifestone: lifestone.and_then(Position::from_text),
         }
     }
+}
+
+/// Vitals as they're stored.
+pub fn vitals_text(vitals: [u32; VITALS_COUNT]) -> String {
+    vitals.map(|vital| vital.to_string()).join(" ")
 }
 
 /// Canonical schema for the shard database (characters, their friends and items).
@@ -775,6 +780,18 @@ pub fn save_played_sql(prefix: Option<&str>) -> String {
     let table = played_table(prefix);
     format!(
         "INSERT INTO {table} (character_id, seconds, place, vitals, lifestone) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED}), ?3, ?4, ?5) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}), place = COALESCE(excluded.place, place), vitals = COALESCE(excluded.vitals, vitals), lifestone = COALESCE(excluded.lifestone, lifestone) RETURNING seconds, place, vitals, lifestone"
+    )
+}
+
+/// The statement for the vitals of a deal: see `Store::make_deal`. It has to run in one
+/// transaction with those of `items::store::move_items`, before them, and does something
+/// in the same cases. It takes the character's ID, `vitals_text`, and the first
+/// two of `items::store::move_parameters`.
+pub fn save_vitals_sql(prefix: Option<&str>) -> String {
+    let table = played_table(prefix);
+    let had_all = has_all(prefix, "?3", "?4");
+    format!(
+        "INSERT INTO {table} (character_id, seconds, vitals) SELECT ?1, 0, ?2 WHERE {had_all} ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals"
     )
 }
 
@@ -1225,7 +1242,15 @@ impl Store for MemoryStore {
         character_id: u32,
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { lock(&self.items)?.change(character_id, deal.change()) })
+        Box::pin(async move {
+            // The other way around, something could fail in between.
+            let mut progress = lock(&self.progress)?;
+            let moved = lock(&self.items)?.change(character_id, deal.change())?;
+            if moved.is_some() && deal.vitals().is_some() {
+                progress.entry(character_id).or_default().vitals = deal.vitals();
+            }
+            Ok(moved)
+        })
     }
 
     fn item_placements(

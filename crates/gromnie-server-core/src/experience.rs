@@ -48,7 +48,8 @@ pub const INNATE_ATTRIBUTE_POINTS: u32 = 10;
 pub const INNATE_VITAL_POINTS: u32 = 50;
 
 /// Experience granted the first time a character enters the world. Apart from that,
-/// only NPCs give any: see `npc_emotes`.
+/// NPCs give some (see `npc_emotes`), and so do monsters that die (see
+/// `world::deaths`).
 pub const WELCOME_EXPERIENCE: u64 = 1000;
 
 /// How much experience each level takes in total, from level 1.

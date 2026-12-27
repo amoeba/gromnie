@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, WeenieError,
+    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, Sound, WeenieError,
 };
 
 use super::errands::Manner;
@@ -21,6 +21,7 @@ use super::{Presence, Seen, Session, State};
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
 };
+use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon};
 use crate::movement::{Position, Sequences, Snapshot, Stance};
 use crate::skills::{QUICKNESS, STRENGTH};
@@ -46,7 +47,7 @@ const HEALTH_INTERVAL: f64 = 5.0;
 /// The monster or player that a player selected.
 #[derive(Debug)]
 pub(super) struct Watched {
-    target: u32,
+    pub(super) target: u32,
     /// The health that the player was told about.
     told: u32,
     next_at: f64,
@@ -103,6 +104,14 @@ pub(crate) enum Fight {
         share: f64,
         is_critical: bool,
     },
+    /// The player killed something, and reads this instead of what they'd read about the
+    /// hit.
+    Killed(String),
+    /// A monster falls down and dies.
+    Died {
+        monster: u32,
+        state: Snapshot,
+    },
     Missed(String),
     /// A monster hit the player.
     Hurt {
@@ -139,6 +148,11 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
+    /// Someone near makes a sound, such as when they eat.
+    Sound {
+        by: u32,
+        sound: Sound,
+    },
 }
 
 /// Someone swings at something.
@@ -164,13 +178,15 @@ impl Fight {
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
-            Self::Struck { target, .. } | Self::Health { target, .. } => {
+            Self::Struck { target, .. }
+            | Self::Health { target, .. }
+            | Self::Sound { by: target, .. } => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
             }
-            Self::MonsterSwing(Strike { by: monster, .. }) | Self::Calmed { monster, .. } => {
-                knows(monsters.get(monster))
-            }
+            Self::MonsterSwing(Strike { by: monster, .. })
+            | Self::Calmed { monster, .. }
+            | Self::Died { monster, .. } => knows(monsters.get(monster)),
             Self::Swing(Strike { by, state, .. }) | Self::Approach { by, state, .. }
                 if *by != me =>
             {
@@ -282,6 +298,13 @@ impl Session {
         }
     }
 
+    /// How the character stands in this mode. `Peace` if it can't fight like that.
+    fn stance_for(&self, mode: CombatMode) -> Stance {
+        let held = Some(self.stance_with_held());
+        let held = held.filter(|stance| stance.mode() == mode);
+        held.unwrap_or(Stance::Peace)
+    }
+
     /// The weapon that the character holds, if it's one to fight with.
     fn weapon(&self) -> Option<Weapon> {
         let mut held = self.held.iter();
@@ -291,6 +314,24 @@ impl Session {
     fn change_stance(&mut self, stance: Stance, is_forced: bool) {
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
+    }
+
+    /// Put the hands down for a while. The client stays in its mode.
+    pub(super) fn rest(&mut self) {
+        self.give_up();
+        self.change_stance(Stance::Peace, false);
+    }
+
+    /// Get ready to fight again after a meal, if the player still wants that and can.
+    /// Returns whether they are.
+    pub(super) fn finish_meal(&mut self) -> bool {
+        let mode = self.mode_after_meal.take();
+        let mode = mode.unwrap_or(CombatMode::NON_COMBAT);
+        let stance = self.stance_for(mode);
+        if mode != CombatMode::NON_COMBAT {
+            self.change_stance(stance, stance.mode() != mode);
+        }
+        stance.fights()
     }
 
     /// Stop attacking at once. The next swing is no sooner than after the whole one.
@@ -334,13 +375,17 @@ impl Session {
         self.change_stance(Stance::Peace, true);
     }
 
-    /// The swing ends. Another one may follow.
-    fn finish_swing(&mut self, at: f64) {
+    /// The swing ends. Another one may follow, but not at the same target if that
+    /// `is_over`.
+    fn finish_swing(&mut self, at: f64, is_over: bool) {
         self.swung_at = at;
-        let repeats = !self.attacks_once;
+        let repeats = !self.attacks_once && !is_over;
         if let Some(mut attack) = self.attack.take() {
             let again = repeats.then(|| attack.order.clone());
-            let next = attack.next.take().or(again);
+            let target = attack.order.target;
+            let next = attack.next.take();
+            let next = next.filter(|next| !is_over || next.target != target);
+            let next = next.or(again);
             self.attack = next.filter(|_| !attack.is_cancelled).map(|order| Attack {
                 stage: Stage::Waiting(at + f64::from(order.power)),
                 order,
@@ -370,11 +415,11 @@ impl State {
     ///
     /// TODO: Players can't attack each other yet.
     pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), WeenieError> {
-        let is_monster = |id| self.monsters.has(id);
+        let is_living_monster = |id| self.monsters.is_alive(id);
         let is_allowed = match self.sessions.get(&target) {
             // Nobody can hurt someone whose client still loads.
-            Some(player) => is_monster(by) && !player.body.state().hidden,
-            None => is_monster(target) && self.sessions.contains_key(&by),
+            Some(player) => is_living_monster(by) && !player.body.state().hidden,
+            None => is_living_monster(target) && self.sessions.contains_key(&by),
         };
         if is_allowed {
             Ok(())
@@ -427,15 +472,17 @@ impl State {
                 Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at, now), now),
                 Stage::Approaching => self.swing(id, now, now),
                 Stage::Swinging(Some(at), end) if is_due(at, now) => {
-                    self.land(id);
+                    self.land(id, now);
                     if let Some(attack) = self.attack_of(id) {
                         attack.stage = Stage::Swinging(None, end);
                     }
                     true
                 }
                 Stage::Swinging(None, at) if is_due(at, now) => {
+                    let target = self.attack_of(id).map(|attack| attack.order.target);
+                    let is_over = target.is_none_or(|target| !self.monsters.is_alive(target));
                     if let Some(session) = self.sessions.get_mut(&id) {
-                        session.finish_swing(since(at, now));
+                        session.finish_swing(since(at, now), is_over);
                     }
                     true
                 }
@@ -472,7 +519,7 @@ impl State {
             return false;
         }
         let target = attack.order.target;
-        let there = self.monsters.get_mut(target).map(|it| it.monster.position);
+        let there = self.monsters.place(target);
         let Some(there) = there.filter(|there| here.can_charge(there)) else {
             let Some(next) = attack.next.take() else {
                 session.give_up();
@@ -530,7 +577,7 @@ impl State {
     }
 
     /// See whether the player hits the target, and what that does to it.
-    fn land(&mut self, id: u32) {
+    fn land(&mut self, id: u32, now: f64) {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -579,13 +626,6 @@ impl State {
         );
         let share = f64::from(damage) / f64::from(monster.max_health);
         let there = monster.position;
-        session.tell_own(Fight::Hit {
-            name,
-            kind,
-            damage,
-            share,
-            is_critical,
-        });
         let struck = Fight::Struck {
             target,
             height,
@@ -593,22 +633,21 @@ impl State {
             blood: 1.0,
             wound: (share >= WOUND).then_some(kind),
         };
-        self.hurt_monster(target, damage);
+        let hurt = self.hurt_monster(now, id, target, damage);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.tell_own(if hurt.is_fatal {
+                Fight::Killed(describe_kill(&name, kind, is_critical, roll()))
+            } else {
+                Fight::Hit {
+                    name,
+                    kind,
+                    damage,
+                    share,
+                    is_critical,
+                }
+            });
+        }
         self.show_fight(&there, None, &struck);
-    }
-
-    /// Take this much health from a monster, whatever does that. Returns how much it
-    /// lost. Armor and resistance come before this, and whoever calls it tells
-    /// players about the hit.
-    ///
-    /// TODO: Monsters can't die yet, so they keep at least 1 health.
-    pub(super) fn hurt_monster(&mut self, id: u32, damage: u32) -> u32 {
-        let Some(living) = self.monsters.get_mut(id) else {
-            return 0;
-        };
-        let taken = damage.min(living.health.saturating_sub(1));
-        living.health -= taken;
-        taken
     }
 
     /// Tell everyone near `place` about something, except for one character. Someone
@@ -638,9 +677,11 @@ impl Presence {
     /// the `mode` that the client asked for, they stay at peace.
     pub(crate) fn change_stance(&self, now: f64, mode: CombatMode) {
         self.in_fight(|session| {
-            let held = Some(session.stance_with_held());
-            let stance = held.filter(|stance| stance.mode() == mode);
-            let stance = stance.unwrap_or(Stance::Peace);
+            if session.mode_after_meal.is_some() {
+                session.mode_after_meal = Some(mode);
+                return;
+            }
+            let stance = session.stance_for(mode);
             if !stance.fights() {
                 session.give_up();
             }
@@ -758,6 +799,7 @@ mod tests {
         monster.y = Position::HOLTBURG.origin[1];
         monster.melee_defense = 0;
         monster.attacks.clear();
+        monster.health = 100_000; // It survives these tests.
         change(&mut monster);
         let id = monster.id;
         let store = MemoryStore::new().with_monsters(vec![monster]);
@@ -769,66 +811,6 @@ mod tests {
         player.change_stance(0.0, CombatMode::MELEE);
         player.look(0.0);
         (world, player, id)
-    }
-
-    #[tokio::test]
-    async fn monsters_heal_slowly() {
-        let (world, _player, id) = ready(|_| {}).await;
-        let health = || world.lock().monsters.health(id).unwrap().0;
-        let max = health();
-        world.expire(100.0);
-        world.lock().hurt_monster(id, 2);
-        // It takes 15 times, and the first is 5 seconds after it was hurt.
-        world.expire(100.0);
-        world.expire(170.0);
-        assert_eq!(health(), max - 2);
-        world.expire(175.0);
-        assert_eq!(health(), max - 1);
-        world.expire(1000.0);
-        assert_eq!(health(), max);
-        // What it did before doesn't count.
-        world.lock().hurt_monster(id, 1);
-        world.expire(5000.0);
-        world.expire(5070.0);
-        assert_eq!(health(), max - 1);
-    }
-
-    #[tokio::test]
-    async fn someone_who_did_not_look_is_told_the_latest_vitals_once() {
-        let (world, mut player, _) = ready(|_| {}).await;
-        world.expire(0.0);
-        fights(&mut player, 0.0);
-        let max = {
-            let mut state = world.lock();
-            let session = state.sessions.get_mut(&1).unwrap();
-            let evaded = std::iter::repeat_n(Fight::Evaded(String::new()), MAX_WAITING);
-            session.fights.extend(evaded);
-            let traits = &mut session.details.traits;
-            traits.vitals[1] = traits.max_vitals[1] - 10;
-            traits.max_vitals[1]
-        };
-        for step in 1..=20 {
-            world.expire(f64::from(step) * 5.0);
-        }
-        assert!(world.lock().sessions[&1].fights.len() <= MAX_WAITING + 3);
-        let seen = fights(&mut player, 100.0);
-        let told = seen
-            .into_iter()
-            .filter(|it| matches!(it, Fight::OwnVital(1, _)));
-        assert_eq!(told.collect::<Vec<_>>(), [Fight::OwnVital(1, max)]);
-    }
-
-    #[tokio::test]
-    async fn a_monster_loses_no_more_health_than_it_has_to_lose() {
-        let (world, _player, id) = ready(|_| {}).await;
-        let mut state = world.lock();
-        let (_, max) = state.monsters.health(id).unwrap();
-        assert_eq!(state.hurt_monster(id, 5), 5);
-        assert_eq!(state.monsters.health(id), Some((max - 5, max)));
-        assert_eq!(state.hurt_monster(id, u32::MAX), max - 6);
-        assert_eq!(state.hurt_monster(id, 3), 0);
-        assert_eq!(state.monsters.health(id), Some((1, max)));
-        assert_eq!(state.hurt_monster(id + 1, 3), 0, "there's no such monster");
     }
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {
@@ -880,6 +862,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn monsters_heal_slowly() {
+        let (world, _player, id) = ready(|_| {}).await;
+        let health = || world.lock().monsters.health(id).unwrap().0;
+        let max = health();
+        world.expire(100.0);
+        world.lock().hurt_monster(100.0, 1, id, 2);
+        // It takes 15 times, and the first is 5 seconds after it was hurt.
+        world.expire(100.0);
+        world.expire(170.0);
+        assert_eq!(health(), max - 2);
+        world.expire(175.0);
+        assert_eq!(health(), max - 1);
+        world.expire(1000.0);
+        assert_eq!(health(), max);
+        // What it did before doesn't count.
+        world.lock().hurt_monster(1000.0, 1, id, 1);
+        world.expire(5000.0);
+        world.expire(5070.0);
+        assert_eq!(health(), max - 1);
+    }
+
+    #[tokio::test]
+    async fn someone_who_did_not_look_is_told_the_latest_vitals_once() {
+        let (world, mut player, _) = ready(|_| {}).await;
+        world.expire(0.0);
+        fights(&mut player, 0.0);
+        let max = {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            let evaded = std::iter::repeat_n(Fight::Evaded(String::new()), MAX_WAITING);
+            session.fights.extend(evaded);
+            let traits = &mut session.details.traits;
+            traits.vitals[1] = traits.max_vitals[1] - 10;
+            traits.max_vitals[1]
+        };
+        for step in 1..=20 {
+            world.expire(f64::from(step) * 5.0);
+        }
+        assert!(world.lock().sessions[&1].fights.len() <= MAX_WAITING + 3);
+        let seen = fights(&mut player, 100.0);
+        let told = seen
+            .into_iter()
+            .filter(|it| matches!(it, Fight::OwnVital(1, _)));
+        assert_eq!(told.collect::<Vec<_>>(), [Fight::OwnVital(1, max)]);
+    }
+
+    #[tokio::test]
     async fn the_pace_does_not_depend_on_the_host() {
         // 1.15 s at speed 1.0345, and 0.5 s for the power
         let expected = (101.0_f64 / (1.15 * (1.0 - 10.0 / 300.0) + 0.5)).ceil() as usize;
@@ -919,6 +948,18 @@ mod tests {
         }
         // Each takes 1.1 s, and then 1 s for the power.
         assert_eq!(swings, 5);
+    }
+
+    #[tokio::test]
+    async fn nobody_attacks_a_dead_monster_that_they_asked_to_attack_again() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.attack(0.0, id, AttackHeight::High, 0.0);
+        player.attack(0.1, id, AttackHeight::Low, 0.0);
+        world.lock().hurt_monster(0.2, 2, id, u32::MAX);
+        world.expire(1.4);
+        let seen = fights(&mut player, 1.4).into_iter();
+        let done = seen.filter(|it| matches!(it, Fight::Done(_)));
+        assert_eq!(done.collect::<Vec<_>>(), [Fight::Done(None)]);
     }
 
     #[tokio::test]
@@ -1134,11 +1175,6 @@ mod tests {
                 _ => None,
             });
             assert_eq!(wound, Some(expected), "{seen:?}");
-            // Monsters can't die yet.
-            let state = world.lock();
-            let here = Position::HOLTBURG;
-            let monster = state.monsters.in_sight(&here, &player.seen_monsters, id);
-            assert!(monster.unwrap().1 >= 1);
         }
     }
 

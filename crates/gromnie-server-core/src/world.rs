@@ -15,6 +15,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use asheron_rs::enums::CombatMode;
 use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
@@ -39,6 +40,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
 mod contracts;
+mod deaths;
 pub(crate) mod errands;
 pub(crate) mod examine;
 pub(crate) mod fights;
@@ -51,6 +53,7 @@ pub(crate) mod holding;
 pub(crate) mod homes;
 mod killers;
 mod lifestones;
+pub(crate) mod meals;
 mod monsters;
 mod npcs;
 mod oaths;
@@ -333,6 +336,9 @@ struct State {
     /// they were played since, and where they were. It counts when the character
     /// comes back.
     unsaved: HashMap<u32, Played>,
+    /// Experience from fights that isn't stored, by character. It's stored as soon as
+    /// the character's connection gets to it, even if that's the next one.
+    earned: HashMap<u32, u64>,
     /// When `keep_current` last did something.
     kept_current_at: f64,
     watch: friends::Watch,
@@ -417,6 +423,8 @@ struct Session {
     swung_at: f64,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
+    /// While the character eats: the mode that its client is in, for after that.
+    mode_after_meal: Option<CombatMode>,
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
     regeneration: Regeneration,
@@ -471,6 +479,7 @@ impl Default for World {
                 held: HashMap::new(),
                 watch: friends::Watch::default(),
                 unsaved: HashMap::new(),
+                earned: HashMap::new(),
                 kept_current_at: f64::NEG_INFINITY,
             }),
             accounts: Arc::default(),
@@ -512,6 +521,7 @@ impl World {
         self.close_doors(&mut state, now);
         state.finish_leaving(now);
         state.go_on_fighting(now);
+        state.go_on_with_the_dead(now);
         state.go_on_with_monsters(now);
         state.regenerate(now);
         state.tell_health(now);
@@ -730,6 +740,7 @@ impl World {
                 fights: Vec::new(),
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
+                mode_after_meal: None,
                 taken_vitals: None,
                 regeneration: Regeneration::default(),
                 attacks_once: stats.attacks_once,

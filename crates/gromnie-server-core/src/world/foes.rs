@@ -21,7 +21,7 @@ use crate::combat::{
     swing_speed,
 };
 use crate::monsters::Attack;
-use crate::movement::{Position, Snapshot, Stance};
+use crate::movement::{Forward, Position, Snapshot, Stance};
 
 /// The longest pause between two swings, in seconds. It's random. ACE has the same
 /// unless a monster has another one, and it fits the captures of Drudge Skulkers: half
@@ -63,6 +63,13 @@ impl Living {
         self.is_roused = fights;
         self.motions = self.motions.wrapping_add(1);
         self.state()
+    }
+
+    /// Fall down and die, in the stance that it's in.
+    pub(super) fn falls(&mut self) -> Snapshot {
+        let mut state = self.moves(self.is_roused);
+        state.motion.forward = Some(Forward::Dead);
+        state
     }
 
     /// Each height that the monster can attack at is as likely, and then each way to do

@@ -89,12 +89,15 @@ impl Connection {
         if let Some(mut logging_off) = logging_off.filter(|it| it.work.is_some()) {
             logging_off.store().await;
         }
+        // This comes last, as the work before it can hold the character's lock.
+        self.save_earned(id).await;
     }
 
     fn forget_character(&mut self) {
         self.logging_off = None;
         self.waiting = None;
         self.crafting = None;
+        self.meal = None;
         self.reading = None;
         self.attuning = None;
         self.errand = None;
@@ -114,6 +117,7 @@ impl Connection {
         self.waiting = None;
         // Nothing has been used up yet.
         self.crafting = None;
+        self.meal = None;
         self.reading = None;
         self.attuning = None;
         self.errand = None;
@@ -158,6 +162,7 @@ impl Connection {
         let account = self.flow.account.clone().unwrap_or_default();
         async move {
             helper.save_played(id, played).await;
+            helper.save_earned(id).await;
             let payloads = helper.encode_roster(&account).await.map_err(|err| {
                 helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
             });

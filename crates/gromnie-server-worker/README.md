@@ -121,12 +121,13 @@ wrangler d1 execute gromnie-shard --remote --command \
 ```
 
 The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
-(4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), three
-books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
+(4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
+Healing (377), Stamina Potion (378), Mana Potion (379), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), Scroll of Harm Other (1554), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
-(44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any food or ingredient;
+(44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any
+food, potion or ingredient;
 sacks, books, baking pans, scrolls and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
@@ -202,7 +203,8 @@ the one that an item gives. Who has which is in `character_contracts` in the sha
 Monsters work the same way as NPCs, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
 NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
-doesn't fight back.
+doesn't fight back. `experience` is what killing one gives, all in all, and `respawn` is
+after how many seconds it comes back.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which
