@@ -429,9 +429,10 @@ impl MonsterRecord {
 /// from 10 seconds to 40 minutes, and most often half an hour.
 ///
 /// 12 of the 66 corpses of Drudge Skulkers that players opened in the captures from
-/// Solclaim, Verdantine and Morningthaw had pyreals: from 1 to 46. TODO: Here, all have
-/// some, as they'd be empty without the rest, which was random treasure and sometimes
-/// a Peppermint Stick or a Drudge Charm. Nobody opened the corpse of a Tan Rat there. In
+/// Solclaim, Verdantine and Morningthaw had pyreals: from 1 to 46. On all nine servers,
+/// 300 of the 307 that players opened had one to three items with workmanship. TODO: Here,
+/// all have some pyreals and the same two items, as there's no random treasure yet.
+/// Retail's sometimes had a Peppermint Stick or a Drudge Charm, too. Nobody opened the corpse of a Tan Rat there. In
 /// ACE World, those have random treasure too, and sometimes a tail.
 pub fn temporary() -> [MonsterRecord; 2] {
     let [high, medium, low] =
