@@ -31,10 +31,10 @@ pub(crate) struct Recall {
 }
 
 impl State {
-    /// Have a character start something like that, as long as it's loaded. Everyone near
-    /// sees it, and those in earshot read about it. Someone who's ready to fight stops
-    /// that first. Returns why not if that's impossible, or `None` if the character isn't
-    /// in the world.
+    /// Have a character start something like that, unless it's still loading or just died.
+    /// Everyone near sees it, and those in earshot read about it. Someone who's ready to
+    /// fight stops that first. Returns why not if that's impossible, or `None` if the
+    /// character isn't in the world.
     pub(super) fn start(
         &mut self,
         now: f64,
@@ -43,7 +43,7 @@ impl State {
     ) -> Option<Result<Start, WeenieError>> {
         let session = self.sessions.get_mut(&character)?;
         // As in ACE. The client is still loading then.
-        if session.body.state().hidden {
+        if session.body.state().hidden || session.is_falling() {
             return Some(Err(WeenieError::YoureTooBusy));
         }
         session.stop_fighting();

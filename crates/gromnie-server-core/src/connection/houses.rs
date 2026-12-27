@@ -28,7 +28,7 @@ use crate::items::Item;
 use crate::ownership::{OwnedHouse, Purchase, WAIT};
 use crate::protocol;
 use crate::world::Used;
-use crate::world::homes::{Evicted, Home, Tenancy};
+use crate::world::homes::{Displaced, Home, Tenancy};
 
 /// Why someone can't buy a house. Retail's captures only have refusals without a reason.
 /// The reasons are ACE's.
@@ -50,7 +50,7 @@ impl Connection {
             return self.build_house_transaction(WeenieError::HouseBuyFailed);
         };
         let offered: Vec<u32> = request.items.list.iter().map(|id| id.0).collect();
-        let bought = if self.flow.item_moves.allow((self.now_fn)(), "") {
+        let bought = if !self.is_falling() && self.flow.item_moves.allow((self.now_fn)(), "") {
             self.buy_house(request.object_id.0, &offered).await
         } else {
             Err(Refused::WithoutReason)
@@ -250,11 +250,17 @@ impl Connection {
         }
     }
 
-    /// Tell the client that its character had to leave a house. The text is retail's.
-    pub(super) fn build_evicted(&mut self, evicted: Evicted) -> Vec<Vec<u8>> {
-        let text = format!("You have been booted out of {}'s house!", evicted.owner);
-        let mut outputs = self.build_textbox_string(&text);
-        outputs.extend(self.build_correction(evicted.correction));
+    /// Tell the client that its character had to leave a house, or came back after dying.
+    /// The text is retail's.
+    pub(super) fn build_displaced(&mut self, displaced: Displaced) -> Vec<Vec<u8>> {
+        let text = displaced
+            .evicted_by
+            .map(|owner| format!("You have been booted out of {owner}'s house!"));
+        let mut outputs = match text {
+            Some(text) => self.build_textbox_string(&text),
+            None => Vec::new(),
+        };
+        outputs.extend(self.build_correction(displaced.correction));
         outputs.extend(self.forget_errand());
         outputs
     }

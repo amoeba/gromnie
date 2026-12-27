@@ -15,7 +15,7 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         // The client is still loading then.
-        if session.body.state().hidden {
+        if session.body.state().hidden || session.is_falling() {
             return None;
         }
         session.stop_fighting();
@@ -41,6 +41,10 @@ impl Presence {
     ) -> Option<Result<(), WeenieError>> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
+        // Dying ends it, but the connection may not know yet.
+        if session.is_falling() {
+            return Some(Err(WeenieError::ActionCancelled));
+        }
         // ACE's reason. In the captures, nobody was too far away.
         if !session.body.position().can_attune_to(at) {
             return Some(Err(WeenieError::YouHaveMovedTooFar));

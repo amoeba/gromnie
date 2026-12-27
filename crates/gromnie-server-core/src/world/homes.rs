@@ -73,10 +73,11 @@ pub(super) struct Eviction {
     home: Arc<Home>,
 }
 
-/// What the client of someone is told who had to leave a house.
+/// What the client of someone is told whom the server took somewhere else.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Evicted {
-    pub(crate) owner: String,
+pub(crate) struct Displaced {
+    /// The owner of the house that they had to leave, unless they died.
+    pub(crate) evicted_by: Option<String>,
     pub(crate) correction: Correction,
 }
 
@@ -87,8 +88,8 @@ impl State {
             return;
         };
         if let Some(session) = self.sessions.get_mut(&character) {
-            session.evicted = Some(Evicted {
-                owner: order.home.house.owner_name.clone(),
+            session.displaced = Some(Displaced {
+                evicted_by: Some(order.home.house.owner_name.clone()),
                 correction,
             });
         }

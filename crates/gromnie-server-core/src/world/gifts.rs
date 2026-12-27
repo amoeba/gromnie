@@ -59,7 +59,7 @@ impl Presence {
         })
     }
 
-    /// Another player whom someone at `here` sees, and who isn't leaving.
+    /// Another player whom someone at `here` sees, and who isn't leaving or falling dead.
     pub(super) fn partner_in_sight<'a>(
         &self,
         state: &'a State,
@@ -67,7 +67,8 @@ impl Presence {
         id: u32,
     ) -> Option<&'a Session> {
         let session = self.player_in_sight(state, here, id)?;
-        session.leaves_at.is_none().then_some(session)
+        let is_here = session.leaves_at.is_none() && !session.is_falling();
+        is_here.then_some(session)
     }
 
     /// Another player who's near enough to deal with.

@@ -85,6 +85,9 @@ impl Connection {
     /// Do this now, or once the character has walked there if it's too far away.
     /// Ends what it was on its way to. Returns what the client is told.
     pub(super) async fn go_and_do(&mut self, task: Task) -> Vec<Vec<u8>> {
+        if self.is_falling() {
+            return self.build_undone(&task, WeenieError::YoureTooBusy);
+        }
         let mut outputs = self.end_errand();
         if self.progress_to(task.goal()).is_some_and(|it| !it.is_near) {
             // What happened before this walk doesn't end it.

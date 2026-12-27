@@ -253,6 +253,9 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
             return self.build_use_done(WeenieError::None);
         };
+        if self.is_falling() {
+            return self.build_use_done(WeenieError::YoureTooBusy);
+        }
         let now = (self.now_fn)();
         match self.presence.as_ref().and_then(|p| p.allow_use(now)) {
             None => return self.build_use_done(WeenieError::None),
