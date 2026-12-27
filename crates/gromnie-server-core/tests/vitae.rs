@@ -19,6 +19,7 @@ use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{Enchantment, LayeredSpellId};
+use common::examining::appraise;
 use common::items::{SPAWN, Test, action, read, stand_at};
 use common::scripts::{near, use_npc};
 use common::*;
@@ -107,6 +108,7 @@ fn one((opcode, payload): &Received) -> Option<Told> {
 /// kills whoever it hits.
 fn killer() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     for attack in &mut drudge.attacks {
         attack.damage = 1000.0;
     }
@@ -265,6 +267,11 @@ async fn deaths_add_up() {
     ari.send(stand_at(2, SPAWN)).await;
     let [fallen, _] = die(&test, &mut ari).await;
     assert_eq!(fallen, [Deaths(2), DeathLevel(20), Pool(0), Vitae(10)]);
+    // The number is from ACE's CharacterOption (`AllowOthersToSeeYourNumberOfDeaths`).
+    let show_deaths = action(GameAction::CharacterPlayerOptionChangedEvent, &[0x20, 1]);
+    ari.send(show_deaths).await;
+    let ints = appraise(&mut ari, test.ari).await.int_properties.unwrap();
+    assert_eq!(ints.table[&PropertyInt::NumDeaths], 2);
     let mut stats = stats(&test).await;
     assert_eq!(stats.enchantments.vitae(), 10);
 

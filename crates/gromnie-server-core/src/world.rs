@@ -62,6 +62,7 @@ pub(crate) mod healing;
 pub(crate) mod holding;
 pub(crate) mod homes;
 pub(crate) mod hooks;
+mod idling;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
@@ -879,7 +880,7 @@ impl World {
             seen_monsters_held: BTreeMap::new(),
             seen_corpses: BTreeMap::new(),
             contents: None,
-            seen_swings: BTreeMap::new(),
+            seen_gestures: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
             pace: Default::default(),
@@ -1078,10 +1079,10 @@ pub(crate) struct Presence {
     seen_corpses: BTreeMap<u32, Shown>,
     /// What's in the container that the player looks into.
     contents: Option<containers::Contents>,
-    /// How many swings of each monster the client was told about, since the player
+    /// How many swings and gestures of each monster the client was told about, since the player
     /// entered the world. A client may still know a monster that it's told about
     /// again, so these go on then.
-    seen_swings: BTreeMap<u32, u16>,
+    seen_gestures: BTreeMap<u32, u16>,
     /// The same for portals.
     seen_portals: BTreeMap<u32, Shown>,
     /// The same for fixtures, and what the client was told about each.
@@ -1390,8 +1391,8 @@ impl Presence {
         let fights = fights
             .into_iter()
             .filter(|it| it.is_seen_by(self.character, now, &mut self.seen, &self.seen_monsters));
-        let swings = &mut self.seen_swings;
-        let counted = fights.map(|fight| fight.counted(swings));
+        let gestures = &mut self.seen_gestures;
+        let counted = fights.map(|fight| fight.counted(gestures));
         sightings.extend(counted.map(Sighting::Fight));
         // The client gets to know these again, so whoever holds them has to come
         // after that.
@@ -1972,6 +1973,7 @@ mod tests {
     async fn fights_out_of_view_are_told_until_the_client_forgets_who_is_in_them() {
         let world = in_two_rooms().await;
         let [mut record, ..] = crate::monsters::temporary();
+        record.idles.clear();
         (record.cell, record.x, record.y, record.z) = (0x0107_0102, 0.0, 0.0, 0.0);
         record.home_radius = 0.0;
         let monster = record.id;

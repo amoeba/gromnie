@@ -30,6 +30,7 @@ const AXE: u32 = 5027;
 /// legs or the feet. It stands this far north.
 fn fighter(north: f32) -> MonsterRecord {
     let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     drudge.attacks.truncate(1);
     drudge.attacks[0].target_height = AttackHeight::Low as u32;
     drudge.attacks[0].damage = 40.0;

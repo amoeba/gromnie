@@ -175,6 +175,7 @@ impl Living {
         self.plan = None;
         self.put_arrow_away();
         self.is_roused = false;
+        self.provoked_by.clear();
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();
         self.imperiled = None;
@@ -347,7 +348,8 @@ mod tests {
 
     /// A world with a drudge that has 42 health, and with these players.
     async fn world(players: &[u32]) -> (Arc<World>, Vec<Presence>, u32) {
-        let [drudge, ..] = temporary();
+        let [mut drudge, ..] = temporary();
+        drudge.idles.clear();
         let id = drudge.id;
         let world = Arc::new(World::new());
         world.load_npcs(&MemoryStore::new()).await.unwrap();

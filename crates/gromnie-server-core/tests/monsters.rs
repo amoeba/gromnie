@@ -44,6 +44,7 @@ fn pair() -> [MonsterRecord; 2] {
     [drudge, rat].map(|monster| {
         x += 12.0;
         MonsterRecord {
+            idles: Vec::new(),
             cell: 0xA9B4_0019,
             x,
             y: 17.0,
@@ -55,7 +56,7 @@ fn pair() -> [MonsterRecord; 2] {
 }
 
 fn near() -> MonsterRecord {
-    let [drudge, _] = pair();
+    let [drudge, ..] = pair();
     drudge
 }
 

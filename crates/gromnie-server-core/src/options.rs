@@ -12,8 +12,8 @@ type Second = CharacterOptions2;
 /// are from ACE's `CharacterOption`.
 ///
 /// TODO: Some do something in ACE: accepting all invitations to fellowships, sharing
-/// loot, and showing the number of deaths and the ranks to others.
-const KEPT: [(u32, First, Second); 34] = [
+/// loot, and showing the ranks to others.
+const KEPT: [(u32, First, Second); 33] = [
     first(0x04, First::DISABLE_MOST_WEATHER_EFFECTS),
     second(0x05, Second::PERSISTENT_AT_DAY),
     first(0x07, First::VIEW_COMBAT_TARGET),
@@ -34,7 +34,6 @@ const KEPT: [(u32, First, Second); 34] = [
     first(0x19, First::USE_CHARGE_ATTACK),
     second(0x1E, Second::DISPLAY_CHESS_RANK),
     second(0x1F, Second::DISPLAY_FISHING_SKILL),
-    second(0x20, Second::DISPLAY_NUMBER_DEATHS),
     second(0x21, Second::TIME_STAMP),
     second(0x22, Second::SALVAGE_MULTIPLE),
     second(0x29, Second::MAIN_PACK_PREFERRED),

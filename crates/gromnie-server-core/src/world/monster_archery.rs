@@ -383,7 +383,7 @@ mod tests {
     /// Shock Wave I reaches 30 m from someone who isn't good at it.
     #[tokio::test]
     async fn an_archer_shoots_at_someone_whom_its_spell_does_not_reach() {
-        let [_, _, golem, _] = temporary();
+        let [_, _, golem, ..] = temporary();
         let mut spells = golem.spells;
         spells[0].chance = 1.0;
         let child = child();

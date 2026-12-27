@@ -68,7 +68,8 @@ const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 /// north. Somebody without any training hits it about every other time. It doesn't
 /// fight back.
 fn dummy() -> MonsterRecord {
-    let [drudge, ..] = temporary();
+    let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     MonsterRecord {
         cell: 0xA9B4_0019,
         z: SPAWN[2],
@@ -87,7 +88,8 @@ fn dummy() -> MonsterRecord {
 /// The same drudge, but it fights back. It hits somebody without any training about
 /// every other time.
 fn fighter() -> MonsterRecord {
-    let [drudge, ..] = temporary();
+    let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     MonsterRecord {
         melee_attack: 7,
         attacks: drudge.attacks,

@@ -201,6 +201,16 @@ impl Connection {
             Fight::Roused { monster, state } | Fight::Calmed { monster, state } => {
                 self.build_monster_motion(monster, &state)
             }
+            Fight::Gesture {
+                monster,
+                state,
+                command,
+            } => self.build_monster_gesture(monster, &state, command),
+            Fight::Turned {
+                monster,
+                state,
+                degrees,
+            } => self.build_monster_turn(monster, &state, degrees),
             Fight::SetOut {
                 monster,
                 state,
