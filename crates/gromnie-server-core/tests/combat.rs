@@ -287,6 +287,40 @@ async fn a_swing_looks_as_in_retail() {
     assert_eq!(seen, [(Command::AttackLow2, 1, swing.speed)]);
 }
 
+/// In the captures, someone kicked with 75.1% of the power bar, and nobody did with 73.4%.
+#[tokio::test]
+async fn bare_hands_kick_with_a_lot_of_power() {
+    for (power, command) in [
+        (0.734, Command::AttackMed2),
+        (0.7511, Command::AttackMed3),
+        (1.0, Command::AttackMed3),
+    ] {
+        let monster = dummy();
+        let server = server(std::slice::from_ref(&monster));
+        let (mut bo, _) = enter(&server, "bo").await;
+        let (mut ari, id) = enter(&server, "ari").await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        bo.pushed();
+        // Without a pause for the power bar
+        server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, power))
+            .await;
+        // They may miss for a while.
+        for _ in 0..120 {
+            if !events(&received, HIT).is_empty() {
+                break;
+            }
+            received.extend(pass(&server, &mut ari, 1));
+        }
+        let swung = swings(&received, id);
+        assert!(!swung.is_empty() && swung.iter().all(|it| it.0 == command));
+        assert_eq!(swings(&bo.pushed(), id), swung);
+        let hit: CombatHandleAttackerNotificationEvent = read(&events(&received, HIT)[0]);
+        assert_eq!(hit.type_, DamageType::BLUDGEONING);
+    }
+}
+
 /// The client doesn't have to ask for each swing.
 #[tokio::test]
 async fn a_player_fights_until_they_stop() {

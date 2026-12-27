@@ -180,6 +180,10 @@ pub(crate) const SLASHES_AND_PIERCES: DamageType = DamageType::SLASHING.union(Da
 /// Below this much of the power bar, swings are weak ones (`ThrustThreshold` in ACE's
 /// `WorldObjects/WorldObject_Weapon.cs`).
 const WEAK: f32 = 0.33;
+/// Above this much of the power bar, bare hands become kicks (`KickThreshold` in ACE's
+/// `WorldObjects/Player_Melee.cs`). In the captures, someone kicked with 0.751, and nobody
+/// did with 0.734.
+const KICK: f32 = 0.75;
 
 /// A way to hit something.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,7 +201,7 @@ pub(crate) struct Swing {
 /// and `MotionTable` 0x09000001 in client_portal.dat). The captures have the same
 /// commands in these stances. `weapon` is the kind of damage that the weapon does.
 ///
-/// TODO: ACE and maybe retail had players kick with more than 3/4 of the bar.
+/// TODO: In ACE, shoes and gloves with damage of their own change what kicks and punches do.
 pub(crate) fn swing(
     stance: Stance,
     weapon: Option<DamageType>,
@@ -209,6 +213,9 @@ pub(crate) fn swing(
     let is_weak = power < if is_versatile { 2.0 * WEAK } else { WEAK };
     let has_shield = stance == Stance::OneHandedAndShield;
     let (command, lands, lasts) = match stance {
+        Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow if power > KICK => {
+            kick(height)
+        }
         Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow => punch(height, is_weak),
         Stance::OneHanded | Stance::OneHandedAndShield
             if weapon.is_some_and(|kind| thrusts(kind, stance, power)) =>
@@ -278,6 +285,14 @@ fn punch(height: &AttackHeight, is_weak: bool) -> (Command, f64, f64) {
         (AttackHeight::High, false) => (Command::AttackHigh2, 0.46, 1.15),
         (AttackHeight::Medium, false) => (Command::AttackMed2, 0.46, 1.15),
         (AttackHeight::Low, false) => (Command::AttackLow2, 0.50, 1.15),
+    }
+}
+
+fn kick(height: &AttackHeight) -> (Command, f64, f64) {
+    match height {
+        AttackHeight::High => (Command::AttackHigh3, 0.51, 1.16),
+        AttackHeight::Medium => (Command::AttackMed3, 0.49, 1.15),
+        AttackHeight::Low => (Command::AttackLow3, 0.49, 1.15),
     }
 }
 
@@ -528,5 +543,9 @@ mod tests {
         assert_eq!(weak, [0x62, 0x63, 0x64]);
         let strong = [High, Medium, Low].map(|height| number(height, 0.35));
         assert_eq!(strong, [0x65, 0x66, 0x67]);
+        let punches = [High, Medium, Low].map(|height| number(height, 0.75));
+        assert_eq!(punches, strong);
+        let kicks = [High, Medium, Low].map(|height| number(height, 0.751));
+        assert_eq!(kicks, [0x68, 0x69, 0x6A]);
     }
 }
