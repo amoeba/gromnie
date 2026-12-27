@@ -15,6 +15,7 @@ use crate::protocol::{
     GAME_ACTION_COMMUNICATION_TALK, OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_ORDERED_GAME_ACTION,
     ParsedOrderedGameAction, encode_message, parse_communication_talk,
 };
+use crate::store::Played;
 use crate::world::{Presence, SpeechKind};
 
 /// The payloads of the character list and the world info, unless the store
@@ -58,12 +59,12 @@ impl Connection {
     }
 
     /// Log the character off without waiting for it, and store how long it was
-    /// played. Others still see it for a moment. This connection can't act for
+    /// played and where it is. Others still see it for a moment. This connection can't act for
     /// it anymore, not even with a message that had only arrived in part.
     pub(super) async fn leave_world(&mut self) {
         let now = (self.now_fn)();
         self.count_time();
-        let played = self.take_time_played();
+        let played = self.take_played();
         let (id, _) = self.actor_identity();
         // This comes before saving, since others should see it at once even if
         // the store is slow.
@@ -72,7 +73,7 @@ impl Connection {
         }
         let logging_off = self.logging_off.take();
         self.forget_character();
-        self.save_time_played(id, played).await;
+        self.save_played(id, played).await;
         if let Some(mut logging_off) = logging_off.filter(|it| it.work.is_some()) {
             logging_off.store().await;
         }
@@ -96,7 +97,7 @@ impl Connection {
         // Nothing has been used up yet.
         self.crafting = None;
         self.count_time();
-        let played = self.take_time_played();
+        let played = self.take_played();
         let now = (self.now_fn)();
         let started = self.presence.as_ref().and_then(|it| it.log_off(now));
         let work = self.store_log_off(id, played);
@@ -117,19 +118,19 @@ impl Connection {
         outputs
     }
 
-    /// Store how long the character `id` was played, and get the roster. This
+    /// Store how long the character `id` was played and where, and get the roster. This
     /// doesn't borrow the connection, which can go on in the meantime.
     fn store_log_off(
         &self,
         id: u32,
-        played: Option<u32>,
+        played: Option<Played>,
     ) -> impl Future<Output = Roster> + Send + 'static {
         let (now, log) = (self.now_fn.clone(), self.log_fn.clone());
         let mut helper = Self::new(move || now(), move |line| log(line), self.store.clone())
             .with_world(self.world.clone());
         let account = self.flow.account.clone().unwrap_or_default();
         async move {
-            helper.save_time_played(id, played).await;
+            helper.save_played(id, played).await;
             let payloads = helper.encode_roster(&account).await.map_err(|err| {
                 helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
             });

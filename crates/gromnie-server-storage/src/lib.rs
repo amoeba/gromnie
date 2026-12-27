@@ -27,6 +27,7 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
@@ -49,8 +50,8 @@ use gromnie_server_core::shard_sql;
 use gromnie_server_core::stamps::{self, Stamp};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
-    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
+    auth_schema, old_accounts_sql, save_played_sql, shard_schema, world_schema,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
@@ -757,15 +758,20 @@ impl Store for SqliteStore {
         })
     }
 
-    fn add_time_played(
+    fn save_played(
         &self,
         character_id: u32,
         seconds: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        place: Option<Position>,
+    ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            let sql = add_time_played_sql(Some("shard"));
+            let sql = save_played_sql(Some("shard"));
+            let place = place.map(Position::to_text);
             self.lock()?
-                .query_row(&sql, [character_id, seconds], |row| row.get(0))
+                .query_row(&sql, (character_id, seconds, place), |row| {
+                    let place: Option<String> = row.get(1)?;
+                    Ok(Played::from_row(row.get(0)?, place.as_deref()))
+                })
                 .map_err(err)
         })
     }

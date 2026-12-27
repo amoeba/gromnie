@@ -5,6 +5,7 @@ use asheron_rs::gameevents::CharacterQueryAgeResponse;
 
 use super::Connection;
 use crate::protocol::{self, GAME_ACTION_QUERY_AGE};
+use crate::store::Played;
 use crate::time_played::{format_age, format_birth};
 use crate::world::Presence;
 
@@ -18,27 +19,27 @@ impl Connection {
         self.presence.as_ref().is_some_and(|p| p.count_time(now))
     }
 
-    /// Take what was played since the last time, in order to store it. Returns
-    /// `None` if this connection doesn't play a character.
-    pub(super) fn take_time_played(&self) -> Option<u32> {
-        self.presence.as_ref()?.take_time_played()
+    /// Take what changed since the last time, in order to store it. Returns `None`
+    /// if this connection doesn't play a character.
+    pub(super) fn take_played(&self) -> Option<Played> {
+        self.presence.as_ref()?.take_played()
     }
 
-    /// Store what `take_time_played` returned for the character `id`. Returns
-    /// how many seconds it has been played in total, or `None` if the store fails. Then
-    /// the time is stored later.
-    pub(super) async fn save_time_played(&self, id: u32, played: Option<u32>) -> Option<u32> {
-        let seconds = played?;
-        match self.store.add_time_played(id, seconds).await {
-            Ok(total) => {
+    /// Store what `take_played` returned for the character `id`. Returns what's
+    /// stored now, or `None` if the store fails. Then it's stored later.
+    pub(super) async fn save_played(&self, id: u32, progress: Option<Played>) -> Option<Played> {
+        let progress = progress?;
+        let Played { seconds, place } = progress;
+        match self.store.save_played(id, seconds, place).await {
+            Ok(stored) => {
                 if let Some(presence) = &self.presence {
-                    presence.set_age((self.now_fn)(), total);
+                    presence.set_age((self.now_fn)(), stored.seconds);
                 }
-                Some(total)
+                Some(stored)
             }
             Err(err) => {
-                self.log(&format!("STORE_ERROR add_time_played({id}): {err}"));
-                self.world.return_time_played(id, seconds);
+                self.log(&format!("STORE_ERROR save_played({id}): {err}"));
+                self.world.return_played(id, progress);
                 None
             }
         }
@@ -76,12 +77,12 @@ impl Connection {
             };
             return self.build_textbox_string(&text);
         }
-        let Some(age) = self.save_time_played(id, self.take_time_played()).await else {
+        let Some(stored) = self.save_played(id, self.take_played()).await else {
             return self.build_textbox_string("Couldn't look that up. Try again later.");
         };
         let payload = protocol::encode_message(&CharacterQueryAgeResponse {
             target_name: String::new(), // The player's own character
-            age: format_age(age),
+            age: format_age(stored.seconds),
         });
         self.build_ordered_game_event(id, EVENT_CHARACTER_QUERY_AGE_RESPONSE, &payload)
     }

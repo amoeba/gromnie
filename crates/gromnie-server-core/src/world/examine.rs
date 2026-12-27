@@ -266,6 +266,7 @@ mod tests {
             CharacterSetup::default(),
             id.to_string(),
             stats,
+            None,
         )
     }
 

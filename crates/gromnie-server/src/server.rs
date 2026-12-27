@@ -810,7 +810,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), client.handle.tx.closed())
             .await
             .expect("the client should be dropped once it's idle");
-        let played = ctx.store.add_time_played(client.id, 0).await.unwrap();
+        let played = ctx
+            .store
+            .save_played(client.id, 0, None)
+            .await
+            .unwrap()
+            .seconds;
         assert!((1..10).contains(&played), "{played}");
     }
 
