@@ -114,6 +114,32 @@ pub(crate) fn points(damage: f32) -> u32 {
     damage.round() as u32
 }
 
+/// How much stamina a swing costs, from the burden of what the character holds, the
+/// power bar (0 to 1) and their endurance without spells.
+///
+/// ACE's numbers (`WorldObjects/Player_Combat.cs`, `GetAttackStamina`) don't fit the
+/// captures. There, a swing with the whole bar cost 2 with one weapon (burden 161 to 412)
+/// and 3 with a shield too (720 to 1,140), and one with a third of it or less always 1.
+/// What the power does is GDLE's formula, which fits. Endurance made it cheaper: 0.969 of
+/// that at 100 and 0.722 at 200, over 60,000 swings, by rounding up or down at random.
+/// The rest of the line through those two is a guess, with ACE's limit of a half.
+pub(crate) fn stamina_cost(burden: u32, power: f32, endurance: u32, roll: f64) -> u32 {
+    let whole = f64::from(2 + burden / 700);
+    let whole = whole * (0.25 + 0.75 * f64::from(power.clamp(0.0, 1.0)));
+    let share = 0.5 + (290.0 - f64::from(endurance)) / 405.0;
+    let cost = whole.round().max(1.0) * share.clamp(0.5, 1.0);
+    (cost + roll).floor().max(1.0) as u32
+}
+
+/// How often being attacked costs someone with this endurance (without spells) no
+/// stamina, if they trained Melee Defense (`WorldObjects/Player_Combat.cs`,
+/// `OnEvade`). It fits the captures.
+pub(crate) fn free_defense_chance(endurance: u32) -> f64 {
+    let endurance = f64::from(endurance);
+    let chance = endurance * endurance * 0.000_005 + endurance * 0.001_24 - 0.07;
+    chance.clamp(0.0, 0.75)
+}
+
 /// How fast a player swings, as a multiple of the animation's own speed
 /// (`WorldObjects/Creature_Combat.cs`, `GetAnimSpeed`).
 pub(crate) fn swing_speed(quickness: u32, weapon_time: u32) -> f32 {
@@ -309,6 +335,43 @@ mod tests {
         assert_eq!(hit(1.0, false, 0.0), 2);
         assert_eq!(hit(0.0, true, 0.0), 3);
         assert_eq!(hit(0.0, true, 0.5), 5);
+    }
+
+    #[test]
+    fn swings_cost_what_they_did_in_retail() {
+        // The lightest and the heaviest that the captures have of one weapon, and of a
+        // weapon and a shield
+        let cost = |power| [161, 412, 967, 1140].map(|it| stamina_cost(it, power, 10, 0.5));
+        assert_eq!(cost(1.0), [2, 2, 3, 3]);
+        assert_eq!(cost(0.33), [1, 1, 1, 1]);
+        assert_eq!(cost(0.0), [1, 1, 1, 1]);
+        assert_eq!(stamina_cost(0, 1.0, 10, 0.999), 2, "bare hands");
+        assert_eq!(stamina_cost(u32::MAX, 50.0, 10, 0.0), 6_135_669);
+    }
+
+    #[test]
+    fn swings_cost_the_enduring_less() {
+        let mean = |endurance| {
+            let rolls = (0..1000).map(|i| f64::from(i) / 1000.0);
+            let costs = rolls.map(|roll| stamina_cost(300, 1.0, endurance, roll));
+            f64::from(costs.sum::<u32>()) / 2000.0
+        };
+        for (endurance, share) in [(10, 1.0), (100, 0.969), (140, 0.87), (200, 0.722)] {
+            let mean = mean(endurance);
+            assert!((mean - share).abs() < 0.001, "{mean} at {endurance}");
+        }
+        assert_eq!([mean(290), mean(1000)], [0.5, 0.5]);
+        // But never nothing
+        assert_eq!(stamina_cost(0, 0.0, 290, 0.0), 1);
+    }
+
+    #[test]
+    fn some_attacks_cost_the_enduring_nothing() {
+        for (endurance, chance) in [(10, 0.0), (100, 0.104), (200, 0.378), (290, 0.7101)] {
+            let free = free_defense_chance(endurance);
+            assert!((free - chance).abs() < 1e-9, "{free} at {endurance}");
+        }
+        assert_eq!(free_defense_chance(u32::MAX), 0.75);
     }
 
     #[test]

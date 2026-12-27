@@ -233,7 +233,8 @@ impl State {
             return;
         };
         let attacker = monster.name.clone();
-        let defense = session.details.traits.melee_defense;
+        let defense = session.melee_defense();
+        self.tire_target(now, target);
         if roll() >= hit_chance(monster.melee_attack, defense) {
             self.tell_evaded(target, attacker);
             return;
@@ -315,13 +316,15 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use asheron_rs::enums::DamageType;
+    use asheron_rs::enums::{CombatMode, DamageType, SkillAdvancementClass};
 
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::examine::Traits;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::monsters::{MonsterRecord, temporary};
+    use crate::skills::{CREATION_SKILLS, ENDURANCE, MELEE_DEFENSE, QUICKNESS, Skills};
     use crate::store::{MemoryStore, Played};
     use crate::world::{Presence, Sighting, World};
 
@@ -448,6 +451,73 @@ mod tests {
         let world = world(|monster| monster.attacks.clear()).await;
         let mut player = play(&world, 0.0, 1);
         assert_eq!(pass(&world, &mut player, 0.0, 20.0, 0.2), []);
+    }
+
+    /// How often a player with these stats evaded and how often they were hit, and how
+    /// much stamina they lost. They have `stamina` again before each step.
+    async fn defend(change: impl Fn(&mut CharacterStats), stamina: u32) -> [usize; 3] {
+        let world = world(|monster| monster.melee_attack = 100).await;
+        let mut player = play(&world, 0.0, 1);
+        player.change_stance(0.0, CombatMode::MELEE);
+        {
+            let mut state = world.lock();
+            let details = &mut state.sessions.get_mut(&1).unwrap().details;
+            details.stats.vitals[0].innate = 100_000;
+            details.stats.vitals[0].current = 100_000;
+            change(&mut details.stats);
+            details.traits = Traits::of(&details.stats);
+        }
+        let mut result = [0; 3];
+        for step in 0..3000 {
+            let vitals = |world: &World| {
+                let mut state = world.lock();
+                let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+                std::mem::replace(&mut traits.vitals[1], stamina)
+            };
+            vitals(&world);
+            let now = f64::from(step) * 0.2;
+            // Nothing comes back in between.
+            world.lock().go_on_with_monsters(now);
+            result[2] += (stamina - vitals(&world)) as usize;
+            for fight in fights(&mut player, now) {
+                match fight {
+                    Fight::Evaded(_) => result[0] += 1,
+                    Fight::Hurt { .. } => result[1] += 1,
+                    _ => {}
+                }
+            }
+        }
+        result
+    }
+
+    fn train_melee_defense(stats: &mut CharacterStats) {
+        let mut classes = [0; CREATION_SKILLS];
+        classes[MELEE_DEFENSE as usize] = SkillAdvancementClass::Trained as u32;
+        stats.skills = Skills::choose(&classes, 1).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_exhausted_do_not_evade() {
+        let quick = |stats: &mut CharacterStats| stats.attributes[QUICKNESS].innate = 600;
+        let [evaded, hit, _] = defend(quick, 10).await;
+        assert!(evaded > 100 && hit < evaded / 4, "{evaded} {hit}");
+        let [evaded, hit, lost] = defend(quick, 0).await;
+        assert!(hit > 100 && evaded < hit / 4, "{evaded} {hit}");
+        assert_eq!(lost, 0);
+    }
+
+    #[tokio::test]
+    async fn some_attacks_cost_those_who_trained_nothing() {
+        let endure = |stats: &mut CharacterStats| stats.attributes[ENDURANCE].innate = 290;
+        let [evaded, hit, lost] = defend(endure, 10).await;
+        assert_eq!(evaded + hit, lost, "untrained");
+        let trained = |stats: &mut CharacterStats| {
+            train_melee_defense(stats);
+            endure(stats);
+        };
+        let [evaded, hit, lost] = defend(trained, 10).await;
+        let share = lost as f64 / (evaded + hit) as f64;
+        assert!((0.17..0.41).contains(&share), "{share}");
     }
 
     #[tokio::test]
