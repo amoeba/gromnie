@@ -542,6 +542,7 @@ impl World {
     /// Keep others from bringing a character of `account` into the world, or
     /// deleting one, until the returned guard is dropped. Returns `None` if
     /// someone else does, unless that has taken too long, as for `lock_characters`.
+    /// So check `Hold::is_current` after waiting for something.
     pub(crate) fn hold(self: &Arc<Self>, account: &str, now: f64) -> Option<Hold> {
         let mut state = self.lock();
         let since = state.held.get(account);
@@ -672,10 +673,16 @@ pub(crate) struct Hold {
     since: f64,
 }
 
+impl Hold {
+    /// Whether nobody else got it, as this took too long. They may be done by now.
+    pub(crate) fn is_current(&self) -> bool {
+        self.world.lock().held.get(&self.account) == Some(&self.since)
+    }
+}
+
 impl Drop for Hold {
     fn drop(&mut self) {
         let mut state = self.world.lock();
-        // Someone else can have it by now, if this took too long.
         if state.held.get(&self.account) == Some(&self.since) {
             state.held.remove(&self.account);
         }

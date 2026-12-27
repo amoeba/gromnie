@@ -586,7 +586,7 @@ impl Connection {
                         }
                         // Until this is dropped, no character of the account can
                         // be deleted.
-                        let Some(_hold) = self.world.hold(&account, (self.now_fn)()) else {
+                        let Some(hold) = self.world.hold(&account, (self.now_fn)()) else {
                             self.log(&format!("ENTER_WORLD_REJECTED account={account}: busy"));
                             outputs.extend(self.build_character_error(
                                 CharacterErrorType::EnterGameCharacterInWorld,
@@ -693,6 +693,16 @@ impl Connection {
                         self.load_npcs().await;
                         self.load_monsters().await;
                         self.load_portals().await;
+                        // From here on, this doesn't wait for anything until the
+                        // character is in the world.
+                        if !hold.is_current() {
+                            self.log(&format!("ENTER_WORLD_REJECTED account={account}: too late"));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

@@ -268,19 +268,19 @@ async fn new_clients_know_what_was_swapped() {
     }
 }
 
-/// The store doesn't answer, and never will. Whoever logs in again after a minute can
-/// play.
+/// Whoever logs in again after a minute can play, and goes on when the store answers
+/// after all.
 #[tokio::test]
 async fn a_store_that_hangs_does_not_lock_anyone_out() {
     /// Until it stores the purchase.
     const USES: usize = 4;
-    let (test, mut ari, _bob, _, _) = meet().await;
+    let (test, mut ari, _bob, _, things) = meet().await;
     let mut others = Vec::new();
     for _ in 0..3 {
         others.push(test.server.log_in("alice").await);
     }
     let buying = ari.send(buy(&[(APPLES, 2)]));
-    let _buying = test.store.start_after(USES, buying);
+    let buying = test.store.start_after(USES, buying);
     let mut entering: Vec<Later<_>> = Vec::new();
     // One waits, one is refused while that does, and one can play.
     let expected = [None, Some(false), Some(true)];
@@ -291,6 +291,11 @@ async fn a_store_that_hangs_does_not_lock_anyone_out() {
         assert_eq!(received.map(|received| entered(&received)), expected);
         entering.push(enter);
     }
+    let (_, late) = tokio::join!(buying, entering.swap_remove(0));
+    assert!(!entered(&late), "another one plays by now");
+    drop(entering);
+    others[2].send(drop_item(things.flour)).await;
+    assert!(!stored(&test, test.ari).await.contains_key(&things.flour));
 }
 
 /// Whoever had the locks was told that it failed, or is gone.
