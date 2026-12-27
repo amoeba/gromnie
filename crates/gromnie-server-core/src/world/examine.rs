@@ -137,6 +137,7 @@ impl State {
             age: details.age(now).filter(|_| shows.shows_age),
             birth: birth.and_then(format_birthday),
             titles: shows.shows_titles.then_some(details.traits.titles),
+            deaths: shows.shows_deaths.then_some(details.stats.deaths.count),
         }
     }
 }

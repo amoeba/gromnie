@@ -22,6 +22,8 @@ pub struct Disclosure {
     pub(crate) shows_age: bool,
     /// Shows how many titles it has earned.
     pub(crate) shows_titles: bool,
+    /// Shows how often it died.
+    pub(crate) shows_deaths: bool,
 }
 
 /// What matters about a character when it examines someone, or is examined.
@@ -121,6 +123,8 @@ pub(crate) struct Sheet {
     pub(crate) birth: Option<String>,
     /// How many titles it has earned, if the player shows that.
     pub(crate) titles: Option<u32>,
+    /// How often it died, if the player shows that.
+    pub(crate) deaths: Option<u32>,
 }
 
 /// A character's place in its allegiance.
