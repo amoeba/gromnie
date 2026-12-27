@@ -68,6 +68,8 @@ const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 fn dummy() -> MonsterRecord {
     let [drudge, _] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 2.0,
         qw: 1.0,

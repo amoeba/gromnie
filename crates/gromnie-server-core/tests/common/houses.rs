@@ -82,6 +82,7 @@ pub fn killer() -> MonsterRecord {
         y: 150.0,
         z: 116.0,
         melee_attack: 1000,
+        home_radius: 0.0,
         ..drudge
     };
     for attack in &mut drudge.attacks {

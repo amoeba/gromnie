@@ -4,7 +4,7 @@ use asheron_rs::enums::{Command, MovementOption, StanceMode};
 use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
 use asheron_rs::types::{
     InterpretedMotionState, LandcellId, MoveToMovementParameters, MovementData, MovementDataType0,
-    MovementDataType6, MovementDataType8, ObjectId, Origin, PackedMotionCommand,
+    MovementDataType6, MovementDataType7, MovementDataType8, ObjectId, Origin, PackedMotionCommand,
     TurnToMovementParameters, Vector3,
 };
 
@@ -23,6 +23,7 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
+use crate::world::chases::{Course, WALKING_RANGE};
 use crate::world::errands::{HEALING_RADIUS, ITEM_RADIUS, Manner};
 use crate::world::fights::Strike;
 use crate::world::{Avatar, Changes};
@@ -210,6 +211,55 @@ fn describe_approach(
             desired_heading: 0.0,
         },
         my_run_rate: state.run_rate,
+    }
+}
+
+/// Where a monster goes. The numbers are what retail sent for Drudge Skulkers. ACE names the
+/// lower half of the flags in MovementParams. The upper one had one of two values in the
+/// captures.
+fn describe_course(state: &Snapshot, course: Course) -> MovementData {
+    let (to, bitmember, distance_to_object, min_distance, fail_distance) = match course {
+        Course::After { at, stops_at, .. } => (at, 0x0041_EFF0, stops_at, 0.1, 100.0),
+        Course::Home(at) => (at, 0x0041_EE0F, 0.0, 0.0, f32::MAX),
+    };
+    let [x, y, z] = to.origin;
+    let origin = Origin {
+        landcell: LandcellId(to.cell),
+        location: Vector3 { x, y, z },
+    };
+    let move_to_params = MoveToMovementParameters {
+        bitmember,
+        distance_to_object,
+        min_distance,
+        fail_distance,
+        animation_speed: 1.0,
+        walk_run_threshold: WALKING_RANGE,
+        desired_heading: 0.0,
+    };
+    let (movement, control) = (state.sequences.movement, state.sequences.server_control);
+    let stance = stance_mode(state.motion.stance);
+    match course {
+        Course::After { target, .. } => MovementData::Type6(MovementDataType6 {
+            object_movement_sequence: movement,
+            object_server_control_sequence: control,
+            autonomous: 0,
+            option_flags: MovementOption::None,
+            stance,
+            target: ObjectId(target),
+            origin,
+            move_to_params,
+            my_run_rate: state.run_rate,
+        }),
+        Course::Home(_) => MovementData::Type7(MovementDataType7 {
+            object_movement_sequence: movement,
+            object_server_control_sequence: control,
+            autonomous: 0,
+            option_flags: MovementOption::None,
+            stance,
+            origin,
+            move_to_params,
+            my_run_rate: state.run_rate,
+        }),
     }
 }
 
@@ -423,6 +473,16 @@ impl Connection {
         let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
         data.autonomous = 0; // It's the server's doing.
         self.build_movement(monster, MovementData::Type0(data))
+    }
+
+    /// Have the client walk a monster somewhere.
+    pub(super) fn build_course(
+        &mut self,
+        monster: u32,
+        state: &Snapshot,
+        course: Course,
+    ) -> Vec<Vec<u8>> {
+        self.build_movement(monster, describe_course(state, course))
     }
 
     /// Tell the client how someone moves in a fight. It knows where its own character

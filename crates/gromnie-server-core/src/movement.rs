@@ -358,6 +358,20 @@ impl Position {
         Self::new(cell, to.origin, [w, 0.0, 0.0, z]).unwrap_or(*self)
     }
 
+    /// The place this many meters further in a straight line to `other`, but not beyond it.
+    /// It has to face `other`.
+    pub(crate) fn toward(&self, other: &Self, meters: f64) -> Self {
+        let [x, y, z] = self.offset_to(other);
+        let share = meters / self.distance(other);
+        if share < 1.0 {
+            return self.ahead(x.hypot(y) * share, z * share);
+        }
+        Self {
+            heading: self.heading,
+            ..*other
+        }
+    }
+
     /// How far someone here has to turn to face `other`, in radians.
     pub(crate) fn angle_to(&self, other: &Self) -> f64 {
         let [x, y, _] = self.offset_to(other);
@@ -397,7 +411,7 @@ impl Position {
 ///
 /// TODO: Carrying more than their capacity slows players down. The client knows
 /// that about its own character, but others see it run at full speed.
-fn run_rate(skill: u32) -> f32 {
+pub(crate) fn run_rate(skill: u32) -> f32 {
     // Only at exactly 800. ACE does this from there up, but on retail servers,
     // better runners were slower than that.
     if skill == 800 {

@@ -170,7 +170,19 @@ impl Connection {
             Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
-            Fight::Calmed { monster, state } => self.build_monster_motion(monster, &state),
+            Fight::Roused { monster, state } | Fight::Calmed { monster, state } => {
+                self.build_monster_motion(monster, &state)
+            }
+            Fight::SetOut {
+                monster,
+                state,
+                course,
+            } => {
+                let mut outputs = self.build_position(monster, &state);
+                outputs.extend(self.build_course(monster, &state, course));
+                outputs
+            }
+            Fight::OnItsWay { monster, state } => self.build_position(monster, &state),
             Fight::Began => self.build_event(
                 GameEvent::CombatHandleCommenceAttackEvent,
                 &CombatHandleCommenceAttackEvent {},
