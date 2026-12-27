@@ -837,7 +837,14 @@ mod tests {
         stats.attributes[0].innate = 1000;
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
         let setup = CharacterSetup::default();
-        let player = world.enter(0.0, fellow, setup, String::new(), stats, None);
+        let player = world.enter(
+            0.0,
+            fellow,
+            setup,
+            String::new(),
+            stats,
+            crate::store::Played::default(),
+        );
         player.finish_loading(0.0);
         player
     }

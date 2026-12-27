@@ -1791,6 +1791,66 @@ async fn worker_d1_remembers_where_characters_left() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// D1 has to accept the lifestone, store who used it, and give that back.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_remembers_who_used_the_lifestone() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-lifestones",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("lifestones", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let (client, _, id) = enter(port, "ari", "Ari").await;
+    client.disconnect().await.unwrap();
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let stored = |column: &str| -> Option<String> {
+        let sql = format!("SELECT {column} FROM character_played WHERE character_id = ?1");
+        shard.query_row(&sql, [id], |row| row.get(0)).unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while stored("place").is_none() {
+        assert!(Instant::now() < deadline, "the place was never stored");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(stored("lifestone"), None);
+    drop(worker);
+
+    let near = "2847146009 83.5 10.5 94.005 1 0";
+    let sql = "UPDATE character_played SET place = ?1 WHERE character_id = ?2";
+    assert_eq!(shard.execute(sql, (near, id)), Ok(1));
+    let (worker, port) = start("uses it");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    let act = |client: &SkillClient, action: GameAction, data: &[u32]| {
+        client.send(0xF7B1, &words(&[&[0, action as u32], data].concat()));
+    };
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    act(&client, loaded, &[]);
+    act(&client, GameAction::InventoryUseEvent, &[0x7A9B_404F]);
+    client.wait_for(b"You have attuned your spirit to this Lifestone.");
+    assert_eq!(stored("lifestone").as_deref(), Some(near));
+    drop((client, worker));
+
+    let elsewhere = "23200209 60 -10 12 0 -1";
+    assert_eq!(shard.execute(sql, (elsewhere, id)), Ok(1));
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    act(&client, GameAction::CharacterTeleToLifestone, &[]);
+    let origin = [83.5f32, 10.5, 94.005].map(f32::to_le_bytes).concat();
+    client.wait_for(&[words(&[2847146009]), origin].concat());
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// Inscriptions are in the shard database, and go with their item.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]

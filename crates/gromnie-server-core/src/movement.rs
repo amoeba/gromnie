@@ -748,8 +748,10 @@ pub(crate) enum Correction {
 #[derive(Debug)]
 pub(crate) struct Body {
     state: Snapshot,
-    /// The town where it started. Recalls take it there.
-    pub(crate) home: Position,
+    /// The town where it started.
+    town: Position,
+    /// Where it was when it used a lifestone last.
+    lifestone: Option<Position>,
     /// Where it was last on the ground, as far as its client said. It comes back
     /// there.
     ground: Position,
@@ -811,13 +813,14 @@ pub(crate) struct Body {
 
 impl Body {
     /// The body of a character that enters the world at `place`, hidden.
-    pub(crate) fn enter(now: f64, home: Position, place: Position) -> Self {
+    pub(crate) fn enter(now: f64, town: Position, place: Position) -> Self {
         Self {
             state: Snapshot {
                 hidden: true,
                 ..Snapshot::at(place)
             },
-            home,
+            town,
+            lifestone: None,
             ground: place,
             run_rate: 1.0,
             announced: place,
@@ -875,6 +878,22 @@ impl Body {
     /// Where to enter the world the next time.
     pub(crate) fn ground(&self) -> Position {
         self.ground
+    }
+
+    /// Where it comes back after dying, and where recalls take it: to the last lifestone
+    /// that it used, or to the town where it started.
+    pub(crate) fn comes_back_to(&self) -> Position {
+        self.lifestone.unwrap_or(self.town)
+    }
+
+    /// Where it was when it used a lifestone last. `None` if it never did.
+    pub(crate) fn lifestone(&self) -> Option<Position> {
+        self.lifestone
+    }
+
+    /// Have it come back to this place from now on, if there's one.
+    pub(crate) fn set_lifestone(&mut self, place: Option<Position>) {
+        self.lifestone = place;
     }
 
     pub(crate) fn announced(&self) -> &Position {
@@ -1249,6 +1268,11 @@ impl Body {
     /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.
     pub(crate) fn start_pk_lite(&mut self, now: f64) -> Snapshot {
         self.gesture_by_server(now, Gestures::enter_pk_lite)
+    }
+
+    /// Start to use a lifestone. Returns the same as `gesture_by_server`.
+    pub(crate) fn attune(&mut self, now: f64) -> Snapshot {
+        self.gesture_by_server(now, Gestures::attune)
     }
 
     /// Stop, and start to read a scroll. Returns what to tell its own client.

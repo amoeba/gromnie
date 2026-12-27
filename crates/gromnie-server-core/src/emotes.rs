@@ -160,6 +160,7 @@ pub(crate) const BY_PLAYER: u16 = 0x8000;
 static LOG_OUT: Command = Command::LogOut;
 static CLAP: Command = Command::ClapHands;
 static ENTER_PK_LITE: Command = Command::EnterPKLite;
+static ATTUNE: Command = Command::Sanctuary;
 
 /// What the server has a character do.
 fn by_server(command: &Command, number: u16) -> PackedMotionCommand {
@@ -184,6 +185,11 @@ pub(crate) fn clap_command(number: u16) -> PackedMotionCommand {
 /// The motion of someone who becomes a Player Killer Lite, for their own client.
 pub(crate) fn pk_lite_command(number: u16) -> PackedMotionCommand {
     by_server(&ENTER_PK_LITE, number)
+}
+
+/// The motion of someone who uses a lifestone, for their own client.
+pub(crate) fn attune_command(number: u16) -> PackedMotionCommand {
+    by_server(&ATTUNE, number)
 }
 
 /// The last gestures that a character made.
@@ -234,6 +240,14 @@ impl Gestures {
         });
     }
 
+    /// Use a lifestone. That's the server's doing, too.
+    pub(crate) fn attune(&mut self) {
+        self.add(&Gesture {
+            command: &ATTUNE,
+            number: 0,
+        });
+    }
+
     /// Log off. That's the server's doing, so no client can ask for it.
     /// Nobody needs to see earlier gestures anymore.
     pub(crate) fn log_out(&mut self) {
@@ -262,14 +276,16 @@ impl Gestures {
             .filter_map(|(command, later)| {
                 let number = self.count.wrapping_sub(later);
                 let command = (*command)?;
-                Some(match [&LOG_OUT, &ENTER_PK_LITE].contains(&command) {
-                    true => by_server(command, number),
-                    false => PackedMotionCommand {
-                        command_id: command.clone(),
-                        packed_sequence: number | BY_PLAYER,
-                        speed: 1.0,
+                Some(
+                    match [&LOG_OUT, &ENTER_PK_LITE, &ATTUNE].contains(&command) {
+                        true => by_server(command, number),
+                        false => PackedMotionCommand {
+                            command_id: command.clone(),
+                            packed_sequence: number | BY_PLAYER,
+                            speed: 1.0,
+                        },
                     },
-                })
+                )
             })
             .collect()
     }

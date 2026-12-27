@@ -45,6 +45,9 @@ Buying a house also uses the messages of Carrying items, `QualitiesPrivateUpdate
 `CommunicationTextboxString`, `CommunicationWeenieError` and
 `CommunicationWeenieErrorWithString`, and moving someone out of one those of Recall
 commands.
+Lifestones use the same messages as doors, `EffectsSoundEvent`,
+`CommunicationTextboxString`, `QualitiesPrivateUpdateAttribute2ndLevel` from Fighting
+monsters in melee, and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
@@ -166,9 +169,9 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-Food, potions, healing kits, lifestones, and monsters
-that move aren't in this table: as far as is known, they only need messages from the
-other tables. Whoever builds one adds what else it needs.
+Food, potions, healing kits, and monsters that move aren't in this table: as far as is
+known, they only need messages from the other tables. Whoever builds one adds what else
+it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

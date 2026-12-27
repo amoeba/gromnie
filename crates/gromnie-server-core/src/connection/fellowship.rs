@@ -1,6 +1,6 @@
 //! Fellowship game actions and events, as ACE encodes them.
 
-use asheron_rs::enums::{Channel, FellowUpdateType};
+use asheron_rs::enums::{Channel, FellowUpdateType, Sound};
 use asheron_rs::gameevents::{
     CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit, FellowshipUpdateFellow,
 };
@@ -166,6 +166,7 @@ impl Connection {
                     Vec::new()
                 }
             }
+            News::Attunes(lifestone) => self.build_sound_of(lifestone, Sound::LifestoneOn, 1.0),
             News::LooksForFight(name) => self.build_looks_for_fight(&name),
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),

@@ -82,7 +82,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
     let world = dir.world();
     for change in [
         "UPDATE fixture_placements SET id = 0x50000001 WHERE id = (SELECT MIN(id) FROM fixture_placements)",
-        "UPDATE fixture_definitions SET kind = 4",
+        "UPDATE fixture_definitions SET kind = 5",
         "UPDATE fixture_definitions SET text = NULL",
         "UPDATE house_terms SET kind = 0",
         "UPDATE house_costs SET amount = 0",

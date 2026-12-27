@@ -1035,15 +1035,19 @@ fn a_database_from_before_packs_or_the_ground_is_refused() {
 
 /// Nobody could enter the world with it.
 #[test]
-fn a_database_from_before_vitals_were_kept_is_refused() {
-    let dir = TempDir::new("no-vitals");
-    drop(dir.open());
-    dir.execute("ALTER TABLE character_played DROP COLUMN vitals")
+fn a_database_from_before_vitals_or_lifestones_were_kept_is_refused() {
+    for column in ["vitals", "lifestone"] {
+        let dir = TempDir::new(&format!("no-{column}"));
+        drop(dir.open());
+        dir.execute(&format!(
+            "ALTER TABLE character_played DROP COLUMN {column}"
+        ))
         .unwrap();
-    let Err(error) = SqliteStore::open_file(&dir.0) else {
-        panic!("opened it");
-    };
-    assert!(error.to_string().contains("older version"), "{error}");
+        let Err(error) = SqliteStore::open_file(&dir.0) else {
+            panic!("opened it without {column}");
+        };
+        assert!(error.to_string().contains("older version"), "{error}");
+    }
 }
 
 /// Those of earlier versions had no such columns.
@@ -1068,6 +1072,23 @@ fn a_world_database_without_scripts_is_refused() {
         };
         assert!(error.to_string().contains("world database"), "{error}");
     }
+}
+
+/// The table refuses lifestones there.
+#[test]
+fn a_world_database_from_before_lifestones_is_refused() {
+    let dir = TempDir::new("no-lifestones");
+    drop(dir.open());
+    for change in [
+        "DROP TABLE fixture_definitions",
+        "CREATE TABLE fixture_definitions (class INTEGER PRIMARY KEY, kind INTEGER NOT NULL CHECK (typeof(kind) = 'integer' AND kind BETWEEN 0 AND 3))",
+    ] {
+        dir.execute_in("world.db", change).unwrap();
+    }
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("world database"), "{error}");
 }
 
 /// Its definitions have other columns, so this version couldn't use them.

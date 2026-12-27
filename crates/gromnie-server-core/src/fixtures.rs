@@ -1,5 +1,5 @@
-//! What stands in the world and stays there: signs, doors, and what a house is
-//! made of. See `houses` for what those cost.
+//! What stands in the world and stays there: signs, doors, lifestones, and what a house
+//! is made of. See `houses` for what those cost.
 //!
 //! They're in the world database, as two tables like those of NPCs:
 //! `fixture_definitions` and `fixture_placements`. The server reads them once, so
@@ -23,6 +23,7 @@ const SIGN: u32 = 0;
 const DOOR: u32 = 1;
 const HOUSE: u32 = 2;
 const CRYSTAL: u32 = 3;
+const LIFESTONE: u32 = 4;
 
 /// A fixture as it's stored: a row of `fixture_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -33,8 +34,8 @@ pub struct FixtureRecord {
     pub id: u32,
     /// Which definition it has.
     pub class: u32,
-    /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, and 3
-    /// for the crystal that sells one.
+    /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, 3 for the
+    /// crystal that sells one, and 4 for a lifestone.
     pub kind: u32,
     pub name: String,
     /// What the client shows when a player examines a sign.
@@ -42,7 +43,7 @@ pub struct FixtureRecord {
     pub setup: u32,
     /// Without the 0x06000000 that such IDs start with.
     pub icon: u32,
-    /// How doors and crystals move. 0 for the others, which don't.
+    /// How doors, crystals and lifestones move. 0 for the others, which don't.
     pub motions: u32,
     pub value: u32,
     pub burden: u32,
@@ -68,6 +69,8 @@ pub(crate) enum Kind {
     /// Without these, nobody can own it.
     House(Option<Grounds>),
     Crystal(Offer),
+    /// Whoever uses it comes back to it.
+    Lifestone,
 }
 
 impl Kind {
@@ -75,7 +78,7 @@ impl Kind {
     /// `None` for what can't be used.
     pub(crate) fn use_radius(&self) -> Option<f32> {
         match self {
-            Self::Door => Some(2.0),
+            Self::Door | Self::Lifestone => Some(2.0),
             Self::Crystal(_) => Some(3.0),
             Self::Sign | Self::House(_) => None,
         }
@@ -104,7 +107,7 @@ impl Fixture {
         match &self.kind {
             Kind::House(grounds) => grounds.as_ref().map(|it| it.house),
             Kind::Crystal(offer) => Some(offer.number),
-            Kind::Sign | Kind::Door => None,
+            Kind::Sign | Kind::Door | Kind::Lifestone => None,
         }
     }
 }
@@ -123,6 +126,7 @@ impl FixtureRecord {
                 None => None,
             }),
             CRYSTAL => Kind::Crystal(self.house?.offer(definitions)?),
+            LIFESTONE => Kind::Lifestone,
             _ => return None,
         };
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
@@ -148,9 +152,9 @@ impl FixtureRecord {
     }
 }
 
-/// Evensong Settlement, east of Holtburg: 8 cottages, each with its door and its
-/// crystal, and a sign. Everything about them is from retail captures of January
-/// 2017.
+/// The lifestone in Holtburg, and Evensong Settlement, east of there: 8 cottages, each
+/// with its door and its crystal, and a sign. Everything about them is from retail
+/// captures of January 2017.
 ///
 /// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> Vec<FixtureRecord> {
@@ -309,6 +313,17 @@ pub fn temporary() -> Vec<FixtureRecord> {
         place(0xA2 + i, at, crystal)
     });
     let mut fixtures: Vec<_> = doors.into_iter().chain(houses).chain(crystals).collect();
+    fixtures.push(FixtureRecord {
+        id: 0x7A9B_404F,
+        motions: 0x0900_0026,
+        cell: 0xA9B4_0019,
+        x: 81.3304,
+        y: 11.7974,
+        z: 94.0,
+        qw: 0.839091,
+        qz: -0.543991,
+        ..plain(509, LIFESTONE, "Life Stone", 0x0200_02EE, 0x1355)
+    });
     fixtures.push(sign);
     fixtures.sort_by_key(|fixture| fixture.id);
     fixtures
@@ -317,7 +332,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
 /// The columns of `fixture_definitions`, apart from `temporary`.
 const DEFINITIONS: [(&str, Column); 9] = [
     ("class", CLASS),
-    ("kind", Column::Number(SIGN, CRYSTAL)),
+    ("kind", Column::Number(SIGN, LIFESTONE)),
     ("name", Column::Name),
     ("text", Column::Text),
     ("setup", ANY),
@@ -411,7 +426,7 @@ mod tests {
             |it| it.id = 0x5000_0001, // A player's
             |it| it.id = 0x8000_0000, // An item's
             |it| it.class = MAX_CLASS + 1,
-            |it| it.kind = 4,
+            |it| it.kind = 5,
             |it| it.name = String::new(),
             |it| it.name = "a".repeat(MAX_NAME_LENGTH + 1),
             |it| it.text = "a\nb".into(),

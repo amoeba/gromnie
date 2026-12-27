@@ -41,7 +41,7 @@ const ITEMS_CAPACITY: u32 = 0x2;
 const CONTAINERS_CAPACITY: u32 = 0x4;
 pub(super) const USABLE: u32 = 0x10;
 pub(super) const USE_RADIUS: u32 = 0x20;
-const RADAR_COLOR: u32 = 0x10_0000;
+pub(super) const RADAR_COLOR: u32 = 0x10_0000;
 pub(super) const RADAR_BEHAVIOR: u32 = 0x80_0000;
 
 /// The icon of 62 of the 69 NPCs in the captures, without the 0x06000000 that
