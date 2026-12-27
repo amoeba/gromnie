@@ -22,6 +22,7 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
+use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::store::{
@@ -1507,6 +1508,10 @@ impl Store for FlakyStore {
 
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         self.inner.monsters()
+    }
+
+    fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {
+        self.inner.portals()
     }
 
     fn clothing(&self, ids: Vec<u32>) -> StoreFuture<'_, ClothingTables> {

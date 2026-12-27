@@ -33,6 +33,7 @@ mod moderation;
 mod monsters;
 mod movement;
 mod npcs;
+mod portals;
 mod quests;
 mod shortcuts;
 mod skills;
@@ -670,6 +671,7 @@ impl Connection {
                         self.load_ground().await;
                         self.load_npcs().await;
                         self.load_monsters().await;
+                        self.load_portals().await;
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

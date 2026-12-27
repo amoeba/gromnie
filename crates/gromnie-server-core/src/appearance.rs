@@ -96,6 +96,23 @@ impl HeritageBody {
     pub(crate) fn scale(&self) -> Option<f32> {
         (self.scale_percent != 100).then(|| f32::from(self.scale_percent) / 100.0)
     }
+
+    /// The two spheres that touch other things, in meters: the heights of their
+    /// centers, and their radius. They're from the setups in
+    /// `client_portal.dat`, and get as much bigger as the character is.
+    pub(crate) fn spheres(&self) -> ([f64; 2], f64) {
+        let (centers, radius) = match self.setup_id {
+            0x0200_1907 | 0x0200_1a12 | 0x0200_1a16 => ([0.395, 1.12], 0.4),
+            0x0200_19ed | 0x0200_1a10 => ([0.412, 1.173], 0.417),
+            0x0200_1a18 => ([0.375, 1.03], 0.38),
+            0x0200_1a21 => ([0.65, 1.68], 0.65),
+            0x0200_1a20 => ([0.847_498, 2.545], 0.840_999),
+            // Humans, and the others that are shaped like them
+            _ => ([0.475, 1.35], 0.48),
+        };
+        let scale = f64::from(self.scale_percent) / 100.0;
+        (centers.map(|center| center * scale), radius * scale)
+    }
 }
 
 /// Retail body setup id for a heritage/gender pair.
@@ -164,6 +181,26 @@ mod tests {
         for heritage in 1..=4 {
             assert_eq!(setup_id_for(heritage, 1), 0x0200_0001);
             assert_eq!(setup_id_for(heritage, 2), 0x0200_004e);
+        }
+    }
+
+    #[test]
+    fn bodies_are_as_wide_as_their_setups_and_scales_say() {
+        for (heritage, gender, top, wide) in [
+            (1, 1, 1.35, 0.48),
+            (1, 2, 1.35, 0.48),
+            (6, 1, 1.344, 0.48),
+            (6, 2, 1.2903, 0.4587),
+            (7, 1, 1.485, 0.528),
+            (8, 1, 1.339, 0.494),
+            (9, 2, 1.34895, 0.47955),
+            (12, 1, 1.512, 0.585),
+            (13, 1, 1.527, 0.504_599_4),
+        ] {
+            let ([_, center], radius) = body_for(heritage, gender).spheres();
+            let is = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
+            assert!(is(center, top), "{heritage}, {gender}: {center}");
+            assert!(is(radius, wide), "{heritage}, {gender}: {radius}");
         }
     }
 

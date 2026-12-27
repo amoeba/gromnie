@@ -11,6 +11,7 @@ use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::npcs::Npc;
+use crate::portals::Portal;
 use crate::store::{Store, StoreError};
 use crate::vendors::GoodsIds;
 
@@ -142,6 +143,7 @@ pub(crate) enum Used {
     Nothing,
     TooFar,
     Npc(Arc<Npc>),
+    Portal(Arc<Portal>),
 }
 
 impl Presence {
@@ -176,12 +178,18 @@ impl Presence {
         Some(state.uses.allow(now, &account))
     }
 
-    /// Use something in the world that the client named, once
+    /// Find something in the world that the client named, to use it once
     /// [`allow_use`](Self::allow_use) says so. Deals with vendors have another
-    /// limit. Returns `None` if another connection plays the character now.
+    /// limit. This changes nothing. Returns `None` if another connection plays the character now.
     pub(crate) fn use_object(&self, target: u32) -> Option<Used> {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
+        if let Some(portal) = self.portal_in_sight(&here, target) {
+            return Some(match here.can_reach(&portal.position) {
+                true => Used::Portal(portal),
+                false => Used::TooFar,
+            });
+        }
         Some(match self.npc_in_sight(&here, target) {
             None => Used::Nothing,
             Some(npc) if !here.can_reach(&npc.position) => Used::TooFar,

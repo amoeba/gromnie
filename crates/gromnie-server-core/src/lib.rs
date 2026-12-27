@@ -46,7 +46,7 @@
 //! Characters carry the items that the operator gave them (`items`). NPCs stand in
 //! the world, say a line to players who use them (`npcs`), and give them something
 //! for items that they want (`quests`). Monsters stand in it too (`monsters`), and
-//! players can see their health.
+//! players can see their health. Portals take players somewhere else (`portals`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -91,6 +91,7 @@ mod name;
 pub mod npcs;
 mod packet_keys;
 pub mod passwords;
+pub mod portals;
 pub mod protocol;
 pub mod quests;
 pub mod recipes;

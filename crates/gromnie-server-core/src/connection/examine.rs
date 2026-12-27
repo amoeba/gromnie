@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 use asheron_rs::enums::{
     CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
-    PropertyInt, PropertyString,
+    PortalBitmask, PropertyInt, PropertyString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
@@ -16,6 +16,7 @@ use super::inscriptions;
 use crate::examine::{Disclosure, Place, Sheet};
 use crate::monsters::Monster;
 use crate::npcs::Npc;
+use crate::portals::Portal;
 use crate::protocol::{self, parse_character_option};
 use crate::world::Examined;
 
@@ -319,8 +320,29 @@ fn describe_monster(monster: &Monster, health: u32) -> ItemSetAppraiseInfo {
     }
 }
 
+/// What retail sent about both of the first portals.
+fn describe_portal(portal: &Portal) -> ItemSetAppraiseInfo {
+    let levels = [
+        (PropertyInt::MinLevel, portal.min_level),
+        (PropertyInt::MaxLevel, portal.max_level),
+    ];
+    let levels = levels.into_iter().filter(|(_, level)| *level != 0);
+    let mut ints: Vec<_> = levels.map(|(key, level)| (key, int(level))).collect();
+    // Everyone may use it, whether they're player killers or not.
+    let everyone = PortalBitmask::Unrestricted as i32;
+    ints.push((PropertyInt::PortalBitmask, everyone));
+    let strings = [
+        (PropertyString::LongDesc, &portal.description),
+        (PropertyString::AppraisalPortalDestination, &portal.leads_to),
+    ];
+    let strings = strings.into_iter().filter(|(_, text)| !text.is_empty());
+    let strings = strings.map(|(key, text)| (key, text.clone())).collect();
+    properties(portal.id, ints, strings)
+}
+
 impl Connection {
-    /// Examine a player, an NPC, a monster or an item. Returns what the client is told.
+    /// Examine a player, an NPC, a monster, a portal or an item. Returns what the
+    /// client is told.
     pub(super) async fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
             self.log(&format!("UNPARSEABLE_APPRAISE size={}", action_data.len()));
@@ -345,6 +367,7 @@ impl Connection {
             Some(Examined::Player(sheet)) => describe(target, *sheet),
             Some(Examined::Npc(npc)) => describe_npc(&npc),
             Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
+            Some(Examined::Portal(portal)) => describe_portal(&portal),
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);

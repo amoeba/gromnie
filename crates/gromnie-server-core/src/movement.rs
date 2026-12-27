@@ -186,7 +186,7 @@ impl Position {
     }
 
     /// How far it is to `other` to the east, to the north, and up.
-    fn offset_to(&self, other: &Self) -> [f64; 3] {
+    pub(crate) fn offset_to(&self, other: &Self) -> [f64; 3] {
         let global = |position: &Self| {
             let [x, y] = position
                 .landblock()

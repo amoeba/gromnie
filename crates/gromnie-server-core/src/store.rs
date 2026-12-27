@@ -54,6 +54,7 @@ use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::monsters::{self, MonsterRecord};
 use crate::npcs::{self, NpcRecord};
+use crate::portals::{self, PortalRecord};
 use crate::quests::{Completion, Progress};
 use crate::recipes::{self, RecipeRecord};
 
@@ -515,6 +516,11 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>>;
 
+    /// All portals, in the order of their IDs.
+    fn portals(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>>;
+
     /// What characters of a heritage and gender can look like. `None` if the
     /// operator didn't import that, which only they can.
     fn look_table(
@@ -634,9 +640,9 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, recipes, NPCs and monsters). The default rows are inserted by the schema migration;
-/// customize by updating them afterwards. See `items::definitions`, `npcs`
-/// and `monsters`.
+/// there are, recipes, NPCs, monsters and portals). The default rows are inserted by the schema migration;
+/// customize by updating them afterwards. See `items::definitions`, `npcs`,
+/// `monsters`, `portals` and `recipes`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -648,8 +654,9 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let recipes = recipes::schema(prefix);
     let npcs = npcs::schema(prefix);
     let monsters = monsters::schema(prefix);
+    let portals = portals::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {npcs} {monsters}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {npcs} {monsters} {portals}"
     )
 }
 
@@ -678,6 +685,7 @@ pub struct MemoryStore {
     monsters: Arc<Vec<MonsterRecord>>,
     /// Those from `recipes::temporary`, unless there are others.
     recipes: Option<Arc<Vec<RecipeRecord>>>,
+    portals: Arc<Vec<PortalRecord>>,
 }
 
 #[derive(Clone, Debug)]
@@ -708,6 +716,13 @@ impl MemoryStore {
     pub fn with_monsters(mut self, mut monsters: Vec<MonsterRecord>) -> Self {
         monsters.sort_by_key(|monster| monster.id);
         self.monsters = Arc::new(monsters);
+        self
+    }
+
+    /// Have these portals. Without this, there are none.
+    pub fn with_portals(mut self, mut portals: Vec<PortalRecord>) -> Self {
+        portals.sort_by_key(|portal| portal.id);
+        self.portals = Arc::new(portals);
         self
     }
 
@@ -1335,6 +1350,12 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.monsters.to_vec()) })
+    }
+
+    fn portals(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(self.portals.to_vec()) })
     }
 
     fn look_table(

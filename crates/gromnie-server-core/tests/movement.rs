@@ -455,7 +455,9 @@ impl Player {
     }
 
     fn pushed(&mut self) -> Vec<Seen> {
-        let next = pin!(self.conn.next_push());
+        // Otherwise tokio makes tests that never wait do that at some point.
+        let next = tokio::task::unconstrained(self.conn.next_push());
+        let next = pin!(next);
         match next.poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(datagrams) => read_messages(&mut self.known, datagrams),
             Poll::Pending => Vec::new(),
