@@ -5,7 +5,8 @@ use super::Connection;
 impl Connection {
     /// Whether the player used `/die`, and that isn't over. As in ACE, they can walk
     /// meanwhile and use things that take no time, but neither attack, recall nor move
-    /// items.
+    /// items. Also as in ACE, whoever is already on the way to pick up or give something
+    /// still does that when they get there.
     pub(super) fn is_dying(&self) -> bool {
         self.presence.as_ref().is_some_and(|it| it.is_dying())
     }
