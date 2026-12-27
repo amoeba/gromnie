@@ -147,6 +147,10 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 
 ## In scope, not supported yet
 
+Food, potions, healing kits, lifestones, walking up to things and monsters that
+move aren't in this table: as far as is known, they only need messages from the
+other tables. Whoever builds one adds what else it needs.
+
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |

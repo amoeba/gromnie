@@ -155,8 +155,10 @@ Hearing others goes by distance, as before. For a server on Cloudflare, see
 
 ## In, but not built yet
 
-The maintainer approved these on 2026-12-26. When a pull request delivers a part,
-it moves that part to the table above. The undecided parts need the maintainer first.
+The maintainer approved these on 2026-12-26. Each is meant to work as in retail, but
+with one or two real examples instead of everything that retail had. When a pull
+request delivers a part, it moves that part to the table above. The undecided parts
+need the maintainer first.
 
 | Mechanic | What's in | Undecided |
 | --- | --- | --- |
@@ -167,6 +169,10 @@ it moves that part to the table above. The undecided parts need the maintainer f
 | Advanced crafting | Skill checks and failures, tinkering, salvage and imbues, with the chance shown first | Random loot, augmentations, dyes, tailoring, lockpicking |
 | Contracts | Contract items and vendors for them, with the limit of 100 contracts, and the rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest | The starter contracts of the other towns, all other contracts |
 | Housing | The cottages of Evensong Settlement, which stand there already: buying, rent, guests, storage, and losing the house if the rent isn't paid, as in retail. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
+| Food, potions and healing kits | Using one that the player carries, on themselves, and healing kits on others too, as in retail. One or two real items of each kind | |
+| Lifestones | Using one makes it the place where the player comes back after dying, and where `/lifestone` leads. The one in Holtburg is enough | Other lifestones |
+| Walking up to things | Using, picking up or giving something from too far away walks the player there first, as in retail. That goes for items, NPCs, vendors, portals, doors and other players. The rows above that still call this undecided change when it's built | |
+| Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 
 ## Out
 
@@ -175,7 +181,7 @@ it moves that part to the table above. The undecided parts need the maintainer f
 | Animations | Motions and stances that no mechanic above needs |
 | Physics | Collision, gravity, line of sight, simulating projectiles and other objects |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
-| Items and inventory | Using items other than for the mechanics above, and giving them to anyone but players and NPCs. Carrying, dropping, giving, trading, wearing, holding and examining items and examining players are in |
-| Monsters and NPCs | Monsters that walk around or chase players, and NPCs that move. NPCs that say more than one line are only in for quests and contracts. NPCs that stand still and speak, vendors, simple quests and monsters that stand still are in |
+| Items and inventory | Using items other than for the mechanics above, and giving them to anyone but players and NPCs. Carrying, dropping, giving, trading, wearing, holding and examining items, examining players, and food, potions and healing kits are in |
+| Monsters and NPCs | NPCs that move. NPCs that say more than one line are only in for quests and contracts. NPCs that stand still and speak, vendors, simple quests, and monsters that stand still or move are in |
 | Chess | The board game |
 | Sounds and visual effects | All that no mechanic above needs, such as weather and portal storms (portals are in) |
