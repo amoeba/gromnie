@@ -29,8 +29,8 @@ impl Connection {
                 match self.load_container(id).await {
                     Some(contents) => outputs.extend(self.build_inside(id, &contents)),
                     None => {
-                        if let Some(presence) = &mut self.presence {
-                            presence.close(now, id);
+                        if let Some(presence) = &self.presence {
+                            presence.give_up_opening(id);
                         }
                         outputs.extend(self.build_use_done(WeenieError::ActionCancelled));
                         return Some(outputs);

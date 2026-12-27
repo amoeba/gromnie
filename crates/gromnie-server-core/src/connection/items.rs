@@ -610,11 +610,13 @@ impl Connection {
         let world = self.world.clone();
         let mut turn = None;
         let mut max_burden = None;
+        let mut from_container = false;
         if request.drops() {
             turn = Some(self.ground(&world, now).await?);
         } else if inventory.has(request.item()) {
             // Nothing else takes part.
         } else if let Some((from, contents)) = self.reach_into(request.item()).await? {
+            from_container = true;
             max_burden = Some(self.max_burden(character_id).await?);
             let item = contents.carried(request.item()).map_err(reason)?.clone();
             inventory.reach_into(from, &contents, item);
@@ -697,12 +699,12 @@ impl Connection {
                 let item = inventory.items().iter().find(|item| item.id == id);
                 let is_in = put.container_id.0;
                 let kind = item.map_or(ContainerProperties::None, container_type);
+                if (from_ground || from_container) && kind == ContainerProperties::Container {
+                    // Only empty ones can be there.
+                    outputs.extend(self.build_contents(id, &[]));
+                }
                 // Retail had another order for each.
                 if from_ground {
-                    if kind == ContainerProperties::Container {
-                        // Only empty ones can be on the ground.
-                        outputs.extend(self.build_contents(id, &[]));
-                    }
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));

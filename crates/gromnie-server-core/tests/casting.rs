@@ -1,0 +1,873 @@
+//! Integration tests for casting spells. What the clients are told, and the order, are
+//! those of retail captures from January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::io::Cursor;
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{
+    ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask, GameAction, GameEvent, ItemType,
+    MovementOption, PropertyBool, S2CMessage, SkillId, Sound, StanceMode, WeenieError,
+};
+use asheron_rs::gameevents::{
+    CombatHandleAttackDoneEvent, CombatHandleVictimNotificationEventOther,
+    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
+};
+use asheron_rs::messages::s2c::{
+    CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
+    ItemCreateObject, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
+};
+use asheron_rs::readers::ACDataType;
+use asheron_rs::types::MovementData;
+use common::items::*;
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::skills;
+use gromnie_server_core::store::{MemoryStore, Store};
+
+const WAND: u32 = 12748;
+const HEAL_SELF: u32 = 6;
+const HARM_OTHER: u32 = 7;
+const DRAIN_HEALTH: u32 = 1237;
+/// Flame Bolt I, which nobody can cast yet.
+const FLAME_BOLT: u32 = 27;
+const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
+
+const PEACE: StanceMode = StanceMode::NonCombat;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Answer {
+    /// This character starts to turn to something.
+    Turns(u32, u32),
+    /// It makes this gesture.
+    Gesture(u32, Command),
+    /// It stands in this stance.
+    Stands(u32, StanceMode),
+    /// Someone says the words of a spell.
+    Words(u32, String),
+    Vital(CurVitalId, u32),
+    Says(ChatFragmentType, String),
+    /// An effect on something, and how fast it is.
+    Effect(u32, i32, f32),
+    Sound(u32, Sound),
+    Error(WeenieError),
+    /// The red text over the world.
+    Status(String),
+    Done(WeenieError),
+    AttackDone(u32),
+    /// This monster falls down.
+    Dies(u32),
+    Kills(String),
+    Other(u32),
+}
+use Answer::*;
+
+/// Without where others stand.
+fn answers(received: &[Received]) -> Vec<Answer> {
+    let place = Other(S2CMessage::MovementPositionEvent as u32);
+    let answers = received.iter().map(answer);
+    answers.filter(|answer| *answer != place).collect()
+}
+
+fn answer((opcode, payload): &Received) -> Answer {
+    let is = |message: S2CMessage| *opcode == message as u32;
+    if is(S2CMessage::MovementSetObjectMovement) {
+        let event: MovementSetObjectMovement = read(payload);
+        let id = event.object_id.0;
+        return match event.movement_data {
+            MovementData::Type0(data) => {
+                if !data.state.commands.is_empty() {
+                    return Other(*opcode); // A monster swings.
+                }
+                let Some(command) = data.state.forward_command else {
+                    return Stands(id, data.stance);
+                };
+                if command == Command::Dead {
+                    return Dies(id);
+                }
+                assert_eq!(data.stance, StanceMode::Magic);
+                assert_eq!(data.state.forward_speed, Some(2.0));
+                Gesture(id, command)
+            }
+            MovementData::Type8(data) => {
+                assert_eq!(data.stance, StanceMode::Magic);
+                assert_eq!(data.option_flags, MovementOption::None);
+                let how = data.turn_to_params;
+                assert_eq!((how.bitmember, how.animation_speed), (0x41_EE0F, 1.0));
+                Turns(id, data.target_id.0)
+            }
+            other => panic!("{other:?}"),
+        };
+    }
+    if is(S2CMessage::CommunicationHearSpeech) {
+        let words: CommunicationHearSpeech = read(payload);
+        assert_eq!(words.type_, ChatFragmentType::Spellcasting);
+        assert_eq!(words.sender_name, "Ari");
+        return Words(words.sender_id.0, words.message);
+    }
+    if is(S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel) {
+        let vital: QualitiesPrivateUpdateAttribute2ndLevel = read(payload);
+        return Vital(vital.key, vital.value);
+    }
+    if is(S2CMessage::CommunicationTextboxString) {
+        let text: CommunicationTextboxString = read(payload);
+        return Says(text.type_, text.text);
+    }
+    if is(S2CMessage::EffectsPlayScriptType) {
+        let effect: EffectsPlayScriptType = read(payload);
+        return Effect(effect.object_id.0, effect.script_type, effect.speed);
+    }
+    if is(S2CMessage::EffectsSoundEvent) {
+        let sound: EffectsSoundEvent = read(payload);
+        if sound.sound_type == Sound::ResistSpell {
+            assert_eq!(sound.volume, 1.0);
+        }
+        return Sound(sound.object_id.0, sound.sound_type);
+    }
+    if *opcode != GAME_EVENT {
+        return Other(*opcode);
+    }
+    let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+    let payload = &payload[12..];
+    let is = |other: GameEvent| event == other as u32;
+    if is(GameEvent::ItemUseDone) {
+        Done(read::<ItemUseDone>(payload).failure_type)
+    } else if is(GameEvent::CommunicationWeenieError) {
+        Error(read::<CommunicationWeenieError>(payload).type_)
+    } else if is(GameEvent::CommunicationTransientString) {
+        Status(read::<CommunicationTransientString>(payload).message)
+    } else if is(GameEvent::CombatHandleVictimNotificationEventOther) {
+        Kills(read::<CombatHandleVictimNotificationEventOther>(payload).message)
+    } else if is(GameEvent::CombatHandleAttackDoneEvent) {
+        AttackDone(read::<CombatHandleAttackDoneEvent>(payload).number)
+    } else {
+        Other(event)
+    }
+}
+
+/// A drudge that stands 2 m north of where characters enter the world, who look that
+/// way. It doesn't fight back.
+fn dummy() -> MonsterRecord {
+    let [drudge, _] = temporary();
+    MonsterRecord {
+        x: SPAWN[0],
+        y: SPAWN[1] + 2.0,
+        qw: 1.0,
+        qz: 0.0,
+        health: 1000,
+        attacks: Vec::new(),
+        ..drudge
+    }
+}
+
+/// Someone who knows all spells, and is so good at magic that nothing goes wrong. They
+/// have 50 of 505 health, and 50 mana.
+fn wizard() -> CharacterStats {
+    let mut stats = CharacterStats::new();
+    // Endurance, focus and self
+    for (attribute, points) in [(1, 1000), (4, 4000), (5, 4000)] {
+        stats.attributes[attribute].innate = points;
+    }
+    let life_magic = skills::info(SkillId::LifeMagic as u32).unwrap();
+    let price = life_magic.training_cost;
+    stats.train_skill(life_magic, price, 1).unwrap();
+    for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH, FLAME_BOLT] {
+        assert!(stats.spells.learn(spell as u16));
+    }
+    stats
+}
+
+/// Ari with a wand in the hand.
+struct Mage {
+    test: Test,
+    ari: Player,
+    me: u32,
+    wand: u32,
+}
+
+impl Mage {
+    async fn new(stats: CharacterStats, monsters: &[MonsterRecord]) -> Self {
+        let store = MemoryStore::new().with_monsters(monsters.to_vec());
+        let test = Test::with_store(store).await;
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        let wand = test.give(WAND, 1).await;
+        test.give(APPLE, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        // New characters don't look exactly north.
+        ari.send(stand_at(1, SPAWN)).await;
+        ari.send(wear(wand, EquipMask::WAND)).await;
+        ari.pushed();
+        let me = test.ari;
+        Self {
+            test,
+            ari,
+            me,
+            wand,
+        }
+    }
+
+    /// The same, but ready to cast spells.
+    async fn ready(stats: CharacterStats, monsters: &[MonsterRecord]) -> Self {
+        let mut mage = Self::new(stats, monsters).await;
+        let stands = [Stands(mage.me, StanceMode::Magic)];
+        assert_eq!(mage.send(change_mode(CombatMode::MAGIC)).await, stands);
+        mage
+    }
+
+    async fn send(&mut self, message: Vec<u8>) -> Vec<Answer> {
+        answers(&self.ari.send(message).await)
+    }
+
+    async fn cast(&mut self, spell: u32, target: u32) -> Vec<Answer> {
+        self.send(cast(spell, target)).await
+    }
+
+    /// Wait for the next part of the spell, which has to take this long.
+    async fn wait(&mut self, seconds: f64) -> Vec<Answer> {
+        let time = self.ari.conn.wakes_in().unwrap().as_secs_f64();
+        assert!((time - seconds).abs() < 0.002, "{time}");
+        answers(&self.ari.wake().await)
+    }
+
+    async fn watcher(&mut self) -> Player {
+        let id = self.test.server.add("bo", "Bo").await;
+        let mut bo = self.test.server.enter("bo", id).await;
+        bo.send(loaded()).await;
+        bo.pushed();
+        self.ari.pushed();
+        bo
+    }
+}
+
+fn loaded() -> Vec<u8> {
+    action(GameAction::CharacterLoginCompleteNotification, &[])
+}
+
+fn change_mode(mode: CombatMode) -> Vec<u8> {
+    action(GameAction::CombatChangeCombatMode, &[mode.bits()])
+}
+
+fn cast(spell: u32, target: u32) -> Vec<u8> {
+    action(GameAction::MagicCastTargetedSpell, &[target, spell])
+}
+
+fn cast_untargeted(spell: u32) -> Vec<u8> {
+    action(GameAction::MagicCastUntargetedSpell, &[spell])
+}
+
+/// The number in a text between these two parts.
+fn number(text: &str, before: &str, after: &str) -> u32 {
+    let rest = text.strip_prefix(before);
+    let number = rest.and_then(|rest| rest.strip_suffix(after));
+    number.unwrap_or_else(|| panic!("{text}")).parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_wand_is_what_it_takes_to_cast_spells() {
+    let mut mage = Mage::new(wizard(), &[dummy()]).await;
+    let me = mage.me;
+    let magic = StanceMode::Magic;
+    assert_eq!(magic.clone() as u32, 0x49);
+    let mut bo = mage.watcher().await;
+    let ready = mage.send(change_mode(CombatMode::MAGIC)).await;
+    assert_eq!(ready, [Stands(me, magic.clone())]);
+    assert_eq!(answers(&bo.pushed()), [Stands(me, magic)]);
+
+    // It's nothing to hit someone with.
+    let punch = action(
+        GameAction::CombatTargetedMeleeAttack,
+        &[dummy().id, 2, 0.5f32.to_bits()],
+    );
+    let refused = mage.send(punch).await;
+    assert_eq!(refused, [AttackDone(WeenieError::ActionCancelled as u32)]);
+
+    // Without it, there's no such stance.
+    let mut put_away = mage.send(put(mage.wand, me, 0)).await;
+    put_away.extend(answers(&mage.ari.pushed()));
+    assert!(put_away.contains(&Stands(me, PEACE)), "{put_away:?}");
+    let told = mage.send(change_mode(CombatMode::MAGIC)).await;
+    assert_eq!(told[0], Stands(me, PEACE));
+}
+
+/// Otherwise the client itself refuses to cast anything without them.
+#[tokio::test]
+async fn the_client_knows_that_nobody_needs_components() {
+    let test = Test::new().await;
+    let mut ari = test.server.log_in("alice").await;
+    let received = ari.enter(test.ari).await;
+    let kind = (GameEvent::LoginPlayerDescription as u32).to_le_bytes();
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let mut events = events.filter(|(_, payload)| payload[8..12] == kind);
+    let (_, payload) = events.next().unwrap();
+    let description = LoginPlayerDescription::read(&mut Cursor::new(&payload[12..])).unwrap();
+    let table = description.base_qualities.bool_properties.unwrap().table;
+    let needed: Vec<_> = table.into_iter().collect();
+    assert_eq!(needed, [(PropertyBool::SpellComponentsRequired, false)]);
+}
+
+/// The spells are loaded once.
+#[tokio::test]
+async fn casting_works_again_once_the_store_does() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let failing = |on| mage.test.store.failing_spells.store(on, Ordering::Relaxed);
+    failing(true);
+    let failed = [Done(WeenieError::ActionCancelled)];
+    assert_eq!(
+        answers(&mage.ari.send(cast(HEAL_SELF, mage.me)).await),
+        failed
+    );
+    failing(false);
+    for _ in 0..2 {
+        let told = answers(&mage.ari.send(cast(HEAL_SELF, mage.me)).await);
+        assert!(matches!(told[..], [Words(..), Gesture(..)]), "{told:?}");
+        mage.ari.wake().await;
+        mage.ari.wake().await;
+        failing(true);
+    }
+}
+
+#[tokio::test]
+async fn others_see_the_wand() {
+    let mut mage = Mage::new(wizard(), &[]).await;
+    let id = mage.test.server.add("bo", "Bo").await;
+    let mut bo = mage.test.server.log_in("bo").await;
+    let received = bo.enter(id).await;
+    let is_item = |(opcode, _): &&Received| *opcode == S2CMessage::ItemCreateObject as u32;
+    let objects = received.iter().filter(is_item);
+    let mut objects = objects.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let wand = objects.find(|it| it.object_id.0 == mage.wand).unwrap();
+    let about = wand.weenie_description;
+    assert_eq!(about.name, "Training Wand");
+    assert_eq!(about.type_, ItemType::CASTER);
+    assert_eq!(about.slot, Some(EquipMask::WAND));
+    assert_eq!(about.wielder_id.map(|it| it.0), Some(mage.me));
+    // The client only offers targets that this allows.
+    assert_eq!(about.target_type, Some(ItemType::CREATURE));
+    mage.ari.pushed();
+}
+
+#[tokio::test]
+async fn harm_other_takes_health_from_a_monster() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let me = mage.me;
+    let mut bo = mage.watcher().await;
+
+    let words = Words(me, "Equin Zhapaj".into());
+    let begins = [words, Gesture(me, Command::MagicHarm)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, begins);
+    assert_eq!(answers(&bo.pushed()), begins);
+
+    let told = mage.wait(0.5).await;
+    let [_, Says(MAGIC, text), ..] = &told[..] else {
+        panic!("{told:?}");
+    };
+    let taken = number(
+        text,
+        "With Harm Other I you drain ",
+        " points of health from Drudge Skulker.",
+    );
+    assert!((4..=6).contains(&taken), "{taken}");
+    let stands = Stands(me, StanceMode::Magic);
+    let effect = Effect(monster.id, 0x20, 0.0);
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Says(MAGIC, text.clone()),
+        stands.clone(),
+        effect.clone(),
+    ];
+    assert_eq!(told, expected);
+    let mut seen = answers(&bo.pushed());
+    seen.sort_by_key(|it| *it == effect);
+    assert_eq!(seen, [stands, effect]);
+
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, begins);
+}
+
+#[tokio::test]
+async fn heal_self_gives_health_back() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let me = mage.me;
+    let words = Words(me, "Malar Zhapaj".into());
+    let begins = [words, Gesture(me, Command::MagicSelfHeart)];
+    assert_eq!(mage.cast(HEAL_SELF, me).await, begins);
+    let told = mage.wait(0.37).await;
+    let Says(_, text) = &told[2] else {
+        panic!("{told:?}");
+    };
+    let start = "You cast Heal Self I and restore ";
+    let healed = number(text, start, " points of your health.");
+    assert!((10..=25).contains(&healed), "{healed}");
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 35),
+        Vital(CurVitalId::CurrentHealth, 50 + healed),
+        Says(MAGIC, text.clone()),
+        Effect(me, 0x1F, 0.0),
+        Stands(me, StanceMode::Magic),
+    ];
+    assert_eq!(told, expected);
+    assert_eq!(mage.wait(1.21).await, [Done(WeenieError::None)]);
+
+    // The client can also cast it without a target.
+    assert_eq!(mage.send(cast_untargeted(HEAL_SELF)).await, begins);
+}
+
+#[tokio::test]
+async fn nobody_gets_more_health_than_they_can_have() {
+    let mut stats = wizard();
+    stats.attributes[1].innate = 10; // 5 + 50 health
+    let mut mage = Mage::ready(stats, &[dummy()]).await;
+    mage.cast(HEAL_SELF, mage.me).await;
+    let told = mage.wait(0.37).await;
+    let text = "You cast Heal Self I and restore 5 points of your health.";
+    assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+    assert!(told.contains(&Vital(CurVitalId::CurrentHealth, 55)));
+    mage.ari.wake().await;
+
+    // There's no text if a drain gives nothing.
+    mage.cast(DRAIN_HEALTH, dummy().id).await;
+    let told = mage.wait(0.53).await;
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 25),
+        Stands(mage.me, StanceMode::Magic),
+        Effect(dummy().id, 0x20, 0.0),
+    ];
+    assert_eq!(told, expected);
+}
+
+#[tokio::test]
+async fn drain_health_moves_health_to_the_caster() {
+    let mut monster = dummy();
+    monster.health = 40;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let me = mage.me;
+    let words = Words(me, "Feazh Zhapaj".into());
+    let begins = [words, Gesture(me, Command::MagicTransfer)];
+    assert_eq!(mage.cast(DRAIN_HEALTH, monster.id).await, begins);
+    // A quarter of its health, and twice that for the caster
+    let text = "You gain 20 points of health due to casting Drain Health Other I on Drudge Skulker";
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Vital(CurVitalId::CurrentHealth, 70),
+        Says(MAGIC, text.into()),
+        Stands(me, StanceMode::Magic),
+        Effect(monster.id, 0x20, 0.0),
+    ];
+    assert_eq!(mage.wait(0.53).await, expected);
+    assert_eq!(mage.wait(1.07).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn spells_can_kill() {
+    let monster = MonsterRecord {
+        health: 3,
+        ..dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let (me, target) = (mage.me, monster.id);
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, target).await;
+    bo.pushed();
+    let effect = Effect(target, 0x20, 0.0);
+    let harmed = "With Harm Other I you drain 3 points of health from Drudge Skulker.";
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Dies(target),
+        Says(MAGIC, harmed.into()),
+        Kills("You killed Drudge Skulker!".into()),
+        Stands(me, StanceMode::Magic),
+        effect.clone(),
+    ];
+    assert_eq!(mage.wait(0.5).await, expected);
+    let seen = answers(&bo.pushed());
+    assert!(
+        seen.contains(&Dies(target)) && seen.contains(&effect),
+        "{seen:?}"
+    );
+    mage.ari.wake().await;
+    let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+    assert!(stats.total_experience > 1000, "{}", stats.total_experience);
+
+    // It leaves a corpse, which is the caster's to loot.
+    let mut corpses = Vec::new();
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        mage.test.server.world.expire(mage.test.server.now());
+        let created = mage.ari.pushed().into_iter();
+        let created = created.filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+        corpses.extend(created.map(|(_, payload)| read::<ItemCreateObject>(&payload)));
+    }
+    let [corpse] = &corpses[..] else {
+        panic!("{corpses:?}");
+    };
+    assert_eq!(corpse.weenie_description.name, "Corpse of Drudge Skulker");
+    let open = action(GameAction::InventoryUseEvent, &[corpse.object_id.0]);
+    let refusal = "You do not yet have the right to loot the Corpse of Drudge Skulker.";
+    bo.pushed();
+    let refused = answers(&bo.send(open.clone()).await);
+    assert!(refused.contains(&Status(refusal.into())), "{refused:?}");
+    let opened = mage.send(open).await;
+    let contents = Other(GameEvent::ItemOnViewContents as u32);
+    assert_eq!(opened.first(), Some(&contents), "{opened:?}");
+}
+
+#[tokio::test]
+async fn casters_turn_to_the_target_first() {
+    let mut monster = dummy();
+    // To the east, which is a quarter turn
+    [monster.x, monster.y] = [SPAWN[0] + 2.0, SPAWN[1]];
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let me = mage.me;
+    let mut bo = mage.watcher().await;
+    let turns = [Turns(me, monster.id)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, turns);
+    assert_eq!(answers(&bo.pushed()), turns);
+    let quarter = std::f64::consts::FRAC_PI_2 / 1.5;
+    let told = mage.wait(quarter).await;
+    assert!(matches!(told[..], [Words(..), Gesture(..)]), "{told:?}");
+}
+
+/// A drudge to the south, which takes a half turn.
+fn behind() -> MonsterRecord {
+    MonsterRecord {
+        y: SPAWN[1] - 2.0,
+        ..dummy()
+    }
+}
+
+/// The client may not have said yet that it turned.
+#[tokio::test]
+async fn others_do_not_see_the_caster_turn_back() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    bo.pushed();
+    mage.ari.wake().await;
+    let place = S2CMessage::MovementPositionEvent as u32;
+    assert!(!opcodes(&bo.pushed()).contains(&place));
+
+    // Someone who comes now sees it too.
+    let id = mage.test.server.add("cy", "Cy").await;
+    let mut cy = mage.test.server.log_in("cy").await;
+    let received = cy.enter(id).await;
+    let is_object = |(opcode, _): &&Received| *opcode == S2CMessage::ItemCreateObject as u32;
+    let objects = received.iter().filter(is_object);
+    let mut objects = objects.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let caster = objects.find(|it| it.object_id.0 == mage.me).unwrap();
+    let place = caster.physics_description.position.unwrap();
+    let z = place.frame.orientation.z;
+    assert!(z.abs() > 0.999, "{z}");
+}
+
+#[tokio::test]
+async fn casters_can_change_their_mind_while_they_turn() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    let unprepared = [
+        Error(WeenieError::YouAreUnpreparedToCastASpell),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(answers(&mage.ari.wake().await), unprepared);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+#[tokio::test]
+async fn nothing_is_paid_if_the_target_is_too_far_away_after_the_turn() {
+    let monster = MonsterRecord {
+        x: SPAWN[0] + 9.5,
+        y: SPAWN[1],
+        ..dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let turns = [Turns(mage.me, monster.id)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, turns);
+    let [x, y, z] = SPAWN;
+    mage.send(stand_at(2, [x - 1.0, y, z])).await;
+    let too_far = [Done(WeenieError::MissileOutOfRange)];
+    assert_eq!(answers(&mage.ari.wake().await), too_far);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+/// Both are for the right hand.
+#[tokio::test]
+async fn nobody_holds_a_wand_and_a_weapon_at_once() {
+    let test = Test::new().await;
+    let dagger = test.give(DAGGER, 1).await;
+    let wand = test.give(WAND, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(dagger, HAND)).await;
+    let refused = [Told::Refused(
+        wand,
+        WeenieError::ConflictingInventoryLocation,
+    )];
+    assert_eq!(tell(&mut ari, wear(wand, EquipMask::WAND)).await, refused);
+    ari.send(put(dagger, test.ari, 0)).await;
+    let told = tell(&mut ari, wear(wand, EquipMask::WAND)).await;
+    assert_eq!(told[0], Told::Wears(wand, EquipMask::WAND.bits()));
+    let refused = [Told::Refused(
+        dagger,
+        WeenieError::ConflictingInventoryLocation,
+    )];
+    assert_eq!(tell(&mut ari, wear(dagger, HAND)).await, refused);
+}
+
+/// The gesture stops the walk, so the client hears that it's over.
+#[tokio::test]
+async fn a_spell_ends_a_walk_that_began_during_the_turn() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let items = mage.test.has().await;
+    let (item, ..) = items.into_iter().find(|it| it.0 != mage.wand).unwrap();
+    mage.send(drop_item(item)).await;
+    let [x, y, z] = SPAWN;
+    mage.send(stand_at(2, [x + 6.0, y, z])).await;
+    mage.ari.pushed();
+    let turns = [Turns(mage.me, monster.id)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, turns);
+    let walks = mage.ari.send(put(item, mage.me, 0)).await;
+    let motion = S2CMessage::MovementSetObjectMovement as u32;
+    assert_eq!(opcodes(&walks), [motion]);
+    let told = answers(&mage.ari.wake().await);
+    let failed = GameEvent::CharacterServerSaysAttemptFailed as u32;
+    assert!(
+        matches!(told[..], [Other(event), Words(..), Gesture(..)] if event == failed),
+        "{told:?}"
+    );
+}
+
+/// A drudge that always hits, and kills whoever it hits.
+fn killer() -> MonsterRecord {
+    let [mut drudge, _] = temporary();
+    for attack in &mut drudge.attacks {
+        attack.damage = 1000.0;
+    }
+    MonsterRecord {
+        melee_attack: 1_000_000,
+        attacks: drudge.attacks,
+        ..dummy()
+    }
+}
+
+impl Mage {
+    /// Let some time pass, as a host does, without going on with the spell.
+    fn pass(&mut self, seconds: u64) -> Vec<Answer> {
+        let mut told = Vec::new();
+        for _ in 0..seconds {
+            self.test.server.wait(1);
+            self.test.server.world.expire(self.test.server.now());
+            told.extend(answers(&self.ari.pushed()));
+        }
+        told
+    }
+}
+
+#[tokio::test]
+async fn the_dead_cast_nothing() {
+    // During the turn, or during the gesture
+    for turns in [true, false] {
+        let mut monster = killer();
+        if turns {
+            monster.y = SPAWN[1] - 2.0;
+        }
+        let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+        let told = mage.cast(HARM_OTHER, monster.id).await;
+        assert_eq!(matches!(told[..], [Turns(..)]), turns);
+        let mut told = mage.pass(10);
+        assert!(told.contains(&Dies(mage.me)), "{told:?}");
+        told.extend(answers(&mage.ari.woken().await));
+        let done = told.iter().filter(|it| matches!(it, Done(_)));
+        assert!(done.eq([&Done(WeenieError::ActionCancelled)]), "{told:?}");
+        let has_begun = |it: &Answer| matches!(it, Words(..) | Gesture(..) | Effect(_, 0x20, _));
+        assert!(!told.iter().any(has_begun), "{told:?}");
+        assert_eq!(mage.ari.conn.wakes_in(), None);
+    }
+}
+
+/// As in ACE, that's when they begin to turn.
+#[tokio::test]
+async fn casting_ends_the_protection_of_the_lifestone() {
+    let monster = killer();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.pass(6);
+    mage.ari.send(loaded()).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.pass(1);
+    let end = "Your actions have dispelled the Lifestone's magic!";
+    let end = Says(MAGIC, end.into());
+    // Not if nothing happens
+    let refused = mage.cast(HARM_OTHER, 0x7000_0001).await;
+    assert!(!refused.contains(&end), "{refused:?}");
+    let told = mage.cast(HARM_OTHER, monster.id).await;
+    assert!(told.contains(&end), "{told:?}");
+}
+
+#[tokio::test]
+async fn spells_can_fizzle() {
+    let mut stats = CharacterStats::new();
+    stats.spells.learn(HARM_OTHER as u16);
+    let monster = dummy();
+    // Nobody can cast spells without the training.
+    let mut mage = Mage::ready(stats, std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    bo.pushed();
+    let told = mage.wait(0.5).await;
+    let Some(Effect(on, 0x51, speed)) = told.last() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*on, mage.me);
+    assert!((0.0..1.0).contains(speed));
+    let fizzles = Effect(mage.me, 0x51, *speed);
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 45),
+        Error(WeenieError::YourSpellFizzled),
+        Stands(mage.me, StanceMode::Magic),
+        fizzles.clone(),
+    ];
+    assert_eq!(told, expected);
+    assert!(answers(&bo.pushed()).contains(&fizzles));
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn monsters_can_resist() {
+    let mut monster = dummy();
+    monster.magic_defense = 100_000;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    bo.pushed();
+    let resists = Sound(monster.id, Sound::ResistSpell);
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Says(MAGIC, "Drudge Skulker resists your spell".into()),
+        Stands(mage.me, StanceMode::Magic),
+        resists.clone(),
+    ];
+    assert_eq!(mage.wait(0.5).await, expected);
+    assert!(answers(&bo.pushed()).contains(&resists));
+}
+
+#[tokio::test]
+async fn some_spells_cannot_be_cast() {
+    let monster = dummy();
+    let mut far = dummy();
+    (far.id, far.y) = (monster.id + 1, SPAWN[1] + 10.5);
+    let monsters = [monster.clone(), far.clone()];
+    let mut mage = Mage::new(wizard(), &monsters).await;
+    let me = mage.me;
+    let error = |error| [Error(error), Done(WeenieError::None)];
+    let unprepared = error(WeenieError::YouAreUnpreparedToCastASpell);
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, unprepared);
+
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let too_far = [Done(WeenieError::MissileOutOfRange)];
+    assert_eq!(mage.cast(HARM_OTHER, far.id).await, too_far);
+    let nothing = [Done(WeenieError::TargetNotAcquired)];
+    assert_eq!(mage.cast(HARM_OTHER, 0x7000_0001).await, nothing);
+    // This one isn't in the spellbook.
+    let unknown = [Done(WeenieError::MagicInvalidSpellType)];
+    assert_eq!(mage.cast(58, monster.id).await, unknown);
+    assert_eq!(mage.cast(0xFFFF, monster.id).await, unknown);
+    // This is in it as layer 0.
+    assert_eq!(mage.cast(1 << 16 | HARM_OTHER, monster.id).await, unknown);
+    let text = "Flame Bolt I spell not implemented, yet!".into();
+    let later = [
+        Says(ChatFragmentType::System, text),
+        Done(WeenieError::MagicInvalidSpellType),
+    ];
+    assert_eq!(mage.cast(FLAME_BOLT, monster.id).await, later);
+
+    let wrong = |spell: &str, name: &str| {
+        let text = format!("{spell} cannot be cast on {name}.");
+        [Status(text), Done(WeenieError::None)]
+    };
+    let ari = wrong("Harm Other I", "Ari");
+    assert_eq!(mage.cast(HARM_OTHER, me).await, ari);
+    assert_eq!(mage.send(cast_untargeted(HARM_OTHER)).await, ari);
+    let drudge = wrong("Heal Self I", "Drudge Skulker");
+    assert_eq!(mage.cast(HEAL_SELF, monster.id).await, drudge);
+
+    // An answer comes even if the client makes no sense.
+    let short = action(GameAction::MagicCastTargetedSpell, &[1]);
+    assert_eq!(mage.send(short).await, [Done(WeenieError::None)]);
+
+    // Three of these leave 5 mana.
+    for left in [35, 20, 5] {
+        mage.cast(HEAL_SELF, me).await;
+        let told = answers(&mage.ari.wake().await);
+        assert_eq!(told[0], Vital(CurVitalId::CurrentMana, left));
+        mage.ari.wake().await;
+    }
+    let tired = error(WeenieError::YouDontHaveEnoughManaToCast);
+    assert_eq!(mage.cast(HEAL_SELF, me).await, tired);
+}
+
+#[tokio::test]
+async fn other_players_are_no_targets_yet() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let id = mage.test.server.add("bo", "Bo").await;
+    let mut bo = mage.test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    mage.ari.pushed();
+    let text = "Harm Other I cannot be cast on Bo.".into();
+    let refused = [Status(text), Done(WeenieError::None)];
+    assert_eq!(mage.cast(HARM_OTHER, id).await, refused);
+    assert_eq!(answers(&bo.pushed()), []);
+}
+
+#[tokio::test]
+async fn one_spell_at_a_time() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    let busy = [Error(WeenieError::YoureTooBusy), Done(WeenieError::None)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, busy);
+    assert_eq!(mage.cast(HEAL_SELF, mage.me).await, busy);
+    let recall = action(GameAction::CharacterTeleToMarketplace, &[]);
+    let refused = [Error(WeenieError::YoureTooBusy)];
+    assert_eq!(mage.send(recall).await, refused);
+
+    // Not while the character recovers either.
+    let told = mage.wait(0.5).await;
+    assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, busy);
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn spells_fizzle_without_the_wand() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    let (wand, me) = (mage.wand, mage.me);
+    let mut told = mage.send(put(wand, me, 0)).await;
+    told.extend(answers(&mage.ari.pushed()));
+    assert!(told.contains(&Stands(me, PEACE)), "{told:?}");
+    let told = mage.wait(0.5).await;
+    assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
+    assert!(told.contains(&Stands(me, PEACE)), "{told:?}");
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn nothing_is_cast_by_someone_who_logs_off() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    mage.ari.start_log_off().await;
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+    bo.pushed();
+    assert_eq!(answers(&mage.ari.wake().await), []);
+    assert_eq!(answers(&bo.pushed()), []);
+}

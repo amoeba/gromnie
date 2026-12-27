@@ -213,6 +213,8 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::items::definitions::temporary;
+    use crate::items::{Item, Stack};
     use crate::movement::{Forward, Position};
     use crate::store::Played;
     use crate::world::fights::MAX_WAITING;
@@ -307,9 +309,20 @@ mod tests {
         assert!(player.open(0.0, corpse).is_some());
         world.expire(0.2);
         assert!(world.lock().opened.has(corpse));
+        let [apple, ..] = temporary();
+        let apple = Item {
+            id: 5,
+            stack: Stack::new(apple, 1).unwrap(),
+            container: 0,
+            place: 0,
+        };
+        player.look_into(corpse, vec![apple]);
+        assert_eq!(player.reach_into(5), Some(Ok(corpse)));
         hurt(&world, 0.3, u32::MAX);
         world.expire(0.4);
         assert!(!world.lock().opened.has(corpse));
+        // Someone else can have dropped it on the ground since then.
+        assert_eq!(player.reach_into(5), None);
     }
 
     #[test]

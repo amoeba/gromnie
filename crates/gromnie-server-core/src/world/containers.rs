@@ -192,6 +192,14 @@ impl Presence {
         }
     }
 
+    /// The player couldn't look into it after all. That doesn't count as closing it.
+    pub(crate) fn give_up_opening(&self, id: u32) {
+        let mut state = self.world.lock();
+        if state.opened.0.get(&id) == Some(&(self.character, self.token)) {
+            state.opened.0.remove(&id);
+        }
+    }
+
     /// The client is told that this is in the container which the player opened.
     pub(crate) fn look_into(&mut self, container: u32, items: Vec<Item>) {
         self.contents = Some(Contents { container, items });
@@ -204,7 +212,8 @@ impl Presence {
         let state = self.world()?;
         let id = contents.container;
         if state.opened.0.get(&id) != Some(&(self.character, self.token)) {
-            return Some(Err(OutOfReach::Unknown));
+            // It was closed since then, so the item can be anywhere.
+            return None;
         }
         let here = state.sessions.get(&self.character)?.body.position();
         let is_near = here.can_reach(&state.container(id)?.position);

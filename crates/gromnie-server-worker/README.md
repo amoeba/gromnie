@@ -206,6 +206,7 @@ NPC. `monster_attacks` has the ways in which each class attacks. Without any, a 
 doesn't fight back. `monster_drops` has what each class leaves in its corpse: from `least`
 to `most` of an `item`, by its class. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
+`magic_defense` is how good it is at resisting spells.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which
@@ -235,7 +236,14 @@ stop the server and delete its row in `owned_houses`.
 spell's number in the client, and `skill` the number of its school. New characters
 know those with a `place` above 0, if they trained the school as far as `training`
 says: 2 is trained, 3 is specialized. `place` is also the order on their first spell
-bar. `name` is only for you. Changes apply to the next character that's created.
+bar. Changes to these apply to the next character that's created.
+
+`effect` says what casting the spell does: 1 heals the caster, 2 takes health from a
+monster, and 3 also gives it to the caster. With 0, nobody can cast it. The other columns
+only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
+meters, the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
+until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,
+`most`, `share` and `returns`). Changes need a restart. `name` is what players read.
 
 The spells that are there are temporary, like the NPCs: the server puts them back
 when it starts. To keep a change to one, also set its `temporary` to 0. If new

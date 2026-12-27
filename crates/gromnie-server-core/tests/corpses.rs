@@ -14,7 +14,8 @@ use asheron_rs::enums::{
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::{Seen, examine};
 use common::items::{
-    DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, merge, put, read, split, stand_at, told, wear,
+    DAGGER, HAND, PYREAL, SACK, SPAWN, Test, Told, action, merge, put, read, split, stand_at, told,
+    wear,
 };
 use common::*;
 use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
@@ -406,4 +407,33 @@ async fn a_corpse_can_be_opened_again_after_the_store_failed() {
     test.store.lost_moves.store(false, Ordering::Relaxed);
     assert_eq!(open(&mut ari, corpse).await.len(), 1);
     assert_eq!(test.store.inner.list_items(corpse).await.unwrap().len(), 1);
+}
+
+/// Clients can't put anything into a pack without that.
+#[tokio::test]
+async fn players_are_told_that_a_pack_they_find_is_empty() {
+    let (test, mut ari, corpse) = after_a_kill(&[(SACK, 1)]).await;
+    let sack = open(&mut ari, corpse).await[0];
+    let taken = news(&ari.send(put(sack, test.ari, 0)).await);
+    let expected = [
+        Told::Holds(sack, vec![]),
+        Told::ContainerIs(sack, test.ari),
+        Told::ContainsPack(sack, test.ari, 0),
+    ];
+    assert_eq!(taken, expected);
+    // They already know that about their own.
+    let moved = news(&ari.send(put(sack, test.ari, 0)).await);
+    assert!(!moved.contains(&expected[0]), "{moved:?}");
+}
+
+#[tokio::test]
+async fn a_corpse_that_could_not_be_opened_is_still_kept_for_the_killer() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let (mut bo, _) = visitor(&test, "bo").await;
+    test.store.failing_moves.store(true, Ordering::Relaxed);
+    ari.send(use_object(corpse)).await;
+    test.store.failing_moves.store(false, Ordering::Relaxed);
+    let not_yet = refused("You do not yet have the right to loot the Corpse of Drudge Skulker.");
+    assert_eq!(news(&bo.send(use_object(corpse)).await), not_yet);
+    assert_eq!(open(&mut ari, corpse).await.len(), 1);
 }
