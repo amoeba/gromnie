@@ -45,6 +45,8 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `QualitiesPrivateUpdateAttribute2ndLevel`, and those of Carrying items and
 `QualitiesPrivateUpdateInt` for the components. Bolts also use `ItemCreateObject`,
 `ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
+Bows use the messages of Wearing and holding items, `CombatChangeCombatMode`,
+`MovementSetObjectMovement`, `InventoryPickupEvent` and `CommunicationTransientString`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,

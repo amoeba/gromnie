@@ -68,18 +68,32 @@ pub(crate) const WORN: u32 = 2;
 pub(crate) const ELSEWHERE: u32 = 3;
 
 /// Where a character holds what's in these slots, and how. `None` if it's worn,
-/// so that it only changes the character's looks. This is what retail servers
-/// sent.
+/// so that it only changes the character's looks, or if it's ammunition: see `NOCKED`.
+/// This is what retail servers sent.
 ///
-/// TODO: bows are in the left hand, but thrown weapons aren't.
+/// TODO: thrown weapons, which aren't in the left hand like bows.
 pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
     match slots {
-        EquipMask::MELEE_WEAPON | EquipMask::MISSILE_WEAPON | EquipMask::WAND => {
+        EquipMask::MELEE_WEAPON | EquipMask::WAND => {
             Some((ParentLocation::RightHand, Placement::RightHandCombat))
         }
+        EquipMask::MISSILE_WEAPON => Some((ParentLocation::LeftHand, Placement::LeftHand)),
         EquipMask::SHIELD => Some((ParentLocation::Shield, Placement::Shield)),
         _ => None,
     }
+}
+
+/// Where an archer holds the next arrow while they're ready to shoot it.
+pub(crate) const NOCKED: (ParentLocation, Placement) =
+    (ParentLocation::RightHand, Placement::RightHandCombat);
+
+/// Whether someone can't hold both what's in these slots and what's in the others.
+fn needs_same_hand(slots: EquipMask, others: EquipMask) -> bool {
+    let (Some(one), Some(other)) = (hand(slots), hand(others)) else {
+        return false;
+    };
+    // It takes both hands to shoot.
+    one == other || [slots, others].contains(&EquipMask::MISSILE_WEAPON)
 }
 
 /// An item to create, by its class.

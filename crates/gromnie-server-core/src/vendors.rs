@@ -12,6 +12,7 @@ use std::sync::Arc;
 use asheron_rs::enums::ItemType;
 use serde::Deserialize;
 
+use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::items::Definition;
 use crate::items::deals::Terms;
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
@@ -146,6 +147,10 @@ pub(crate) fn temporary() -> ShopRecord {
             15269, // Foci of Artifice
             15270, // Foci of Verdancy
             15271, // Foci of Strife
+            // The Academy Quartermaster in ACE-World sells this bow.
+            TRAINING_SHORTBOW,
+            // Nobody sells these there, but bowyers sell others for 1 pyreal.
+            TRAINING_ARROW,
         ],
     }
 }

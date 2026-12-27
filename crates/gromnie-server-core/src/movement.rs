@@ -437,6 +437,8 @@ pub(crate) enum Stance {
     OneHandedAndShield,
     /// With something to cast spells with
     Magic,
+    /// With a bow, and arrows for it
+    Bow,
 }
 
 impl Stance {
@@ -450,6 +452,7 @@ impl Stance {
             Self::Peace => CombatMode::NON_COMBAT,
             Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => CombatMode::MELEE,
             Self::Magic => CombatMode::MAGIC,
+            Self::Bow => CombatMode::MISSLE,
         }
     }
 }
@@ -474,6 +477,8 @@ pub(crate) enum Forward {
     Run,
     Back,
     Pose(Pose),
+    /// It puts an arrow on its bow, this fast.
+    Reload(f32),
     /// It falls down and dies.
     Dead,
 }
@@ -1229,10 +1234,13 @@ impl Body {
     pub(crate) fn fight(&mut self, stance: Stance) -> Snapshot {
         // Its client also stops walking.
         if self.state.motion.stance != stance || self.walks_on {
-            // There are no gestures for spells in other stances.
-            let casts =
-                matches!(self.state.motion.forward, Some(Forward::Pose(pose)) if pose.is_casting());
-            if casts {
+            // There are no gestures for spells in other stances, and nothing to reload.
+            let stops = match self.state.motion.forward {
+                Some(Forward::Pose(pose)) => pose.is_casting(),
+                Some(Forward::Reload(_)) => true,
+                _ => false,
+            };
+            if stops {
                 self.state.motion = self.state.motion.standing();
             }
             self.state.motion.stance = stance;
@@ -1254,6 +1262,16 @@ impl Body {
         self.state.sequences.gestures = self.state.gestures.count();
         bump(&mut self.own_actions);
         [self.take_control(), self.state]
+    }
+
+    /// How many swings and gestures the server had the character make.
+    pub(crate) fn actions(&self) -> u16 {
+        self.own_actions
+    }
+
+    /// Whether the server has the character walk up to something, as far as it knows.
+    pub(crate) fn walks_on(&self) -> bool {
+        self.walks_on
     }
 
     /// Walk up to something to hit it. Returns the same as `strike`, but nothing for
@@ -1389,7 +1407,16 @@ impl Body {
 
     /// Stop, and eat or read until `end_pose`. Returns what to tell its own client.
     pub(crate) fn pose(&mut self, pose: Pose) -> Snapshot {
-        let own = self.take_pose(Some(pose));
+        self.do_until_end_pose(Forward::Pose(pose))
+    }
+
+    /// The same for putting an arrow on a bow, this fast.
+    pub(crate) fn reload(&mut self, speed: f32) -> Snapshot {
+        self.do_until_end_pose(Forward::Reload(speed))
+    }
+
+    fn do_until_end_pose(&mut self, forward: Forward) -> Snapshot {
+        let own = self.take_pose(Some(forward));
         self.poses = true;
         own
     }
@@ -1401,7 +1428,14 @@ impl Body {
         self.poses.then(|| self.take_pose(None))
     }
 
-    fn take_pose(&mut self, pose: Option<Pose>) -> Snapshot {
+    /// Stop reloading. Gestures and jumps end other poses early, but the character would go
+    /// on with this. Returns the same as `end_pose`.
+    pub(crate) fn end_reload(&mut self) -> Option<Snapshot> {
+        let reloads = matches!(self.state.motion.forward, Some(Forward::Reload(_)));
+        (reloads || self.poses).then(|| self.take_pose(None))
+    }
+
+    fn take_pose(&mut self, forward: Option<Forward>) -> Snapshot {
         if self.hidden_since.is_some() {
             // Others don't know where it is while it jumps.
             self.stand_here();
@@ -1409,7 +1443,7 @@ impl Body {
             self.stand();
             bump(&mut self.state.sequences.movement);
         }
-        self.state.motion.forward = pose.map(Forward::Pose);
+        self.state.motion.forward = forward;
         self.has_news = true;
         self.take_control()
     }

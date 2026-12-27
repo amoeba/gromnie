@@ -15,7 +15,7 @@ use super::deals::PYREAL;
 use super::losses::Losses;
 use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
-    Spot, Stack, WORN, grouped, hand,
+    Spot, Stack, WORN, grouped, needs_same_hand,
 };
 use crate::chests::Capacity;
 use crate::stamps::StampChange;
@@ -27,7 +27,8 @@ const PAIRS: [EquipMask; 2] = [
 ];
 
 /// Whether this can be worn or held in exactly these slots. In the captures,
-/// clients asked for all of an item's slots, or for one side of a pair.
+/// clients asked for all of an item's slots, or for one side of a pair. Only ammunition
+/// can be a stack.
 fn fits(stack: &Stack, slots: EquipMask) -> bool {
     let Some(all) = stack.definition.slots.map(EquipMask::from_bits_retain) else {
         return false;
@@ -36,7 +37,7 @@ fn fits(stack: &Stack, slots: EquipMask) -> bool {
         true => all.contains(slots) && slots.bits().count_ones() == 1,
         false => slots == all && !all.is_empty(),
     };
-    stack.amount == 1 && is_there
+    (stack.amount == 1 || slots == EquipMask::AMMUNITION) && is_there
 }
 
 /// How far apart items at the end of a pack are, in `ItemRecord::place`. The
@@ -532,8 +533,7 @@ impl Inventory {
     /// Wear an item, or hold it in a hand. What's there has to go first, which
     /// the client asks for by itself.
     ///
-    /// TODO: two-handed weapons and bows, which leave no hand for a shield,
-    /// and ammunition, which is a stack.
+    /// TODO: two-handed weapons, which leave no hand for a shield.
     pub fn wear(&self, id: u32, slots: EquipMask) -> Result<(Move, Item), Refusal> {
         let mut item = self.get(id)?.clone();
         if !fits(&item.stack, slots) {
@@ -554,8 +554,7 @@ impl Inventory {
                 (Some(new), Some(there)) => new & there != 0,
                 _ => {
                     let there = EquipMask::from_bits_retain(other.place);
-                    let same_hand = hand(slots).is_some() && hand(slots) == hand(there);
-                    same_hand || there.intersects(slots)
+                    needs_same_hand(slots, there) || there.intersects(slots)
                 }
             }
         });
