@@ -608,3 +608,32 @@ async fn the_end_of_reading_does_not_stop_a_walk() {
     let said = Told::Says(npc.id, npc.greeting.clone());
     assert_eq!(without_motions(received), [DONE, said]);
 }
+
+/// The client starts to read when it hears about that, whatever it did before.
+#[tokio::test]
+async fn what_the_player_did_before_the_client_heard_of_the_reading_does_not_end_it() {
+    for key in [None, Some(WALK_FORWARD)] {
+        let (test, mut ari, _, scroll) = ready_to_read().await;
+        let bo = test.server.add("bob", "Bo").await;
+        let mut bob = test.server.enter("bob", bo).await;
+        ari.pushed();
+        let control = control(&ari.send(use_it(scroll)).await, test.ari);
+        bob.pushed();
+        press(&mut ari, 1, key, control - 1).await;
+        test.server.wait(1);
+        assert_eq!(motions(&bob.pushed(), test.ari).len(), 0, "{key:?}");
+        assert!(stops(&ari.wake().await, test.ari), "{key:?}");
+        assert!(stops(&bob.pushed(), test.ari), "{key:?}");
+    }
+}
+
+/// The client knew about the reading, so the character moves there too.
+#[tokio::test]
+async fn moving_ends_the_reading_pose() {
+    let (test, mut ari, _, scroll) = ready_to_read().await;
+    let control = control(&ari.send(use_it(scroll)).await, test.ari);
+    press(&mut ari, 1, Some(WALK_FORWARD), control).await;
+    let received = ari.wake().await;
+    assert!(motions(&received, test.ari).is_empty());
+    assert_eq!(told_events(&received, GameEvent::MagicUpdateSpell), 1);
+}

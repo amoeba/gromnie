@@ -957,8 +957,11 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
+                // The client starts to read or walk any moment.
+                let reads_on = is_late && self.reads();
                 let motion = match self.walks_on && is_late {
-                    true => motion.standing(), // The client starts to walk any moment.
+                    _ if reads_on => self.state.motion,
+                    true => motion.standing(),
                     false => motion,
                 };
                 self.walks_on &= motion.is_standing();
@@ -969,7 +972,8 @@ impl Body {
                 };
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
-                let is_known = self.walks_on && self.state.sequences.gestures == gestures;
+                let goes_on = self.walks_on || reads_on;
+                let is_known = goes_on && self.state.sequences.gestures == gestures;
                 if self.resumes_at.is_none() && !is_known {
                     bump(&mut self.state.sequences.movement);
                     self.has_news = true;
@@ -1256,8 +1260,11 @@ impl Body {
     /// The character read enough. Returns what to tell its own client, unless the player
     /// had it do something else meanwhile.
     pub(crate) fn finish_reading(&mut self) -> Option<Snapshot> {
-        let reads = self.state.motion.forward == Some(Forward::Pose(Pose::READING));
-        reads.then(|| self.pose(None))
+        self.reads().then(|| self.pose(None))
+    }
+
+    fn reads(&self) -> bool {
+        self.state.motion.forward == Some(Forward::Pose(Pose::READING))
     }
 
     fn pose(&mut self, forward: Option<Forward>) -> Snapshot {
