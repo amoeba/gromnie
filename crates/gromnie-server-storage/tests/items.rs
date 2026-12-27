@@ -761,7 +761,7 @@ async fn a_bag_of_salvage_replaces_what_went_into_it() {
         let made = store.move_items(ari, &fill).await.unwrap().unwrap();
         let has = inventory(&*store, ari).await;
         let definition = definition(&*store, steel).await.unwrap().into();
-        let bag = Stack::with_own(&definition, 1, Some(5), Own::new(values)).unwrap();
+        let bag = Stack::with_own(&definition, 1, Some(5), Own::new(values.clone())).unwrap();
         let salvaged = has.salvage(&made.new_ids[..1], bag.clone()).unwrap();
         for ids in [&[][..], &[made.new_ids[0]; 2], &[LAST_ITEM_ID]] {
             assert!(has.salvage(ids, bag.clone()).is_err(), "{ids:?}");

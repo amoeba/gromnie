@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use asheron_rs::enums::{
     C2SMessage, ContractId, ContractStage, GameAction, GameEvent, PacketHeaderFlags, S2CMessage,
+    SkillId,
 };
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
@@ -2456,10 +2457,10 @@ async fn worker_d1_makes_things_out_of_items() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
-/// An item and a bag of salvage become a new bag, which has values of its own.
+/// An item and a bag of salvage become a new bag, which then makes some armor better.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]
-async fn worker_d1_salvages_items() {
+async fn worker_d1_salvages_and_tinkers_items() {
     require_worker();
 
     let persist = std::env::temp_dir().join(format!(
@@ -2492,6 +2493,7 @@ async fn worker_d1_salvages_items() {
             Some(100),
             Some("value=5000;material=64;workmanship=8;items=1"),
         ),
+        (415, None, Some("armor=130;workmanship=1")),
     ] {
         let sql =
             "INSERT INTO items (class, amount, owner, uses, own_values) VALUES (?1, 1, ?2, ?3, ?4)";
@@ -2499,6 +2501,17 @@ async fn worker_d1_salvages_items() {
         shard.execute(sql, values).unwrap();
         ids.push(u32::try_from(shard.last_insert_rowid()).unwrap());
     }
+    // So good at it that nothing goes wrong
+    let mut stats = CharacterStats::new();
+    for attribute in &mut stats.attributes {
+        attribute.innate = 4000;
+    }
+    let tinkering = skills::info(SkillId::ArmorTinkering as u32).unwrap();
+    let price = tinkering.training_cost;
+    stats.train_skill(tinkering, price, 1).unwrap();
+    let sql = "INSERT INTO character_stats (character_id, stats) VALUES (?1, ?2) ON CONFLICT (character_id) DO UPDATE SET stats = excluded.stats";
+    let stats = serde_json::to_string(&stats).unwrap();
+    shard.execute(sql, rusqlite::params![owner, stats]).unwrap();
     drop(shard);
 
     let (worker, udp) = start("salvage");
@@ -2506,7 +2519,7 @@ async fn worker_d1_salvages_items() {
     client.enter_as("ari", owner);
     let salvage = GameAction::InventoryCreateTinkeringTool as u32;
     client.send(0xF7B1, &words(&[0, salvage, ids[0], 2, ids[1], ids[2]]));
-    wait_for_items(&file, &[(20646, 1), (20993, 1)]).await;
+    wait_for_items(&file, &[(20646, 1), (415, 1), (20993, 1)]).await;
     let shard = rusqlite::Connection::open(&file).unwrap();
     let sql = "SELECT id, uses, own_values FROM items WHERE class = 20993";
     let (id, uses, own): (u32, u32, String) = shard
@@ -2519,6 +2532,14 @@ async fn worker_d1_salvages_items() {
         "{own}"
     );
     assert!(!own.starts_with("value=5000;"), "{own}");
+
+    let use_on = GameAction::InventoryUseWithTargetEvent as u32;
+    client.send(0xF7B1, &words(&[0, use_on, id, ids[3]]));
+    client.wait_for(b"Ari successfully applies the Steel Salvage (100)");
+    wait_for_items(&file, &[(20646, 1), (415, 1)]).await;
+    let sql = "SELECT own_values FROM items WHERE class = 415";
+    let own: String = shard.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(own, "armor=150;workmanship=1;tinkers=1;tinkerer=Ari");
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

@@ -83,12 +83,11 @@ pub struct Own {
 }
 
 impl Own {
-    /// `None` if there are no values.
+    /// `None` if there are no values, or if they couldn't be read again.
     pub fn new(values: Values) -> Option<Self> {
-        (values != Values::default()).then(|| Self {
-            text: values.clone().text().into(),
-            values,
-        })
+        let text = values.clone().text();
+        let own = Self::parse(&text.into())?;
+        (own.values == values).then_some(own)
     }
 
     pub(crate) fn parse(text: &Arc<str>) -> Option<Self> {
@@ -127,5 +126,50 @@ impl Own {
     /// `None` for one that the client doesn't know, too.
     pub(crate) fn material(&self) -> Option<MaterialType> {
         self.values.material?.try_into().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_read_as_they_were_written() {
+        let values = Values {
+            armor: Some(150),
+            tinkers: Some(1),
+            tinkerer: Some("Ari Al'Dun".into()),
+            ..Values::default()
+        };
+        let own = Own::new(values.clone()).unwrap();
+        assert_eq!(&**own.text(), "armor=150;tinkers=1;tinkerer=Ari Al'Dun");
+        assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+    }
+
+    #[test]
+    fn text_that_makes_no_sense_has_no_values() {
+        for text in [
+            "",
+            "tinkerer=",
+            "tinkerer=Ari;tinkerer=Bo",
+            "tinkers=Ari",
+            "tinkers=1;tinkers=2",
+            "color=1",
+        ] {
+            assert_eq!(Own::parse(&text.into()), None, "{text}");
+        }
+        assert_eq!(Own::new(Values::default()), None);
+    }
+
+    /// Nobody can have such a name, but it would hide the item.
+    #[test]
+    fn values_that_could_not_be_read_again_are_refused() {
+        for name in ["", "Ari;armor=9999"] {
+            let values = Values {
+                tinkerer: Some(name.into()),
+                ..Values::default()
+            };
+            assert_eq!(Own::new(values), None, "{name}");
+        }
     }
 }
