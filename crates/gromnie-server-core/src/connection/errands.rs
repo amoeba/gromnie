@@ -32,6 +32,11 @@ pub(super) enum Task {
     Move(Request),
     Give(InventoryGiveObjectRequest),
     Trade(u32),
+    /// Use this healing kit on this player.
+    Heal {
+        kit: u32,
+        patient: u32,
+    },
 }
 
 impl Task {
@@ -41,6 +46,7 @@ impl Task {
             Self::Move(request) => Goal::PickUp(request.item()),
             Self::Give(request) => Goal::Give(request.target_id.0),
             Self::Trade(with) => Goal::Trade(*with),
+            Self::Heal { patient, .. } => Goal::Heal(*patient),
         }
     }
 }
@@ -112,6 +118,7 @@ impl Connection {
             Task::Move(request) => self.do_item_move(request).await,
             Task::Give(request) => self.do_gift(request).await,
             Task::Trade(with) => self.do_open_trade(now, with),
+            Task::Heal { kit, patient } => self.do_start_healing(kit, patient).await,
         }
     }
 
@@ -221,7 +228,7 @@ impl Connection {
     /// In the captures, whatever didn't happen also ended with these reasons.
     fn build_undone(&mut self, task: &Task, reason: WeenieError) -> Vec<Vec<u8>> {
         match task {
-            Task::Use(_) => {
+            Task::Use(_) | Task::Heal { .. } => {
                 let mut outputs = self.build_error(reason);
                 outputs.extend(self.build_use_done(WeenieError::None));
                 outputs

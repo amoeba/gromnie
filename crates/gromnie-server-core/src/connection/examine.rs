@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 use asheron_rs::enums::{
     CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
-    PortalBitmask, PropertyBool, PropertyInt, PropertyString,
+    PortalBitmask, PropertyBool, PropertyFloat, PropertyInt, PropertyString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
@@ -26,6 +26,7 @@ use crate::world::Examined;
 // IdentifyResponseFlags.
 const INT_PROPERTIES: u32 = 0x0001;
 const BOOL_PROPERTIES: u32 = 0x0002;
+const FLOAT_PROPERTIES: u32 = 0x0004;
 const STRING_PROPERTIES: u32 = 0x0008;
 pub(super) const SPELL_BOOK: u32 = 0x0010;
 const CREATURE_PROFILE: u32 = 0x0100;
@@ -40,6 +41,7 @@ const CANNOT_BE_ATTACKED: i32 = 0x10;
 // How many buckets the client's hash tables have, as in retail captures.
 const INT_BUCKETS: u16 = 16;
 const BOOL_BUCKETS: u16 = 8;
+const FLOAT_BUCKETS: u16 = 8;
 const STRING_BUCKETS: u16 = 8;
 
 // The numbers of the options, from ACE's CharacterOption.
@@ -125,6 +127,21 @@ pub(super) fn properties(
         int_properties: Some(table(INT_BUCKETS, ints)),
         string_properties: (!strings.is_empty()).then(|| table(STRING_BUCKETS, strings)),
         ..nothing(target)
+    }
+}
+
+/// The same with these numbers too, if there are any.
+pub(super) fn with_floats(
+    answer: ItemSetAppraiseInfo,
+    floats: Vec<(PropertyFloat, f64)>,
+) -> ItemSetAppraiseInfo {
+    if floats.is_empty() {
+        return answer;
+    }
+    ItemSetAppraiseInfo {
+        flags: answer.flags | FLOAT_PROPERTIES,
+        float_properties: Some(table(FLOAT_BUCKETS, floats)),
+        ..answer
     }
 }
 

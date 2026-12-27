@@ -175,9 +175,10 @@ impl Inventory {
                 return Err(NoDeal::BadRequest);
             }
             let definition = &item.stack.definition;
+            let value = item.stack.unit_value();
             let is_wanted = definition.class != PYREAL
                 && definition.kind & terms.kinds != 0
-                && (terms.min_value..=terms.max_value).contains(&definition.value);
+                && (terms.min_value..=terms.max_value).contains(&value);
             if !is_wanted {
                 return Err(NoDeal::Unwanted);
             }
@@ -185,7 +186,7 @@ impl Inventory {
             if self.records.iter().any(|record| record.container == id) {
                 return Err(NoDeal::NotEmpty);
             }
-            let payout = payout(definition.value, amount, terms.rate).ok_or(NoDeal::Unwanted)?;
+            let payout = payout(value, amount, terms.rate).ok_or(NoDeal::Unwanted)?;
             total = total.checked_add(payout).ok_or(NoDeal::NoRoom)?;
             item.stack.amount = left;
             sold.push(item);
@@ -211,6 +212,21 @@ impl Inventory {
         let gifts = gifts.iter();
         let gifts = gifts.map(|gift| (gift.definition.clone(), gift.amount.into()));
         self.exchange(taken, &gifts.collect::<Vec<_>>())
+    }
+
+    /// Use an item once that's used up bit by bit. After the last time, it's gone.
+    pub fn use_once(&self, id: u32) -> Result<Exchange, NoDeal> {
+        let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+        let (left, _) = item.stack.uses().ok_or(NoDeal::BadRequest)?;
+        // All in a stack have the same number of uses left.
+        if item.stack.amount != 1 {
+            return Err(NoDeal::BadRequest);
+        }
+        match left.saturating_sub(1) {
+            0 => item.stack.amount = 0,
+            left => item.stack.uses = Some(left),
+        }
+        self.exchange(vec![item], &[])
     }
 
     /// Use up as much of both items as this says, by their IDs, for what it makes, if
@@ -278,6 +294,7 @@ impl Inventory {
                     stack: Stack {
                         definition: definition.clone(),
                         amount: one,
+                        uses: None,
                     },
                     container: 0,
                     place: 0,
@@ -407,6 +424,7 @@ mod tests {
         Stack {
             definition: definition(class),
             amount,
+            uses: None,
         }
     }
 
@@ -544,6 +562,7 @@ mod tests {
             amount: 70_000,
             container: 0,
             place: 1,
+            uses: None,
         }];
         let (inventory, _) = Inventory::new(records.clone(), &by_class(temporary().into()));
         let one = [(definition(APPLE), 1)];
@@ -725,6 +744,7 @@ mod tests {
             amount: 1,
             container: 0,
             place: 1,
+            uses: None,
         };
         let hidden = ItemRecord {
             id: 2,
@@ -829,6 +849,7 @@ mod tests {
             amount: 1,
             container: 0,
             place: 1,
+            uses: None,
         };
         let definitions = [(APPLE, dear)].into();
         let (inventory, _) = Inventory::new(vec![record], &definitions);

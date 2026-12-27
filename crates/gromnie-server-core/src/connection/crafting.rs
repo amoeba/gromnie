@@ -128,6 +128,7 @@ impl Connection {
     pub(super) fn is_busy(&self) -> bool {
         self.crafting.is_some()
             || self.meal.is_some()
+            || self.healing.is_some()
             || self.turning.is_some()
             || self.reading.is_some()
             || self.is_falling()
@@ -174,6 +175,10 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_USE_ON size={}", action_data.len()));
             return self.build_use_done(WeenieError::None);
         };
+        let (source, target) = (request.object_id.0, request.target_id.0);
+        if let Some(outputs) = self.start_healing(source, target).await {
+            return outputs;
+        }
         // Clients wait, but in the captures, retail said this to someone who was busy
         // with something else, and forgot about the second item. ACE says it here too.
         if self.is_busy() {
@@ -184,7 +189,6 @@ impl Connection {
         if self.is_ready_to_fight() {
             return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
         }
-        let (source, target) = (request.object_id.0, request.target_id.0);
         if let Err(reason) = self.attempt(source, target).await {
             return self.build_use_done(reason);
         }
@@ -305,8 +309,8 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
-        // As in ACE. Retail also had items to use on what isn't carried, such as
-        // healing kits and keys.
+        // As in ACE. Retail also had items to use on what isn't carried, such as keys.
+        // Healing kits are in `healing`.
         let carried = |id| inventory.carried(id).cloned();
         let (Ok(source), Ok(target)) = (carried(source), carried(target)) else {
             return Err(WeenieError::None);

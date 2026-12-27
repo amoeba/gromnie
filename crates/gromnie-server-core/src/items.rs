@@ -105,6 +105,9 @@ pub const STARTING_ITEMS: [NewItem; 3] = [
 pub struct Stack {
     pub(crate) definition: Arc<Definition>,
     pub(crate) amount: u16,
+    /// How often it can still be used. `None` if that's as often as a new one, or if
+    /// it isn't that kind of item.
+    pub(crate) uses: Option<u16>,
 }
 
 /// A number as retail wrote it: "1,500".
@@ -122,6 +125,7 @@ impl Stack {
         (1..=definition.max_stack).contains(&amount).then(|| Self {
             definition: Arc::new(definition),
             amount,
+            uses: None,
         })
     }
 
@@ -143,8 +147,29 @@ impl Stack {
         format!("{amount} {}", self.definition.plural())
     }
 
+    /// How often it can still be used, and how often a new one can, if it's used up bit
+    /// by bit.
+    pub fn uses(&self) -> Option<(u16, u16)> {
+        let max = self.definition.max_uses?;
+        Some((self.uses.unwrap_or(max), max))
+    }
+
+    /// What one of them is worth.
+    ///
+    /// Healing kits in the captures lost value with each use, in proportion: that's so
+    /// for all but 7 of 316 used ones. A Handy Healing Kit, worth 10, still had 9 after
+    /// one of its 20 uses.
+    pub(crate) fn unit_value(&self) -> u32 {
+        let value = self.definition.value;
+        let Some((left, max)) = self.uses().filter(|(left, max)| left < max) else {
+            return value;
+        };
+        // It's less than `value`.
+        (u64::from(value) * u64::from(left) / u64::from(max)) as u32
+    }
+
     pub(crate) fn value(&self) -> u32 {
-        self.definition.value.saturating_mul(self.amount.into())
+        self.unit_value().saturating_mul(self.amount.into())
     }
 
     /// Without what's in it, if it's a pack.
@@ -184,6 +209,8 @@ pub struct ItemRecord {
     pub container: u32,
     /// Items in a pack are in the order of these, and then of their IDs.
     pub place: u32,
+    /// `Stack::uses`
+    pub uses: Option<u16>,
 }
 
 impl ItemRecord {
@@ -194,6 +221,7 @@ impl ItemRecord {
         let stack = Stack {
             definition: definitions.get(&self.class)?.clone(),
             amount: u16::try_from(self.amount).ok()?,
+            uses: self.uses,
         };
         Some(Item {
             id: self.id,
@@ -214,6 +242,8 @@ pub struct GroundRow {
     pub location: String,
     /// `Spot::since`
     pub dropped_at: f64,
+    /// `Stack::uses`
+    pub uses: Option<u16>,
 }
 
 /// Where an item lies on the ground.
@@ -234,6 +264,7 @@ impl GroundRow {
             amount: self.amount,
             container: ON_GROUND,
             place: 0,
+            uses: self.uses,
         };
         let position = Position::from_text(&self.location)?;
         let spot = Spot {

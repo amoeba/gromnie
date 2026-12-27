@@ -1309,6 +1309,16 @@ impl Body {
         self.gesture_by_server(now, Gestures::enter_pk_lite)
     }
 
+    /// Use a healing kit. Returns the same as `gesture_by_server`.
+    pub(crate) fn heal(&mut self, now: f64, is_self: bool) -> Snapshot {
+        let gesture = if is_self {
+            Gestures::heal_self
+        } else {
+            Gestures::heal_other
+        };
+        self.gesture_by_server(now, gesture)
+    }
+
     /// Have the character make a gesture. If that happens too often, others don't see
     /// each time. Returns what to tell its own client.
     fn gesture_by_server(&mut self, now: f64, add: fn(&mut Gestures)) -> Snapshot {

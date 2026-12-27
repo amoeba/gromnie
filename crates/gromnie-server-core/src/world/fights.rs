@@ -145,6 +145,12 @@ pub(crate) enum Fight {
     /// How much the player's character has of a vital: its place in `Traits::vitals`, and
     /// the value.
     OwnVital(usize, u32),
+    /// Another player with this name used a healing kit on the player, for this much
+    /// health, or in vain.
+    Healed {
+        healer: String,
+        amount: Option<u32>,
+    },
     /// The player's swing is over, or didn't happen for this reason.
     Done(Option<WeenieError>),
     /// Something was hit. Everyone near sees that.
@@ -360,6 +366,16 @@ impl Session {
             if let Stage::Swinging(_, end) = attack.stage {
                 self.swung_at = end;
             }
+            self.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
+        }
+    }
+
+    /// Stop attacking at once for something else. As in retail, the client is told that
+    /// it's over even if there was no attack.
+    pub(super) fn drop_attack(&mut self) {
+        if self.attack.is_some() {
+            self.give_up();
+        } else {
             self.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
         }
     }

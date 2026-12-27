@@ -14,6 +14,8 @@ pub(crate) const NPC_RADIUS: f32 = 3.0;
 /// The same for picking something up, and for giving something to someone or trading
 /// with them. Retail walked players this close to anything and anyone.
 pub(crate) const ITEM_RADIUS: f32 = 0.6;
+/// The same for using a healing kit on someone: retail walked players right up to them.
+pub(crate) const HEALING_RADIUS: f32 = 0.0;
 
 /// What a player needs to be near for something.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +28,8 @@ pub(crate) enum Goal {
     Give(u32),
     /// To trade with this player
     Trade(u32),
+    /// To use a healing kit on this player
+    Heal(u32),
 }
 
 /// Why someone walks up to something. The client gets other numbers for each.
@@ -39,6 +43,7 @@ pub(crate) enum Manner {
     PickUp,
     Give,
     Trade,
+    Heal,
 }
 
 /// How far someone got.
@@ -80,6 +85,10 @@ impl Presence {
             Goal::Trade(id) => {
                 let at = self.place_of(state, &here, id)?;
                 (id, at, Manner::Trade, ITEM_RADIUS)
+            }
+            Goal::Heal(id) => {
+                let at = self.place_of(state, &here, id)?;
+                (id, at, Manner::Heal, HEALING_RADIUS)
             }
         };
         Some(Way {
