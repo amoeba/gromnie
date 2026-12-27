@@ -4,21 +4,25 @@
 //! All of this is what retail servers sent in January 2017.
 
 use asheron_rs::enums::{
-    AttackConditionsMask, AttackHeight, CharacterOptions1, CombatMode, DamageType, GameEvent,
-    PropertyInt, Sound, WeenieError,
+    AttackConditionsMask, AttackHeight, CharacterOptions1, ChatFragmentType, CombatMode,
+    DamageType, GameEvent, GameMessageGroup, PropertyInt, S2CMessage, Sound, WeenieError,
 };
 use asheron_rs::gameactions::{CombatChangeCombatMode, CombatTargetedMeleeAttack};
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleCommenceAttackEvent, CombatHandleDefenderNotificationEvent,
     CombatHandleEvasionAttackerNotificationEvent, CombatHandleEvasionDefenderNotificationEvent,
-    CombatHandleVictimNotificationEventOther,
+    CombatHandleVictimNotificationEventOther, CombatHandleVictimNotificationEventSelf,
 };
+use asheron_rs::messages::s2c::CombatHandlePlayerDeathEvent;
+use asheron_rs::types::ObjectId;
 
 use super::Connection;
 use super::items::parse;
 use crate::experience::CharacterStats;
+use crate::protocol::encode_message;
 use crate::world::fights::Fight;
+use crate::world::player_deaths::Fall;
 
 /// The number of the option to attack until the player stops, from ACE's
 /// CharacterOption.
@@ -32,6 +36,10 @@ const WOUND_VOLUME: f32 = 1.0;
 /// no names for these. There are four for each height, from low to high: left back,
 /// left front, right back and right front.
 const SPLATTER: i32 = 0x5B;
+
+/// ACE's `PlayScript.ShieldUpBlue`, which asheron-rs has no name for. The captures have
+/// it too, whenever the lifestone protected a player.
+const SHIELD: i32 = 0x33;
 
 /// The first set of all of a player's options, with only the one about attacks.
 pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
@@ -74,6 +82,9 @@ impl Connection {
             ));
             return Vec::new();
         };
+        if self.is_falling() {
+            return self.build_error(WeenieError::YoureTooBusy);
+        }
         let now = (self.now_fn)();
         let is_busy = self.turning.is_some() || self.reading.is_some();
         if is_busy && mode != CombatMode::NON_COMBAT {
@@ -219,6 +230,48 @@ impl Connection {
                 ));
                 outputs
             }
+            Fight::Fell(Fall { message, state }) => {
+                let mut outputs = self.build_event(
+                    GameEvent::CombatHandleVictimNotificationEventSelf,
+                    &CombatHandleVictimNotificationEventSelf { message },
+                );
+                outputs.extend(self.build_own_motion(&state, &state.motion));
+                outputs.extend(self.forget_errand());
+                outputs
+            }
+            Fight::PlayerDied {
+                message,
+                killed,
+                killer,
+            } => {
+                let payload = encode_message(&CombatHandlePlayerDeathEvent {
+                    message,
+                    killed_id: ObjectId(killed),
+                    killer_id: ObjectId(killer),
+                });
+                self.build_s2c_message_in_group(
+                    S2CMessage::CombatHandlePlayerDeathEvent as u32,
+                    &payload,
+                    GameMessageGroup::UIQueue,
+                )
+            }
+            Fight::Shielded(player) => {
+                let mut outputs = Vec::new();
+                if player == self.actor_identity().0 {
+                    outputs = self.build_error(WeenieError::LifestoneMagicProtectsYou);
+                }
+                outputs.extend(self.build_script(player, SHIELD, 1.0));
+                outputs
+            }
+            Fight::Unprotected { by_acting } => {
+                // Both are in the captures.
+                let text = if by_acting {
+                    "Your actions have dispelled the Lifestone's magic!"
+                } else {
+                    "You're no longer protected by the Lifestone's magic!"
+                };
+                self.build_typed_textbox_string(text, ChatFragmentType::Magic)
+            }
             Fight::Evaded(attacker_name) => self.build_event(
                 GameEvent::CombatHandleEvasionDefenderNotificationEvent,
                 &CombatHandleEvasionDefenderNotificationEvent { attacker_name },
@@ -251,7 +304,7 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
-    use asheron_rs::enums::{CurVitalId, S2CMessage};
+    use asheron_rs::enums::CurVitalId;
 
     use super::*;
 

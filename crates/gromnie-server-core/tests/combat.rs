@@ -17,16 +17,18 @@ use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
     CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
-    CombatQueryHealthResponse, LoginPlayerDescription,
+    CombatHandleVictimNotificationEventSelf, CombatQueryHealthResponse, CommunicationWeenieError,
+    LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
-    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, ItemDeleteObject,
-    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2nd,
+    CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
+    EffectsSoundEvent, ItemCreateObject, ItemDeleteObject, MovementPositionEvent,
+    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2nd,
     QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt,
     QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
-use common::allegiance::{SET_OPTION, events, words};
+use common::allegiance::{SET_OPTION, TEXT, events, words};
 use common::items::{
     APPLE, BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, give, put, read, stand_at,
     wanting, wear,
@@ -47,6 +49,10 @@ const HURT: u32 = GameEvent::CombatHandleDefenderNotificationEvent as u32;
 const EVADED: u32 = GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32;
 const OWN_LEVEL: u32 = 0x02E9;
 const KILLED: u32 = GameEvent::CombatHandleVictimNotificationEventOther as u32;
+const SLAIN: u32 = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+const DEATH: u32 = 0x019E;
+const TELEPORT: u32 = 0xF751;
+const ERROR: u32 = GameEvent::CommunicationWeenieError as u32;
 const INT64: u32 = 0x02CF;
 const CREATE: u32 = 0xF745;
 const DELETE: u32 = 0xF747;
@@ -1121,4 +1127,202 @@ async fn a_client_that_leaves_slowly_leaves_experience_to_the_next_one() {
     new.enter(id).await;
     closed.await;
     assert_eq!(experience(&new.woken().await), [2000]);
+}
+
+/// A drudge that always hits, and kills whoever it hits.
+fn killer() -> MonsterRecord {
+    let mut drudge = MonsterRecord {
+        melee_attack: 1000,
+        ..fighter()
+    };
+    for attack in &mut drudge.attacks {
+        attack.damage = 1000.0;
+    }
+    drudge
+}
+
+/// Stay close to a monster until it kills the character. Returns what the player was
+/// told.
+fn get_killed(server: &Server, player: &mut Player) -> Vec<Received> {
+    let mut received = Vec::new();
+    for _ in 0..10 {
+        received.extend(pass(server, player, 1));
+        if !events(&received, SLAIN).is_empty() {
+            return received;
+        }
+    }
+    panic!("nobody died");
+}
+
+fn errors(received: &[Received]) -> Vec<WeenieError> {
+    let errors = events(received, ERROR);
+    let errors = errors.iter().map(|it| read(it));
+    errors
+        .map(|it: CommunicationWeenieError| it.type_)
+        .collect()
+}
+
+fn texts(received: &[Received]) -> Vec<String> {
+    let texts = all::<CommunicationTextboxString>(received, TEXT).into_iter();
+    texts.map(|it| it.text).collect()
+}
+
+/// Where a client is told that a character is now.
+fn place(received: &[Received], id: u32) -> Option<[f32; 3]> {
+    let places = all::<MovementPositionEvent>(received, 0xF748).into_iter();
+    let place = places.filter(|it| it.object_id.0 == id).next_back()?;
+    let place = place.position.origin.location;
+    Some([place.x, place.y, place.z])
+}
+
+/// All three vitals, as the client is told about them: the latest of each.
+fn own_vitals(received: &[Received]) -> [Option<u32>; 3] {
+    let told = all::<QualitiesPrivateUpdateAttribute2ndLevel>(received, OWN_LEVEL);
+    let keys = [
+        CurVitalId::CurrentHealth,
+        CurVitalId::CurrentStamina,
+        CurVitalId::CurrentMana,
+    ];
+    keys.map(|key| Some(told.iter().rfind(|it| it.key == key)?.value))
+}
+
+const NEXT_TO_SPAWN: [f32; 3] = [SPAWN[0] - 1.0, SPAWN[1], SPAWN[2]];
+
+#[tokio::test]
+async fn a_player_dies_and_comes_back() {
+    let monster = killer();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    bo.send(stand_at(2, [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]]))
+        .await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(stand_at(2, NEXT_TO_SPAWN)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    bo.pushed();
+    let received = get_killed(&server, &mut ari);
+    let seen = bo.pushed();
+
+    assert_eq!(own_health(&received).last(), Some(&0));
+    let slain = events(&received, SLAIN);
+    assert_eq!(slain.len(), 1);
+    let text = read::<CombatHandleVictimNotificationEventSelf>(&slain[0]).message;
+    assert!(text.contains("Drudge Skulker"), "{text}");
+    assert!(events(&seen, SLAIN).is_empty());
+    // That's instead of the message about a hit.
+    assert!(events(&received, HURT).is_empty());
+    for received in [&received, &seen] {
+        let deaths: Vec<CombatHandlePlayerDeathEvent> = all(received, DEATH);
+        assert_eq!(deaths.len(), 1);
+        assert_eq!(deaths[0].killed_id.0, id);
+        assert_eq!(deaths[0].killer_id.0, monster.id);
+        let text = &deaths[0].message;
+        assert!(text.contains("Drudge Skulker"), "{text}");
+        // They fall in the stance that they were in.
+        let motion = free_motions(received, id).pop().unwrap();
+        assert_eq!(motion.state.forward_command, Some(Command::Dead));
+        assert_eq!(motion.stance, StanceMode::HandCombat);
+        assert!(all::<EffectsSoundEvent>(received, SOUND).len() == 1);
+    }
+
+    // They come back where they started, after 1.1 seconds.
+    let received = pass(&server, &mut ari, 2);
+    assert_eq!(
+        opcodes(&received)
+            .iter()
+            .filter(|it| **it == TELEPORT)
+            .count(),
+        1
+    );
+    assert_eq!(place(&received, id), Some(SPAWN));
+    // 75% of 55, 60 and 60
+    let vitals = own_vitals(&received);
+    assert_eq!(vitals[0], Some(41));
+    let motion = free_motions(&received, id).pop().unwrap();
+    assert_eq!(motion.stance, StanceMode::NonCombat);
+    assert_eq!(motion.state.forward_command, None);
+    ari.send(loaded()).await;
+
+    // The lifestone protects them, although this monster goes on attacking.
+    let received = pass(&server, &mut ari, 20);
+    assert!(!swings(&received, monster.id).is_empty());
+    let protected = errors(&received);
+    assert!(!protected.is_empty());
+    assert!(
+        protected
+            .iter()
+            .all(|it| *it == WeenieError::LifestoneMagicProtectsYou)
+    );
+    let scripts: Vec<EffectsPlayScriptType> = all(&received, SCRIPT);
+    assert_eq!(scripts.len(), protected.len());
+    for script in scripts {
+        // As in the captures
+        assert_eq!((script.object_id.0, script.script_type), (id, 0x33));
+        assert_eq!(script.speed, 1.0);
+    }
+    assert!(own_health(&received).iter().all(|health| *health >= 41));
+
+    // That ends after a minute.
+    let received = pass(&server, &mut ari, 45);
+    let end = "You're no longer protected by the Lifestone's magic!";
+    assert_eq!(texts(&received), [end]);
+    assert_eq!(events(&received, SLAIN).len(), 1);
+}
+
+#[tokio::test]
+async fn attacking_ends_the_protection_of_the_lifestone() {
+    let monster = killer();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, _) = enter(&server, "ari").await;
+    get_killed(&server, &mut ari);
+    pass(&server, &mut ari, 2);
+    ari.send(loaded()).await;
+    let mut received = ari.send(change_mode(CombatMode::MELEE)).await;
+    assert_eq!(texts(&received), Vec::<String>::new());
+    received.extend(ari.send(attack(monster.id, AttackHeight::High, 0.0)).await);
+    received.extend(get_killed(&server, &mut ari));
+    let end = "Your actions have dispelled the Lifestone's magic!";
+    assert_eq!(texts(&received), [end]);
+}
+
+/// Whoever closes their client doesn't get away.
+#[tokio::test]
+async fn a_player_who_leaves_while_they_fall_comes_back_like_others() {
+    let monster = killer();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(stand_at(2, NEXT_TO_SPAWN)).await;
+    get_killed(&server, &mut ari);
+    ari.log_off().await;
+    let received = ari.enter(id).await;
+    let description: LoginPlayerDescription = read(&events(&received, DESCRIPTION)[0]);
+    let health = description.qualities.attributes.unwrap().health.unwrap();
+    assert_eq!(health.current, 41);
+    let new = all::<ItemCreateObject>(&received, CREATE).into_iter();
+    let own = new.filter(|it| it.object_id.0 == id).next_back().unwrap();
+    let place = own.physics_description.position.unwrap().frame.origin;
+    assert_eq!([place.x, place.y, place.z], SPAWN);
+}
+
+#[tokio::test]
+async fn the_dead_do_nothing() {
+    let monster = killer();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    bo.send(stand_at(2, [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]]))
+        .await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    get_killed(&server, &mut ari);
+    bo.pushed();
+    let busy = [WeenieError::YoureTooBusy];
+    let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+    let received = ari.send(recall).await;
+    assert_eq!(errors(&received), busy);
+    assert!(!opcodes(&received).contains(&TELEPORT));
+    let received = ari.send(change_mode(CombatMode::MELEE)).await;
+    assert_eq!(errors(&received), busy);
+    ari.send(stand_at(3, NEXT_TO_SPAWN)).await;
+    let received = ari.send(attack(monster.id, AttackHeight::High, 0.0)).await;
+    assert!(swings(&received, id).is_empty());
+    let seen = bo.pushed();
+    assert!(motions(&seen, id).is_empty() && place(&seen, id).is_none());
 }

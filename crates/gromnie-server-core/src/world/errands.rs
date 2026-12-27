@@ -131,7 +131,8 @@ impl Presence {
         else {
             return false;
         };
-        let Some(session) = state.sessions.get_mut(&self.character) else {
+        let session = state.sessions.get_mut(&self.character);
+        let Some(session) = session.filter(|it| !it.is_falling()) else {
             return false;
         };
         session.give_up();

@@ -25,6 +25,7 @@ use crate::items::deals::NoDeal;
 use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::recipes::{Outcome, Recipe, describe};
+use crate::world::Presence;
 use crate::world::examine::roll;
 
 /// The number of the option to see the chance first, from ACE's CharacterOption.
@@ -125,7 +126,15 @@ enum Decision<'a> {
 impl Connection {
     /// Whether the character does something that has to be over before anything like it.
     pub(super) fn is_busy(&self) -> bool {
-        self.crafting.is_some() || self.turning.is_some() || self.reading.is_some()
+        self.crafting.is_some()
+            || self.turning.is_some()
+            || self.reading.is_some()
+            || self.is_falling()
+    }
+
+    /// Whether the character just died, and can't do anything until it's back.
+    pub(super) fn is_falling(&self) -> bool {
+        self.presence.as_ref().is_some_and(Presence::is_falling)
     }
 
     /// Use an item on another. The client waits until it's told that this is done,
