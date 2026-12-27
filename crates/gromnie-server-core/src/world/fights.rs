@@ -355,12 +355,6 @@ impl State {
             }
             return false;
         }
-        // They can ask for more power on the way.
-        let full = session.swung_at + f64::from(attack.order.power);
-        if matches!(attack.stage, Stage::Approaching) && !is_due(full, now) {
-            attack.stage = Stage::Waiting(full);
-            return false;
-        }
         let swing = swing(&attack.order.height, attack.order.power);
         let quickness = session.details.traits.attributes[QUICKNESS];
         let speed = swing_speed(quickness, UNARMED_TIME);
@@ -522,14 +516,9 @@ impl Presence {
                 attack.next = Some(order);
                 attack.is_cancelled = false;
             }
-            Some(attack)
-                if matches!(attack.stage, Stage::Approaching) && attack.order.target == target =>
-            {
-                attack.order = order;
-                attack.next = None;
-            }
-            // It didn't start yet, or the player is on the way to something else, so
-            // this one replaces it.
+            // It didn't start yet, or the player is still on the way, so this one
+            // replaces it. The client may have got stuck, so it's told to walk again
+            // even if it's the same target.
             attack => {
                 // The client's power bar fills after each swing, so nobody has more
                 // power than this sooner.
@@ -808,7 +797,10 @@ mod tests {
             player.attack(0.0, id, AttackHeight::High, 0.0);
             told[0] += count(&fights(&mut player, 0.0), approaches);
         }
-        assert_eq!(told[0], 1, "the player is on the way already");
+        // The client may have got stuck, so asking again gets it to walk again. If the
+        // player steers, it cancels the attack (`TakeControlFromServer` in ACCmdInterp.c
+        // of the client from September 2013, in Mag-nus/acclient-AI-RE at 6d74cf5).
+        assert_eq!(told[0], 1000);
         for _ in 0..1000 {
             player.stop_attacking();
             player.attack(0.0, id, AttackHeight::High, 0.0);
