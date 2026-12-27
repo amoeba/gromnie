@@ -16,6 +16,7 @@ use common::*;
 use gromnie_server_core::store::Store;
 
 const LETTER: u32 = 30492;
+const BOOK: u32 = 364;
 
 /// Two players next to each other, and what the first one does.
 struct Scene {
@@ -315,6 +316,54 @@ async fn locks_end_with_an_error_or_when_cancelled() {
         for (other, id) in &mut others {
             let mut entering: Later<_> = Box::pin(other.enter(*id));
             assert!(entered(&poll_once(&mut entering).unwrap()));
+        }
+    }
+}
+
+/// What a player wrote in a book, and what's inscribed on it.
+async fn written(test: &Test, book: u32) -> (Vec<String>, String) {
+    let store = &test.store.inner;
+    let pages = store.item_pages(book).await.unwrap().into_iter();
+    let inscription = store.inscription(book).await.unwrap();
+    let text = inscription.map(|inscription| inscription.text);
+    (
+        pages.map(|page| page.text).collect(),
+        text.unwrap_or_default(),
+    )
+}
+
+/// The other player agrees to a book as it is. So nothing that the old connection
+/// still writes can change one that the new connection offers.
+#[tokio::test]
+async fn nobody_writes_in_a_book_that_a_new_client_offers() {
+    let add = |book| action(GameAction::WritingBookAddPage, &[book]);
+    let messages: [&dyn Fn(u32) -> Vec<u8>; 2] = [&add, &|book| inscribe(book, "Mine")];
+    for (kind, message) in messages.into_iter().enumerate() {
+        let mut has_waited = false;
+        for uses in 0.. {
+            let (test, mut ari, mut bob, bo, _) = meet().await;
+            let book = test.give(BOOK, 1).await;
+            let before = written(&test, book).await;
+            let mut other = test.server.log_in("alice").await;
+            let writing = ari.send(message(book));
+            let Ok(writing) = test.store.pause_after(uses, writing) else {
+                assert!(has_waited, "{kind}: nothing is safe from a takeover");
+                assert_ne!(written(&test, book).await, before, "nothing happened");
+                break;
+            };
+            let offering = async {
+                assert!(entered(&other.enter(test.ari).await));
+                bob.pushed();
+                other.pushed();
+                other.send(open(bo)).await;
+                let offered = tell(&mut other, offer(book)).await;
+                assert_eq!(offered, [Told::Offers(book)], "{kind}");
+                written(&test, book).await
+            };
+            let (_, offered, waited) = interrupt(writing, offering).await;
+            has_waited |= waited;
+            let now = written(&test, book).await;
+            assert_eq!(now, offered, "{kind} after {uses} uses");
         }
     }
 }

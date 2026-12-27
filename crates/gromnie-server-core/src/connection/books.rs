@@ -377,7 +377,7 @@ impl Connection {
             return Some((number, Added::Refused));
         }
         let add = PageChange::Add { author };
-        match self.store_page(character_id, id, number, add).await {
+        match self.store_page(character_id, id, number, add, false).await {
             true => Some((number, Added::Yes)),
             false => Some((number, Added::Failed)),
         }
@@ -517,7 +517,8 @@ impl Connection {
                 return false;
             }
         }
-        self.store_page(character_id, id, number, change).await
+        self.store_page(character_id, id, number, change, is_blank)
+            .await
     }
 
     /// The book that a player wants to change, if they carry it.
@@ -529,7 +530,21 @@ impl Connection {
         self.find_book(character_id, id).await.ok().flatten()
     }
 
-    async fn store_page(&self, owner: u32, id: u32, number: u32, change: PageChange<'_>) -> bool {
+    /// Returns whether it's stored. Only a blank page can change during a trade.
+    async fn store_page(
+        &self,
+        owner: u32,
+        id: u32,
+        number: u32,
+        change: PageChange<'_>,
+        is_blank: bool,
+    ) -> bool {
+        // Another connection may play the character now, and offer the book.
+        let clock = &*self.now_fn;
+        let _locks = self.world.lock_characters(&[owner], clock).await;
+        if self.world.is_offered(owner, id) && !is_blank {
+            return false;
+        }
         match self.store.change_page(owner, id, number, change).await {
             Ok(changed) => changed,
             Err(err) => {

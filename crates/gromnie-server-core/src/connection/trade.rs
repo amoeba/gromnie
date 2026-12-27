@@ -141,6 +141,8 @@ impl Connection {
 
     async fn offer(&mut self, id: u32) -> Result<(), NoOffer> {
         let (character_id, _) = self.actor_identity();
+        // Someone may still be changing it, such as by putting a gift in it.
+        let _locks = self.lock_items(None).await.ok_or(NoOffer::NoTrade)?;
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(NoOffer::NotTheirs)?;
         let item = inventory.carried(id).cloned();
