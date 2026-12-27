@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    AttackHeight, ChatFragmentType, CombatMode, Command, CurVitalId, GameAction, GameEvent,
-    ObjectDescriptionFlag, PropertyInt, S2CMessage, Sound, WeenieError, WeenieErrorWithString,
+    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, CurVitalId,
+    GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage, Sound, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -23,8 +24,8 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
-    EffectsSoundEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
-    QualitiesPrivateUpdateInt, QualitiesUpdateInt,
+    EffectsSoundEvent, ItemSetState, MovementSetObjectMovement,
+    QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt, QualitiesUpdateInt,
 };
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, words};
@@ -34,6 +35,7 @@ use common::looks::object;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::Stack;
+use gromnie_server_core::portals::{PortalRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const TEXT: u32 = 0xF7E0;
@@ -664,8 +666,279 @@ async fn attacking_tells_nothing_about_those_out_of_sight() {
     assert_eq!(done(&received), [WeenieError::ActionCancelled as u32]);
 }
 
+/// The first attacks the second until it hits once. Returns when that was.
+async fn hit(server: &Server, by: &mut Player, target: &mut Player, target_id: u32) -> f64 {
+    by.send(change_mode(CombatMode::MELEE)).await;
+    by.send(attack(target_id)).await;
+    for _ in 0..200 {
+        let [_, told] = pass(server, 1, [&mut *by, &mut *target]);
+        let hurt: Vec<CombatHandleDefenderNotificationEvent> =
+            all(&told, GameEvent::CombatHandleDefenderNotificationEvent);
+        if !hurt.is_empty() {
+            by.send(game_action(GameAction::CombatCancelAttack as u32, &[]))
+                .await;
+            by.send(change_mode(CombatMode::NON_COMBAT)).await;
+            return server.now();
+        }
+    }
+    panic!("nobody was hit");
+}
+
+fn errors(received: &[Received]) -> Vec<WeenieError> {
+    let errors = all(received, GameEvent::CommunicationWeenieError).into_iter();
+    errors
+        .map(|it: CommunicationWeenieError| it.type_)
+        .collect()
+}
+
+const RECALLS: [GameAction; 3] = [
+    GameAction::CharacterTeleToLifestone,
+    GameAction::HouseTeleToHouse,
+    GameAction::CharacterTeleToMarketplace,
+];
+const TELEPORT: u32 = 0xF751;
+const TOO_RECENTLY: [WeenieError; 1] = [WeenieError::YouHaveBeenInPKBattleTooRecently];
+
+/// A server with a portal 2 m from where players start.
+fn with_portal() -> (Server, u32) {
+    let [cave, _] = temporary();
+    let id = cave.id;
+    let near = PortalRecord {
+        cell: 0xA9B4_0019,
+        x: 86.0,
+        y: 7.1,
+        z: 94.005,
+        ..cave
+    };
+    let store = MemoryStore::new().with_portals(vec![near]);
+    (Server::with_store(Arc::new(store)), id)
+}
+
+async fn go_through(player: &mut Player, portal: u32) -> Vec<Received> {
+    let mut received = player
+        .send(game_action(
+            GameAction::InventoryUseEvent as u32,
+            &words(&[portal]),
+        ))
+        .await;
+    received.extend(player.wake().await);
+    received
+}
+
+/// In the captures, portals refused players for up to 19.8 seconds after a hit. That
+/// recalls do too is from ACE.
+#[tokio::test]
+async fn nobody_gets_away_for_20_seconds_after_a_hit() {
+    let (server, portal) = with_portal();
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    let at = hit(&server, &mut ari, &mut bo, bo_id).await;
+    for player in [&mut ari, &mut bo] {
+        for recall in RECALLS {
+            let received = player.send(game_action(recall as u32, &[])).await;
+            assert_eq!(errors(&received), TOO_RECENTLY);
+            assert!(!opcodes(&received).contains(&TELEPORT));
+        }
+        let received = go_through(player, portal).await;
+        assert_eq!(errors(&received), TOO_RECENTLY);
+        assert!(!opcodes(&received).contains(&TELEPORT));
+    }
+    // Not even just before it's over.
+    server.wait((at + 19.0 - server.now()) as u64);
+    let recall = || game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+    assert_eq!(errors(&ari.send(recall()).await), TOO_RECENTLY);
+
+    server.wait(2);
+    let received = ari.send(recall()).await;
+    assert_eq!(errors(&received), []);
+    let texts = common::allegiance::texts(&received);
+    assert_eq!(texts, ["Ari is recalling to the lifestone."]);
+    let received = go_through(&mut bo, portal).await;
+    assert!(opcodes(&received).contains(&TELEPORT));
+}
+
+/// As in ACE, only the start of a recall counts.
+#[tokio::test]
+async fn a_hit_does_not_stop_a_recall() {
+    let server = Server::new();
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    let mut hits = 0;
+    // Each time, it can miss for 15 seconds.
+    for _ in 0..20 {
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+        let started = bo.send(recall).await;
+        assert_eq!(errors(&started), []);
+        ari.send(attack(bo_id)).await;
+        let [_, told] = pass(&server, 15, [&mut ari, &mut bo]);
+        let hurt: Vec<CombatHandleDefenderNotificationEvent> =
+            all(&told, GameEvent::CombatHandleDefenderNotificationEvent);
+        hits = hurt.len();
+        ari.send(change_mode(CombatMode::NON_COMBAT)).await;
+        assert!(opcodes(&bo.woken().await).contains(&TELEPORT));
+        bo.send(loaded()).await;
+        if hits > 0 {
+            break;
+        }
+        pass(&server, 20, [&mut ari, &mut bo]);
+    }
+    assert!(hits > 0);
+}
+
+const SET_STATE: u32 = 0xF74B;
+const LOGGED_OFF: u32 = 0xF653;
+const DELETED: u32 = 0xF747;
+
+/// What a client is told about someone who logs off slowly.
+#[derive(Debug, PartialEq)]
+enum Slowly {
+    Reads(String),
+    /// Whether they're frozen now.
+    Frozen(bool),
+    Stands,
+    LogsOut,
+    Gone,
+}
+
+/// This leaves out what has nothing to do with it.
+fn slowly(received: &[Received], id: u32) -> Vec<Slowly> {
+    let one = |(opcode, payload): &Received| {
+        Some(match *opcode {
+            TEXT => {
+                let text: CommunicationTextboxString = read(payload);
+                assert_eq!(text.type_, ChatFragmentType::Default, "{text:?}");
+                Slowly::Reads(text.text)
+            }
+            SET_STATE => {
+                let state: ItemSetState = read(payload);
+                assert_eq!(state.object_id.0, id);
+                Slowly::Frozen(match state.new_state.bits() {
+                    0x0140_0408 => true,
+                    0x0040_0408 => false,
+                    other => panic!("{other:x}"),
+                })
+            }
+            MOTION => {
+                let motion: MovementSetObjectMovement = read(payload);
+                let MovementData::Type0(data) = &motion.movement_data else {
+                    panic!("{motion:?}");
+                };
+                assert_eq!((motion.object_id.0, data.autonomous), (id, 0));
+                match &data.state.commands[..] {
+                    [] => Slowly::Stands,
+                    [command] => {
+                        assert_eq!(command.command_id, Command::LogOut);
+                        Slowly::LogsOut
+                    }
+                    _ => panic!("{data:?}"),
+                }
+            }
+            LOGGED_OFF | DELETED => Slowly::Gone,
+            _ => return None,
+        })
+    };
+    received.iter().filter_map(one).collect()
+}
+
+/// All of it is from the captures, where it took 25.0 to 25.1 seconds.
+#[tokio::test]
+async fn logging_off_after_a_hit_takes_20_seconds_longer() {
+    let server = Server::new();
+    let (mut ari, ari_id, mut bo, bo_id) = rivals(&server).await;
+    let at = hit(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 1, [&mut ari, &mut bo]);
+    server.wait((at + 119.0 - server.now()) as u64);
+    ari.pushed();
+    bo.pushed();
+
+    let received = ari.start_log_off().await;
+    let text = "Beginning delayed player killer logoff...".to_owned();
+    use Slowly::*;
+    assert_eq!(
+        slowly(&received, ari_id),
+        [Reads(text), Stands, Frozen(true)]
+    );
+    let mut seen = slowly(&bo.pushed(), ari_id);
+    seen.sort_by_key(|it| *it != Stands); // Clients can take them in any order.
+    assert_eq!(seen, [Stands, Frozen(true)]);
+
+    // They can only talk, and asking again changes nothing.
+    assert_eq!(ari.start_log_off().await, []);
+    let recall = game_action(GameAction::CharacterTeleToMarketplace as u32, &[]);
+    assert_eq!(ari.send(recall).await, []);
+    let [own, others] = pass(&server, 19, [&mut ari, &mut bo]);
+    assert_eq!(slowly(&own, ari_id), []);
+    assert_eq!(slowly(&others, ari_id), []);
+
+    let [own, others] = pass(&server, 1, [&mut ari, &mut bo]);
+    assert_eq!(slowly(&own, ari_id), [Frozen(false), LogsOut]);
+    assert_eq!(slowly(&others, ari_id), [Frozen(false), LogsOut]);
+    let [own, others] = pass(&server, 4, [&mut ari, &mut bo]);
+    assert_eq!(slowly(&own, ari_id), []);
+    assert_eq!(slowly(&others, ari_id), []);
+    let [own, others] = pass(&server, 1, [&mut ari, &mut bo]);
+    assert_eq!(slowly(&own, ari_id), [Gone]);
+    assert_eq!(slowly(&others, ari_id), [Gone]);
+
+    // By now, the hit was more than 2 minutes ago.
+    let received = bo.start_log_off().await;
+    assert_eq!(slowly(&received, bo_id), [LogsOut]);
+}
+
+/// Closing the client is no way out, and neither is coming back at once.
+#[tokio::test]
+async fn losing_the_connection_after_a_hit_takes_as_long() {
+    let server = Server::new();
+    let in_world = CharacterErrorType::EnterGameCharacterInWorld as u32;
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    // The first connection may not know yet that it's lost.
+    for is_known in [true, false] {
+        hit(&server, &mut ari, &mut bo, bo_id).await;
+        ari.pushed();
+        if is_known {
+            bo.conn.close().await;
+        }
+        let mut again = server.log_in("Bo").await;
+        assert_eq!(error(&again.enter(bo_id).await), in_world);
+        let seen = ari.pushed();
+        if is_known {
+            assert!(slowly(&seen, bo_id).contains(&Slowly::Frozen(true)));
+        } else {
+            // They look like someone else, as with anyone whom another connection plays.
+            let state = &object(&seen, bo_id).unwrap().physics_description.state;
+            assert_eq!(state.bits(), 0x0140_0408);
+        }
+        let [_, _] = pass(&server, 19, [&mut ari, &mut again]);
+        assert_eq!(error(&again.enter(bo_id).await), in_world);
+        pass(&server, 6, [&mut ari, &mut again]);
+        assert!(entered(&again.enter(bo_id).await));
+        again.send(loaded()).await;
+        bo = again;
+        assert_eq!(status_of(&mut bo, bo_id).await, Some(NOT_A_KILLER));
+        turn(&mut bo).await;
+    }
+}
+
+/// Whoever loses isn't a killer anymore. In the captures, they recalled 10 seconds later.
+#[tokio::test]
+async fn the_loser_does_not_have_to_wait() {
+    let server = Server::new();
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+    bo.send(loaded()).await;
+    let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+    assert_eq!(errors(&bo.send(recall.clone()).await), []);
+    assert_eq!(errors(&ari.send(recall).await), TOO_RECENTLY);
+    let received = bo.start_log_off().await;
+    assert_eq!(slowly(&received, bo_id), [Slowly::LogsOut]);
+}
+
 #[test]
 fn values_have_the_numbers_of_retail_captures() {
+    assert_eq!(TOO_RECENTLY.map(|it| it as u32), [0x4CC]);
+    assert_eq!(Command::LogOut as u16, 0x11E);
+    assert_eq!(CharacterErrorType::EnterGameCharacterInWorld as u32, 0xD);
     assert_eq!(GameAction::CharacterEnterPKLite as u32, 0x28F);
     assert_eq!(Command::EnterPKLite as u16, 0x167);
     assert_eq!(WeenieError::YouAreNowPKLite as u32, 0x508);
