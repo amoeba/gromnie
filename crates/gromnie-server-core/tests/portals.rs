@@ -9,9 +9,12 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString, WeenieError};
 use asheron_rs::gameevents::{CommunicationWeenieError, ItemSetAppraiseInfo, ItemUseDone};
-use asheron_rs::messages::s2c::{EffectsPlayerTeleport, MovementPositionEvent};
+use asheron_rs::messages::s2c::{
+    EffectsPlayerTeleport, MovementPositionEvent, MovementSetObjectMovement,
+};
 use asheron_rs::readers::ACDataType;
-use common::allegiance::{TEXT, events, words};
+use asheron_rs::types::MovementData;
+use common::allegiance::{events, words};
 use common::*;
 use gromnie_server_core::appearance::{CharacterSetup, setup_id_for};
 use gromnie_server_core::experience::CharacterStats;
@@ -115,12 +118,16 @@ impl<'a> Traveler<'a> {
         let head = words(&[self.sequence, opcode]);
         let received = self.player.send(message(0xF7B1, &[&head, data].concat()));
         let received = received.await;
-        // Its client is where the server put it.
+        self.follow(&received);
+        received
+    }
+
+    /// Its client is where the server put it.
+    fn follow(&mut self, received: &[Received]) {
         if let Some((_, payload)) = received.iter().find(|(opcode, _)| *opcode == TELEPORT) {
             self.teleport = read::<EffectsPlayerTeleport>(payload).object_teleport_sequence;
-            (self.cell, self.origin) = place(&received);
+            (self.cell, self.origin) = place(received);
         }
-        received
     }
 
     fn position(&self, airborne: bool) -> Vec<u8> {
@@ -142,9 +149,16 @@ impl<'a> Traveler<'a> {
         self.act(AUTONOMOUS_POSITION, &data).await
     }
 
+    /// Use the portal without walking there, from less than 5 m away.
     async fn use_portal(&mut self) -> Vec<Received> {
         let [cave, _] = temporary();
-        self.act(USE, &words(&[cave.id])).await
+        let received = self.act(USE, &words(&[cave.id])).await;
+        if self.player.conn.wakes_in().is_none() {
+            return received;
+        }
+        let received = self.player.wake().await;
+        self.follow(&received);
+        received
     }
 }
 
@@ -476,17 +490,55 @@ async fn a_portal_without_a_maximum_takes_everyone() {
     assert_eq!(teleports(&ari.use_portal().await), 1);
 }
 
+/// The numbers are those of all walks to a portal in the captures.
 #[tokio::test]
-async fn a_portal_that_is_too_far_away_or_out_of_sight_does_nothing() {
-    let [_, surface] = temporary();
-    let server = server(&[portal(6.0), surface.clone()]);
+async fn a_player_walks_into_a_portal_that_is_too_far_away() {
+    let cave = portal(12.0);
+    let server = server(std::slice::from_ref(&cave));
     let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
-    let received = ari.use_portal().await;
-    assert_eq!(teleports(&received), 0);
-    assert!(is_done(&received));
-    let text = only(&received, TEXT);
-    assert!(text.windows(7).any(|part| part == b"too far"));
+    let received = ari.act(USE, &words(&[cave.id])).await;
+    assert_eq!(opcodes(&received), [MOTION]);
+    let motion: MovementSetObjectMovement = read(&received[0].1);
+    let MovementData::Type6(walk) = motion.movement_data else {
+        panic!("{motion:?}");
+    };
+    assert_eq!(walk.target.0, cave.id);
+    let how = walk.move_to_params;
+    assert_eq!((how.bitmember, how.distance_to_object), (0x0041_EA4F, -0.1));
+    assert_eq!((how.fail_distance, how.animation_speed), (f32::MAX, 1.0));
 
+    let received = ari.go(1, [9.0, 0.0, 0.0]).await;
+    assert!(!is_done(&received), "still on the way");
+    let received = ari.go(1, [11.0, 0.0, 0.0]).await;
+    assert_eq!(teleports(&received), 1);
+    assert_eq!(errors(&received), [WeenieError::ITeleported]);
+    assert!(is_done(&received));
+    assert_eq!(ari.player.conn.wakes_in(), None);
+}
+
+/// They hear why once, though they touch it before they're as near as they should be.
+#[tokio::test]
+async fn a_portal_refuses_those_who_were_walked_there_once() {
+    let strict = PortalRecord {
+        min_level: 6,
+        ..portal(12.0)
+    };
+    let server = server(&[strict]);
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
+    ari.act(USE, &words(&[portal(0.0).id])).await;
+    let mut received = ari.go(1, [10.5, 0.0, 0.0]).await;
+    received.extend(ari.go(1, [11.9, 0.0, 0.0]).await);
+    let refusal = [WeenieError::YouAreNotPowerfulEnoughToUsePortal];
+    assert_eq!(errors(&received), refusal);
+    assert_eq!(events(&received, USED).len(), 1);
+    assert_eq!(teleports(&received), 0);
+}
+
+#[tokio::test]
+async fn a_portal_that_is_out_of_sight_does_nothing() {
+    let [_, surface] = temporary();
+    let server = server(std::slice::from_ref(&surface));
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
     let received = ari.act(USE, &words(&[surface.id])).await;
     assert_eq!(received.len(), 1, "as if it didn't exist");
     assert!(is_done(&received));

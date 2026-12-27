@@ -16,6 +16,10 @@ use gromnie_server_core::npcs::{NpcRecord, temporary};
 const JUMP: u32 = GameAction::MovementJump as u32;
 const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
 const DONE: Told = Told::Used(WeenieError::None);
+/// In the captures, uses that didn't happen ended with one of these before `DONE`: the
+/// first when the player moved, the other when they did something else.
+const LOST: Told = Told::Mistake(WeenieError::CantGetThere);
+const CANCELLED: Told = Told::Mistake(WeenieError::ActionCancelled);
 const WALK_FORWARD: u32 = 0x4500_0005;
 const TURN_RIGHT: u32 = 0x6500_000D;
 
@@ -259,7 +263,7 @@ async fn moving_ends_the_walk() {
         assert_eq!(without_motions(received), []);
         let received = press(&mut ari, 2, Some(key), control).await;
         assert!(motions(&received, test.ari).is_empty(), "they go on");
-        assert_eq!(without_motions(received), [DONE], "{key:x}");
+        assert_eq!(without_motions(received), [LOST, DONE], "{key:x}");
         let received = walk_to(&test, &mut ari, 3, 10.0).await;
         assert_eq!(without_motions(received), []);
     }
@@ -271,7 +275,7 @@ async fn jumping_ends_the_walk() {
     let (test, mut ari) = ready(vec![npc.clone()]).await;
     let control = control(&ari.send(use_it(npc.id)).await, test.ari);
     let received = ari.send(jump(1, control)).await;
-    assert_eq!(without_motions(received), [DONE]);
+    assert_eq!(without_motions(received), [LOST, DONE]);
     let received = walk_to(&test, &mut ari, 2, 10.0).await;
     assert_eq!(without_motions(received), []);
 }
@@ -285,13 +289,17 @@ async fn who_never_arrives_gets_an_answer_and_stops() {
     tell(&mut ari, drop_item(apples)).await;
     let failed = Told::Refused(apples, WeenieError::CantGetThere);
     assert_eq!(WeenieError::CantGetThere as u32, 0x39);
+    assert_eq!(WeenieError::ActionCancelled as u32, 0x36);
     walk_to(&test, &mut ari, 1, -6.0).await;
-    for (message, answer) in [(use_it(npc.id), DONE), (put(apples, test.ari, 0), failed)] {
+    for (message, answer) in [
+        (use_it(npc.id), vec![LOST, DONE]),
+        (put(apples, test.ari, 0), vec![failed]),
+    ] {
         ari.send(message).await;
         assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 15);
         let received = ari.wake().await;
         assert!(stops(&received, test.ari));
-        assert_eq!(without_motions(received), [answer]);
+        assert_eq!(without_motions(received), answer);
         assert_eq!(ari.conn.wakes_in(), None);
     }
 }
@@ -311,7 +319,7 @@ async fn doing_something_else_ends_the_walk() {
     let received = ari.send(use_it(near.id)).await;
     assert!(stops(&received, test.ari));
     let said = Told::Says(near.id, near.greeting.clone());
-    assert_eq!(without_motions(received), [DONE, DONE, said]);
+    assert_eq!(without_motions(received), [CANCELLED, DONE, DONE, said]);
 
     // The same again starts again.
     ari.send(use_it(far.id)).await;
@@ -320,7 +328,7 @@ async fn doing_something_else_ends_the_walk() {
         motions(&received, test.ari)[..],
         [_, MovementData::Type6(_)]
     ));
-    assert_eq!(without_motions(received), [DONE]);
+    assert_eq!(without_motions(received), [CANCELLED, DONE]);
 
     // An attack, even if it's refused
     let attack = GameAction::CombatTargetedMeleeAttack;

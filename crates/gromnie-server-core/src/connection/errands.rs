@@ -138,6 +138,13 @@ impl Connection {
         outputs
     }
 
+    /// Whether the character wanted to go through this portal, which it's in now. The
+    /// walk is over then.
+    pub(super) fn arrives_in(&mut self, portal: u32) -> bool {
+        let is_goal = |errand: &mut Errand| errand.task.goal() == Goal::Use(portal);
+        self.errand.take_if(is_goal).is_some()
+    }
+
     /// Stop walking to something. The client waits for an answer about it.
     pub(super) fn end_errand(&mut self) -> Vec<Vec<u8>> {
         self.stop_errand(WeenieError::ActionCancelled)
@@ -188,10 +195,14 @@ impl Connection {
         self.drain_mailbox()
     }
 
-    /// In the captures, uses that didn't happen ended without an error.
+    /// In the captures, uses that didn't happen also ended with these reasons.
     fn build_undone(&mut self, task: &Task, reason: WeenieError) -> Vec<Vec<u8>> {
         match task {
-            Task::Use(_) => self.build_use_done(WeenieError::None),
+            Task::Use(_) => {
+                let mut outputs = self.build_error(reason);
+                outputs.extend(self.build_use_done(WeenieError::None));
+                outputs
+            }
             Task::Move(request) => self.build_item_refusal(request.item(), reason),
         }
     }

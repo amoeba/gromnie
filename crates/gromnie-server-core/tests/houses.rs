@@ -12,7 +12,9 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, GameEvent, PropertyBool, PropertyInt, PropertyString};
 use asheron_rs::gameevents::{HouseHouseStatus, ItemSetAppraiseInfo};
+use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::readers::ACDataType;
+use asheron_rs::types::MovementData;
 use common::allegiance::{events, texts, word, words};
 use common::*;
 use gromnie_server_core::fixtures::{FixtureRecord, temporary};
@@ -52,6 +54,11 @@ fn store() -> MemoryStore {
     MemoryStore::new().with_fixtures(temporary())
 }
 
+/// The cell of this place in the settlement.
+fn cell_at(x: f32, y: f32) -> u32 {
+    0xB2B3_0001 + ((x / 24.0) as u32 * 8 + (y / 24.0) as u32)
+}
+
 struct Visitor {
     player: Player,
     sequence: u32,
@@ -61,7 +68,7 @@ impl Visitor {
     /// Enter the world in Evensong, at this place in its landblock.
     async fn enter(server: &Server, name: &str, [x, y, z]: [f32; 3]) -> (Self, Vec<Received>) {
         let id = server.add(name, name).await;
-        let cell = 0xB2B3_0001 + ((x / 24.0) as u32 * 8 + (y / 24.0) as u32);
+        let cell = cell_at(x, y);
         let place = Position::from_text(&format!("{cell} {x} {y} {z} 1 0")).unwrap();
         let progress = Played {
             place: Some(place),
@@ -79,6 +86,15 @@ impl Visitor {
         self.sequence += 1;
         let data = words(&[&[self.sequence, opcode], data].concat());
         self.player.send(message(0xF7B1, &data)).await
+    }
+
+    /// Say that the character went there.
+    async fn go(&mut self, [x, y, z]: [f32; 3]) -> Vec<Received> {
+        let place = [x, y, z, 1.0, 0.0, 0.0, 0.0].map(f32::to_bits);
+        // The instance, how often the server moved it, and that it's on the ground
+        let data = [&[cell_at(x, y)], &place[..], &[1, 0, 1]].concat();
+        let action = GameAction::MovementAutonomousPosition as u32;
+        self.act(action, &data).await
     }
 }
 
@@ -321,26 +337,48 @@ async fn a_door_that_moved_out_of_sight_is_shown_as_it_is() {
     assert_eq!(shown(&received, DOOR).unwrap()[28], CLOSES);
 }
 
+/// The distances are those that retail said in their descriptions, and in all walks to
+/// such things in the captures.
 #[tokio::test]
-async fn nothing_can_be_used_from_far_away() {
-    let server = Server::with_store(Arc::new(store()));
-    let (mut ari, _) = Visitor::enter(&server, "Ari", [84.0, 110.0, 116.0]).await;
-    for id in [DOOR, CRYSTAL] {
+async fn players_walk_up_to_doors_and_crystals_that_are_too_far_away() {
+    for (id, radius) in [(DOOR, 2.0), (CRYSTAL, 3.0)] {
+        let server = Server::with_store(Arc::new(store()));
+        let (mut ari, _) = Visitor::enter(&server, "Ari", [84.0, 130.0, 116.0]).await;
         let received = ari.act(USE, &[id]).await;
-        assert_eq!(texts(&received), ["You're too far away."]);
-        assert_eq!(moves(&received, id), []);
-        assert_eq!(events(&received, PROFILE).len(), 0);
+        assert_eq!(opcodes(&received), [MOTION], "nothing else happens yet");
+        let motion: MovementSetObjectMovement = read(&received[0].1);
+        let MovementData::Type6(walk) = motion.movement_data else {
+            panic!("{motion:?}");
+        };
+        assert_eq!(walk.target.0, id);
+        let how = walk.move_to_params;
+        let expected = (0x0041_EE4F, radius);
+        assert_eq!((how.bitmember, how.distance_to_object), expected);
+
+        let at = walk.origin.location;
+        server.wait(5);
+        let received = ari.go([at.x, at.y - radius - 1.0, 116.0]).await;
+        let opens: &[u8] = if id == DOOR { &[OPENS] } else { &[] };
+        assert_eq!(moves(&received, id), opens);
+        assert_eq!(events(&received, PROFILE).len(), usize::from(id == CRYSTAL));
         assert_eq!(events(&received, USED), [words(&[0])]);
     }
-    // Nor what doesn't do anything.
+}
+
+/// Whether they're near or far away.
+#[tokio::test]
+async fn nobody_walks_to_what_does_not_do_anything() {
+    let server = Server::with_store(Arc::new(store()));
     for (name, id, place) in [
         ("Bo", HOUSE, [86.0, 154.0, 116.0]),
         ("Cy", SIGN, [74.0, 96.0, 116.0]),
+        ("Di", SIGN, [84.0, 110.0, 116.0]),
     ] {
         let (mut bo, _) = Visitor::enter(&server, name, place).await;
         let received = bo.act(USE, &[id]).await;
         assert_eq!(events(&received, USED), [words(&[0])]);
         assert_eq!(texts(&received), [""; 0]);
+        assert_eq!(bo.player.conn.wakes_in(), None);
     }
 }
 
