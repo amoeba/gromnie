@@ -299,14 +299,11 @@ impl Connection {
     /// meantime.
     fn work_on(&self, ask: &Ask) -> impl Future<Output = Answer> + Send + 'static {
         let (character_id, name) = self.actor_identity();
-        let is_traded = matches!(ask, Ask::AddPage(id) if self.is_traded(*id));
         let (helper, ask) = (self.helper(), ask.clone());
         async move {
             match ask {
                 Ask::Page(ask) => Answer::Page(helper.find_page(character_id, &ask).await),
-                Ask::AddPage(id) => {
-                    Answer::AddPage(helper.add_page(character_id, &name, id, is_traded).await)
-                }
+                Ask::AddPage(id) => Answer::AddPage(helper.add_page(character_id, &name, id).await),
                 Ask::Book(id) => {
                     let open = helper.load_open(character_id, id).await;
                     Answer::Book(open.ok().flatten())
@@ -349,15 +346,11 @@ impl Connection {
     }
 
     /// Returns the same as `Answer::AddPage`.
-    async fn add_page(
-        &self,
-        character_id: u32,
-        author: &str,
-        id: u32,
-        is_traded: bool,
-    ) -> Option<(u32, Added)> {
+    async fn add_page(&self, character_id: u32, author: &str, id: u32) -> Option<(u32, Added)> {
         let book = self.find_book(character_id, id).await.ok().flatten()?;
         let number = book.pages.len() as u32;
+        // This comes after loading the book, as the player can offer it until then.
+        let is_traded = self.world.is_traded(character_id, id);
         if !book.is_writable || number >= book.max_pages || is_traded {
             return Some((number, Added::Refused));
         }

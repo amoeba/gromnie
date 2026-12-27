@@ -933,6 +933,34 @@ async fn a_late_page_that_cannot_be_added_is_refused() {
 }
 
 #[tokio::test]
+async fn a_late_page_is_refused_if_the_book_is_offered_in_a_trade_by_then() {
+    let test = Test::new().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let book = test.give(BOOK, 1).await;
+    let mut ari = test.play().await;
+    let _bob = test.server.enter("bob", bo).await;
+    let pages = use_up_pages(&test, &mut ari, book).await;
+    ari.send(action(GameAction::TradeOpenTradeNegotiations, &[bo]))
+        .await;
+    test.server.wait(5);
+    keep_current(&test);
+    test.store.slow_items.store(true, Ordering::Relaxed);
+    ari.pushed(); // The server starts to load the book.
+    ari.send(action(GameAction::TradeAddToTrade, &[book, 0]))
+        .await;
+    let received: Vec<_> = (0..20).flat_map(|_| ari.pushed()).collect();
+    let status = "You can't change a book that you offer in a trade.";
+    assert_eq!(
+        told(&received),
+        [
+            Told::Added(book, pages as u32, false),
+            Told::Status(status.into())
+        ]
+    );
+    assert_eq!(texts(&test, book).await.len(), pages);
+}
+
+#[tokio::test]
 async fn a_page_cannot_be_added_while_the_database_fails() {
     let test = Test::new().await;
     let book = write(&test, "Ari", test.ari, &["One"]).await;
