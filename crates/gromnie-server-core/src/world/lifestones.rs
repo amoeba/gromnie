@@ -2,13 +2,10 @@
 
 use asheron_rs::enums::WeenieError;
 
-use super::fights::Fight;
+use super::healing::STAMINA;
 use super::{News, Presence};
 use crate::fixtures::Fixture;
 use crate::movement::{Correction, Position, Snapshot};
-
-/// The place of stamina among a character's vitals.
-const STAMINA: usize = 1;
 
 impl Presence {
     /// Take the character to where it comes back after dying. Returns the same as
@@ -58,12 +55,8 @@ impl Presence {
         }
         let place = session.body.ground();
         session.body.set_lifestone(Some(place));
-        let vitals = &mut session.details.traits.vitals;
-        vitals[STAMINA] /= 2;
-        let vitals = *vitals;
-        session.tell_own(Fight::OwnVital(STAMINA, vitals[STAMINA]));
-        let outbox = state.fellowships.set_vitals(now, self.character, vitals);
-        state.deliver(outbox);
+        let stamina = session.details.traits.vitals[STAMINA];
+        state.tire(now, self.character, stamina.div_ceil(2));
         Some(Ok(()))
     }
 }

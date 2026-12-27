@@ -64,7 +64,10 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that 
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
 uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and
-`QualitiesPrivateUpdateAttribute2ndLevel`. Player Killer
+`QualitiesPrivateUpdateAttribute2ndLevel`. Healing kits use `InventoryUseWithTargetEvent`,
+`QualitiesUpdateInt`, `CombatHandleAttackDoneEvent`, `CommunicationTransientString`,
+`CommunicationWeenieErrorWithString`, and the messages of Food and drink except for the
+sound. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
 `LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
@@ -174,8 +177,8 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-Healing kits and monsters that move aren't in this table: as far as is known, they only
-need messages from the other tables. Whoever builds one adds what else it needs.
+Monsters that move aren't in this table: as far as is known, they only need messages
+from the other tables. Whoever builds that adds what else it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

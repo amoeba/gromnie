@@ -98,6 +98,12 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_ATTACK size={}", action_data.len()));
             return Vec::new();
         };
+        // As in ACE (`HandleActionTargetedMeleeAttack`)
+        if self.healing.is_some() {
+            let mut outputs = self.build_error(WeenieError::YoureTooBusy);
+            outputs.extend(self.build_fight(Fight::Done(None)));
+            return outputs;
+        }
         let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         if let Some(presence) = &self.presence {
@@ -184,6 +190,7 @@ impl Connection {
             ),
             Fight::Health { target, share } => self.build_health(target, share),
             Fight::OwnVital(index, value) => self.build_own_vital(index, value),
+            Fight::Healed { healer, amount } => self.build_healed(&healer, amount),
             Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
             Fight::Killed(message) => self.build_event(
                 GameEvent::CombatHandleVictimNotificationEventOther,

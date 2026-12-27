@@ -98,6 +98,7 @@ impl Connection {
         self.waiting = None;
         self.crafting = None;
         self.meal = None;
+        self.healing = None;
         self.reading = None;
         self.attuning = None;
         self.errand = None;
@@ -118,6 +119,7 @@ impl Connection {
         // Nothing has been used up yet.
         self.crafting = None;
         self.meal = None;
+        self.healing = None;
         self.reading = None;
         self.attuning = None;
         self.errand = None;

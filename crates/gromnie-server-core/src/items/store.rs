@@ -51,13 +51,15 @@ pub(super) fn table(prefix: Option<&str>, name: &str) -> String {
 /// the last one in the main pack.
 ///
 /// Only items on the ground have a location and a time when they were dropped, and
-/// nobody has those.
+/// nobody has those. `uses` is how often an item can still be used, or NULL if that's as
+/// often as a new one.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let [items, sequence] = ["items", "sqlite_sequence"].map(|name| table(prefix, name));
     let before = FIRST_ITEM_ID - 1;
     let max = u32::MAX;
+    let max_uses = u16::MAX;
     format!(
-        "CREATE TABLE IF NOT EXISTS {items} (id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN {FIRST_ITEM_ID} AND {LAST_ITEM_ID} OR (id = {before} AND owner = 0)), class INTEGER NOT NULL CHECK (typeof(class) = 'integer' AND class BETWEEN 0 AND {max}), amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount BETWEEN 1 AND {max}), owner INTEGER NOT NULL, container INTEGER NOT NULL DEFAULT 0 CHECK (typeof(container) = 'integer' AND container BETWEEN 0 AND {max}), place INTEGER NOT NULL DEFAULT {max} CHECK (typeof(place) = 'integer' AND place BETWEEN 0 AND {max}), location TEXT CHECK ((owner = {GROUND}) = (location IS NOT NULL) AND (owner = {GROUND}) = (container = {ON_GROUND})), dropped_at REAL CHECK ((owner = {GROUND}) = (dropped_at IS NOT NULL) AND typeof(dropped_at) IN ('real', 'null'))); CREATE INDEX IF NOT EXISTS {items}_by_owner ON items (owner); INSERT INTO {items} (id, class, amount, owner) SELECT {before}, 0, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM {sequence} WHERE name = 'items'); DELETE FROM {items} WHERE id = {before};"
+        "CREATE TABLE IF NOT EXISTS {items} (id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN {FIRST_ITEM_ID} AND {LAST_ITEM_ID} OR (id = {before} AND owner = 0)), class INTEGER NOT NULL CHECK (typeof(class) = 'integer' AND class BETWEEN 0 AND {max}), amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount BETWEEN 1 AND {max}), owner INTEGER NOT NULL, container INTEGER NOT NULL DEFAULT 0 CHECK (typeof(container) = 'integer' AND container BETWEEN 0 AND {max}), place INTEGER NOT NULL DEFAULT {max} CHECK (typeof(place) = 'integer' AND place BETWEEN 0 AND {max}), location TEXT CHECK ((owner = {GROUND}) = (location IS NOT NULL) AND (owner = {GROUND}) = (container = {ON_GROUND})), dropped_at REAL CHECK ((owner = {GROUND}) = (dropped_at IS NOT NULL) AND typeof(dropped_at) IN ('real', 'null')), uses INTEGER CHECK (uses IS NULL OR (typeof(uses) = 'integer' AND uses BETWEEN 1 AND {max_uses}))); CREATE INDEX IF NOT EXISTS {items}_by_owner ON items (owner); INSERT INTO {items} (id, class, amount, owner) SELECT {before}, 0, 1, 0 WHERE NOT EXISTS (SELECT 1 FROM {sequence} WHERE name = 'items'); DELETE FROM {items} WHERE id = {before};"
     )
 }
 
@@ -67,7 +69,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 pub fn count_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %') OR (name = 'character_played' AND sql LIKE '% vitals TEXT%' AND sql LIKE '% lifestone TEXT%'))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %' AND sql LIKE '% uses INTEGER %') OR (name = 'character_played' AND sql LIKE '% vitals TEXT%' AND sql LIKE '% lifestone TEXT%'))"
     )
 }
 
@@ -85,7 +87,9 @@ pub fn check_tables(count: u32) -> Result<(), StoreError> {
 /// order.
 pub fn list_items(prefix: Option<&str>) -> String {
     let items = table(prefix, "items");
-    format!("SELECT id, class, amount, container, place FROM {items} WHERE owner = ?1 ORDER BY id")
+    format!(
+        "SELECT id, class, amount, container, place, uses FROM {items} WHERE owner = ?1 ORDER BY id"
+    )
 }
 
 /// Parameters: the character's name, in any case, the class, the amount, and
@@ -124,7 +128,7 @@ pub fn new_items(items: &[NewItem]) -> String {
 pub fn ground_items(prefix: Option<&str>) -> String {
     let items = table(prefix, "items");
     format!(
-        "SELECT id, class, amount, location, dropped_at FROM {items} WHERE owner = {GROUND} ORDER BY id"
+        "SELECT id, class, amount, location, dropped_at, uses FROM {items} WHERE owner = {GROUND} ORDER BY id"
     )
 }
 
@@ -160,17 +164,27 @@ pub(crate) fn remove_gone(prefix: Option<&str>) -> String {
 }
 
 /// The fields of an item in `move_parameters`.
-fn fields() -> [String; 8] {
-    [0, 1, 2, 3, 4, 5, 6, 7].map(|index| format!("json_extract(value, '$[{index}]')"))
+fn fields() -> [String; 9] {
+    [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|index| format!("json_extract(value, '$[{index}]')"))
 }
 
 /// A condition: those who take part have exactly what they had before.
 /// `owners` and `before` are the parameters with that.
 pub(crate) fn has_all(prefix: Option<&str>, owners: &str, before: &str) -> String {
     let items = table(prefix, "items");
-    let [id, class, amount, container, place, location, _, owner] = fields();
+    let [
+        id,
+        class,
+        amount,
+        container,
+        place,
+        location,
+        _,
+        owner,
+        uses,
+    ] = fields();
     format!(
-        "(SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each({owners}))) = (SELECT COUNT(*) FROM json_each({before}) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each({before}) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location}) = json_array_length({before})"
+        "(SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each({owners}))) = (SELECT COUNT(*) FROM json_each({before}) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each({before}) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location} AND i.uses IS {uses}) = json_array_length({before})"
     )
 }
 
@@ -183,9 +197,19 @@ pub(crate) fn change_items(
 ) -> String {
     let items = table(prefix, "items");
     let had_all = has_all(prefix, owners, before);
-    let [id, class, amount, container, place, location, since, owner] = fields();
+    let [
+        id,
+        class,
+        amount,
+        container,
+        place,
+        location,
+        since,
+        owner,
+        uses,
+    ] = fields();
     format!(
-        "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner} FROM json_each({changed}) WHERE {had_all} AND {condition} ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner RETURNING id, class, container, place"
+        "INSERT INTO {items} (id, class, amount, container, place, location, dropped_at, owner, uses) SELECT {id}, {class}, {amount}, {container}, {place}, {location}, {since}, {owner}, {uses} FROM json_each({changed}) WHERE {had_all} AND {condition} ON CONFLICT (id) DO UPDATE SET amount = excluded.amount, container = excluded.container, place = excluded.place, location = excluded.location, dropped_at = excluded.dropped_at, owner = excluded.owner, uses = excluded.uses RETURNING id, class, container, place"
     )
 }
 
@@ -199,10 +223,11 @@ pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
         (ON_GROUND, Some(spot)) => spot.clone(),
         _ => "null,null".into(),
     };
-    let row = |id: Option<u32>, class, amount, container, place, owner| {
+    let row = |id: Option<u32>, class, amount, container, place, owner, uses: Option<u16>| {
         let id = id.map_or("null".into(), |id: u32| id.to_string());
+        let uses = uses.map_or("null".into(), |uses| uses.to_string());
         let location = location(container);
-        format!("[{id},{class},{amount},{container},{place},{location},{owner}]")
+        format!("[{id},{class},{amount},{container},{place},{location},{owner},{uses}]")
     };
     let had = |item: &ItemRecord, owner| {
         let owner = owner_of(item.container, owner);
@@ -213,6 +238,7 @@ pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
             item.container,
             item.place,
             owner,
+            item.uses,
         )
     };
     let before = planned.before.iter().map(|item| had(item, character_id));
@@ -225,10 +251,18 @@ pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
         // The table has no items with an amount of 0, not even for a moment, and
         // nobody has a location.
         if item.amount == 0 {
-            return row(id, class, 1, 0, place, 0);
+            return row(id, class, 1, 0, place, 0, None);
         }
         let owner = owner_of(item.container, planned.owner(character_id, item));
-        row(id, class, item.amount, item.container, place, owner)
+        row(
+            id,
+            class,
+            item.amount,
+            item.container,
+            place,
+            owner,
+            item.uses,
+        )
     });
     let json = |rows: Vec<String>| format!("[{}]", rows.join(","));
     let to = planned.to.iter().map(|to| to.id);
@@ -310,6 +344,7 @@ impl Items {
                 amount: item.amount,
                 location,
                 dropped_at,
+                uses: item.uses,
             })
         };
         self.list(GROUND).into_iter().filter_map(row).collect()
@@ -375,6 +410,7 @@ impl Items {
                 amount: item.amount.into(),
                 container: 0,
                 place: u32::MAX,
+                uses: None,
             };
             self.items.insert(id, (owner, record));
         }
@@ -424,6 +460,7 @@ impl Items {
                 amount,
                 container,
                 place,
+                uses,
                 ..
             } = *change;
             let Some(id) = id.or_else(|| unused.next()) else {
@@ -444,6 +481,7 @@ impl Items {
                 amount,
                 container,
                 place,
+                uses,
             };
             self.items.insert(id, (owner, item));
         }

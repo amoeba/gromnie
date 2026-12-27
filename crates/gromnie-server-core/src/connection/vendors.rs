@@ -57,6 +57,7 @@ fn profile(good: &Good, vendor: u32) -> ItemProfile {
         stack: Stack {
             definition: good.definition.clone(),
             amount: 1,
+            uses: None,
         },
         container: 0,
         place: 0,

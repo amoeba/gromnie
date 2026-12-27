@@ -165,6 +165,11 @@ static CLAP: Command = Command::ClapHands;
 static EAT: Command = Command::Eat;
 static ENTER_PK_LITE: Command = Command::EnterPKLite;
 static ATTUNE: Command = Command::Sanctuary;
+static HEAL_SELF: Command = Command::SkillHealSelf;
+static HEAL_OTHER: Command = Command::SkillHealOther;
+
+/// What a character only does because the server says so. Others are told that too.
+static SERVERS_DOING: [&Command; 5] = [&LOG_OUT, &ENTER_PK_LITE, &ATTUNE, &HEAL_SELF, &HEAL_OTHER];
 
 /// What the server has a character do.
 fn by_server(command: &Command, number: u16) -> PackedMotionCommand {
@@ -194,6 +199,16 @@ pub(crate) fn pk_lite_command(number: u16) -> PackedMotionCommand {
 /// The motion of someone who uses a lifestone, for their own client.
 pub(crate) fn attune_command(number: u16) -> PackedMotionCommand {
     by_server(&ATTUNE, number)
+}
+
+/// The motion of someone who uses a healing kit on themselves, for their own client.
+pub(crate) fn heal_self_command(number: u16) -> PackedMotionCommand {
+    by_server(&HEAL_SELF, number)
+}
+
+/// The same for someone who uses it on another player.
+pub(crate) fn heal_other_command(number: u16) -> PackedMotionCommand {
+    by_server(&HEAL_OTHER, number)
 }
 
 /// The last gestures that a character made.
@@ -252,6 +267,22 @@ impl Gestures {
         });
     }
 
+    /// Use a healing kit on oneself. That's the server's doing too.
+    pub(crate) fn heal_self(&mut self) {
+        self.add(&Gesture {
+            command: &HEAL_SELF,
+            number: 0,
+        });
+    }
+
+    /// Use it on another player.
+    pub(crate) fn heal_other(&mut self) {
+        self.add(&Gesture {
+            command: &HEAL_OTHER,
+            number: 0,
+        });
+    }
+
     /// Log off. That's the server's doing, so no client can ask for it.
     /// Nobody needs to see earlier gestures anymore.
     pub(crate) fn log_out(&mut self) {
@@ -280,16 +311,14 @@ impl Gestures {
             .filter_map(|(command, later)| {
                 let number = self.count.wrapping_sub(later);
                 let command = (*command)?;
-                Some(
-                    match [&LOG_OUT, &ENTER_PK_LITE, &ATTUNE].contains(&command) {
-                        true => by_server(command, number),
-                        false => PackedMotionCommand {
-                            command_id: command.clone(),
-                            packed_sequence: number | BY_PLAYER,
-                            speed: 1.0,
-                        },
+                Some(match SERVERS_DOING.contains(&command) {
+                    true => by_server(command, number),
+                    false => PackedMotionCommand {
+                        command_id: command.clone(),
+                        packed_sequence: number | BY_PLAYER,
+                        speed: 1.0,
                     },
-                )
+                })
             })
             .collect()
     }

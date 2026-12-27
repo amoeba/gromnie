@@ -10,7 +10,8 @@ use asheron_rs::types::{
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::emotes::{
-    BY_PLAYER, Pose, attune_command, clap_command, log_out_command, pk_lite_command,
+    BY_PLAYER, Pose, attune_command, clap_command, heal_other_command, heal_self_command,
+    log_out_command, pk_lite_command,
 };
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
@@ -22,7 +23,7 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
-use crate::world::errands::{ITEM_RADIUS, Manner};
+use crate::world::errands::{HEALING_RADIUS, ITEM_RADIUS, Manner};
 use crate::world::fights::Strike;
 use crate::world::{Avatar, Changes, Presence};
 
@@ -180,6 +181,8 @@ fn describe_approach(
         Manner::Enter => (0x0041_EA4F, portals::USE_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::Give => (0x0041_EE4F, ITEM_RADIUS, 0.0, 100.0, 1.0),
         Manner::Trade => (0x0041_EE4F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
+        // From the only walk with a kit in the captures. The player stopped 0.96 m away.
+        Manner::Heal => (0x0041_EE0F, HEALING_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::PickUp => (0x0041_EE0F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
     };
     MovementDataType6 {
@@ -466,6 +469,16 @@ impl Connection {
     /// Show the client that its own character uses a lifestone.
     pub(super) fn build_own_attuning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
         self.build_own_gesture(state, attune_command)
+    }
+
+    /// Show the client that its own character uses a healing kit.
+    pub(super) fn build_own_healing(&mut self, state: &Snapshot, is_self: bool) -> Vec<Vec<u8>> {
+        let command = if is_self {
+            heal_self_command
+        } else {
+            heal_other_command
+        };
+        self.build_own_gesture(state, command)
     }
 
     /// Show the client what the server has its own character do. Whatever else the

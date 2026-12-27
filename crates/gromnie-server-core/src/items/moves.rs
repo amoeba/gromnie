@@ -74,6 +74,8 @@ pub struct ChangedItem {
     pub(crate) place: u32,
     /// It belongs to `Move::to` then.
     pub(crate) theirs: bool,
+    /// `Stack::uses`
+    pub(crate) uses: Option<u16>,
 }
 
 /// Another character who takes part in a move.
@@ -110,6 +112,7 @@ impl Move {
             container: ON_GROUND,
             place: 0,
             theirs: false,
+            uses: None,
         };
         Self {
             before: Vec::new(),
@@ -212,6 +215,7 @@ impl Inventory {
             amount: item.stack.amount.into(),
             container: ON_GROUND,
             place: item.place,
+            uses: item.stack.uses,
         });
         self.items.push(Item {
             container: ON_GROUND,
@@ -263,6 +267,7 @@ impl Inventory {
                 stack: Stack {
                     definition: known.stack.definition.clone(),
                     amount,
+                    uses: new.uses,
                 },
                 container: new.container,
                 place: new.place,
@@ -605,6 +610,7 @@ impl Inventory {
                 amount: new.amount,
                 container,
                 place,
+                uses: new.uses,
             });
             self.items.push(item);
             self.items.sort_by_key(|item| (item.place, item.id));
@@ -760,6 +766,7 @@ impl From<&Item> for ChangedItem {
             container: item.container,
             place: item.place,
             theirs: false,
+            uses: item.stack.uses,
         }
     }
 }
@@ -1016,6 +1023,7 @@ mod tests {
             amount: 1,
             container,
             place: id,
+            uses: None,
         };
         let definitions = by_class(temporary().into());
         let of = |records| Inventory::new(records, &definitions).0;
@@ -1088,6 +1096,7 @@ mod tests {
             amount: 1,
             container,
             place: id,
+            uses: None,
         };
         let [sack, inner, apple] = [
             record(11, SACK, 0),
@@ -1144,6 +1153,7 @@ mod tests {
             amount: 1,
             container,
             place: id,
+            uses: None,
         };
         let mut all = vec![record(1, SACK, 0), record(2, APPLE, 0)];
         all.extend((10..33).map(|id| record(id, APPLE, 1)));
@@ -1171,6 +1181,7 @@ mod tests {
             amount: 1,
             container,
             place,
+            uses: None,
         };
         let left = EquipMask::LEFT_RING;
         let worn = vec![record(11, WORN, left.bits()), record(12, 0, 0)];
@@ -1197,6 +1208,7 @@ mod tests {
             amount: 1,
             container,
             place,
+            uses: None,
         };
         let hand = EquipMask::MELEE_WEAPON;
         let all = vec![
@@ -1220,6 +1232,7 @@ mod tests {
             amount,
             container,
             place: id,
+            uses: None,
         };
         let all = vec![
             record(1, SACK, 2, 0),
@@ -1240,6 +1253,7 @@ mod tests {
             amount,
             container: 0,
             place: id,
+            uses: None,
         };
         let all = vec![record(1, 150), record(2, 1)];
         let (inventory, _) = Inventory::new(all, &by_class(temporary().into()));

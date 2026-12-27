@@ -90,6 +90,13 @@ pub struct Definition {
     pub restores: Option<u32>,
     /// `Sound`: what everyone near hears then, if it isn't that of eating.
     pub use_sound: Option<u32>,
+    /// How often it can be used, if that uses it up bit by bit. How often each still
+    /// can is in `Stack`.
+    pub max_uses: Option<u16>,
+    /// What a healing kit adds to the skill of whoever uses it, and by how much it
+    /// multiplies what they heal: see `healing`.
+    pub healing_bonus: Option<u32>,
+    pub healing_factor: Option<f32>,
     /// The number of the spell that using it teaches: see `spells`.
     pub spell: Option<u16>,
     /// What the client shows when someone examines it.
@@ -117,7 +124,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 41] = [
+const COLUMNS: [(&str, Column); 44] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -152,6 +159,9 @@ const COLUMNS: [(&str, Column); 41] = [
     ("vital", Column::OptionalNumber),
     ("restores", Column::OptionalNumber),
     ("use_sound", Column::OptionalNumber),
+    ("max_uses", Column::OptionalAmount),
+    ("healing_bonus", Column::OptionalNumber),
+    ("healing_factor", Column::OptionalLength),
     ("spell", Column::OptionalSpell),
     ("description", Column::OptionalText),
     ("damage", Column::OptionalNumber),
@@ -171,6 +181,7 @@ enum Column {
     OptionalLength,
     OptionalShade,
     Amount,
+    OptionalAmount,
     OptionalCapacity,
     OptionalSpell,
 }
@@ -197,6 +208,10 @@ impl Column {
             Self::OptionalShade => real(1),
             Self::Amount => format!(
                 "{name} INTEGER NOT NULL CHECK ({} AND {name} > 0)",
+                number(u16::MAX.into())
+            ),
+            Self::OptionalAmount => format!(
+                "{name} INTEGER CHECK ({name} IS NULL OR {} AND {name} > 0)",
                 number(u16::MAX.into())
             ),
             Self::OptionalCapacity => format!(
@@ -291,6 +306,9 @@ impl Definition {
             number(self.vital),
             number(self.restores),
             number(self.use_sound),
+            number(self.max_uses.map(Into::into)),
+            number(self.healing_bonus),
+            length(self.healing_factor),
             number(self.spell.map(Into::into)),
             self.description.as_deref().map_or("NULL".into(), quote),
             number(self.damage),
@@ -306,7 +324,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 29] {
+pub(crate) fn temporary() -> [Definition; 30] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -342,6 +360,9 @@ pub(crate) fn temporary() -> [Definition; 29] {
         vital: None,
         restores: None,
         use_sound: None,
+        max_uses: None,
+        healing_bonus: None,
+        healing_factor: None,
         spell: None,
         description: None,
         damage: None,
@@ -467,6 +488,25 @@ pub(crate) fn temporary() -> [Definition; 29] {
             170,
             CurVitalId::CurrentMana,
         ),
+        Definition {
+            kind: ItemType::MISC.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE
+                | ObjectDescriptionFlag::ATTACKABLE
+                | ObjectDescriptionFlag::HEALER)
+                .bits(),
+            usable: Some(
+                (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_REMOTE).bits(),
+            ),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            sounds: None,
+            effects: None,
+            value: 10,
+            max_stack: 1,
+            max_uses: Some(20),
+            healing_bonus: Some(50),
+            healing_factor: Some(1.0),
+            ..food(628, "Handy Healing Kit", None, 0x32EF, 0x0200_02FA)
+        },
         Definition {
             kind: ItemType::MONEY.bits(),
             behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),

@@ -23,6 +23,7 @@ use gromnie_events::{
     CONFIRMATION_TYPE_FELLOWSHIP, ClientEvent, GameEventMsg, ProtocolEvent, S2CEvent,
 };
 use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::placements;
@@ -33,7 +34,7 @@ use gromnie_server_core::protocol::{
 };
 use gromnie_server_core::rooms::{self, Rooms};
 use gromnie_server_core::store::{MemoryStore, Store};
-use gromnie_server_core::{fixtures, monsters, npcs, portals};
+use gromnie_server_core::{fixtures, monsters, npcs, portals, skills};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -2007,6 +2008,68 @@ async fn worker_d1_uses_up_food_for_what_it_restores() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// How often a healing kit can still be used is stored with what it healed.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_uses_up_healing_kits_bit_by_bit() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-healing",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("healing", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let (player, _, id) = enter(port, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    drop((player, worker));
+
+    // Someone who always heals, but with stamina for only 5 points of health
+    let mut stats = CharacterStats::new();
+    let healing = skills::info(21).unwrap();
+    stats
+        .train_skill(healing, healing.training_cost, 1)
+        .unwrap();
+    for attribute in &mut stats.attributes[3..5] {
+        attribute.innate = 4000;
+    }
+    let stats = serde_json::to_string(&stats).unwrap();
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "INSERT INTO character_stats (character_id, stats) VALUES (?1, ?2) ON CONFLICT (character_id) DO UPDATE SET stats = excluded.stats";
+    assert_eq!(shard.execute(sql, (id, stats)), Ok(1));
+    let sql = "INSERT INTO character_played (character_id, seconds, vitals) VALUES (?1, 0, '1 1 10') ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals";
+    assert_eq!(shard.execute(sql, [id]), Ok(1));
+    let sql = "INSERT INTO items (class, amount, owner) VALUES (628, 1, ?1) RETURNING id";
+    let kit: u32 = shard.query_row(sql, [id], |row| row.get(0)).unwrap();
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+    client.send(0xF7B1, &words(&[0, loaded]));
+    let heal = GameAction::InventoryUseWithTargetEvent as u32;
+    client.send(0xF7B1, &words(&[0, heal, kit, id]));
+    client.wait_for(b" Your Handy Healing Kit has 19 uses left.");
+    let stored = || {
+        let sql = "SELECT uses, vitals FROM items JOIN character_played ON character_id = owner WHERE id = ?1";
+        let row = shard.query_row(sql, [kit], |row| Ok((row.get(0)?, row.get(1)?)));
+        row.unwrap()
+    };
+    // The character is still in the world, so nothing else has stored them.
+    assert_eq!(stored(), (19, "6 0 10".to_string()));
+    client.send(0xF7B1, &words(&[0, heal, kit, id]));
+    client.wait_for(b" Your Handy Healing Kit has 18 uses left.");
+    assert_eq!(stored().0, 18);
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// The recipes are in the world database, and what they make in the shard one.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]
@@ -2441,6 +2504,7 @@ async fn inventory(file: &Path, owner: u32) -> Inventory {
             amount: row.get(2)?,
             container: row.get(3)?,
             place: row.get(4)?,
+            uses: row.get(5)?,
         })
     });
     let records: Vec<ItemRecord> = records.unwrap().map(Result::unwrap).collect();

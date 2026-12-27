@@ -138,6 +138,7 @@ pub(crate) fn temporary() -> ShopRecord {
             377, // Potion of Healing
             378, // Stamina Potion
             379, // Mana Potion
+            628, // Handy Healing Kit
         ],
     }
 }
