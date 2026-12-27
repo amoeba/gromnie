@@ -142,7 +142,7 @@ pub struct Definition {
     pub armor_lightning: Option<f32>,
     /// `HookType`: which hooks it can hang on, all of them together. The client checks
     /// that, too.
-    pub hooks: Option<u32>,
+    pub hooks: Option<u16>,
 }
 
 /// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
@@ -216,7 +216,7 @@ const COLUMNS: [(&str, Column); 58] = [
     ("armor_fire", Column::OptionalLength),
     ("armor_acid", Column::OptionalLength),
     ("armor_lightning", Column::OptionalLength),
-    ("hooks", Column::OptionalNumber),
+    ("hooks", Column::OptionalShort),
 ];
 
 #[derive(Clone, Copy)]
@@ -400,7 +400,7 @@ impl Definition {
             length(self.armor_fire),
             length(self.armor_acid),
             length(self.armor_lightning),
-            number(self.hooks),
+            number(self.hooks.map(Into::into)),
         ];
         values.join(", ")
     }
@@ -486,7 +486,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             kind: ItemType::MISC.bits(),
             value,
             burden: 15,
-            hooks: Some(u32::from(on_walls_and_ground.bits())),
+            hooks: Some(on_walls_and_ground.bits()),
             ..food(class, name, plural, icon, 0x0200_00AB)
         };
         drink(restoring(vital, 25, bottle))
@@ -772,7 +772,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             weapon_time: Some(20),
             weapon_type: Some(WeaponType::Dagger as u32),
             combat_use: Some(CombatUse::Melee as u8),
-            hooks: Some(HookType::WALL.bits().into()),
+            hooks: Some(HookType::WALL.bits()),
             ..wearable(
                 314,
                 "Dagger",
@@ -787,7 +787,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 1100,
             burden: 420,
             combat_use: Some(CombatUse::Shield as u8),
-            hooks: Some(HookType::WALL.bits().into()),
+            hooks: Some(HookType::WALL.bits()),
             ..protecting(
                 10,
                 [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
