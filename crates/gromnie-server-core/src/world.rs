@@ -48,6 +48,7 @@ pub(crate) mod errands;
 pub(crate) mod examine;
 pub(crate) mod fights;
 mod fixtures;
+pub(crate) mod flights;
 mod foes;
 mod friends;
 pub(crate) mod gifts;
@@ -338,6 +339,7 @@ struct State {
     ground: ground::Ground,
     trades: trades::Trades,
     monsters: monsters::Monsters,
+    flights: flights::Flights,
     corpses: corpses::Corpses,
     opened: containers::Opened,
     doors: fixtures::Doors,
@@ -477,6 +479,7 @@ impl Default for World {
                 ground: ground::Ground::default(),
                 trades: trades::Trades::default(),
                 monsters: monsters::Monsters::default(),
+                flights: flights::Flights::default(),
                 corpses: corpses::Corpses::default(),
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
@@ -542,6 +545,7 @@ impl World {
         self.close_doors(&mut state, now);
         state.finish_leaving(now);
         state.go_on_fighting(now);
+        state.go_on_with_bolts(now);
         state.go_on_with_the_dead(now);
         state.go_on_with_dead_players(now);
         state.close_deserted(now);

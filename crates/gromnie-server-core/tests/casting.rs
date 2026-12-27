@@ -9,7 +9,8 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask, GameAction, GameEvent, ItemType,
-    MovementOption, PropertyBool, S2CMessage, SkillId, Sound, StanceMode, WeenieError,
+    MovementOption, PhysicsState, PropertyBool, S2CMessage, SkillId, Sound, StanceMode,
+    WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleVictimNotificationEventOther,
@@ -17,10 +18,11 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
-    ItemCreateObject, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
+    ItemCreateObject, ItemDeleteObject, ItemSetState, MovementSetObjectMovement,
+    QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::MovementData;
+use asheron_rs::types::{MovementData, SpellId};
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -32,6 +34,7 @@ const WAND: u32 = 12748;
 const HEAL_SELF: u32 = 6;
 const HARM_OTHER: u32 = 7;
 const DRAIN_HEALTH: u32 = 1237;
+const SHOCK_WAVE: u32 = 64;
 /// Flame Bolt I, which nobody can cast yet.
 const FLAME_BOLT: u32 = 27;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -60,6 +63,11 @@ enum Answer {
     AttackDone(u32),
     /// This monster falls down.
     Dies(u32),
+    /// Something flies.
+    Flies(u32),
+    /// It hits something.
+    Bursts(u32),
+    Gone(u32),
     Kills(String),
     Other(u32),
 }
@@ -101,6 +109,23 @@ fn answer((opcode, payload): &Received) -> Answer {
             }
             other => panic!("{other:?}"),
         };
+    }
+    if is(S2CMessage::ItemCreateObject) {
+        let object: ItemCreateObject = read(payload);
+        if object.physics_description.velocity.is_some() {
+            return Flies(object.object_id.0);
+        }
+    }
+    if is(S2CMessage::ItemSetState) {
+        let state: ItemSetState = read(payload);
+        if state.new_state.contains(PhysicsState::MISSLE) {
+            // What retail sent for these.
+            assert_eq!(state.new_state.bits(), 0x0012_8374);
+            return Bursts(state.object_id.0);
+        }
+    }
+    if is(S2CMessage::ItemDeleteObject) {
+        return Gone(read::<ItemDeleteObject>(payload).object_id.0);
     }
     if is(S2CMessage::CommunicationHearSpeech) {
         let words: CommunicationHearSpeech = read(payload);
@@ -174,7 +199,10 @@ fn wizard() -> CharacterStats {
     let life_magic = skills::info(SkillId::LifeMagic as u32).unwrap();
     let price = life_magic.training_cost;
     stats.train_skill(life_magic, price, 1).unwrap();
-    for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH, FLAME_BOLT] {
+    let war_magic = skills::info(SkillId::WarMagic as u32).unwrap();
+    let price = war_magic.training_cost;
+    stats.train_skill(war_magic, price, 1).unwrap();
+    for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH, FLAME_BOLT, SHOCK_WAVE] {
         assert!(stats.spells.learn(spell as u16));
     }
     stats
@@ -888,4 +916,174 @@ async fn nothing_is_cast_by_someone_who_logs_off() {
     bo.pushed();
     assert_eq!(answers(&mage.ari.wake().await), []);
     assert_eq!(answers(&bo.pushed()), []);
+}
+
+/// The same as `dummy`, but 12 m away.
+fn far_dummy() -> MonsterRecord {
+    MonsterRecord {
+        y: SPAWN[1] + 12.0,
+        ..dummy()
+    }
+}
+
+impl Mage {
+    /// Cast Shock Wave, and wait until the wave flies. Returns its ID.
+    async fn launch(&mut self, target: u32) -> u32 {
+        let words = Words(self.me, "Zojak Quareth".into());
+        let begins = [words, Gesture(self.me, Command::MagicRecoilMissile)];
+        assert_eq!(self.cast(SHOCK_WAVE, target).await, begins);
+        let told = self.wait(0.61).await;
+        let [
+            Vital(CurVitalId::CurrentMana, _),
+            Stands(..),
+            Flies(wave),
+            _,
+        ] = told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(told[3], Effect(wave, 4, 0.0));
+        wave
+    }
+}
+
+#[tokio::test]
+async fn a_shock_wave_flies_to_its_target() {
+    let monster = far_dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    let begins = mage.cast(SHOCK_WAVE, monster.id).await;
+    let words = Words(mage.me, "Zojak Quareth".into());
+    assert_eq!(
+        begins,
+        [words, Gesture(mage.me, Command::MagicRecoilMissile)]
+    );
+    assert_eq!(answers(&bo.pushed()), begins);
+
+    let received = mage.ari.wake().await;
+    let is_object = |(opcode, _): &&Received| *opcode == S2CMessage::ItemCreateObject as u32;
+    let (_, payload) = received.iter().find(is_object).unwrap();
+    let object: ItemCreateObject = read(payload);
+    let wave = object.object_id.0;
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 45),
+        Stands(mage.me, StanceMode::Magic),
+        Flies(wave),
+        Effect(wave, 4, 0.0),
+    ];
+    assert_eq!(answers(&received), expected);
+    let seen = answers(&bo.pushed());
+    assert!(expected[1..].iter().all(|it| seen.contains(it)), "{seen:?}");
+    assert_eq!(seen.len(), 3);
+
+    // All of this is what retail sent for the same spell.
+    let body = object.physics_description;
+    assert_eq!((body.flags, body.state.bits()), (0xFB05, 0x0002_8B48));
+    assert_eq!(body.default_script, Some(0x5A));
+    let about = object.weenie_description;
+    assert_eq!(about.name, "Shockwave");
+    assert_eq!(
+        (about.header, about.spell_id),
+        (0x0040_0000, Some(SpellId(SHOCK_WAVE as u16)))
+    );
+    // It starts in front of the caster, and goes north and a bit down.
+    let start = body.position.unwrap().frame.origin;
+    assert!((start.y - SPAWN[1] - 1.16).abs() < 0.001, "{start:?}");
+    assert!((start.z - SPAWN[2] - 1.223).abs() < 0.001, "{start:?}");
+    let speed = body.velocity.unwrap();
+    assert!(speed.x.abs() < 0.001 && speed.z < 0.0, "{speed:?}");
+    assert!((speed.y - 14.19).abs() < 0.01, "{speed:?}");
+
+    let told = mage.wait(0.764).await;
+    let Some(Says(MAGIC, text)) = told.last() else {
+        panic!("{told:?}");
+    };
+    let hit = text.strip_prefix("Critical hit! ").unwrap_or(text);
+    let end = " points with Shock Wave I.";
+    let damage = number(hit, "You graze Drudge Skulker for ", end);
+    assert!((32..=52).contains(&damage), "{damage}");
+    let happens = [
+        Bursts(wave),
+        Effect(wave, 5, 0.0),
+        Effect(monster.id, 0x5F, 1.0),
+    ];
+    assert_eq!(told[..3], happens);
+    assert_eq!(told.len(), 4);
+    assert_eq!(answers(&bo.pushed()), happens);
+    assert_eq!(mage.wait(0.256).await, [Done(WeenieError::None)]);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+
+    assert!(!mage.pass(4).contains(&Gone(wave)));
+    assert!(mage.pass(1).contains(&Gone(wave)));
+    assert!(answers(&bo.pushed()).contains(&Gone(wave)));
+    assert_ne!(mage.launch(monster.id).await, wave);
+}
+
+#[tokio::test]
+async fn monsters_can_resist_a_shock_wave_when_it_arrives() {
+    let mut monster = far_dummy();
+    monster.magic_defense = 100_000;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let wave = mage.launch(monster.id).await;
+    let expected = [
+        Bursts(wave),
+        Effect(wave, 5, 0.0),
+        Sound(monster.id, Sound::ResistSpell),
+        Says(MAGIC, "Drudge Skulker resists your spell".into()),
+    ];
+    assert_eq!(mage.wait(0.764).await, expected);
+}
+
+#[tokio::test]
+async fn a_shock_wave_can_kill_only_once() {
+    let mut monster = far_dummy();
+    // The second one flies longer than the first takes to arrive.
+    monster.y = SPAWN[1] + 27.0;
+    monster.health = 3;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let first = mage.launch(monster.id).await;
+    mage.wait(1.02).await; // Done
+    let begins = mage.cast(SHOCK_WAVE, monster.id).await;
+    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+    let launched = mage.ari.wake().await;
+    let launched = answers(&launched);
+    let Some(second) = launched.iter().find_map(|it| match it {
+        Flies(id) => Some(*id),
+        _ => None,
+    }) else {
+        panic!("{launched:?}");
+    };
+    let told = answers(&mage.ari.wake().await);
+    assert_eq!(told[0], Bursts(first));
+    assert!(told.contains(&Dies(monster.id)), "{told:?}");
+    assert!(told.iter().any(|it| matches!(it, Kills(_))), "{told:?}");
+    assert!(!told.iter().any(|it| matches!(it, Says(..))), "{told:?}");
+    let mut told = Vec::new();
+    while !told.contains(&Bursts(second)) {
+        told = answers(&mage.ari.wake().await);
+    }
+    assert_eq!(told, [Bursts(second), Effect(second, 5, 0.0)]);
+}
+
+#[tokio::test]
+async fn what_a_bolt_kills_leaves_a_corpse() {
+    let mut monster = far_dummy();
+    monster.health = 3;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.launch(monster.id).await;
+    let told = answers(&mage.ari.wake().await);
+    assert!(told.contains(&Dies(monster.id)), "{told:?}");
+    let mut names = Vec::new();
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        mage.test.server.world.expire(mage.test.server.now());
+        mage.ari.woken().await;
+        for (opcode, payload) in mage.ari.pushed() {
+            if opcode == S2CMessage::ItemCreateObject as u32 {
+                let object: ItemCreateObject = read(&payload);
+                names.push(object.weenie_description.name);
+            }
+        }
+    }
+    assert_eq!(names, ["Corpse of Drudge Skulker"]);
 }

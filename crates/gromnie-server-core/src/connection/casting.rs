@@ -226,7 +226,7 @@ impl Connection {
             )),
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
-            Landing::Drained(_, 0, _) => None,
+            Landing::Drained(_, 0, _) | Landing::Launched(_) => None,
             Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
                 count(*points)
@@ -244,6 +244,7 @@ impl Connection {
         let effect = match landing {
             Landing::Fizzled(speed) => self.build_script(id, FIZZLE, speed),
             Landing::Failed(_) => Vec::new(),
+            Landing::Launched(ref flying) => self.build_launch(flying),
             Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
             _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
         };

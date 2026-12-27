@@ -309,6 +309,32 @@ impl Position {
         [x * cos + y * sin > 0.0, y * cos - x * sin >= 0.0]
     }
 
+    /// The place this many meters ahead, and this much higher. Outdoors, that can be in
+    /// the next landblock.
+    pub(crate) fn ahead(&self, meters: f64, up: f64) -> Self {
+        let [x, y] = self.turn([0.0, meters]).map(|v| v as f32);
+        let mut to = *self;
+        to.origin = [
+            self.origin[0] + x,
+            self.origin[1] + y,
+            self.origin[2] + up as f32,
+        ];
+        if self.is_indoors() {
+            return to;
+        }
+        let mut blocks = self.landblock();
+        for (block, v) in blocks.iter_mut().zip(&mut to.origin) {
+            let steps = (*v / BLOCK_SIZE).floor();
+            *v = (*v - steps * BLOCK_SIZE).clamp(0.0, BLOCK_SIZE);
+            *block = block.saturating_add_signed(steps as i32);
+        }
+        let [east, north] = blocks;
+        let [w, z] = self.heading;
+        // Off the map, there's nothing to show anyway.
+        let cell = (east << 24) | (north << 16) | 1;
+        Self::new(cell, to.origin, [w, 0.0, 0.0, z]).unwrap_or(*self)
+    }
+
     /// How far someone here has to turn to face `other`, in radians.
     pub(crate) fn angle_to(&self, other: &Self) -> f64 {
         let [x, y, _] = self.offset_to(other);
@@ -1490,6 +1516,32 @@ mod tests {
             force_position: 0,
             airborne: false,
         }
+    }
+
+    #[test]
+    fn what_is_ahead_can_be_in_the_next_landblock() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        // From the edges in the north, west, south and east, looking there
+        let cases = [
+            ([100.0, 191.5], [1.0, 0.0], 0xA9B5, [100.0, 0.7]),
+            ([0.5, 100.0], [half, half], 0xA8B4, [191.3, 100.0]),
+            ([100.0, 0.5], [0.0, 1.0], 0xA9B3, [100.0, 191.3]),
+            ([191.5, 100.0], [half, -half], 0xAAB4, [0.7, 100.0]),
+        ];
+        for ([x, y], [w, z], block, expected) in cases {
+            let here = Position::new(0xA9B4_0001, [x, y, 94.0], [w, 0.0, 0.0, z]).unwrap();
+            let ahead = here.ahead(1.2, 0.5);
+            assert_eq!(ahead.cell >> 16, block);
+            for (v, expected) in ahead.origin.into_iter().zip(expected) {
+                assert!((v - expected).abs() < 0.001, "{ahead:?}");
+            }
+            assert!((here.distance(&ahead) - 1.3).abs() < 0.001, "{ahead:?}");
+            assert!(here.angle_to(&ahead) < 0.001);
+        }
+        let inside = Position::new(0xA9B4_0100, [0.5, 1.0, 94.0], [half, 0.0, 0.0, half]);
+        let ahead = inside.unwrap().ahead(1.2, 0.0);
+        assert_eq!(ahead.cell, 0xA9B4_0100);
+        assert!((ahead.origin[0] + 0.7).abs() < 0.001, "{ahead:?}");
     }
 
     #[test]

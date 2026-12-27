@@ -9,6 +9,7 @@ use tokio::sync::OnceCell;
 use super::deaths::Hurt;
 use super::examine::roll;
 use super::fights::Fight;
+use super::flights::{Flying, Throw};
 use super::healing::{HEALTH, MANA};
 use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
@@ -100,6 +101,8 @@ pub(crate) enum Landing {
     Resisted(String),
     Healed(u32),
     Harmed(String, u32, Option<Kill>),
+    /// It's on its way now.
+    Launched(Flying),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
 }
@@ -158,7 +161,7 @@ impl Presence {
         }
         let allowed = state.may_attack(self.character, cast.target);
         allowed.map_err(|_| WeenieError::ActionCancelled)?;
-        if !here.is_in_range(&monster.position, cast.spell.range) {
+        if !here.is_in_range(&monster.position, cast.spell.reach(cast.skill)) {
             return Err(WeenieError::MissileOutOfRange.into());
         }
         Ok(here.angle_to(&monster.position))
@@ -247,7 +250,8 @@ impl Presence {
             self.work(state, now, cast)
         };
         let seen = match &landing {
-            Landing::Failed(_) => None,
+            // `State::launch` told everyone.
+            Landing::Failed(_) | Landing::Launched(_) => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
@@ -277,6 +281,21 @@ impl Presence {
         if cast.effect == SpellEffect::HealSelf {
             let healed = state.restore(now, self.character, HEALTH, cast.spell.points(roll()));
             return Landing::Healed(healed.unwrap_or_default());
+        }
+        if cast.effect == SpellEffect::Bolt {
+            let here = *session.body.position();
+            let launched = cast.spell.bolt().and_then(|bolt| {
+                let throw = Throw {
+                    by: self.character,
+                    target: cast.target,
+                    spell: cast.spell.clone(),
+                    bolt,
+                    skill: cast.skill,
+                };
+                state.launch(now, &here, throw)
+            });
+            let gone = Landing::Failed(WeenieError::TargetNotAcquired);
+            return launched.map_or(gone, Landing::Launched);
         }
         let Some(living) = state.monsters.get_mut(cast.target) else {
             return Landing::Failed(WeenieError::TargetNotAcquired);

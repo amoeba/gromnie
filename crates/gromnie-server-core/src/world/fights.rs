@@ -17,6 +17,7 @@ use asheron_rs::enums::{
 
 use super::errands::Manner;
 use super::examine::roll;
+use super::flights::Flying;
 use super::foes::Hit;
 use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
@@ -202,6 +203,13 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
+    /// The caster reads this about a spell.
+    Magic(String),
+    /// Someone threw a bolt.
+    Launched(Flying),
+    /// This bolt hit something. It's gone a while later.
+    Burst(u32),
+    BurntOut(u32),
     /// Someone near makes a sound, such as when they eat.
     Sound {
         by: u32,
