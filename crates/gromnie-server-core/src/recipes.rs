@@ -51,6 +51,20 @@ pub(crate) struct Recipe {
     pub(crate) risk: Option<Risk>,
 }
 
+impl Recipe {
+    /// How many of the source and the target it takes to try, whether it works or not.
+    pub(crate) fn needs(&self) -> [u16; 2] {
+        let failed = self.risk.as_ref().map(|risk| &risk.failed);
+        let outcomes = [Some(&self.made), failed].into_iter().flatten();
+        outcomes.fold([0, 0], |[source, target], outcome| {
+            [
+                source.max(outcome.source_used),
+                target.max(outcome.target_used),
+            ]
+        })
+    }
+}
+
 /// What a craft uses up and makes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Outcome {

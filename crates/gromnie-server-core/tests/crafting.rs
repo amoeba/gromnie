@@ -924,6 +924,39 @@ async fn failing_needs_no_room() {
     assert_eq!(test.has().await[..2], [(flour, 1, 0), (water, 1, 0)]);
 }
 
+/// Otherwise, only one of the two outcomes would be possible.
+#[tokio::test]
+async fn nobody_tries_with_less_than_either_outcome_uses_up() {
+    let [dough, ..] = recipes::temporary();
+    let recipe = |difficulty, used: [u16; 4]| RecipeRecord {
+        difficulty,
+        source_used: used[0],
+        target_used: used[1],
+        failed_source_used: used[2],
+        failed_target_used: used[3],
+        ..dough.clone()
+    };
+    // Always fails, or always works
+    for (difficulty, used) in [
+        (1_000_000, [4, 1, 1, 1]),
+        (1_000_000, [1, 4, 1, 1]),
+        (1, [1, 1, 4, 1]),
+        (1, [1, 1, 1, 4]),
+    ] {
+        let store = quiet().with_recipes(vec![recipe(difficulty, used)]);
+        let test = kitchen(store).await;
+        let flour = test.give(FLOUR, 3).await;
+        let water = test.give(WATER, 3).await;
+        let mut ari = test.play().await;
+        for (claps, option) in [(1, false), (2, true)] {
+            show_chance(&mut ari, option).await;
+            let told = craft(&mut ari, flour, water).await;
+            assert_eq!(told, failed(test.ari, claps), "{used:?}");
+        }
+        assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+    }
+}
+
 /// Nothing is used up without knowing how good the character is.
 #[tokio::test]
 async fn a_skill_that_cannot_be_read_does_not_count_as_a_failure() {

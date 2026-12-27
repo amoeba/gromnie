@@ -95,6 +95,13 @@ struct Attempt {
     target: Item,
 }
 
+impl Attempt {
+    fn has_enough(&self, recipe: &Recipe) -> bool {
+        let [source, target] = recipe.needs();
+        self.source.stack.amount >= source && self.target.stack.amount >= target
+    }
+}
+
 /// Why nothing came of it.
 enum Failure {
     NoRecipe,
@@ -194,6 +201,7 @@ impl Connection {
             Err(reason) => return self.build_use_done(reason),
         };
         let outcome = match &recipe {
+            Some(recipe) if !attempt.has_enough(recipe) => Err(Failure::Failed),
             Some(recipe) => match self.decide(recipe, is_confirmed).await {
                 Ok(Decision::Do(outcome)) => Ok(outcome),
                 Ok(Decision::Ask(chance)) => return self.ask(crafting, chance),
