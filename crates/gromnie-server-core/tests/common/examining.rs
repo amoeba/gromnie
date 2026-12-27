@@ -30,6 +30,7 @@ pub struct Seen {
     pub success: bool,
     pub flags: u32,
     pub ints: BTreeMap<u32, i32>,
+    pub floats: BTreeMap<u32, f64>,
     pub strings: BTreeMap<u32, String>,
 }
 
@@ -42,6 +43,7 @@ impl Seen {
             flags: INTS | string_flag,
             ints: ints.iter().map(|(k, v)| (k.clone() as u32, *v)).collect(),
             strings: strings.collect(),
+            ..Self::default()
         }
     }
 }
@@ -62,10 +64,15 @@ pub async fn examine(player: &mut Player, item: u32) -> Seen {
         assert_eq!(t.max_size, 8, "as in retail");
         t.table
     });
+    let floats = info.float_properties.into_iter().flat_map(|t| {
+        assert_eq!(t.max_size, 8, "as in retail");
+        t.table
+    });
     Seen {
         success: info.success,
         flags: info.flags,
         ints: ints.map(|(k, v)| (k as u32, v)).collect(),
+        floats: floats.map(|(k, v)| (k as u32, v)).collect(),
         strings: strings.map(|(k, v)| (k as u32, v)).collect(),
     }
 }

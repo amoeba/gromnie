@@ -37,6 +37,7 @@ const OLTHOI_SOLDIER: u32 = 12;
 // The numbers of some skills.
 pub(crate) const ASSESS_PERSON: u32 = 19;
 pub(crate) const DECEPTION: u32 = 20;
+pub(crate) const HEALING: u32 = 21;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
@@ -97,7 +98,7 @@ pub const SKILLS: [SkillInfo; 38] = [
     skill(18, "Item Tinkering", 2, None, &[FOCUS, COORDINATION], 2),
     skill(ASSESS_PERSON, "Assess Person", 2, Some(4), &[], 1),
     skill(DECEPTION, "Deception", 4, Some(6), &[], 1),
-    skill(21, "Healing", 6, Some(10), &[FOCUS, COORDINATION], 3),
+    skill(HEALING, "Healing", 6, Some(10), &[FOCUS, COORDINATION], 3),
     skill(22, "Jump", 0, Some(4), &[STRENGTH, COORDINATION], 2),
     skill(23, "Lockpick", 6, Some(10), &[COORDINATION, FOCUS], 3),
     skill(RUN, "Run", 0, Some(4), &[QUICKNESS], 1),

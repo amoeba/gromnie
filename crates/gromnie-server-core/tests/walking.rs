@@ -5,13 +5,18 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{CombatMode, GameAction, GameEvent, S2CMessage, StanceMode, WeenieError};
+use asheron_rs::enums::{
+    CombatMode, GameAction, GameEvent, S2CMessage, SkillId, StanceMode, WeenieError,
+};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
 use common::allegiance::{events, words};
 use common::items::*;
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
+use gromnie_server_core::skills;
+use gromnie_server_core::store::{Played, Store};
 
 const JUMP: u32 = GameAction::MovementJump as u32;
 const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
@@ -558,6 +563,41 @@ async fn others_see_someone_stop_who_is_turning_into_a_player_killer_lite() {
     assert_eq!(told_events(&received, GameEvent::ItemUseDone), 1);
     test.server.wait(1);
     assert!(stops(&bob.pushed(), test.ari));
+}
+
+/// A healing kit too.
+#[tokio::test]
+async fn healing_ends_the_walk() {
+    const HANDY_HEALING_KIT: u32 = 628;
+    let far = npc(20.0);
+    let id = far.id;
+    let test = Test::with_npcs(vec![far]).await;
+    let kit = test.give(HANDY_HEALING_KIT, 1).await;
+    let mut stats = CharacterStats::new();
+    let healing = skills::info(SkillId::Healing as u32).unwrap();
+    let price = healing.training_cost;
+    stats.train_skill(healing, price, 1).unwrap();
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let hurt = Played {
+        vitals: Some([10, 60, 60]),
+        ..Played::default()
+    };
+    test.store.inner.save_played(test.ari, hurt).await.unwrap();
+    let mut ari = test.play().await;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    ari.send(action(loaded, &[])).await;
+    ari.pushed();
+    walk(&ari.send(use_it(id)).await, test.ari);
+    let heal = action(GameAction::InventoryUseWithTargetEvent, &[kit, test.ari]);
+    let mut received = ari.send(heal).await;
+    received.retain(|(opcode, payload)| {
+        let over = GameEvent::CombatHandleAttackDoneEvent as u32;
+        *opcode != GAME_EVENT || payload[8..12] != over.to_le_bytes()
+    });
+    // This is the answer about the NPC.
+    assert_eq!(without_motions(received), [CANCELLED, DONE]);
+    ari.wake().await;
+    assert_eq!(ari.conn.wakes_in(), None);
 }
 
 /// Food is used right away, wherever the character was going.

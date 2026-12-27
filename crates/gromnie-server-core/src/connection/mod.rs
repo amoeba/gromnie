@@ -30,6 +30,7 @@ mod friends;
 mod game_actions;
 mod gifts;
 mod hand_ins;
+mod healing;
 mod houses;
 mod inscriptions;
 mod items;
@@ -116,6 +117,8 @@ pub struct Connection {
     last_question: u32,
     /// While the character eats or drinks.
     meal: Option<meals::Meal>,
+    /// While the character uses a healing kit.
+    healing: Option<healing::Healing>,
     /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
     /// The account's place among those that are logged in.
@@ -148,6 +151,7 @@ impl Connection {
             errand: None,
             last_question: 0,
             meal: None,
+            healing: None,
             turning: None,
             login: None,
             trusts_sender: false,

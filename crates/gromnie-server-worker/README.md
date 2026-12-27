@@ -122,13 +122,13 @@ wrangler d1 execute gromnie-shard --remote --command \
 
 The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
-Healing (377), Stamina Potion (378), Mana Potion (379), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
+Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any
 food, potion or ingredient;
-sacks, books, baking pans and contracts don't stack. The main pack has room for 7 packs
+sacks, books, baking pans, healing kits and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.

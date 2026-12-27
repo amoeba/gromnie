@@ -9,7 +9,10 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, clap_command, log_out_command, pk_lite_command};
+use crate::emotes::{
+    BY_PLAYER, clap_command, heal_other_command, heal_self_command, log_out_command,
+    pk_lite_command,
+};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot, Stance,
@@ -449,6 +452,16 @@ impl Connection {
     /// Show the client that its own character becomes a Player Killer Lite.
     pub(super) fn build_own_turning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
         self.build_own_gesture(state, pk_lite_command)
+    }
+
+    /// Show the client that its own character uses a healing kit.
+    pub(super) fn build_own_healing(&mut self, state: &Snapshot, is_self: bool) -> Vec<Vec<u8>> {
+        let command = if is_self {
+            heal_self_command
+        } else {
+            heal_other_command
+        };
+        self.build_own_gesture(state, command)
     }
 
     /// Show the client what the server has its own character do. Whatever else the

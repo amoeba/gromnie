@@ -65,6 +65,8 @@ pub(crate) struct ItemSequences {
     pub(crate) slots: u8,
     /// Of how many there are.
     pub(crate) amount: u8,
+    /// Of how often it can still be used.
+    pub(crate) uses: u8,
     /// Of where it is in the world.
     pub(crate) position: u16,
 }

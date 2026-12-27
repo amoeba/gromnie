@@ -214,6 +214,7 @@ impl Connection {
         let one = Stack {
             definition: stack.definition.clone(),
             amount: 1,
+            uses: None,
         };
         let offer = Offer {
             inventory,

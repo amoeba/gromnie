@@ -171,6 +171,7 @@ struct ItemRow {
     amount: u32,
     container: u32,
     place: u32,
+    uses: Option<u16>,
 }
 
 impl From<ItemRow> for ItemRecord {
