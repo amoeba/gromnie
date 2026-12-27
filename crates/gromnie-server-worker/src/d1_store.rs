@@ -651,15 +651,13 @@ impl D1Store {
         .await
     }
 
-    async fn take_house(&self, rent: &Rent, is_news: bool) -> Result<bool, StoreError> {
+    async fn take_house(&self, rent: &Rent) -> Result<bool, StoreError> {
         let statements = {
             let numbers = [rent.house, rent.owner, rent.since, rent.paid];
-            let mut params = numbers.map(|it| JsValue::from_f64(it.into())).to_vec();
-            let [note, lose] = ownership::lose(None);
-            let lose = self.shard.prepare(lose).bind(&params).map_err(err)?;
-            params.push(JsValue::from_f64(u32::from(is_news).into()));
-            let note = self.shard.prepare(note).bind(&params).map_err(err)?;
-            vec![note, lose]
+            let params = numbers.map(|it| JsValue::from_f64(it.into()));
+            let statements = ownership::lose(None).map(|sql| self.shard.prepare(sql).bind(&params));
+            let statements = statements.into_iter().collect::<Result<Vec<_>, _>>();
+            statements.map_err(err)?
         };
         let results = self.run_batch(statements).await?;
         let [_, lost] = &results[..] else {
@@ -1542,9 +1540,8 @@ impl Store for D1Store {
     fn lose_house<'a>(
         &'a self,
         rent: &'a Rent,
-        is_news: bool,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
-        Box::pin(self.take_house(rent, is_news))
+        Box::pin(self.take_house(rent))
     }
 
     fn forget_loss(

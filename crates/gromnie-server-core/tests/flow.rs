@@ -1571,8 +1571,8 @@ impl Store for FlakyStore {
         self.inner.collect_rent(rent, next)
     }
 
-    fn lose_house<'a>(&'a self, rent: &'a Rent, is_news: bool) -> StoreFuture<'a, bool> {
-        self.inner.lose_house(rent, is_news)
+    fn lose_house<'a>(&'a self, rent: &'a Rent) -> StoreFuture<'a, bool> {
+        self.inner.lose_house(rent)
     }
 
     fn forget_loss(&self, id: u32) -> StoreFuture<'_, bool> {

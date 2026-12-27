@@ -284,8 +284,8 @@ impl Connection {
         }
     }
 
-    /// Whether the character lost its house while it wasn't there. This is only true once.
-    pub(super) async fn lost_house(&self, id: u32) -> bool {
+    /// Whether the character lost its house and wasn't told yet. This is only true once.
+    pub(super) async fn forget_loss(&self, id: u32) -> bool {
         let lost = self.store.forget_loss(id).await;
         lost.unwrap_or_else(|err| {
             self.log(&format!("STORE_ERROR forget_loss({id}): {err}"));
@@ -301,7 +301,7 @@ impl Connection {
     pub(super) fn build_house_reminder(&mut self, is_lost: bool) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         if is_lost {
-            outputs.extend(self.build_rent_news(RentNews::Lost));
+            outputs.extend(self.build_loss());
         }
         let account = self.flow.account.clone().unwrap_or_default();
         let home = self.world.home_of(&account);
@@ -332,12 +332,29 @@ impl Connection {
                 outputs
             }
             RentNews::Lost => {
-                let mut outputs = self.build_house_status(WeenieError::HouseEvicted);
-                outputs.extend(self.build_textbox_string("Your house has reverted due to non-payment of the maintenance costs.  All items stored in the house have been lost."));
-                outputs.extend(self.build_house_status(WeenieError::BadParam));
-                outputs
+                self.may_have_lost_house = true;
+                Vec::new()
             }
         }
+    }
+
+    /// Tell the player that the house is lost, unless they know. If the connection ends
+    /// before this, it's done at the next login.
+    pub(super) async fn finish_loss(&mut self) -> Vec<Vec<u8>> {
+        self.may_have_lost_house = false;
+        let (id, _) = self.actor_identity();
+        // Another connection may play the character now.
+        if self.is_in_world() && self.forget_loss(id).await {
+            return self.build_loss();
+        }
+        Vec::new()
+    }
+
+    fn build_loss(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_house_status(WeenieError::HouseEvicted);
+        outputs.extend(self.build_textbox_string("Your house has reverted due to non-payment of the maintenance costs.  All items stored in the house have been lost."));
+        outputs.extend(self.build_house_status(WeenieError::BadParam));
+        outputs
     }
 
     /// How much the character carries now.

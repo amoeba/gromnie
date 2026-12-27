@@ -587,7 +587,7 @@ impl SqliteStore {
         self.pay_for_house(*house, deal, &items, claim, [&pay, &clean_up], &[&unmark])
     }
 
-    fn take_house(&self, rent: &Rent, is_news: bool) -> Result<bool, StoreError> {
+    fn take_house(&self, rent: &Rent) -> Result<bool, StoreError> {
         let Rent {
             house,
             owner,
@@ -597,9 +597,9 @@ impl SqliteStore {
         let [note, lose] = ownership::lose(SHARD);
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        let params = (house, owner, since, paid, u32::from(is_news));
+        let params = (house, owner, since, paid);
         transaction.execute(&note, params).map_err(err)?;
-        let lost = transaction.query_row(&lose, (house, owner, since, paid), |_| Ok(()));
+        let lost = transaction.query_row(&lose, params, |_| Ok(()));
         let is_lost = lost.optional().map_err(err)?.is_some();
         transaction.commit().map_err(err)?;
         Ok(is_lost)
@@ -1480,9 +1480,8 @@ impl Store for SqliteStore {
     fn lose_house<'a>(
         &'a self,
         rent: &'a Rent,
-        is_news: bool,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.take_house(rent, is_news) })
+        Box::pin(async move { self.take_house(rent) })
     }
 
     fn forget_loss(

@@ -33,7 +33,8 @@ pub(crate) struct Tenancy {
 pub(crate) enum RentNews {
     /// The rent was paid. The next period started then, in seconds.
     Collected { next: u32 },
-    /// It wasn't, and the house is gone.
+    /// It wasn't, and the house is gone. `Store::forget_loss` says so until the owner was
+    /// told.
     Lost,
 }
 
@@ -258,8 +259,7 @@ impl World {
                         continue;
                     }
                 } else {
-                    let is_here = self.lock().sessions.contains_key(&rent.owner);
-                    let taken = store.lose_house(&rent, !is_here).await;
+                    let taken = store.lose_house(&rent).await;
                     if taken.inspect_err(|_| self.doubt_homes())? {
                         self.forget_owners(&[rent.owner]);
                         self.tell_owner(rent.owner, RentNews::Lost);

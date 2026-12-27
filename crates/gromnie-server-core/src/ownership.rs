@@ -215,15 +215,13 @@ pub fn collect(prefix: Option<&str>) -> String {
 /// Statements that take a house away, in one transaction, in this order. The first notes
 /// that the owner has to be told.
 ///
-/// Parameters:
-///
-/// 1. The fields of `Rent`, and 1 if the owner has to be told, or else 0.
-/// 2. The fields of `Rent`. Returns a row if it did something.
+/// Parameters: the fields of `Rent`, for both. The second returns a row if it did
+/// something.
 pub fn lose(prefix: Option<&str>) -> [String; 2] {
     let [owned, _, _, lost] = tables(prefix);
     [
         format!(
-            "INSERT OR IGNORE INTO {lost} (owner) SELECT owner FROM {owned} WHERE {IS_CURRENT} AND ?5 = 1"
+            "INSERT OR IGNORE INTO {lost} (owner) SELECT owner FROM {owned} WHERE {IS_CURRENT}"
         ),
         format!("DELETE FROM {owned} WHERE {IS_CURRENT} RETURNING house"),
     ]

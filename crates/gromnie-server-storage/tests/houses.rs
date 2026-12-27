@@ -191,7 +191,7 @@ async fn a_period_ends_once_and_only_as_it_was_planned() {
         let unpaid = store.owned_houses().await.unwrap()[0].rent();
         let payment = plan_rent(store, ari).await;
         assert!(store.pay_rent(ari, &payment).await.unwrap());
-        assert!(!store.lose_house(&unpaid, true).await.unwrap(), "just paid");
+        assert!(!store.lose_house(&unpaid).await.unwrap(), "just paid");
         assert!(!store.collect_rent(&unpaid, NOON + 9).await.unwrap());
         assert!(!store.forget_loss(ari).await.unwrap());
 
@@ -201,23 +201,10 @@ async fn a_period_ends_once_and_only_as_it_was_planned() {
         assert_eq!(rent(store).await, (NOON + 9, 0));
 
         let unpaid = store.owned_houses().await.unwrap()[0].rent();
-        assert!(store.lose_house(&unpaid, true).await.unwrap());
-        assert!(!store.lose_house(&unpaid, true).await.unwrap());
+        assert!(store.lose_house(&unpaid).await.unwrap());
+        assert!(!store.lose_house(&unpaid).await.unwrap());
         assert!(owned(store).await.is_empty());
         assert!(store.forget_loss(ari).await.unwrap());
         assert!(!store.forget_loss(ari).await.unwrap(), "they were told");
-    }
-}
-
-#[tokio::test]
-async fn an_owner_who_knows_is_not_told_again() {
-    for store in stores() {
-        let store = &*store;
-        let ari = add(store, "Ari").await;
-        assert!(buy(store, ari, HOUSE, NOON).await);
-        let unpaid = store.owned_houses().await.unwrap()[0].rent();
-        assert!(store.lose_house(&unpaid, false).await.unwrap());
-        assert!(owned(store).await.is_empty());
-        assert!(!store.forget_loss(ari).await.unwrap());
     }
 }

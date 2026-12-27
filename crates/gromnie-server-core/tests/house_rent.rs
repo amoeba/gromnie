@@ -228,14 +228,34 @@ async fn an_owner_who_is_there_hears_that_the_house_is_lost() {
     let settlement = Settlement::new();
     let mut ari = settlement.owner("Ari").await;
     settlement.server.wait(30 * DAY);
-    let mut received = ari.act(QUERY_HOUSE, &[]).await;
-    received.extend(ari.player.pushed());
-    assert!(has_text(&received, LOST), "{:?}", texts(&received));
+    let received = ari.act(QUERY_HOUSE, &[]).await;
     assert_eq!(events(&received, HOUSE_DATA).len(), 0);
     assert_eq!(settlement.owned().await, []);
+    ari.player.pushed();
+    let received = ari.player.wake().await;
+    assert!(has_text(&received, LOST), "{:?}", texts(&received));
+    assert_eq!(ari.player.wake().await, []);
     ari.player.log_off().await;
     let (_, received) = settlement.enter("Ari", ari.id).await;
     assert!(!has_text(&received, LOST), "they know");
+}
+
+/// The database took the house away, but the answer was lost.
+#[tokio::test]
+async fn an_owner_who_could_not_be_told_hears_it_at_the_next_login() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    settlement.server.wait(30 * DAY);
+    settlement.store.lost_houses.store(true, Ordering::Relaxed);
+    let mut received = ari.act(QUERY_HOUSE, &[]).await;
+    settlement.store.lost_houses.store(false, Ordering::Relaxed);
+    assert_eq!(settlement.owned().await, []);
+    received.extend(ari.player.pushed());
+    received.extend(ari.player.wake().await);
+    received.extend(ari.player.log_off().await);
+    received.extend(settlement.enter("Ari", ari.id).await.1);
+    let told = texts(&received);
+    assert_eq!(told.iter().filter(|it| *it == LOST).count(), 1);
 }
 
 /// Rent is due while the server is off, too.

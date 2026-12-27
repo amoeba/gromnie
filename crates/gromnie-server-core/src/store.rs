@@ -615,11 +615,10 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Take a house away. Returns whether it did: not if the rent isn't like this
-    /// anymore. If `is_news`, `forget_loss` finds it once.
+    /// anymore. `forget_loss` finds it once.
     fn lose_house<'a>(
         &'a self,
         rent: &'a Rent,
-        is_news: bool,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Whether a character lost its house and wasn't told yet. After this, it was.
@@ -1747,7 +1746,6 @@ impl Store for MemoryStore {
     fn lose_house<'a>(
         &'a self,
         rent: &'a Rent,
-        is_news: bool,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut houses = lock(&self.houses)?;
@@ -1755,9 +1753,7 @@ impl Store for MemoryStore {
                 return Ok(false);
             }
             houses.owned.remove(&rent.house);
-            if is_news {
-                houses.lost.insert(rent.owner);
-            }
+            houses.lost.insert(rent.owner);
             Ok(true)
         })
     }
