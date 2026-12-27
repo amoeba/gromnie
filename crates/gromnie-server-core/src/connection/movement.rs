@@ -138,7 +138,7 @@ fn encode_jump(id: u32, jump: &Jump, sequences: &Sequences) -> Vec<u8> {
 impl Connection {
     /// Handle what the client says that its character does. Returns what the
     /// client is told.
-    pub(super) fn handle_movement(
+    pub(super) async fn handle_movement(
         &mut self,
         opcode: u32,
         sequence: u32,
@@ -178,13 +178,14 @@ impl Connection {
         if let Some(passage) = followed.passage {
             outputs.extend(self.build_passage(passage));
         }
+        self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
         outputs
     }
 
     /// Take the character to the town where it started. Returns what the client is
     /// told.
-    pub(super) fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+    pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         let (id, actor_name) = self.actor_identity();
         self.log(&format!("Teleporting {actor_name} ({id}) via {name}"));
         let now = (self.now_fn)();
@@ -194,8 +195,22 @@ impl Connection {
         if let Some(correction) = correction {
             outputs.extend(self.build_correction(correction));
         }
+        self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
         outputs
+    }
+
+    /// Have the world know which rooms can be seen from the one that the character
+    /// is in, if it is. Until that works, players see what's near. Do this whenever
+    /// the character moved, before `drain_mailbox`.
+    pub(super) async fn load_rooms(&self) {
+        let Some(presence) = &self.presence else {
+            return;
+        };
+        let now = (self.now_fn)();
+        if let Err((block, err)) = presence.load_rooms(&*self.store, now).await {
+            self.log(&format!("STORE_ERROR rooms(0x{block:04X}): {err}"));
+        }
     }
 
     /// Tell the client where the server has its own character.

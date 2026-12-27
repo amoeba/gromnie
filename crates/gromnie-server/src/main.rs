@@ -20,6 +20,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack};
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
+use gromnie_server_core::rooms;
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql};
 use tracing_subscriber::EnvFilter;
 
@@ -237,7 +238,8 @@ async fn main() -> std::io::Result<()> {
             std::process::exit(1);
         }
     };
-    if let Some(notice) = looks::notice(&store).await {
+    let notices = [looks::notice(&store).await, rooms::notice(&store).await];
+    for notice in notices.into_iter().flatten() {
         tracing::warn!("{notice}");
     }
 

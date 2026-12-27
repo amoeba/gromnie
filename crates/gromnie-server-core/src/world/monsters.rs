@@ -1,8 +1,9 @@
 //! What monsters are to players: which ones they see, and how healthy those are.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::monsters::Monster;
 use crate::movement::Position;
@@ -23,24 +24,13 @@ impl Monsters {
         self.0.contains_key(&id)
     }
 
-    /// What changed in what someone at `here` sees, who saw `seen` before.
-    pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
-        let mut sightings = Vec::new();
-        for (id, living) in &self.0 {
-            let already = seen.contains(id);
-            match (already, here.can_see(&living.monster.position, already)) {
-                (true, false) => {
-                    seen.remove(id);
-                    sightings.push(Sighting::Left(*id));
-                }
-                (false, true) => {
-                    seen.insert(*id);
-                    sightings.push(Sighting::MonsterAppeared(living.monster.clone()));
-                }
-                _ => {}
-            }
-        }
-        sightings
+    /// What changed in what `viewer` sees, who saw `seen` before.
+    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
+        let look = |(id, living): (&u32, &Living)| {
+            let appeared = || Sighting::MonsterAppeared(living.monster.clone());
+            viewer.look_at(*id, &living.monster.position, seen, appeared)
+        };
+        self.0.iter().filter_map(look).collect()
     }
 
     /// The monster with this ID and its health, if it's among those `seen` before
@@ -48,11 +38,11 @@ impl Monsters {
     pub(super) fn in_sight(
         &self,
         here: &Position,
-        seen: &BTreeSet<u32>,
+        seen: &BTreeMap<u32, Shown>,
         id: u32,
     ) -> Option<(Arc<Monster>, u32)> {
         let living = self.0.get(&id)?;
-        let sees = seen.contains(&id) && here.can_see(&living.monster.position, true);
+        let sees = seen.contains_key(&id) && here.can_see(&living.monster.position, true);
         sees.then(|| (living.monster.clone(), living.health))
     }
 }

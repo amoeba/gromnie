@@ -1,12 +1,13 @@
 //! What portals are to players: which ones they see, and going through them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use asheron_rs::enums::WeenieError;
 use tokio::sync::OnceCell;
 
+use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::movement::{Correction, Position};
 use crate::portals::{Portal, Way};
@@ -32,24 +33,13 @@ impl Portals {
         self.0.get().into_iter().flat_map(BTreeMap::values)
     }
 
-    /// What changed in what someone at `here` sees, who saw `seen` before.
-    pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
-        let mut sightings = Vec::new();
-        for portal in self.all() {
-            let already = seen.contains(&portal.id);
-            match (already, here.can_see(&portal.position, already)) {
-                (true, false) => {
-                    seen.remove(&portal.id);
-                    sightings.push(Sighting::Left(portal.id));
-                }
-                (false, true) => {
-                    seen.insert(portal.id);
-                    sightings.push(Sighting::PortalAppeared(portal.clone()));
-                }
-                _ => {}
-            }
-        }
-        sightings
+    /// What changed in what `viewer` sees, who saw `seen` before.
+    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
+        let look = |portal: &Arc<Portal>| {
+            let appeared = || Sighting::PortalAppeared(portal.clone());
+            viewer.look_at(portal.id, &portal.position, seen, appeared)
+        };
+        self.all().filter_map(look).collect()
     }
 
     /// The first one that someone who went this way got into.
@@ -122,7 +112,7 @@ impl Presence {
     /// of someone at `here`.
     pub(super) fn portal_in_sight(&self, here: &Position, id: u32) -> Option<Arc<Portal>> {
         let portal = self.world.portals.0.get()?.get(&id)?;
-        let sees = self.seen_portals.contains(&id) && here.can_see(&portal.position, true);
+        let sees = self.seen_portals.contains_key(&id) && here.can_see(&portal.position, true);
         sees.then(|| portal.clone())
     }
 }

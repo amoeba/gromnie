@@ -40,6 +40,7 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::rooms::Rooms;
 use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
@@ -167,6 +168,10 @@ pub struct FlakyStore {
     pub failing_spells: AtomicBool,
     /// Only for reading the portals.
     pub failing_portals: AtomicBool,
+    /// Only for reading which rooms can be seen from which.
+    pub failing_rooms: AtomicBool,
+    /// How often someone read that.
+    pub rooms_read: AtomicUsize,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
@@ -606,6 +611,18 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.look_table(heritage, gender))
+    }
+
+    fn rooms(&self, landblock: u16) -> StoreFuture<'_, Option<Rooms>> {
+        self.rooms_read.fetch_add(1, Ordering::Relaxed);
+        if self.failing_rooms.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.rooms(landblock))
+    }
+
+    fn has_rooms(&self) -> StoreFuture<'_, bool> {
+        self.unless_failing(self.inner.has_rooms())
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

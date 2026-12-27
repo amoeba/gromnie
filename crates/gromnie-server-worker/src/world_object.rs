@@ -20,6 +20,7 @@ use gromnie_server_core::handshake::Handshake;
 use gromnie_server_core::items::placements;
 use gromnie_server_core::looks;
 use gromnie_server_core::passwords::Passwords;
+use gromnie_server_core::rooms;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use gromnie_server_core::{monsters, npcs};
@@ -112,7 +113,8 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
     };
     store.migrate().await?;
     console_log!("gromnie-server: using D1 store");
-    if let Some(notice) = looks::notice(&store).await {
+    let notices = [looks::notice(&store).await, rooms::notice(&store).await];
+    for notice in notices.into_iter().flatten() {
         console_log!("gromnie-server: {notice}");
     }
     Ok(Arc::new(store))

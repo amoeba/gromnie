@@ -1,12 +1,13 @@
 //! What NPCs are to players: whom they see, and whom they can use.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use asheron_rs::enums::EmoteCategory;
 use tokio::sync::OnceCell;
 
+use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::items::Stack;
 use crate::items::definitions::by_class;
@@ -40,24 +41,13 @@ impl Npcs {
         self.0.get()?.get(&id)
     }
 
-    /// What changed in what someone at `here` sees, who saw `seen` before.
-    pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
-        let mut sightings = Vec::new();
-        for npc in self.all() {
-            let already = seen.contains(&npc.id);
-            match (already, here.can_see(&npc.position, already)) {
-                (true, false) => {
-                    seen.remove(&npc.id);
-                    sightings.push(Sighting::Left(npc.id));
-                }
-                (false, true) => {
-                    seen.insert(npc.id);
-                    sightings.push(Sighting::NpcAppeared(npc.clone()));
-                }
-                _ => {}
-            }
-        }
-        sightings
+    /// What changed in what `viewer` sees, who saw `seen` before.
+    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
+        let look = |npc: &Arc<Npc>| {
+            let appeared = || Sighting::NpcAppeared(npc.clone());
+            viewer.look_at(npc.id, &npc.position, seen, appeared)
+        };
+        self.all().filter_map(look).collect()
     }
 }
 
@@ -190,13 +180,13 @@ impl Presence {
     /// of someone at `here`.
     pub(super) fn npc_in_sight(&self, here: &Position, id: u32) -> Option<Arc<Npc>> {
         let npc = self.world.npcs.get(id)?;
-        let sees = self.seen_npcs.contains(&id) && here.can_see(&npc.position, true);
+        let sees = self.seen_npcs.contains_key(&id) && here.can_see(&npc.position, true);
         sees.then(|| npc.clone())
     }
 
     /// One of what a vendor in sight of someone at `here` sells, by the good's ID.
     pub(super) fn good_in_sight(&self, here: &Position, id: u32) -> Option<Stack> {
-        let vendors = self.seen_npcs.iter();
+        let vendors = self.seen_npcs.keys();
         let mut vendors = vendors.filter_map(|vendor| self.npc_in_sight(here, *vendor));
         vendors.find_map(|vendor| {
             let mut goods = vendor.shop.as_ref()?.goods.iter();

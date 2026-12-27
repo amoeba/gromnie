@@ -257,7 +257,7 @@ impl Connection {
                 outputs.extend(self.build_use_done(WeenieError::None));
                 outputs
             }
-            Ok(None) => self.use_object(now, target),
+            Ok(None) => self.use_object(now, target).await,
             Err(reason) => self.build_use_done(reason),
         }
     }
@@ -269,12 +269,12 @@ impl Connection {
         self.build_ordered_game_event(id, GameEvent::ItemUseDone as u32, &payload)
     }
 
-    fn use_object(&mut self, now: f64, target: u32) -> Vec<Vec<u8>> {
+    async fn use_object(&mut self, now: f64, target: u32) -> Vec<Vec<u8>> {
         let presence = self.presence.as_ref();
         let used = presence.and_then(|p| p.use_object(target));
         if let Some(Used::Portal(portal)) = &used {
             let passage = presence.and_then(|p| p.pass(now, portal));
-            return self.build_portal_used(passage);
+            return self.build_portal_used(passage).await;
         }
         // In the captures, this nearly always came before what the NPC said.
         let mut outputs = self.build_use_done(WeenieError::None);

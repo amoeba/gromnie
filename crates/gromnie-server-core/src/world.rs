@@ -46,12 +46,14 @@ mod portals;
 mod recipes;
 mod staff;
 pub(crate) mod trades;
+mod view;
 
 pub(crate) use examine::Examined;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
 pub(crate) use portals::Passage;
+use view::{Outlook, Shown};
 
 /// How many events can wait for a client.
 const MAILBOX_SIZE: usize = 64;
@@ -105,6 +107,8 @@ pub struct World {
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
     portals: portals::Portals,
+    /// Which rooms can be seen from which. It has its own lock.
+    blocks: view::Blocks,
 }
 
 /// What others see of a character.
@@ -419,6 +423,7 @@ impl Default for World {
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
             portals: portals::Portals::default(),
+            blocks: view::Blocks::default(),
         }
     }
 }
@@ -649,9 +654,9 @@ impl World {
             mailbox,
             seen: BTreeMap::new(),
             seen_items: BTreeMap::new(),
-            seen_npcs: BTreeSet::new(),
-            seen_monsters: BTreeSet::new(),
-            seen_portals: BTreeSet::new(),
+            seen_npcs: BTreeMap::new(),
+            seen_monsters: BTreeMap::new(),
+            seen_portals: BTreeMap::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -789,14 +794,14 @@ pub(crate) struct Presence {
     mailbox: mpsc::Receiver<News>,
     /// The characters that the client was told about.
     seen: BTreeMap<u32, Seen>,
-    /// The tokens of the items on the ground that it was told about.
-    seen_items: BTreeMap<u32, u64>,
-    /// The IDs of the NPCs that the client was told about.
-    seen_npcs: BTreeSet<u32>,
+    /// The items on the ground that it was told about.
+    seen_items: BTreeMap<u32, ground::Seen>,
+    /// The NPCs that the client was told about, by their IDs.
+    seen_npcs: BTreeMap<u32, Shown>,
     /// The same for monsters.
-    seen_monsters: BTreeSet<u32>,
+    seen_monsters: BTreeMap<u32, Shown>,
     /// The same for portals.
-    seen_portals: BTreeSet<u32>,
+    seen_portals: BTreeMap<u32, Shown>,
     attempts: examine::Attempts,
 }
 
@@ -809,6 +814,7 @@ struct Seen {
     held: holding::SeenHeld,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
+    shown: Option<Shown>,
 }
 
 impl Presence {
@@ -1113,13 +1119,27 @@ impl Presence {
         let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
         // Only once an item left the place where it was, someone can hold it.
         let mut held = Vec::new();
+        let viewer = self.world.viewer(here, now);
+        // Whom to tell the client about again, and what it knew about whether they're
+        // hidden. It may still have them, and ignores numbers that it had before.
+        let mut again = BTreeMap::new();
         self.seen.retain(|id, seen| {
             // Someone who came back has another token, and is a new object.
             let session = state.sessions.get(id);
             let session = session.filter(|session| session.token == seen.token);
             let body = session.map(|session| session.body.state());
-            let is_near = body.is_some_and(|body| here.can_see(&body.position, true));
+            let outlook = body.map(|body| viewer.look(&body.position, &mut seen.shown));
+            let is_near = !matches!(outlook, None | Some(Outlook::Gone | Outlook::Unseen));
             match (body, seen.gone_at) {
+                (Some(_), None) if outlook == Some(Outlook::Forgotten) => true,
+                (Some(_), None) if outlook == Some(Outlook::Again) => {
+                    if let Some(session) = session {
+                        let (gone, _) = holding::look(session, &mut seen.held);
+                        sightings.extend(gone.into_iter().map(Sighting::PutAway));
+                    }
+                    again.insert(*id, seen.visibility);
+                    false
+                }
                 (Some(body), None) if is_near => {
                     let number = body.sequences.look;
                     if let Some(session) = session
@@ -1172,15 +1192,18 @@ impl Presence {
         if let Some(session) = state.sessions.get_mut(&self.character) {
             session.look_again_at = look_again_at;
         }
-        let mut arrivals: Vec<&Session> = state
+        let mut arrivals: Vec<(&Session, Shown)> = state
             .sessions
             .iter()
             .filter(|(id, _)| **id != self.character && !self.seen.contains_key(id))
-            .map(|(_, session)| session)
-            .filter(|session| here.can_see(session.body.position(), false))
+            .filter_map(|(_, session)| {
+                let mut shown = None;
+                viewer.look(session.body.position(), &mut shown);
+                Some((session, shown?))
+            })
             .collect();
-        arrivals.sort_by_key(|session| session.token);
-        for session in arrivals {
+        arrivals.sort_by_key(|(session, _)| session.token);
+        for (session, shown) in arrivals {
             let body = *session.body.state();
             let mut seen = Seen {
                 token: session.token,
@@ -1191,12 +1214,20 @@ impl Presence {
                 },
                 held: Default::default(),
                 gone_at: None,
+                shown: Some(shown),
             };
             held.extend(holding::look(session, &mut seen.held).1);
-            self.seen.insert(session.avatar.id, seen);
             sightings.push(Sighting::Appeared(session.avatar.clone(), body));
+            if let Some(known) = again.get(&session.avatar.id) {
+                seen.visibility = *known;
+                if let Some(changes) = Changes::since(&body.sequences, *known, &body) {
+                    seen.visibility = changes.visibility.unwrap_or(*known);
+                    sightings.push(Sighting::Moved(session.avatar.id, changes));
+                }
+            }
+            self.seen.insert(session.avatar.id, seen);
         }
-        let items = state.ground.look(&here, &mut self.seen_items);
+        let items = state.ground.look(&viewer, &mut self.seen_items);
         sightings.extend(items.gone.into_iter().map(Sighting::ItemLeft));
         // What others gave or offered may have been on the ground, and has to leave
         // that first. It may also be there again since.
@@ -1204,9 +1235,9 @@ impl Presence {
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(held);
-        sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
-        sightings.extend(state.monsters.look(&here, &mut self.seen_monsters));
-        sightings.extend(self.world.portals.look(&here, &mut self.seen_portals));
+        sightings.extend(self.world.npcs.look(&viewer, &mut self.seen_npcs));
+        sightings.extend(state.monsters.look(&viewer, &mut self.seen_monsters));
+        sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         sightings
     }
 
@@ -1566,6 +1597,65 @@ mod tests {
         let from = "Player 2".into();
         holder.hand_over(0.0, 1, gifts::Gift { from, item });
         assert_eq!(names(&watcher.look(0.0)), ["2147483649 from Player 2"]);
+    }
+
+    /// A client that still has someone ignores what's numbered like something that
+    /// it was told before.
+    #[tokio::test]
+    async fn telling_a_client_about_someone_again_goes_on_counting() {
+        let store = crate::store::MemoryStore::new();
+        let rooms = [(0x100, false, vec![0x101]), (0x102, false, vec![])];
+        let rooms = crate::rooms::Rooms::new(rooms);
+        store.set_rooms([(0x0107, rooms)].into()).unwrap();
+        let world = Arc::new(World::new());
+        world.load_rooms(&store, 0x0107, 0.0).await.unwrap();
+        let mut watcher = enter(&world, fellow(1), 0);
+        let _other = enter(&world, fellow(2), 0);
+        let go = |id: u32, now: f64, room: u32| {
+            let place = Position::new(0x0107_0000 | room, [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+            let mut state = world.lock();
+            let body = &mut state.sessions.get_mut(&id).unwrap().body;
+            body.teleport(now, place.unwrap());
+            body.finish_loading();
+        };
+        let numbers = |sightings: Vec<Sighting>| -> Vec<Option<(bool, u16)>> {
+            let number = |sighting| match sighting {
+                Sighting::Appeared(..) => Some(None),
+                Sighting::Moved(_, changes) => {
+                    Some(changes.visibility.map(|it| (it.hidden, it.number)))
+                }
+                _ => None,
+            };
+            sightings.into_iter().filter_map(number).collect()
+        };
+        go(1, 0.0, 0x100);
+        go(2, 0.0, 0x101);
+        assert_eq!(numbers(watcher.look(0.0)), [None]);
+        let hide = |hidden: bool| {
+            let mut state = world.lock();
+            let body = &mut state.sessions.get_mut(&2).unwrap().body;
+            let here = *body.position();
+            body.teleport(0.0, here);
+            if !hidden {
+                body.finish_loading();
+            }
+        };
+        hide(true);
+        assert_eq!(numbers(watcher.look(1.0)), [Some((true, 1))]);
+        go(2, 1.0, 0x102);
+        assert_eq!(numbers(watcher.look(2.0)), [Some((false, 2))]);
+        hide(true);
+        assert_eq!(numbers(watcher.look(60.0)), [], "it's forgotten");
+        {
+            let mut state = world.lock();
+            let body = &mut state.sessions.get_mut(&2).unwrap().body;
+            let place = Position::new(0x0107_0101, [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+            body.teleport(60.0, place.unwrap());
+        }
+        let seen = numbers(watcher.look(61.0));
+        assert_eq!(seen, [None, Some((true, 3))]);
+        hide(false);
+        assert_eq!(numbers(watcher.look(62.0)), [Some((false, 4))]);
     }
 
     #[test]

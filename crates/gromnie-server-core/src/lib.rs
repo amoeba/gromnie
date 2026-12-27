@@ -97,6 +97,7 @@ pub mod passwords;
 pub mod portals;
 pub mod protocol;
 pub mod recipes;
+pub mod rooms;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;
