@@ -55,6 +55,7 @@ pub(super) struct Throw {
 struct Flight {
     id: u32,
     throw: Throw,
+    from: Position,
     stage: Stage,
     /// Whose clients know the bolt.
     watchers: Vec<u32>,
@@ -90,6 +91,7 @@ impl State {
         self.flights.all.push(Flight {
             id: flying.id,
             throw,
+            from: *here,
             stage: Stage::Flies(now + flying.path.lasts),
             watchers,
         });
@@ -110,7 +112,7 @@ impl State {
             match flight.stage {
                 Stage::Flies(_) => {
                     self.tell_watchers(&flight, &Fight::Burst(bolt));
-                    self.hit(now, &flight.throw);
+                    self.hit(now, &flight.throw, &flight.from);
                     self.flights.all.push(Flight {
                         stage: Stage::Burst(now + BURNT_OUT),
                         ..flight
@@ -131,21 +133,24 @@ impl State {
     }
 
     /// See whether the target resists the bolt, and what it does otherwise. Nothing, if
-    /// the target or whoever threw it is dead or gone by now.
-    fn hit(&mut self, now: f64, throw: &Throw) {
+    /// the target or whoever threw it is dead or gone by now, or the target teleported
+    /// away.
+    fn hit(&mut self, now: f64, throw: &Throw, from: &Position) {
         let Throw { by, target, .. } = *throw;
-        if let Err(refusal) = self.may_attack(by, target) {
-            self.refuse_hit(by, target, refusal);
-            return;
-        }
         let kind = throw.bolt.kind;
         let (Some(session), Some(hit)) = (self.sessions.get(&by), self.target(now, target, kind))
         else {
             return;
         };
-        let from = *session.body.position();
+        if !from.can_see(&hit.place, true) {
+            return;
+        }
         let caster = session.avatar.name.clone();
         let (name, there) = (hit.name, hit.place);
+        if let Err(refusal) = self.may_attack(by, target) {
+            self.refuse_hit(by, target, refusal);
+            return;
+        }
         if self.is_shielded(target) {
             return;
         }
@@ -168,7 +173,7 @@ impl State {
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
             on: target,
-            script: splatter(&AttackHeight::Medium, there.side_of(&from)),
+            script: splatter(&AttackHeight::Medium, there.side_of(from)),
             speed: 1.0,
         };
         self.show_fight(&there, None, &blood);
@@ -218,5 +223,67 @@ impl Presence {
     pub(crate) fn go_on_with_bolts(&self, now: f64) -> bool {
         let state = self.world();
         state.is_some_and(|mut state| state.go_on_with_bolts(now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::killers::KillerStatus;
+    use crate::spells::temporary;
+    use crate::store::Played;
+    use crate::world::World;
+
+    /// How much health someone loses to a wave if they're at this place when it arrives.
+    fn lost_at(place: Position) -> u32 {
+        let world = Arc::new(World::new());
+        let players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
+            let mut stats = CharacterStats::new();
+            stats.vitals[0].innate = 1000;
+            stats.vitals[0].current = 1000;
+            let fellow = Fellow::new(id, name, &stats);
+            let setup = CharacterSetup::default();
+            let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
+            player.finish_loading(0.0);
+            player
+        });
+        let mut state = world.lock();
+        for session in state.sessions.values_mut() {
+            session.avatar.killer_status = KillerStatus::Lite;
+        }
+        let spells = temporary().into_iter();
+        let spell = spells.filter_map(|it| it.bolt().map(|bolt| (it, bolt)));
+        let (spell, bolt) = spell.last().unwrap();
+        let throw = Throw {
+            by: 1,
+            target: 2,
+            spell,
+            bolt,
+            skill: 1_000_000,
+        };
+        let here = *state.sessions[&1].body.position();
+        state.launch(0.0, &here, throw).unwrap();
+        state.teleport(0.1, 2, place);
+        drop(state);
+        players[1].finish_loading(0.2);
+        let mut state = world.lock();
+        let before = state.sessions[&2].details.traits.vitals[0];
+        assert!(state.go_on_with_bolts(5.0));
+        before - state.sessions[&2].details.traits.vitals[0]
+    }
+
+    #[test]
+    fn bolts_do_not_follow_those_who_teleport_away() {
+        let mut near = Position::HOLTBURG;
+        near.origin[1] += 10.0;
+        assert!(lost_at(near) > 0);
+        let mut away = near;
+        away.cell = 0x0101_0001;
+        assert_eq!(lost_at(away), 0);
     }
 }
