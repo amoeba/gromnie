@@ -138,7 +138,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
 | Movement | Action | `MovementAutonomyLevel`, `MovementJumpNonAutonomous` |
 | Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementPositionAndMovementEvent` |
-| Allegiances | Action | `AllegianceDoAllegianceHouseAction`, `AllegianceRecallAllegianceHometown` |
+| Allegiances | Action | `AllegianceRecallAllegianceHometown` |
 | Allegiances | Event | `AllegianceAllegianceUpdateAborted` |
 | Player trade | Event | `TradeOpenTrade`, `TradeRemoveFromTrade` |
 | Skill training | S2C | `QualitiesUpdateSkill`, `QualitiesPrivateUpdateSkillLevel`, `QualitiesUpdateSkillLevel`, `QualitiesPrivateUpdateSkillAC`, `QualitiesUpdateSkillAC` |
@@ -172,7 +172,7 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 | --- | --- | --- |
 | Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments` |
 | Death | Action | `CharacterSuicide`, `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission` |
-| Housing | Action | `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
+| Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out
 
