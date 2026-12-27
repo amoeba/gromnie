@@ -3,7 +3,7 @@
 
 use std::panic::AssertUnwindSafe;
 
-use asheron_rs::enums::{DamageType, WeenieError};
+use asheron_rs::enums::{DamageType, Sound, WeenieError};
 use tokio::sync::OnceCell;
 
 use super::deaths::Hurt;
@@ -202,7 +202,7 @@ impl Presence {
             name: session.avatar.name.clone(),
             text: cast.spell.words.clone(),
         };
-        let body = session.body.start_pose(cast.pose);
+        let body = session.body.pose(cast.pose);
         state.show_fight(&here, Some(self.character), &words);
         state.announce(self.character, now);
         Ok(body)
@@ -221,7 +221,11 @@ impl Presence {
         let is_ready = session.body.state().motion.stance == Stance::Magic;
         let mana = session.details.traits.vitals[MANA].checked_sub(cast.cost());
         let here = *session.body.position();
-        state.set_vital(now, self.character, MANA, mana.unwrap_or(0));
+        state.leave_mana(now, self.character, mana.unwrap_or(0));
+        let resisted = Fight::Sound {
+            by: cast.target,
+            sound: Sound::ResistSpell,
+        };
         // It can die now.
         let there = state.monsters.place(cast.target);
         let landing = if cast.fizzles || !is_ready || mana.is_none() {
@@ -232,7 +236,7 @@ impl Presence {
         let seen = match &landing {
             Landing::Failed(_) => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
-            Landing::Resisted(_) => there.map(|there| (there, Fight::Resisted(cast.target))),
+            Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
                 let there = there.unwrap_or(here);
                 let script = cast.spell.script as i32;
@@ -256,12 +260,10 @@ impl Presence {
             return Landing::Failed(WeenieError::ActionCancelled);
         };
         let traits = &session.details.traits;
-        let health = traits.vitals[HEALTH];
-        let missing = traits.max_vitals[HEALTH].saturating_sub(health);
+        let missing = traits.max_vitals[HEALTH].saturating_sub(traits.vitals[HEALTH]);
         if cast.effect == SpellEffect::HealSelf {
-            let healed = cast.spell.points(roll()).min(missing);
-            state.set_vital(now, self.character, HEALTH, health + healed);
-            return Landing::Healed(healed);
+            let healed = state.restore(now, self.character, HEALTH, cast.spell.points(roll()));
+            return Landing::Healed(healed.unwrap_or_default());
         }
         let Some(living) = state.monsters.get_mut(cast.target) else {
             return Landing::Failed(WeenieError::TargetNotAcquired);
@@ -278,7 +280,7 @@ impl Presence {
         }
         let [taken, gained] = cast.spell.drained(living.health, missing);
         let hurt = state.hurt_monster(now, me, cast.target, taken);
-        state.set_vital(now, me, HEALTH, health + gained);
+        state.restore(now, me, HEALTH, gained);
         let kill = describe(&name, hurt);
         Landing::Drained(name, gained, kill)
     }
@@ -310,19 +312,15 @@ impl Session {
 }
 
 impl State {
-    /// Change a vital of a player's character. Its client and its fellows are told, if
-    /// that's news.
-    fn set_vital(&mut self, now: f64, id: u32, index: usize, value: u32) {
+    /// Leave a player's character this much mana. Its client and its fellows are told.
+    fn leave_mana(&mut self, now: f64, id: u32, mana: u32) {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         let vitals = &mut session.details.traits.vitals;
-        if vitals[index] == value {
-            return;
-        }
-        vitals[index] = value;
+        vitals[MANA] = mana;
         let vitals = *vitals;
-        session.tell_own(Fight::OwnVital(index, value));
+        session.tell_own(Fight::OwnVital(MANA, mana));
         let outbox = self.fellowships.set_vitals(now, id, vitals);
         self.deliver(outbox);
     }

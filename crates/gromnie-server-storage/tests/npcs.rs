@@ -105,7 +105,7 @@ async fn the_operator_decides_what_vendors_sell() {
         .filter_map(|npc| npc.shop);
     let changed = ShopRecord {
         sell_rate: 1.5,
-        goods: vec![273, 259, 4761, 4746, 4754, 166, 258],
+        goods: vec![273, 259, 4761, 4746, 4754, 377, 378, 379, 166, 258],
         ..first.shop.unwrap()
     };
     let empty = ShopRecord {

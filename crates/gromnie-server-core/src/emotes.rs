@@ -110,6 +110,9 @@ const CASTING: [Command; 3] = [
 pub(crate) struct Pose(&'static Command);
 
 impl Pose {
+    /// Eating and drinking. Only the server has someone do that: it isn't in the list.
+    pub(crate) const EATING: Self = Self(&EAT);
+
     /// Find the pose with a full motion ID. Everything else that a client can
     /// ask for, such as lying dead, is `None`.
     pub(crate) fn from_motion_id(id: u32) -> Option<Self> {
@@ -187,6 +190,7 @@ pub(crate) const BY_PLAYER: u16 = 0x8000;
 
 static LOG_OUT: Command = Command::LogOut;
 static CLAP: Command = Command::ClapHands;
+static EAT: Command = Command::Eat;
 static ENTER_PK_LITE: Command = Command::EnterPKLite;
 
 /// What the server has a character do.

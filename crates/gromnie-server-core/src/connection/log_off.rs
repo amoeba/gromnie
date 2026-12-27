@@ -97,6 +97,7 @@ impl Connection {
         self.logging_off = None;
         self.waiting = None;
         self.crafting = None;
+        self.meal = None;
         self.reading = None;
         self.casting = None;
         self.errand = None;
@@ -116,6 +117,7 @@ impl Connection {
         self.waiting = None;
         // Nothing has been used up yet.
         self.crafting = None;
+        self.meal = None;
         self.reading = None;
         self.casting = None;
         self.errand = None;

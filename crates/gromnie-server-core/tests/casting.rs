@@ -17,8 +17,7 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
-    ItemCreateObject, MovementPositionEvent, MovementSetObjectMovement,
-    QualitiesPrivateUpdateAttribute2ndLevel,
+    ItemCreateObject, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::MovementData;
@@ -526,9 +525,18 @@ async fn others_do_not_see_the_caster_turn_back() {
     bo.pushed();
     mage.ari.wake().await;
     let place = S2CMessage::MovementPositionEvent as u32;
-    let told = bo.pushed();
-    let place: MovementPositionEvent = read(only(&told, place));
-    let z = place.position.z_quat.unwrap();
+    assert!(!opcodes(&bo.pushed()).contains(&place));
+
+    // Someone who comes now sees it too.
+    let id = mage.test.server.add("cy", "Cy").await;
+    let mut cy = mage.test.server.log_in("cy").await;
+    let received = cy.enter(id).await;
+    let is_object = |(opcode, _): &&Received| *opcode == S2CMessage::ItemCreateObject as u32;
+    let objects = received.iter().filter(is_object);
+    let mut objects = objects.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let caster = objects.find(|it| it.object_id.0 == mage.me).unwrap();
+    let place = caster.physics_description.position.unwrap();
+    let z = place.frame.orientation.z;
     assert!(z.abs() > 0.999, "{z}");
 }
 

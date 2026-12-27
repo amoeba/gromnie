@@ -235,7 +235,7 @@ impl Connection {
         if let Landing::Harmed(.., Some(kill)) | Landing::Drained(.., Some(kill)) = &landing {
             outputs.extend(self.build_fight(Fight::Killed(kill.clone())));
         }
-        let stands = self.presence.as_ref().and_then(|it| it.finish_pose(now));
+        let stands = self.presence.as_ref().and_then(|it| it.end_pose(now));
         let stands = stands.map(|state| self.build_own_motion(&state, &state.motion));
         let stands = stands.unwrap_or_default();
         let effect = match landing {

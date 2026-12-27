@@ -17,7 +17,9 @@ use asheron_rs::gameevents::{
     WritingBookOpen, WritingBookPageDataResponse,
 };
 use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
-use common::items::{APPLE, FLOUR, Test, WATER, action, drop_item, flinrala, put, read};
+use common::items::{
+    APPLE, BAKING_PAN, FLOUR, Test, WATER, action, drop_item, flinrala, put, read,
+};
 use common::*;
 use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::protocol::encode_message;
@@ -314,9 +316,9 @@ async fn a_dropped_book_can_be_read_again_once_it_is_picked_up() {
 #[tokio::test]
 async fn using_something_else_only_ends_the_wait() {
     let test = Test::new().await;
-    let apple = test.give(APPLE, 1).await;
+    let pan = test.give(BAKING_PAN, 1).await;
     let mut ari = test.play().await;
-    for id in [apple, test.ari, 0, u32::MAX] {
+    for id in [pan, test.ari, 0, u32::MAX] {
         assert_eq!(told(&ari.send(use_item(id)).await), DONE, "{id:#x}");
     }
     let cut_off = game_action(GameAction::InventoryUseEvent as u32, &[1, 2]);

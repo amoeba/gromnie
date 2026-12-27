@@ -163,7 +163,6 @@ impl Connection {
             Fight::Turn { by, state, target } => self.build_turn(by, &state, target),
             Fight::Words { by, name, text } => self.build_spell_words(by, &name, &text),
             Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
-            Fight::Resisted(id) => self.build_sound_of(id, Sound::ResistSpell, 1.0),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
             Fight::Calmed { monster, state } => self.build_monster_motion(monster, &state),
@@ -190,6 +189,7 @@ impl Connection {
             ),
             Fight::Health { target, share } => self.build_health(target, share),
             Fight::OwnVital(index, value) => self.build_own_vital(index, value),
+            Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
             Fight::Killed(message) => self.build_event(
                 GameEvent::CombatHandleVictimNotificationEventOther,
                 &CombatHandleVictimNotificationEventOther { message },
