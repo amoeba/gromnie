@@ -87,15 +87,15 @@ impl Connection {
     }
 
     pub(super) fn build_fireworks(&mut self, id: u32) -> Vec<Vec<u8>> {
-        self.build_script(id, WEDDING_BLISS)
+        self.build_script(id, WEDDING_BLISS, 1.0)
     }
 
     /// An effect on something, by its number in ACE's `PlayScript`.
-    pub(super) fn build_script(&mut self, id: u32, script_type: i32) -> Vec<Vec<u8>> {
+    pub(super) fn build_script(&mut self, id: u32, script_type: i32, speed: f32) -> Vec<Vec<u8>> {
         let payload = encode_message(&EffectsPlayScriptType {
             object_id: ObjectId(id),
             script_type,
-            speed: 1.0,
+            speed,
         });
         self.build_object_message(OPCODE_EFFECTS_PLAY_SCRIPT_TYPE, &payload)
     }

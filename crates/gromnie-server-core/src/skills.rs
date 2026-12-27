@@ -40,6 +40,7 @@ pub(crate) const DECEPTION: u32 = 20;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 const ONE_HANDED: [u32; 3] = [44, 45, 46];
+const MELEE_DEFENSE: u32 = 6;
 
 // Where the attributes are in `CharacterStats::attributes`.
 pub(crate) const STRENGTH: usize = 0;
@@ -444,6 +445,19 @@ impl CharacterStats {
         });
         levels.max().unwrap_or_default()
     }
+
+    /// How good the character is at evading melee attacks. Everyone can do that
+    /// (ACE's `GetEffectiveDefenseSkill` in `Creature_Combat.cs`).
+    ///
+    /// TODO: Weapons, burden and stances change this too.
+    pub(crate) fn melee_defense(&self) -> u32 {
+        let skill = info(MELEE_DEFENSE);
+        let level = skill.map(|skill| {
+            let trained = self.skill_level(skill);
+            trained.unwrap_or_else(|| self.attributes_share(skill))
+        });
+        level.unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -501,6 +515,16 @@ mod tests {
             attribute.innate = u32::MAX;
         }
         assert!(stats.unarmed_skill() >= u32::MAX / 3);
+    }
+
+    #[test]
+    fn everyone_can_evade() {
+        let mut stats = CharacterStats::new();
+        for (attribute, points) in stats.attributes.iter_mut().zip([90, 80, 50, 40, 70, 60]) {
+            attribute.innate = points;
+        }
+        // (Quickness + Coordination) / 3, without any training
+        assert_eq!(stats.melee_defense(), 30);
     }
 
     #[test]

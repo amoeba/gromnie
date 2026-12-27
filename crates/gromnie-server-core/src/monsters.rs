@@ -1,15 +1,17 @@
 //! Monsters: what they're like, and where they stand.
 //!
 //! They're in the world database, as two tables like those of NPCs:
-//! `monster_definitions` and `monster_placements`. The server reads them once, so
-//! changes need a restart. What happens to a monster is only in memory: see
+//! `monster_definitions` and `monster_placements`. How they attack is in a third one,
+//! `monster_attacks`. The server reads them once, so changes need a restart. What happens to a monster is only in memory: see
 //! `world::monsters`.
 //!
-//! TODO: They only stand still so far. How they look is one setup in one color:
+//! They only stand still, and fight those who come close. TODO: How they look is one setup in one color:
 //! many of retail's also had other textures and body parts, or held something.
 
+use asheron_rs::enums::{AttackHeight, Command, DamageType};
 use serde::Deserialize;
 
+use crate::combat::{Damage, Swing};
 use crate::movement::Position;
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
@@ -23,6 +25,15 @@ const MAX_HEALTH: u32 = 1_000_000;
 const MAX_SCALE: f32 = 10.0;
 /// The most that damage can be multiplied by.
 const MAX_RESISTANCE: f32 = 10.0;
+/// The most damage that an attack can do before anything changes it.
+const MAX_DAMAGE: f32 = 100_000.0;
+/// The longest that a swing can take at normal speed, in seconds. The slowest one of
+/// the monsters here takes less than 2.
+const MAX_SWING: f32 = 5.0;
+/// How many ways to attack a monster can have.
+const MAX_ATTACKS: usize = 32;
+/// The first and the last of the client's commands for attacks without weapons.
+const ATTACKS: [Command; 2] = [Command::AttackHigh1, Command::AttackLow3];
 
 /// A monster as it's stored: a row of `monster_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -45,6 +56,13 @@ pub struct MonsterRecord {
     pub bludgeon_armor: u32,
     /// What bludgeoning damage is multiplied by.
     pub bludgeon_resistance: f32,
+    /// How good it is at hitting in melee, attributes included.
+    pub melee_attack: u32,
+    pub strength: u32,
+    pub quickness: u32,
+    /// The ways in which it attacks, in the order of their commands. Without any, it
+    /// doesn't.
+    pub attacks: Vec<AttackRecord>,
     /// What the client shows when the monster is selected, without the 0x06000000
     /// that such IDs start with.
     pub icon: u32,
@@ -70,6 +88,67 @@ pub struct MonsterRecord {
     pub qz: f32,
 }
 
+/// A way in which a monster attacks, as it's stored: a row of `monster_attacks`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AttackRecord {
+    /// The client's command for the animation, without its class.
+    pub command: u32,
+    /// `AttackHeight` for which the monster picks this. Each height that it has is
+    /// as likely.
+    pub height: u32,
+    /// `AttackHeight` of where it hits players.
+    pub target_height: u32,
+    /// When the hit lands and when the swing ends, in seconds at normal speed.
+    pub lands: f32,
+    pub lasts: f32,
+    /// The most that it does before anything changes it, and how much of that is
+    /// random.
+    pub damage: f32,
+    pub variance: f32,
+    /// `DamageType`
+    pub kind: u32,
+}
+
+/// A way in which a monster attacks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Attack {
+    pub(crate) swing: Swing,
+    pub(crate) height: AttackHeight,
+    pub(crate) target_height: AttackHeight,
+    pub(crate) damage: Damage,
+    pub(crate) kind: DamageType,
+}
+
+impl AttackRecord {
+    /// `None` if clients couldn't be told about it, or it makes no sense.
+    fn attack(&self) -> Option<Attack> {
+        let command = u16::try_from(self.command).ok()?;
+        let [first, last] = ATTACKS.map(|command| command as u16);
+        let kind = DamageType::from_bits(self.kind)?;
+        let fits = (first..=last).contains(&command)
+            && kind.bits().is_power_of_two()
+            && self.lands >= 0.0
+            && self.lands <= self.lasts
+            && (0.1..=MAX_SWING).contains(&self.lasts)
+            && (0.0..=MAX_DAMAGE).contains(&self.damage)
+            && (0.0..=1.0).contains(&self.variance);
+        fits.then_some(Attack {
+            swing: Swing {
+                command: Command::try_from(command).ok()?,
+                lands: self.lands.into(),
+                lasts: self.lasts.into(),
+            },
+            height: AttackHeight::try_from(self.height).ok()?,
+            target_height: AttackHeight::try_from(self.target_height).ok()?,
+            damage: Damage {
+                most: self.damage,
+                variance: self.variance,
+            },
+            kind,
+        })
+    }
+}
+
 /// A monster that clients can be told about.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Monster {
@@ -82,6 +161,10 @@ pub(crate) struct Monster {
     pub(crate) melee_defense: u32,
     pub(crate) bludgeon_armor: u32,
     pub(crate) bludgeon_resistance: f32,
+    pub(crate) melee_attack: u32,
+    pub(crate) strength: u32,
+    pub(crate) quickness: u32,
+    pub(crate) attacks: Vec<Attack>,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
     pub(crate) motions: u32,
@@ -104,8 +187,12 @@ impl MonsterRecord {
             && is_readable(&self.name)
             && (1..=MAX_HEALTH).contains(&self.health)
             && (0.0..=MAX_RESISTANCE).contains(&self.bludgeon_resistance)
+            && self.attacks.len() <= MAX_ATTACKS
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
+        let attacks = self.attacks.iter().map(AttackRecord::attack);
+        let attacks: Option<Vec<Attack>> = attacks.collect();
+        let attacks = attacks?;
         let colors = [self.base_palette, self.palette];
         fits.then(|| Monster {
             id: self.id,
@@ -117,6 +204,10 @@ impl MonsterRecord {
             melee_defense: self.melee_defense,
             bludgeon_armor: self.bludgeon_armor,
             bludgeon_resistance: self.bludgeon_resistance,
+            melee_attack: self.melee_attack,
+            strength: self.strength,
+            quickness: self.quickness,
+            attacks,
             icon: self.icon,
             setup: self.setup,
             motions: self.motions,
@@ -131,9 +222,34 @@ impl MonsterRecord {
 
 /// TODO: These are temporary, until there's data for real ones. They stand a few
 /// steps from where new characters arrive in Holtburg, facing that. What they're
-/// like is from retail captures. How well they defend themselves is from ACE World
-/// 0.9.296, with the armor of an average part of the body.
+/// like is from retail captures. How well they fight is from ACE World 0.9.296, with
+/// the armor of an average part of the body.
+///
+/// The ways to attack, their heights and how long they take are from the client's
+/// combat and motion tables, and fit the captures. There, skulkers hit players low
+/// even with those for high ones. TODO: No capture shows where a rat hits someone, so
+/// that's the height of its attack.
 pub fn temporary() -> [MonsterRecord; 2] {
+    let [high, medium, low] =
+        [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
+    let fist = |command: Command, height, target_height, lands, lasts| AttackRecord {
+        command: command as u32,
+        height,
+        target_height,
+        lands,
+        lasts,
+        damage: 2.0,
+        variance: 0.75,
+        kind: DamageType::BLUDGEONING.bits(),
+    };
+    let kick = AttackRecord {
+        damage: 3.0,
+        ..fist(Command::AttackLow1, low, low, 0.433, 1.333)
+    };
+    let bite = |command, height| AttackRecord {
+        kind: DamageType::PIERCING.bits(),
+        ..fist(command, height, height, 0.2, 1.833)
+    };
     let drudge = MonsterRecord {
         id: 0x7EDE_E100,
         class: 7,
@@ -144,6 +260,15 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_defense: 72,
         bludgeon_armor: 6,
         bludgeon_resistance: 0.66,
+        melee_attack: 58,
+        strength: 70,
+        quickness: 110,
+        attacks: vec![
+            fist(Command::AttackHigh1, high, low, 0.467, 1.233),
+            fist(Command::AttackMed1, medium, medium, 0.467, 0.767),
+            kick,
+            fist(Command::AttackMed2, medium, medium, 0.3, 0.9),
+        ],
         icon: 0x1035,
         setup: 0x0200_07DD,
         motions: 0x0900_0008,
@@ -169,6 +294,14 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_defense: 33,
         bludgeon_armor: 4,
         bludgeon_resistance: 1.6,
+        melee_attack: 27,
+        strength: 15,
+        quickness: 20,
+        attacks: vec![
+            bite(Command::AttackHigh1, high),
+            bite(Command::AttackMed1, medium),
+            bite(Command::AttackLow1, low),
+        ],
         icon: 0x103B,
         setup: 0x0200_003D,
         motions: 0x0900_000E,
@@ -187,7 +320,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 16] = [
+const DEFINITIONS: [(&str, Column); 19] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -199,6 +332,9 @@ const DEFINITIONS: [(&str, Column); 16] = [
         "bludgeon_resistance",
         Column::Real(0, MAX_RESISTANCE as i32),
     ),
+    ("melee_attack", ANY),
+    ("strength", ANY),
+    ("quickness", ANY),
     ("icon", ANY),
     ("setup", ANY),
     ("motions", ANY),
@@ -207,6 +343,19 @@ const DEFINITIONS: [(&str, Column); 16] = [
     ("scale", Column::Real(0, MAX_SCALE as i32)),
     ("base_palette", ANY),
     ("palette", ANY),
+];
+
+/// The columns of `monster_attacks`, apart from `temporary`.
+const ATTACK_COLUMNS: [(&str, Column); 9] = [
+    ("class", CLASS),
+    ("command", Column::Number(0, 0xFFFF)),
+    ("height", Column::Number(1, 3)),
+    ("target_height", Column::Number(1, 3)),
+    ("lands", Column::Real(0, MAX_SWING as i32)),
+    ("lasts", Column::Real(0, MAX_SWING as i32)),
+    ("damage", Column::Real(0, MAX_DAMAGE as i32)),
+    ("variance", Column::Real(0, 1)),
+    ("kind", ANY),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -223,7 +372,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -231,6 +380,9 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_defense,
             monster.bludgeon_armor,
             monster.bludgeon_resistance,
+            monster.melee_attack,
+            monster.strength,
+            monster.quickness,
             looks.map(|id| id.to_string()).join(", "),
             monster.scale,
             monster.base_palette,
@@ -245,6 +397,22 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.id, monster.class, monster.cell
         )
     });
+    let attacks = monsters.iter().flat_map(|monster| {
+        monster.attacks.iter().map(|attack| {
+            let numbers = [attack.lands, attack.lasts, attack.damage, attack.variance];
+            let numbers = numbers.map(|number| format!("{number:?}")).join(", ");
+            format!(
+                "{}, {}, {}, {}, {numbers}, {}",
+                monster.class, attack.command, attack.height, attack.target_height, attack.kind
+            )
+        })
+    });
+    let attacks = table(
+        &table_name(prefix, "monster_attacks"),
+        &ATTACK_COLUMNS,
+        3,
+        &attacks.collect::<Vec<_>>(),
+    );
     let definitions = table(
         &table_name(prefix, "monster_definitions"),
         &DEFINITIONS,
@@ -257,14 +425,18 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         1,
         &placements,
     );
-    format!("{definitions} {placements}")
+    format!("{definitions} {placements} {attacks}")
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
 /// that has no definition.
 pub fn list(prefix: Option<&str>) -> String {
-    let [definitions, placements] =
-        ["monster_definitions", "monster_placements"].map(|name| table_name(prefix, name));
+    let [definitions, placements, attacks] = [
+        "monster_definitions",
+        "monster_placements",
+        "monster_attacks",
+    ]
+    .map(|name| table_name(prefix, name));
     let of_placement = PLACEMENTS.iter().map(|(name, _)| ("p", *name));
     let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
     let fields: Vec<String> = of_placement
@@ -272,8 +444,11 @@ pub fn list(prefix: Option<&str>) -> String {
         .map(|(table, name)| format!("'{name}', {table}.{name}"))
         .collect();
     let fields = fields.join(", ");
+    let of_attack = ATTACK_COLUMNS[1..].iter();
+    let of_attack = of_attack.map(|(name, _)| format!("'{name}', a.{name}"));
+    let of_attack = of_attack.collect::<Vec<_>>().join(", ");
     format!(
-        "SELECT json_object({fields}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'attacks', json((SELECT json_group_array(json_object({of_attack})) FROM (SELECT * FROM {attacks} WHERE class = d.class ORDER BY command, height) a))) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -295,7 +470,7 @@ mod tests {
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 15] = [
+        let changes: [fn(&mut MonsterRecord); 27] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -311,6 +486,18 @@ mod tests {
             |monster| monster.scale = f32::NAN,
             |monster| monster.scale = MAX_SCALE + 1.0,
             |monster| monster.x = 193.0, // Outside of the landblock
+            |monster| monster.attacks[0].command = 0x61, // Not an attack
+            |monster| monster.attacks[0].command = 0x1_0062,
+            |monster| monster.attacks[0].height = 4,
+            |monster| monster.attacks[0].target_height = 0,
+            |monster| monster.attacks[0].lands = 1.5, // After it ended
+            |monster| monster.attacks[0].lands = f32::NAN,
+            |monster| monster.attacks[0].lasts = f32::INFINITY,
+            |monster| monster.attacks[0].damage = -1.0,
+            |monster| monster.attacks[0].variance = 1.5,
+            |monster| monster.attacks[0].kind = 0,
+            |monster| monster.attacks[0].kind = 3, // Two kinds at once
+            |monster| monster.attacks = vec![monster.attacks[0].clone(); MAX_ATTACKS + 1],
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut monster = good.clone();

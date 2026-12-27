@@ -672,6 +672,9 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        if let Some(vitals) = progress.vitals {
+                            stats.set_vitals(vitals);
+                        }
                         let looks = stats.looks.clone();
                         let Ok(look) = self.load_look(looks, items.items()).await else {
                             outputs.extend(
@@ -800,6 +803,7 @@ impl Connection {
                         if knows_oaths {
                             outputs.extend(self.build_first_standing());
                         }
+                        self.load_rooms().await;
                         outputs.extend(self.build_sightings());
                         if let Some(notice) = self.gag_notice() {
                             outputs.extend(self.build_textbox_string(&notice));

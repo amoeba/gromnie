@@ -209,6 +209,8 @@ pub struct AttributeStat {
 pub struct VitalStat {
     pub innate: u32,
     pub ranks: u32,
+    /// What's stored here is only what a new character has. See
+    /// `store::Played::vitals` for what it is after that.
     pub current: u32,
     pub experience_spent: u32,
 }
@@ -397,6 +399,20 @@ impl CharacterStats {
         let vital = &self.vitals[index];
         let points = vital.innate.saturating_add(vital.ranks);
         points.saturating_add(from_attributes)
+    }
+
+    pub fn current_vitals(&self) -> [u32; VITALS_COUNT] {
+        self.vitals.each_ref().map(|vital| vital.current)
+    }
+
+    /// Set what the vitals are at now, as far as they can go. Health is always at
+    /// least 1.
+    pub fn set_vitals(&mut self, vitals: [u32; VITALS_COUNT]) {
+        let max: [u32; VITALS_COUNT] = std::array::from_fn(|index| self.max_vital(index));
+        for (index, vital) in self.vitals.iter_mut().enumerate() {
+            let least = u32::from(index == 0);
+            vital.current = vitals[index].min(max[index]).max(least);
+        }
     }
 
     /// Give a character from before ranks cost as much as in retail those that

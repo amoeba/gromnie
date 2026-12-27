@@ -41,7 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::contracts::{self, ContractRecord, Tracked};
-use crate::experience::CharacterStats;
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fixtures::{self, FixtureRecord};
 use crate::hand_ins::HandIn;
 use crate::items::books::{self, Page, PageChange};
@@ -61,6 +61,7 @@ use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
+use crate::rooms::{AllRooms, Rooms};
 use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp};
 
@@ -300,14 +301,13 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
 
     /// Add to how long a character has been played, up to `MAX_TIME_PLAYED`, and
-    /// store where it is. `None` leaves the place as it was. Returns what's stored
+    /// store where and how it is. `None` leaves that as it was. Returns what's stored
     /// then. This has to be atomic, so that no two connections can lose each
     /// other's time.
     fn save_played(
         &self,
         character_id: u32,
-        seconds: u32,
-        place: Option<Position>,
+        progress: Played,
     ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>>;
 
     /// List the items that a character has, in the order of their IDs. Apart
@@ -581,6 +581,16 @@ pub trait Store: Send + Sync + 'static {
         ids: Vec<u32>,
     ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>>;
 
+    /// Which rooms of a landblock can be seen from which. `None` if the operator
+    /// didn't import any for it, which only they can.
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>>;
+
+    /// Whether the operator imported any rooms.
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
     /// an error.
@@ -651,13 +661,38 @@ pub struct Played {
     pub seconds: u32,
     /// Where it was last on the ground. `None` if it never entered the world.
     pub place: Option<Position>,
+    /// What its vitals were last. `None` if it never entered the world: then it still
+    /// has those that it was created with.
+    pub vitals: Option<[u32; VITALS_COUNT]>,
 }
 
 impl Played {
-    /// A stored place that makes no sense counts as none.
-    pub fn from_row(seconds: u32, place: Option<&str>) -> Self {
-        let place = place.and_then(Position::from_text);
-        Self { seconds, place }
+    /// Only that it has been played for so long.
+    pub fn for_seconds(seconds: u32) -> Self {
+        Self {
+            seconds,
+            ..Self::default()
+        }
+    }
+
+    /// The vitals as they're stored.
+    pub fn vitals_text(&self) -> Option<String> {
+        let vitals = self.vitals?;
+        Some(vitals.map(|vital| vital.to_string()).join(" "))
+    }
+
+    /// A stored place that makes no sense counts as none. So do such vitals.
+    pub fn from_row(seconds: u32, place: Option<&str>, vitals: Option<&str>) -> Self {
+        let vitals = vitals.and_then(|text| {
+            let vitals = text.split(' ').map(str::parse);
+            let vitals: Result<Vec<u32>, _> = vitals.collect();
+            vitals.ok()?.try_into().ok()
+        });
+        Self {
+            seconds,
+            place: place.and_then(Position::from_text),
+            vitals,
+        }
     }
 }
 
@@ -686,7 +721,7 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let stamps = stamps::shard_schema(prefix);
     let contracts = contracts::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts}"
     )
 }
 
@@ -695,12 +730,13 @@ fn played_table(prefix: Option<&str>) -> String {
 }
 
 /// The statement for `Store::save_played`. It takes the character's ID, the
-/// seconds to add, and the place from `Position::to_text` or NULL. It returns the
-/// new `seconds` and `place`, for `Played::from_row`.
+/// seconds to add, the place from `Position::to_text` or NULL, and
+/// `Played::vitals_text` or NULL. It returns the new `seconds`, `place` and `vitals`,
+/// for `Played::from_row`.
 pub fn save_played_sql(prefix: Option<&str>) -> String {
     let table = played_table(prefix);
     format!(
-        "INSERT INTO {table} (character_id, seconds, place) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED}), ?3) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}), place = COALESCE(excluded.place, place) RETURNING seconds, place"
+        "INSERT INTO {table} (character_id, seconds, place, vitals) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED}), ?3, ?4) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}), place = COALESCE(excluded.place, place), vitals = COALESCE(excluded.vitals, vitals) RETURNING seconds, place, vitals"
     )
 }
 
@@ -718,6 +754,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let items = definitions::schema(prefix);
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
+    let rooms = crate::rooms::store::schema(prefix);
     let recipes = recipes::schema(prefix);
     let spells = spells::schema(prefix);
     let npcs = npcs::schema(prefix);
@@ -728,7 +765,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let contracts = contracts::world_schema(prefix);
     let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {contracts} {placements}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {rooms} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {contracts} {placements}"
     )
 }
 
@@ -749,6 +786,7 @@ pub struct MemoryStore {
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
     looks: Arc<Mutex<ImportedLooks>>,
+    rooms: Arc<Mutex<AllRooms>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
     /// By ID.
@@ -826,6 +864,12 @@ impl MemoryStore {
     /// Replace what characters can look like, for the operator.
     pub fn set_look_tables(&self, tables: ImportedLooks) -> Result<(), StoreError> {
         *lock(&self.looks)? = tables;
+        Ok(())
+    }
+
+    /// Replace which rooms can be seen from which, for the operator.
+    pub fn set_rooms(&self, rooms: AllRooms) -> Result<(), StoreError> {
+        *lock(&self.rooms)? = rooms;
         Ok(())
     }
 
@@ -1035,16 +1079,16 @@ impl Store for MemoryStore {
     fn save_played(
         &self,
         character_id: u32,
-        seconds: u32,
-        place: Option<Position>,
+        progress: Played,
     ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let mut guard = lock(&self.progress)?;
-            let progress = guard.entry(character_id).or_default();
-            let total = progress.seconds.saturating_add(seconds);
-            progress.seconds = total.min(MAX_TIME_PLAYED);
-            progress.place = place.or(progress.place);
-            Ok(*progress)
+            let stored = guard.entry(character_id).or_default();
+            let total = stored.seconds.saturating_add(progress.seconds);
+            stored.seconds = total.min(MAX_TIME_PLAYED);
+            stored.place = progress.place.or(stored.place);
+            stored.vitals = progress.vitals.or(stored.vitals);
+            Ok(*stored)
         })
     }
 
@@ -1479,6 +1523,17 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.portals.to_vec()) })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.rooms)?.get(&landblock).cloned()) })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(!lock(&self.rooms)?.is_empty()) })
     }
 
     fn fixtures(

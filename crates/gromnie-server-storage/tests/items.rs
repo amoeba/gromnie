@@ -1033,13 +1033,26 @@ fn a_database_from_before_packs_or_the_ground_is_refused() {
     }
 }
 
+/// Nobody could enter the world with it.
+#[test]
+fn a_database_from_before_vitals_were_kept_is_refused() {
+    let dir = TempDir::new("no-vitals");
+    drop(dir.open());
+    dir.execute("ALTER TABLE character_played DROP COLUMN vitals")
+        .unwrap();
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("older version"), "{error}");
+}
+
 /// Those of earlier versions had no such columns.
 #[test]
 fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
-        ("monster_definitions", "melee_defense"),
+        ("monster_definitions", "melee_attack"),
         ("recipes", "failed_text"),
     ];
     for (table, column) in columns {

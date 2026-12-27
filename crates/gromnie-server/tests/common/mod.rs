@@ -57,7 +57,8 @@ impl TestServer {
                 .stderr(std::process::Stdio::from(log2))
                 .spawn()
                 .expect("spawn gromnie-server");
-            let deadline = Instant::now() + Duration::from_secs(30);
+            // It took 14 seconds on a busy Windows runner.
+            let deadline = Instant::now() + Duration::from_secs(120);
             while child.try_wait().expect("try_wait").is_none() {
                 let log = std::fs::read_to_string(&log_path).unwrap_or_default();
                 // The server logs this once both of its sockets are bound.

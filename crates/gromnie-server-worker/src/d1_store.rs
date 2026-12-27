@@ -31,6 +31,8 @@ use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
+use gromnie_server_core::rooms::Rooms;
+use gromnie_server_core::rooms::store as room_store;
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
@@ -62,6 +64,7 @@ struct Row {
 struct PlayedRow {
     seconds: u32,
     place: Option<String>,
+    vitals: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -89,6 +92,11 @@ impl From<CharacterRow> for CharacterRecord {
             delete_at: row.delete_at,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RoomsRow {
+    rooms: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -319,7 +327,7 @@ impl D1Store {
             .await
             .map_err(err)?;
         shard_sql::check_ids(count(&self.shard, shard_sql::count_wrong_ids(None)).await?)?;
-        item_store::check_table(count(&self.shard, item_store::count_tables(None)).await?)
+        item_store::check_tables(count(&self.shard, item_store::count_tables(None)).await?)
     }
 
     /// Run a statement on the shard database for its effect.
@@ -808,19 +816,21 @@ impl Store for D1Store {
     fn save_played(
         &self,
         character_id: u32,
-        seconds: u32,
-        place: Option<Position>,
+        progress: Played,
     ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            let place = place.map_or(JsValue::NULL, |place| place.to_text().into());
+            let text = |text: Option<String>| text.map_or(JsValue::NULL, JsValue::from);
+            let place = text(progress.place.map(Position::to_text));
+            let vitals = text(progress.vitals_text());
             let stmt = self
                 .shard
                 .prepare(save_played_sql(None))
-                .bind(&[character_id.into(), seconds.into(), place])
+                .bind(&[character_id.into(), progress.seconds.into(), place, vitals])
                 .map_err(err)?;
             let row: Option<PlayedRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             let row = row.ok_or_else(|| StoreError::new("save_played returned nothing"))?;
-            Ok(Played::from_row(row.seconds, row.place.as_deref()))
+            let (place, vitals) = (row.place.as_deref(), row.vitals.as_deref());
+            Ok(Played::from_row(row.seconds, place, vitals))
         })
     }
 
@@ -1369,6 +1379,33 @@ impl Store for D1Store {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .world
+                .prepare(room_store::get(None))
+                .bind(&[JsValue::from_f64(landblock.into())])
+                .map_err(err)?;
+            let rows = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<RoomsRow> = rows.results().map_err(err)?;
+            let parts: Vec<String> = rows.into_iter().map(|row| row.rooms).collect();
+            room_store::from_parts(&parts)
+        })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(room_store::exist(None));
+            let has_rooms: Option<f64> = SendFuture::new(stmt.first(Some("has_rooms")))
+                .await
+                .map_err(err)?;
+            Ok(has_rooms == Some(1.0))
         })
     }
 

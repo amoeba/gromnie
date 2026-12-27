@@ -18,7 +18,7 @@ A mechanic that isn't listed is **undecided**.
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. After that, characters enter the world where they left it, even if they lost the connection. If that was in the air, it's where they were last on the ground, as the server doesn't work out where they would land. The server stores the place when they leave, and every 5 minutes, like ACE and GDLE. If a stored place makes no sense, they enter in their town | The Training Academy, where retail's new characters started: they skip it here. Places that retail didn't let characters come back to, such as some dungeons: none of them can be reached yet |
-| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place | A new body for those already near when the barber changes it |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place. In dungeons, players see each other if their [rooms](#dungeons) are in view | A new body for those already near when the barber changes it |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -46,9 +46,9 @@ A mechanic that isn't listed is **undecided**.
 | Books and inscriptions | Players can open a book that they carry, and turn its pages. What Guide to Chat says is in the database, the same for everyone. In a Book (50 pages) or a Parchment (1 page), whoever carries it can add pages of up to 1000 characters, and change and remove the ones that they wrote. Pages stay with their book. Only the operator can hand out books, except for Letter to Ryndya, which is part of a [quest](#brogords-axe). Examining an item that they carry or wear, that a player in sight holds, that lies on the ground in sight, that their partner offers in a trade, or that a vendor in sight sells shows its value, its burden, how many pages a book has, and what's inscribed on it. Players can add and change 10 pages at once, then one every 3 seconds. They can inscribe items that allow it, which are Sack, Book, Parchment, Baking Pan, Iron Heart and those to wear and hold so far. Items of quests also show a description, and that they're bound to whoever has them. Only who wrote an inscription can change or remove it, while they carry or wear the item | How fast players may inscribe items (undecided: 10 at once, then one every 3 seconds); keeping gagged players from writing and inscribing; books in which anyone may change every page; what players see if a page can't be given to them, such as while the database fails (undecided: a page without text, which the client asks for again when they turn back to it), or if they can't add one (undecided: the client loads the book again, or shows it without pages until they open it again); the other things that retail showed about items, such as how to use them; more books; reading books that lie on the ground or hang on hooks |
 | NPCs that stand still and speak | Characters that the server runs. Players near them see them, on the radar too, and can examine them. One that's used within 5 m says its line to that player alone, or more, if it's part of a quest: see Simple quests. They come from the world database, which is read once: changes need a restart. The five in Holtburg are temporary | Undecided: walking players to an NPC that's too far away, NPCs that turn to the player and wave or nod, their looks and clothes, what Assess Creature shows of them, and whether players can have the name of an NPC |
 | Monsters that stand still | Players near them see them, on the radar too, and can select and examine them. They see how much health a selected monster or player has. The client shows none for NPCs. Monsters come from the world database, which is read once: changes need a restart. The two in Holtburg, a Drudge Skulker and a Tan Rat, are temporary | Undecided: what Assess Creature shows of them, more detailed looks, and what they hold |
-| Fighting monsters with bare hands | Players with empty hands can switch to melee mode, which everyone near sees, and attack a monster within 15 m at one of three heights. If it's more than 4 m away, their client walks them up to it, which everyone near sees. The character swings again until the player stops, or once if they turned off repeating attacks. A longer power bar takes longer and does more damage. The server decides whether a swing hits, from the best of Heavy, Light and Finesse Weapons against the monster's defense, and how much damage it does, from the player's Strength and the monster's armor. The attacker reads about hits, critical hits and misses, and everyone near sees the swings and the blood and hears the hits. Whoever selected the monster sees its health go down, within 5 seconds as in retail. Holding anything ends the fight, and nobody can make things out of items while ready to fight. How well monsters defend themselves is in the world database | Monsters that fight back, die, and get their health back: they keep at least 1 health for now. Stamina, which attacks don't cost yet; the twitch of a monster that's hit; armor for each part of its body. Undecided: kicks |
+| Fighting monsters with bare hands | A monster attacks players who come within 4 m, from where it stands, unless their client is still loading. It turns to someone in reach at random and swings, then waits up to a second. The server decides whether it hits, from the monster's attack skill against Melee Defense, and how much damage it does. The player reads about hits and evaded attacks and sees their health go down, and everyone near sees the swings and the blood and hears the hits. Lost health is stored, and nothing restores it yet. Once nobody is in reach, the monster calms down. Players with empty hands can switch to melee mode, which everyone near sees, and attack a monster within 15 m at one of three heights. If it's more than 4 m away, their client walks them up to it, which everyone near sees. The character swings again until the player stops, or once if they turned off repeating attacks. A longer power bar takes longer and does more damage. The server decides whether a swing hits, from the best of Heavy, Light and Finesse Weapons against the monster's defense, and how much damage it does, from the player's Strength and the monster's armor. The attacker reads about hits, critical hits and misses, and everyone near sees the swings and the blood and hears the hits. Whoever selected a monster or another player sees their health go down, within 5 seconds as in retail. Holding anything ends the fight, and nobody can make things out of items while ready to fight. How well monsters fight, and how they attack, is in the world database | Death: players and monsters keep at least 1 health for now. Regeneration. Armor and shields of players, and their resistance from Strength and Endurance. Stamina, which attacks don't cost yet; the twitch of a monster that's hit; armor for each part of its body. Undecided: kicks |
 | Player Killer Lite | Players become one with `/pklite`. Everyone near sees the motion and reads that they're looking for a fight, and 15 seconds later sees the new status: on the radar, and when examining them. It doesn't work for someone who's more than 5 m from where they started by then, and nobody can recall, craft or get ready to fight during it. It ends when they log off | Fights between players, see [PvP](#in-but-not-built-yet). Whether retail let players recall during the 15 seconds: as in ACE, it's refused |
-| Portals | Players near a portal see it, on the radar too, and can examine it: where it leads, and from which level to which it takes players. Walking or jumping into it, or using it within 5 m, takes them there, if their level fits and they didn't go through another in the last 10 seconds, as in retail. A trade ends then. They come from the world database, which is read once: changes need a restart. The first two lead into the Cave of Alabree, west of Holtburg, for levels 1 to 20, and back out. The cave is empty | Undecided: walking players to a portal that's too far away, other portals, and all other limits that retail's had, such as quests. Summoning portals and recalling to one are part of spellcasting |
+| Portals | Players near a portal see it, on the radar too, and can examine it: where it leads, and from which level to which it takes players. Walking or jumping into it, or using it within 5 m, takes them there, if their level fits and they didn't go through another in the last 10 seconds, as in retail. A trade ends then. They come from the world database, which is read once: changes need a restart. The first two lead into the Cave of Alabree, west of Holtburg, for levels 1 to 20, and back out | Undecided: walking players to a portal that's too far away, other portals, and all other limits that retail's had, such as quests. Summoning portals and recalling to one are part of spellcasting |
 | Signs, doors and empty houses | The 8 cottages of Evensong Settlement, 1.7 km east of Holtburg, are empty: anyone can walk in, as nobody can own them yet. Using a cottage's crystal within 5 m shows what it costs, how much its rent is and which level a buyer needs, as in retail. Players near can open and close its door, which everyone near sees. An open door closes after 5 minutes, as in retail; after a restart, all are closed. Signs, doors, crystals and houses can be examined. They come from the world database, which is read once: changes need a restart | Buying and everything else about houses: see Housing below. The chests and hooks in the cottages. Undecided: other doors and signs, how hard a lock is to pick when examining a door, and walking players to a door that's too far away |
 | Vendors | An NPC can be a vendor. Using one within 5 m also shows what it sells, at which prices, and what it would buy. Players can buy any amount, for pyreals from any of their packs, if it fits in their main pack and isn't too heavy: up to three times what the character can carry without slowing down. Prices are rounded up. They can also sell what they carry, in whole or in part, if the vendor buys that kind of item, except for coins and packs that aren't empty. The vendor pays in pyreals, rounded down, but at least 1. All of that comes from the world database, with the NPCs. The one in Holtburg sells apples, bread, sacks, flour, water and baking pans, and is temporary. It sells for 1.35 times the value and pays 0.9 times, like Shopkeeper Renald the Elder, who sold the same ingredients in the retail captures | Undecided: what vendors should sell and at which rates, vendors that run out of things, resell what players sold them or take something else than pyreals, services, promissory notes, buying into other packs when the main one is full, whether players who carry too much can sell things (retail refused a few times, but it isn't clear from which burden on), and what vendors say or do when players buy, come and go |
 | Simple quests | An NPC can want an item. It takes one from a player within 5 m, says a few lines to that player alone, with pauses, and gives experience. The experience is safe at once, even if the player leaves before the NPC mentions it. While an NPC talks, it takes nothing else, from anyone, as in retail. It leaves whatever it doesn't want with the player. How often someone can do that isn't limited, but quests can limit how often they get the item.<br><br>An NPC can also have a script for players who use it. Besides saying lines, scripts can show server texts and pop-ups, and give experience, items and coins. What an NPC does can depend on whether the player did a quest, and it can give them the stamp for one. A quest can have a wait, and a limit to how often someone can ever do it. Everything that the player gets is saved at once, together with the stamp. If an item doesn't fit or is too heavy, the player reads that the NPC "tries to give" it and never gets it, but the rest counts. Most likely, that's what retail did. Using an NPC that's still talking does nothing. What NPCs want and do is in the world database (`npc_emotes`), in the shape of ACE's data. A vendor can't do any of this, as the client sells what players drop on one. The quests so far are [Brogord's Axe](#brogords-axe) and the [first steps in Holtburg](#first-steps-in-holtburg) | Undecided: which other quests there should be, taking packs that aren't empty (now refused), walking players to an NPC that's too far away, how fast players may hand in items (now the limit for moving items: 30 at once, then 1 a second), quests that want more than one item at once, what others see when someone reaches a level, and what else NPCs do when they get something, such as turning to the player, playing a sound or speaking to everyone near |
@@ -62,8 +62,8 @@ A mechanic that isn't listed is **undecided**.
 This is the quest that the server is meant to have as it was in retail. Players
 find two items, Brogord's Axe and Letter to Ryndya, and bring them to Flinrala Ryndmad:
 
-- The items lie in a certain place until someone takes them. 25 seconds later, another
-  one is there.
+- The items lie in the Cave of Alabree west of Holtburg, where they were in retail,
+  until someone takes them. 25 seconds later, another one is there.
 - Whoever takes one can't take the next one of the same kind for 20 hours, counted
   from then. The server keeps that as a stamp, as ACE does. Someone who's too early
   is told how long they still have to wait.
@@ -80,9 +80,8 @@ What's still missing:
   uses her, she only says the first of the four lines that she had, and doesn't give
   them a Facility Hub Portal Gem.
 - Worcer, whose own quest led players to the cave.
-- The places of the items. In retail, both were in the Cave of Alabree near Holtburg.
-  For now, they lie a few steps from where new characters start in Holtburg. The cave
-  also had monsters, chests and a locked door in front of the axe.
+- The cave's monsters (Blood Shreths and a Hunter Shreth), its four chests, and the
+  Armory Door in front of the axe. The way to the axe is open.
 - The axe's inscription by its maker, its colors, and what it does as a weapon.
 - Bound items staying with someone who dies, as nobody can die yet.
 - What other quests need: a limit to how often someone can ever take an item, stamps
@@ -125,20 +124,55 @@ exist are left out. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 
+### Dungeons
+
+Clients drop an object that was in none of the rooms in view for 25 seconds, and
+don't say so. So servers have to know which rooms can be seen from which, and
+send the object again when its room comes back into view. Those lists are in the
+game's files, which gromnie-server doesn't come with. Import them from your own
+client, and start the server again if it was running:
+
+```bash
+gromnie-server import-rooms "path/to/client_cell_1.dat"
+```
+
+- **In dungeons**, players are then told about items, portals, doors, NPCs, monsters
+  and other players when the room that these are in comes into view, as in retail.
+  That goes for all rooms from which the outside can't be seen. After 21 seconds out of
+  view, an object is sent again when it comes back, also as in retail.
+- **Outdoors, and in rooms from which the outside can be seen**, such as Holtburg's
+  inn, nothing changes: players see what's within 192 m. What retail did there isn't
+  clear. That can include what's in a room of the first kind. In its own landblock,
+  that ends when someone goes into one of these rooms, as the server reads the
+  lists then.
+- **Without the import**, that goes for dungeons too, and players miss objects that
+  their client has dropped. The server says so when it starts.
+
+This only decides what clients are told about. It isn't line of sight: whether a
+wall is in the way of a fight, a spell or a use is part of Physics, which is out.
+Hearing others goes by distance, as before. For a server on Cloudflare, see
+[its README](../../crates/gromnie-server-worker/README.md#what-players-see-in-dungeons).
+
 ## In, but not built yet
 
-The maintainer approved these on 2026-12-26. When a pull request delivers a part,
-it moves that part to the table above. The undecided parts need the maintainer first.
+The maintainer approved these on 2026-12-26. Each is meant to work as in retail, but
+with one or two real examples instead of everything that retail had. When a pull
+request delivers a part, it moves that part to the table above. The undecided parts
+need the maintainer first.
 
 | Mechanic | What's in | Undecided |
 | --- | --- | --- |
-| Combat | Players fight monsters with melee weapons, bows, crossbows and thrown weapons. Monsters fight back from where they stand. Armor, resistances, stamina, regeneration, and the stances, sounds and blood of these fights. Bare hands work already, see above. Shots always reach their target after the time that they'd take, as there's no physics | Monsters that shoot or cast |
+| Combat | Players fight monsters with melee weapons, bows, crossbows and thrown weapons. Armor, resistances, stamina, regeneration, and the stances, sounds and blood of these fights. Bare hands and monsters that fight back work already, see above. Shots always reach their target after the time that they'd take, as there's no physics | Monsters that shoot or cast |
 | Spellcasting | Casting spells of level I of War Magic, Life Magic and Creature Enchantment, enchantments that are saved and run out, and the gestures and effects of these. Components come later: at first, nobody needs any | Higher levels, scrolls, Item Enchantment, Void Magic, dispels, portal magic, spells from items |
 | Death | Monsters die, give experience and leave corpses that players can loot. The two test monsters come back after a minute. Players die, leave a corpse with some of their items, and get vitae | Letting others loot one's corpse, and `/die` |
 | PvP | Fights between Player Killers Lite, then player killers, with retail's altars in Hotel Swank. `/pklite` works already, see above | Experience for killing players, servers where everyone is a player killer |
 | Advanced crafting | Tinkering, salvage and imbues, with the chance shown first. Skill checks, failures and the dialog work already, see Basic crafting above | Random loot, augmentations, dyes, tailoring, lockpicking |
 | Contracts | Contract items and vendors for them, with the limit of 100 contracts, and the rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest | The starter contracts of the other towns, all other contracts |
 | Housing | The cottages of Evensong Settlement, which stand there already: buying, rent, guests, storage, and losing the house if the rent isn't paid, as in retail. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
+| Food, potions and healing kits | Using one that the player carries, on themselves, and healing kits on others too, as in retail. One or two real items of each kind | |
+| Lifestones | Using one makes it the place where the player comes back after dying, and where `/lifestone` leads. The one in Holtburg is enough | Other lifestones |
+| Walking up to things | Using, picking up or giving something from too far away walks the player there first, as in retail. That goes for items, NPCs, vendors, portals, doors and other players. The rows above that still call this undecided change when it's built | |
+| Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 
 ## Out
 
@@ -147,7 +181,7 @@ it moves that part to the table above. The undecided parts need the maintainer f
 | Animations | Motions and stances that no mechanic above needs |
 | Physics | Collision, gravity, line of sight, simulating projectiles and other objects |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
-| Items and inventory | Using items other than for the mechanics above, and giving them to anyone but players and NPCs. Carrying, dropping, giving, trading, wearing, holding and examining items and examining players are in |
-| Monsters and NPCs | Monsters that walk around or chase players, and NPCs that move. NPCs that say more than one line are only in for quests and contracts. NPCs that stand still and speak, vendors, simple quests and monsters that stand still are in |
+| Items and inventory | Using items other than for the mechanics above, and giving them to anyone but players and NPCs. Carrying, dropping, giving, trading, wearing, holding and examining items, examining players, and food, potions and healing kits are in |
+| Monsters and NPCs | NPCs that move. NPCs that say more than one line are only in for quests and contracts. NPCs that stand still and speak, vendors, simple quests, and monsters that stand still or move are in |
 | Chess | The board game |
 | Sounds and visual effects | All that no mechanic above needs, such as weather and portal storms (portals are in) |

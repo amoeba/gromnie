@@ -187,8 +187,13 @@ impl Position {
         })
     }
 
-    fn is_indoors(&self) -> bool {
+    pub(crate) fn is_indoors(&self) -> bool {
         self.cell & 0xFFFF >= 0x100
+    }
+
+    /// The landblock as one number, and the cell in it. Indoors, that's a room.
+    pub(crate) fn room(&self) -> (u16, u16) {
+        ((self.cell >> 16) as u16, self.cell as u16)
     }
 
     fn landblock(&self) -> [u32; 2] {
@@ -260,6 +265,17 @@ impl Position {
 
     pub(crate) fn can_charge(&self, other: &Self) -> bool {
         self.is_within(f64::from(CHARGING_RANGE), other)
+    }
+
+    /// The same place, but facing `other`. If that's right here, nothing changes.
+    pub(crate) fn facing(mut self, other: &Self) -> Self {
+        let [x, y, _] = self.offset_to(other);
+        if x != 0.0 || y != 0.0 {
+            // North is 0, and it goes to the left from there.
+            let half = f64::atan2(-x, y) / 2.0;
+            self.heading = [half.cos() as f32, half.sin() as f32];
+        }
+        self
     }
 
     /// Whether `other` is to the right of where this faces, and whether it's in
@@ -1257,6 +1273,29 @@ mod tests {
         assert_eq!(drudge.side_of(&player), [false, false]);
         let east = place(111.2, 158.8, [0.5_f32.sqrt(), -(0.5_f32.sqrt())]);
         assert_eq!(east.side_of(&place(115.0, 157.0, [1.0, 0.0])), [true, true]);
+    }
+
+    #[test]
+    fn someone_can_turn_to_something() {
+        let mut here = Position::HOLTBURG;
+        here.heading = [0.6, 0.8];
+        for (east, north, expected) in [
+            (0.0, 1.0, [1.0, 0.0]),
+            (-1.0, 0.0, [0.5f32.sqrt(), 0.5f32.sqrt()]),
+            (0.0, -1.0, [0.0, -1.0]),
+            (1.0, 0.0, [0.5f32.sqrt(), -0.5f32.sqrt()]),
+            (0.0, 0.0, here.heading),
+        ] {
+            let mut there = here;
+            there.origin[0] += east;
+            there.origin[1] += north;
+            let turned = here.facing(&there);
+            assert_eq!(turned.origin, here.origin);
+            let same = [0, 1].map(|i| (turned.heading[i] - expected[i]).abs() < 1e-6);
+            // Both signs are the same way.
+            let other = [0, 1].map(|i| (turned.heading[i] + expected[i]).abs() < 1e-6);
+            assert!(same == [true; 2] || other == [true; 2], "{east} {north}");
+        }
     }
 
     // These are messages of retail clients, from captures of January 2017.
