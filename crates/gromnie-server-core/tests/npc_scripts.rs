@@ -143,6 +143,7 @@ impl Test {
             old_stats: stats.clone(),
             stats,
             contract: None,
+            second_stamp: None,
         };
         let stamped = self.store.inner.hand_in(self.ari, &hand_in).await;
         assert!(stamped.unwrap().is_some());
@@ -256,8 +257,9 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
     assert_eq!(test.experience().await, 8_000);
 
     let visit = "You may want to visit Buckminster in the tavern at 42.2N 33.7E, he will help you find your way in Dereth.";
-    test.hears(&mut ari, thorolf, &[(0.0, says(thorolf, visit))])
-        .await;
+    let jump_in = "However, if you just want to jump right in, hand me the Pathwarden Token from your backpack and I'll give you a key to this nice chest over here.";
+    let lines = [(0.0, says(thorolf, visit)), (1.0, says(thorolf, jump_in))];
+    test.hears(&mut ari, thorolf, &lines).await;
 
     let pathwarden = "Make sure you stop by the Pathwarden over at 42.2N 33.7E before you go off to make a name for yourself. Speak with him to learn how you can gain access to a suit of armor that isn't to be sneezed at.";
     let coins = 0x8000_0000;
@@ -323,8 +325,15 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
 
     let lines = [
         (0.0, says(thorolf, "So Buckminster sent you huh?")),
-        (1.0, text("You've earned 12,500 experience.")),
+        (
+            1.0,
+            says(
+                thorolf,
+                "I'll tell you what. You give me that Pathwarden Token you've got in your main pack and I'll give you a key to this pretty chest. Won't get a better deal than that.",
+            ),
+        ),
         (0.0, Told::Contract(PATHWARDEN, FINISHED)),
+        (0.0, text("You've earned 12,500 experience.")),
         (
             0.0,
             popup(
@@ -334,9 +343,11 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
     ];
     test.hears(&mut ari, thorolf, &lines).await;
     assert_eq!(test.experience().await, 29_800);
-    test.hears(&mut ari, thorolf, &lines[..1]).await;
-    let luck = "I wish you the best of luck in the world of Dereth. May the light shine on you.";
-    test.hears(&mut ari, alcott, &[(0.0, says(alcott, luck))])
+    let hand_me = "Simply hand me that token and I'll give you a key to the chest beside me.";
+    test.hears(&mut ari, thorolf, &[(0.0, says(thorolf, hand_me))])
+        .await;
+    let stop_by = "Make sure you stop by Pathwarden Thorolf over at 42.2N, 33.6E before you go off to make a name for yourself.";
+    test.hears(&mut ari, alcott, &[(0.0, says(alcott, stop_by))])
         .await;
     assert_eq!(test.experience().await, 29_800);
     assert_eq!(test.amount().await, 500);

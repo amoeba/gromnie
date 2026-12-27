@@ -111,8 +111,9 @@ your own machine, delete `data` instead.
 
 ## Items
 
-New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart
-from that, only you can create items, one stack at a time. This gives a character
+New characters start with 5 apples, 5 loaves of bread and 100 pyreals, and all but
+Olthoi with a Pathwarden Token. Apart from that and what NPCs, monsters and chests have,
+only you can create items, one stack at a time. This gives a character
 5 apples, which they see the next time they enter the world:
 
 ```bash
@@ -126,8 +127,11 @@ Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628),
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), Scroll of Harm Other (1554), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
-(44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any
-food, potion or ingredient;
+(44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
+Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
+Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
+Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, or 100 of any
+food, potion, ingredient or token;
 sacks, books, baking pans, healing kits, scrolls and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
@@ -184,8 +188,10 @@ And these actions:
 - 62: give `amount` experience.
 - 3: give `amount` of the item `gift`.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
-  has to be the last step.
-- 22: stamp the player for the quest in `text`.
+  has to be the last step. After the name of the quest, there can be an `@` and more
+  text: then it goes on with the rows that have all of that as their `quest`.
+- 22: stamp the player for the quest in `text`. There can be two different ones at
+  most in one talk, also after a question.
 - 119: give the player the contract with the number `amount`, if it's in
   `contract_definitions`.
 
@@ -215,11 +221,15 @@ players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
 
-Signs, doors, lifestones and houses work the same way, with `fixture_definitions` and
+Signs, doors, lifestones, chests and houses work the same way, with `fixture_definitions` and
 `fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2 for the object that
-stands for a house, 3 for the crystal that sells one, and 4 for a lifestone. The
+stands for a house, 3 for the crystal that sells one, 4 for a lifestone, and 5 for a chest. The
 client knows each house's object by its ID, and lets nobody in without it, so keep
 retail's IDs.
+`chests` has the lock of each class of chest: it opens with items that have the same in
+`unlocks` in `item_definitions`. `resistance` is how hard the lock is to pick, which
+players see when they examine it. `chest_contents` has what's in it whenever someone
+unlocks it, in the order of `place`. The items have to be in `item_definitions`.
 `houses` says which house a crystal sells, by retail's number. `house_terms` and
 `house_costs` have the level that a buyer needs and what the house costs, for all
 crystals of a class. The items have to be in `item_definitions`.

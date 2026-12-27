@@ -4,7 +4,7 @@
 //! In the captures from Solclaim, Verdantine and Morningthaw, players used a container
 //! to open it, and used it again to close it. If it wasn't possible, they read why.
 
-use asheron_rs::enums::{GameEvent, WeenieError};
+use asheron_rs::enums::{GameEvent, Sound, WeenieError};
 use asheron_rs::gameactions::InventoryNoLongerViewingContents;
 use asheron_rs::gameevents::ItemStopViewingObjectContents;
 use asheron_rs::types::ObjectId;
@@ -38,8 +38,19 @@ impl Connection {
                 }
                 outputs
             }
-            Opening::Closed => self.build_closed(id),
+            Opening::Closed => {
+                let mut outputs = self.build_closed(id);
+                // How a chest is now
+                outputs.extend(self.drain_mailbox());
+                outputs
+            }
             Opening::Refused(message) => self.build_status(&message),
+            // TODO: In ACE, others hear it too.
+            Opening::Locked(message) => {
+                let mut outputs = self.build_status(&message);
+                outputs.extend(self.build_sound_of(id, Sound::OpenFailDueToLock, 1.0));
+                outputs
+            }
             Opening::TooFar => Vec::new(),
         };
         outputs.extend(self.build_use_done(WeenieError::None));
@@ -113,10 +124,12 @@ impl Connection {
     fn build_inside(&mut self, id: u32, contents: &Inventory) -> Vec<Vec<u8>> {
         let items: Vec<_> = contents.contents(0).cloned().collect();
         let mut outputs = self.build_contents(id, &items);
-        outputs.extend(self.build_objects(id, contents, &items));
         if let Some(presence) = &mut self.presence {
-            presence.look_into(id, items);
+            presence.look_into(id, items.clone());
         }
+        // A chest opens before the client is told more about that.
+        outputs.extend(self.drain_mailbox());
+        outputs.extend(self.build_objects(id, contents, &items));
         outputs
     }
 

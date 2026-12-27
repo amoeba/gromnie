@@ -14,7 +14,7 @@ use crate::items::store::{
     self as items, Moved, MovedRow, change_items, has_all, move_parameters, remove_gone,
 };
 use crate::npcs::table_name;
-use crate::stamps::{has_stamp, record};
+use crate::stamps::{StampChange, has_stamp, record};
 use crate::store::StoreError;
 
 /// Everything that changes when an NPC takes an item or gives a reward, for `Store::hand_in`: all of it
@@ -28,6 +28,15 @@ pub struct HandIn {
     /// The number of a contract that the NPC gives. Nothing changes about it if the
     /// character has it already.
     pub contract: Option<u32>,
+    /// A stamp for another quest than the one in `deal`.
+    pub second_stamp: Option<StampChange>,
+}
+
+impl HandIn {
+    /// The stamps that the character gets.
+    pub fn stamps(&self) -> [Option<&StampChange>; 2] {
+        [self.deal.change().stamp(), self.second_stamp.as_ref()]
+    }
 }
 
 /// The new stats as the first statement of `hand_in` writes them. Nothing else ever
@@ -47,11 +56,11 @@ pub fn marked(stats: &str) -> String {
 /// Parameters: `?1` is the character's ID in all but the fifth, which has none.
 ///
 /// 1. The text of the old stats, the marked new ones, the first two of
-///    `item_parameters`, the quest, and how often and when in the old stamp. Those last
-///    two are null if there was none, and all three if there's no stamp to give. Returns
-///    a row if it did something.
+///    `item_parameters`, and for each of both stamps: the quest, and how often and when in
+///    the old stamp. Those last two are null if there was none, and all three if there's no
+///    such stamp to give. Returns a row if it did something.
 /// 2. The marked stats, the quest, and how often and when in the new stamp, or three
-///    nulls.
+///    nulls. This one has to run for each of both stamps.
 /// 3. The marked stats, and the contract or null.
 /// 4. The marked stats, and all three of `item_parameters`.
 /// 6. The marked stats, and the new ones without the mark.
@@ -59,11 +68,12 @@ pub fn hand_in(prefix: Option<&str>) -> [String; 6] {
     let stats = table_name(prefix, "character_stats");
     let had_all = has_all(prefix, "?4", "?5");
     let had_stamp = has_stamp(prefix, ["?6", "?7", "?8"]);
+    let had_second = has_stamp(prefix, ["?9", "?10", "?11"]);
     let is_marked =
         format!("EXISTS (SELECT 1 FROM {stats} WHERE character_id = ?1 AND stats = ?2)");
     [
         format!(
-            "UPDATE {stats} SET stats = ?3 WHERE character_id = ?1 AND stats = ?2 AND {had_all} AND {had_stamp} RETURNING character_id"
+            "UPDATE {stats} SET stats = ?3 WHERE character_id = ?1 AND stats = ?2 AND {had_all} AND {had_stamp} AND {had_second} RETURNING character_id"
         ),
         record(
             prefix,

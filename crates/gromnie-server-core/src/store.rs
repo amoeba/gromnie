@@ -1366,11 +1366,19 @@ impl Store for MemoryStore {
             if stats.get(&character_id) != Some(&hand_in.old_stats) {
                 return Ok(None);
             }
-            let moved = lock(&self.items)?.change(character_id, hand_in.deal.change())?;
+            let mut items = lock(&self.items)?;
+            let second = hand_in.second_stamp.as_ref();
+            if second.is_some_and(|it| items.stamp(character_id, &it.quest) != it.before) {
+                return Ok(None);
+            }
+            let moved = items.change(character_id, hand_in.deal.change())?;
             if moved.is_some() {
+                if let Some(stamp) = second {
+                    items.add_stamp(character_id, stamp);
+                }
                 stats.insert(character_id, hand_in.stats.clone());
                 if let Some(contract) = hand_in.contract {
-                    lock(&self.items)?.give_contract(character_id, contract);
+                    items.give_contract(character_id, contract);
                 }
             }
             Ok(moved)

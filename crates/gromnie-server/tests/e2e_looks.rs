@@ -80,7 +80,19 @@ fn a_real_client_portal_is_imported() {
     assert!(worked, "{said}");
     let statements = std::fs::read_to_string(&sql).unwrap();
     assert_eq!(statements.matches("INSERT INTO looks ").count(), 26);
-    assert_eq!(statements.matches("INSERT INTO clothing ").count(), 35);
+    assert_eq!(statements.matches("INSERT INTO clothing ").count(), 42);
+    // What the Pathwardens give away can't be picked for a new character.
+    for id in [
+        0x1000_00A5,
+        0x1000_0016,
+        0x1000_028B,
+        0x1000_0011,
+        0x1000_002C,
+        0x1000_018E,
+    ] {
+        let row = format!("VALUES ({id}, ");
+        assert!(statements.contains(&row), "no looks for {id:#X}");
+    }
     let (worked, said) = import(&dir, &args);
     assert!(!worked, "it overwrote a file: {said}");
 

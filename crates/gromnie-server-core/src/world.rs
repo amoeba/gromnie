@@ -39,6 +39,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod casting;
 pub(crate) mod character_locks;
+mod chests;
 pub(crate) mod containers;
 mod contracts;
 pub(crate) mod corpses;
@@ -292,8 +293,10 @@ pub(crate) enum Sighting {
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy),
-    /// Someone opened or closed this door, or it closed by itself.
+    /// Someone opened or closed this door or chest, or it closed by itself.
     DoorMoved(u32, Door),
+    /// This chest was locked or unlocked.
+    LockTurned(u32, Door),
     /// Someone bought this house or abandoned it: its crystal, or its own object.
     TenancyChanged(Arc<Fixture>, homes::Tenancy),
     /// The same owner lets others into this house than before.
@@ -355,6 +358,7 @@ struct State {
     deaths: HashMap<u32, player_deaths::Death>,
     opened: containers::Opened,
     doors: fixtures::Doors,
+    chests: chests::Chests,
     homes: homes::Homes,
     sessions: HashMap<u32, Session>,
     last_token: u64,
@@ -496,6 +500,7 @@ impl Default for World {
                 deaths: HashMap::new(),
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
+                chests: chests::Chests::default(),
                 homes: homes::Homes::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
@@ -1475,6 +1480,7 @@ impl Presence {
         sightings.extend(fixtures.look(
             &viewer,
             &state.doors,
+            &state.chests,
             &state.homes,
             &mut self.seen_fixtures,
         ));
@@ -1634,6 +1640,7 @@ mod tests {
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
+            Sighting::LockTurned(id, _) => format!("lock {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),

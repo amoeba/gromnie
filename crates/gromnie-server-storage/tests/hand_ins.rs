@@ -17,6 +17,7 @@ use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::stamps::{Stamp, StampChange};
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
+use rusqlite::types::Null;
 use rusqlite::{Connection, OptionalExtension, params};
 
 const AXE: u32 = 5027;
@@ -25,6 +26,7 @@ const PYREAL: u32 = 273;
 const CONTRACT: u32 = ContractId::Contract185FindTheBarkeeper as u32;
 const OTHER_CONTRACT: u32 = ContractId::Contract189FindThePathwarden as u32;
 const QUEST: &str = "BartenderFound1111";
+const OTHER_QUEST: &str = "PathwardenFound1111";
 const NOON: f64 = 1_798_286_400.25;
 
 struct TempDir(PathBuf);
@@ -115,6 +117,7 @@ async fn plan_reward(
         old_stats,
         stats,
         contract: None,
+        second_stamp: None,
     }
 }
 
@@ -237,6 +240,39 @@ async fn gifts_and_stamps_come_with_the_reward() {
     }
 }
 
+/// Some rewards count for two quests at once: both or neither.
+#[tokio::test]
+async fn a_second_stamp_comes_with_the_reward() {
+    for store in stores() {
+        let store = store.as_ref();
+        let ari = add(store, "Ari", 2).await;
+        let stamp = |quest, before, now| StampChange::new(quest, before, now);
+        let (first, second) = (
+            stamp(QUEST, None, NOON),
+            stamp(OTHER_QUEST, None, NOON + 1.0),
+        );
+        let mut both = plan_reward(store, ari, None, &[], Some(first.clone())).await;
+        both.second_stamp = Some(second.clone());
+        assert!(store.hand_in(ari, &both).await.unwrap().is_some());
+        let has = async |quest| store.stamp(ari, quest).await.unwrap();
+        assert_eq!(has(QUEST).await, Some(first.after));
+        assert_eq!(has(OTHER_QUEST).await, Some(second.after));
+
+        // Either can be another one than expected.
+        for (one, other) in [
+            (stamp(QUEST, None, NOON), Some(second.after)),
+            (stamp(QUEST, Some(first.after), NOON + 2.0), None),
+        ] {
+            let mut wrong = plan_reward(store, ari, None, &[(PYREAL, 5)], Some(one)).await;
+            wrong.second_stamp = Some(stamp(OTHER_QUEST, other, NOON + 2.0));
+            assert_eq!(store.hand_in(ari, &wrong).await.unwrap(), None);
+            assert_eq!(has(QUEST).await, Some(first.after));
+            assert_eq!(has(OTHER_QUEST).await, Some(second.after));
+            assert_eq!(state(store, ari).await.1, 200);
+        }
+    }
+}
+
 /// The same for contracts, which can come alone too.
 #[tokio::test]
 async fn contracts_come_with_the_reward_until_they_are_abandoned() {
@@ -313,12 +349,16 @@ async fn the_statements_notice_every_change_themselves() {
         let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
         let [owners, had, changed] = hand_ins::item_parameters(ari, hand_in);
         let before = before.unwrap_or(&had);
-        let stamp = hand_in.deal.change().stamp();
+        let [stamp, second] = hand_in.stamps();
+        assert_eq!(second, None);
         let quest = stamp.map(|stamp| &stamp.quest);
         let numbers =
             |stamp: Option<Stamp>| (stamp.map(|it| it.times), stamp.map(|it| it.stamped_at));
         let (times, time) = numbers(stamp.and_then(|stamp| stamp.before));
-        let params = params![ari, old, marked, owners, before, quest, times, time];
+        let none = Null;
+        let params = params![
+            ari, old, marked, owners, before, quest, times, time, none, none, none
+        ];
         let is_marked = shard.query_row(&mark, params, |_| Ok(())).optional();
         let is_marked = usize::from(is_marked.unwrap().is_some());
         let (times, time) = numbers(stamp.map(|stamp| stamp.after));
@@ -412,7 +452,8 @@ async fn the_operator_decides_about_quests_and_gifts() {
              UPDATE npc_emotes SET gift = 258, amount = 2, temporary = 0 WHERE gift = 273;",
         )
         .unwrap();
-    let is_about = |emote: &EmoteRecord| emote.text == QUEST;
+    // What comes after an `@` isn't part of the name.
+    let is_about = |emote: &EmoteRecord| emote.text.split('@').next() == Some(QUEST);
     let mut expected = temporary();
     let mut changed = (0, 0);
     for emote in expected.iter_mut().flat_map(|npc| &mut npc.emotes) {

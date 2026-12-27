@@ -1160,7 +1160,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     client.enter_world("Ari").await.expect("enter the world");
     let mut items = Vec::new();
     let all = async {
-        while items.len() < 4 {
+        while items.len() < 5 {
             let event = events.recv().await.unwrap();
             if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
                 object_id,
@@ -1180,12 +1180,13 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         (0, "Apple", 5),
         (1, "Bread", 5),
         (2, "Pyreal", 100),
-        (5, "Apple", 5),
+        (3, "Pathwarden Token", 1),
+        (6, "Apple", 5),
     ];
     assert_eq!(items, expected.map(|(id, name, n)| (id, name.into(), n)));
     let database = rusqlite::Connection::open(&file).unwrap();
     let count = database.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0));
-    assert_eq!(count, Ok(6));
+    assert_eq!(count, Ok(7));
 
     // Then the player splits the stack, and merges it again.
     let owner: u32 = {
@@ -1196,7 +1197,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     };
     let stacks = || {
         let shard = rusqlite::Connection::open(&file).ok()?;
-        let sql = "SELECT id, amount FROM items WHERE id > 0x80000004 ORDER BY id";
+        let sql = "SELECT id, amount FROM items WHERE id > 0x80000005 ORDER BY id";
         let mut stmt = shard.prepare(sql).ok()?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
         rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
@@ -1208,7 +1209,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
-    let [old, new, newer, newest] = [5, 6, 7, 8].map(|index| 0x8000_0000 + index);
+    let [old, new, newer, newest] = [6, 7, 8, 9].map(|index| 0x8000_0000 + index);
     drop(client);
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", owner);
@@ -1243,7 +1244,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         loop {
             let shard = rusqlite::Connection::open(&file).unwrap();
             let sql =
-                "SELECT id FROM items WHERE owner = 1 AND location IS NOT NULL AND id > 0x80000004";
+                "SELECT id FROM items WHERE owner = 1 AND location IS NOT NULL AND id > 0x80000005";
             let found = shard.query_row(sql, [], |row| row.get::<_, u32>(0));
             if found.ok() == expected.then_some(newest) {
                 break;
@@ -1968,7 +1969,7 @@ async fn worker_d1_keeps_the_corpses_of_players() {
     let (worker, port) = start("new");
     let (player, _, id) = enter(port, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
-    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100), (33613, 1)]).await;
     drop((player, worker));
 
     // Someone who loses coins, next to a drudge that kills them with one hit
@@ -2131,7 +2132,7 @@ async fn worker_d1_makes_deals_with_vendors() {
     client.send(0xF7B1, &words(&request));
     client.send(0xF7B1, &words(&request));
 
-    let expected = [(258, 5), (259, 5), (273, 2), (258, 1), (166, 1)];
+    let expected = [(258, 5), (259, 5), (273, 2), (33613, 1), (258, 1), (166, 1)];
     wait_for_items(&file, &expected).await;
     // There was no money left for the second time.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2139,10 +2140,17 @@ async fn worker_d1_makes_deals_with_vendors() {
 
     // The vendor pays 0.9 times the value, rounded down: 58 and 12.
     let sell = GameAction::VendorSell as u32;
-    let [sack, apples] = [0x8000_0006, 0x8000_0000];
+    let [sack, apples] = [0x8000_0007, 0x8000_0000];
     let request = [0, sell, vendor.id, 2, 1, sack, 2, apples];
     client.send(0xF7B1, &words(&request));
-    let expected = [(258, 3), (259, 5), (273, 2), (258, 1), (273, 70)];
+    let expected = [
+        (258, 3),
+        (259, 5),
+        (273, 2),
+        (33613, 1),
+        (258, 1),
+        (273, 70),
+    ];
     wait_for_items(&file, &expected).await;
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
@@ -2167,7 +2175,7 @@ async fn worker_d1_uses_up_food_for_what_it_restores() {
     let (worker, port) = start("new");
     let (player, _, id) = enter(port, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
-    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100), (33613, 1)]).await;
     drop((player, worker));
     let shard = rusqlite::Connection::open(&file).unwrap();
     let sql = "INSERT INTO character_played (character_id, seconds, vitals) VALUES (?1, 0, '50 1 50') ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals";
@@ -2186,7 +2194,7 @@ async fn worker_d1_uses_up_food_for_what_it_restores() {
     let sql = "SELECT vitals FROM character_played WHERE character_id = ?1";
     let vitals: String = shard.query_row(sql, [id], |row| row.get(0)).unwrap();
     assert_eq!(vitals, "50 5 50");
-    wait_for_items(&file, &[(258, 4), (259, 5), (273, 100)]).await;
+    wait_for_items(&file, &[(258, 4), (259, 5), (273, 100), (33613, 1)]).await;
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }
@@ -2210,7 +2218,7 @@ async fn worker_d1_uses_up_healing_kits_bit_by_bit() {
     let (worker, port) = start("new");
     let (player, _, id) = enter(port, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
-    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100), (33613, 1)]).await;
     drop((player, worker));
 
     // Someone who always heals, but with stamina for only 5 points of health
@@ -2299,17 +2307,31 @@ async fn worker_d1_makes_things_out_of_items() {
     client.send(0xF7B1, &words(&request));
     wait_for_items(
         &file,
-        &[(258, 5), (259, 5), (273, 84), (4761, 3), (4746, 1)],
+        &[
+            (258, 5),
+            (259, 5),
+            (273, 84),
+            (33613, 1),
+            (4761, 3),
+            (4746, 1),
+        ],
     )
     .await;
 
     let use_on = GameAction::InventoryUseWithTargetEvent as u32;
-    let [apples, flour, water, dough] = [0x8000_0000, 0x8000_0005, 0x8000_0006, 0x8000_0007];
+    let [apples, flour, water, dough] = [0x8000_0000, 0x8000_0006, 0x8000_0007, 0x8000_0008];
     client.send(0xF7B1, &words(&[0, use_on, flour, water]));
     client.wait_for(b"You make dough.");
     wait_for_items(
         &file,
-        &[(258, 5), (259, 5), (273, 84), (4761, 2), (4760, 1)],
+        &[
+            (258, 5),
+            (259, 5),
+            (273, 84),
+            (33613, 1),
+            (4761, 2),
+            (4760, 1),
+        ],
     )
     .await;
     client.send(0xF7B1, &words(&[0, use_on, flour, dough]));
@@ -2318,7 +2340,14 @@ async fn worker_d1_makes_things_out_of_items() {
     client.wait_for(b"You make an apple pie.");
     wait_for_items(
         &file,
-        &[(258, 4), (259, 5), (273, 84), (4761, 2), (4709, 1)],
+        &[
+            (258, 4),
+            (259, 5),
+            (273, 84),
+            (33613, 1),
+            (4761, 2),
+            (4709, 1),
+        ],
     )
     .await;
     drop(worker);
@@ -2378,11 +2407,11 @@ async fn worker_d1_hands_in_items_once() {
 
     // Flinrala stands 2 m from new characters, so nobody has to walk to her, and wants
     // apples, until she has one.
-    // Buckminster is there too.
-    let [greeter, flinrala, _, buckminster, _] = npcs::temporary();
+    // Buckminster and Thorolf are there too.
+    let [greeter, flinrala, _, buckminster, thorolf] = npcs::temporary();
     let world = format!(
-        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
-        greeter.cell, 84.0, 9.1, flinrala.id, buckminster.id
+        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
+        greeter.cell, 84.0, 9.1, flinrala.id, buckminster.id, thorolf.id
     );
     // Not through wrangler, which can't change workerd's databases.
     let world_file = file_with(&persist, "npc_placements").expect("a world database");
@@ -2430,6 +2459,18 @@ async fn worker_d1_hands_in_items_once() {
     client.wait_for(b"Make sure you stop by the Pathwarden");
     assert_eq!(state(), Some([Some(3), Some(40_300)]));
     assert_eq!(rewards(), once);
+
+    // Thorolf takes the token for a key and two stamps.
+    let token = 0x8000_0003;
+    client.send(0xF7B1, &words(&[0, give, thorolf.id, token, 1]));
+    client.wait_for(b"Pathwarden Thorolf gives you Pathwarden Supply Key.");
+    client.wait_for(b"You've earned 12,500 experience.");
+    become_state([Some(3), Some(52_800)]).await;
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "SELECT (SELECT COUNT(*) FROM items WHERE class = 33613), (SELECT COUNT(*) FROM items WHERE class = 33608), (SELECT group_concat(quest || times, ' ') FROM (SELECT quest, times FROM character_stamps ORDER BY quest))";
+    let left = shard.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+    let stamps = "BartenderFound11111 PathwardenComplete1 PathwardenFound11111";
+    assert_eq!(left, Ok((0, 1, stamps.to_string())));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

@@ -262,12 +262,12 @@ impl Connection {
     }
 
     /// Answer all that the NPC asks about quests. Returns everything that it does then,
-    /// and the stamp that it gives. That one is only right as long as the answers are.
+    /// and the stamps that it gives. Those are only right as long as the answers are.
     async fn follow(
         &self,
         character_id: u32,
         mut reaction: &Reaction,
-    ) -> Result<(Vec<Step>, Option<StampChange>), NoGift> {
+    ) -> Result<(Vec<Step>, Vec<StampChange>), NoGift> {
         let now = (self.now_fn)();
         let mut stamps: HashMap<&str, Option<Stamp>> = HashMap::new();
         let mut steps = reaction.steps.clone();
@@ -280,18 +280,17 @@ impl Connection {
             };
             steps.extend_from_slice(&reaction.steps);
         }
-        let quest = steps.iter().find_map(|step| match &step.action {
-            Action::Stamp(quest) => Some(quest.name.clone()),
-            _ => None,
-        });
-        let Some(quest) = quest else {
-            return Ok((steps, None));
-        };
-        let before = match stamps.get(quest.as_str()) {
-            Some(stamp) => *stamp,
-            None => self.stamp(character_id, &quest).await?,
-        };
-        Ok((steps, Some(StampChange::new(&quest, before, now))))
+        let mut changes = Vec::new();
+        for step in &steps {
+            if let Action::Stamp(quest) = &step.action {
+                let before = match stamps.get(quest.name.as_str()) {
+                    Some(stamp) => *stamp,
+                    None => self.stamp(character_id, &quest.name).await?,
+                };
+                changes.push(StampChange::new(&quest.name, before, now));
+            }
+        }
+        Ok((steps, changes))
     }
 
     /// Have an NPC do all of this, after it took an item if there's an offer. What the
@@ -304,7 +303,10 @@ impl Connection {
     ) -> Result<Vec<Vec<u8>>, NoGift> {
         let (character_id, _) = self.actor_identity();
         let failed = || NoGift::from(WeenieError::ActionCancelled);
-        let (steps, stamp) = self.follow(character_id, reaction).await?;
+        let (steps, stamps) = self.follow(character_id, reaction).await?;
+        let mut stamps = stamps.into_iter();
+        // NPCs with more than two aren't loaded: see `npc_emotes`.
+        let (stamp, second_stamp) = (stamps.next(), stamps.next());
         let is_reward = |step: &Step| {
             use Action::*;
             matches!(step.action, Experience(_) | Give(_) | Contract(_))
@@ -360,6 +362,7 @@ impl Connection {
                 Action::Contract(contract) => Some(contract.number()),
                 _ => None,
             }),
+            second_stamp,
         };
         let locks = self.lock_items(None).await.ok_or_else(failed)?;
         // Like an item that doesn't fit, a contract is lost.
