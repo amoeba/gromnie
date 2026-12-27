@@ -1765,66 +1765,64 @@ async fn wait_for_items(file: &Path, expected: &[(u32, u32)]) {
     }
 }
 
-/// A quest changes items, stats and what the character did in one transaction.
+/// Handing in an item changes the items and the stats in one transaction, and what
+/// the NPC says about it comes without another request.
 #[tokio::test]
-async fn worker_d1_completes_quests_once() {
+async fn worker_d1_hands_in_items_once() {
     if !gate() {
         return;
     }
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
-        "gromnie-worker-e2e-state-{}-quests",
+        "gromnie-worker-e2e-state-{}-hand-ins",
         std::process::id()
     ));
-    let mut worker = WorkerGuard::new("quests", udp, http, &persist, "quests");
+    let mut worker = WorkerGuard::new("hand-ins", udp, http, &persist, "hand-ins");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     drop(enter(udp, "ari", "Ari").await);
     let file = shard_file(&persist).expect("a shard database");
-    let owner: u32 = rusqlite::Connection::open(&file)
-        .unwrap()
-        .query_row(
-            "SELECT DISTINCT owner FROM items WHERE owner <> 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    // All apples and pyreals, all experience, and how often it was completed.
+    // All apples of characters, and all experience.
     let state = || {
         let shard = rusqlite::Connection::open(&file).ok()?;
-        let sql = "SELECT (SELECT SUM(amount) FROM items WHERE class = 258), (SELECT SUM(amount) FROM items WHERE class = 273), (SELECT json_extract(stats, '$.total_experience') FROM character_stats), (SELECT SUM(times) FROM character_quests)";
-        let row = shard.query_row(sql, [], |row| {
-            Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
-        });
+        let sql = "SELECT (SELECT SUM(amount) FROM items WHERE class = 258), (SELECT json_extract(stats, '$.total_experience') FROM character_stats)";
+        let row = shard.query_row(sql, [], |row| Ok([row.get(0)?, row.get(1)?]));
         row.ok()
     };
-    let become_state = async |expected: [Option<u32>; 4]| {
+    let become_state = async |expected: [Option<u32>; 2]| {
         let deadline = Instant::now() + Duration::from_secs(20);
         while state() != Some(expected) {
             assert!(Instant::now() < deadline, "{:?}", state());
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
-    become_state([Some(5), Some(100), Some(1000), None]).await;
+    become_state([Some(5), Some(1000)]).await;
+    drop(worker);
+
+    // Flinrala stands next to new characters and wants apples, until she has one.
+    let [greeter, flinrala] = npcs::temporary();
+    let world = format!(
+        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}; UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
+        greeter.cell, greeter.x, greeter.y, flinrala.id
+    );
+    run_on_database(&persist, "world", 3, &world);
+    let mut worker = WorkerGuard::new("hand-ins", udp, http, &persist, "hand-ins");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
 
     let client = SkillClient::connect_as(udp, "ari");
-    client.enter_as("ari", owner);
-    let [_, tomas] = npcs::temporary();
+    client.enter_as("ari", FIRST_ID);
     let give = GameAction::InventoryGiveObjectRequest as u32;
-    let request = words(&[0, give, tomas.id, 0x8000_0000, 1]);
+    let request = words(&[0, give, flinrala.id, 0x8000_0000, 1]);
     for _ in 0..3 {
         client.send(0xF7B1, &request);
     }
-    let once = [Some(4), Some(125), Some(1200), Some(1)];
-    become_state(once).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(state(), Some(once), "it's too early for the others");
+    client.wait_for(b"You found one of my father's axes!");
+    client.wait_for(b"I just miss him still");
+    client.wait_for(b"You've earned 15,000 experience.");
+    assert_eq!(state(), Some([Some(4), Some(16_000)]), "she was busy");
 
-    // As if that was a day ago.
-    let day_ago = "UPDATE character_quests SET completed_at = completed_at - 86400";
-    run_on_d1(&persist, day_ago);
     client.send(0xF7B1, &request);
-    become_state([Some(3), Some(150), Some(1400), Some(2)]).await;
+    become_state([Some(3), Some(31_000)]).await;
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
@@ -1997,18 +1995,33 @@ fn statements(owner: u32, planned: &Move) -> String {
 /// Run statements on the shard database, in D1 itself. Returns the rows of the
 /// first one.
 fn run_on_d1(persist: &Path, statements: &str) -> Vec<serde_json::Value> {
+    run_on_database(persist, "shard", 2, statements)
+}
+
+/// The same for the database with this name, whose ID in `wrangler.toml` ends with
+/// `id`.
+fn run_on_database(
+    persist: &Path,
+    name: &str,
+    id: u32,
+    statements: &str,
+) -> Vec<serde_json::Value> {
     let config = persist.join("wrangler.toml");
-    let database = r#"name = "gromnie-server"
+    let binding = name.to_uppercase();
+    let name = format!("gromnie-{name}");
+    let database = format!(
+        r#"name = "gromnie-server"
 compatibility_date = "2026-12-18"
 
 [[d1_databases]]
-binding = "SHARD"
-database_name = "gromnie-shard"
-database_id = "00000000-0000-0000-0000-000000000002"
-"#;
+binding = "{binding}"
+database_name = "{name}"
+database_id = "00000000-0000-0000-0000-{id:012}"
+"#
+    );
     std::fs::write(&config, database).unwrap();
     let output = Command::new("npx")
-        .args(["wrangler@latest", "d1", "execute", "gromnie-shard"])
+        .args(["wrangler@latest", "d1", "execute", &name])
         .args(["--local", "--json", "--command", statements])
         .arg("--persist-to")
         .arg(persist)

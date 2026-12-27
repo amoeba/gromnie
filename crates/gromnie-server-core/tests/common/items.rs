@@ -4,9 +4,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, EndTradeReason, EquipMask, GameAction, GameEvent,
-    ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, TradeSide,
-    WeenieError, WeenieErrorWithString,
+    ChatFragmentType, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason, EquipMask,
+    GameAction, GameEvent, ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64,
+    S2CMessage, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -25,7 +25,8 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
 use gromnie_server_core::items::{GiveItem, Stack};
-use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::npc_emotes::EmoteRecord;
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -480,4 +481,43 @@ pub fn taken_off(item: u32, is_held: bool) -> Vec<Told> {
 /// says that someone else wields it when they get it later.
 pub fn put_away(item: u32) -> [Told; 2] {
     [Told::WielderIs(item, 0), Told::Taken(item)]
+}
+
+/// Flinrala Ryndmad, close enough to new characters.
+pub fn flinrala() -> NpcRecord {
+    let [_, flinrala] = npcs::temporary();
+    let [x, y, z] = SPAWN;
+    NpcRecord {
+        cell: SPAWN_CELL,
+        x,
+        y: y + 4.5,
+        z,
+        ..flinrala
+    }
+}
+
+/// Someone who takes this item, says thanks, and gives this much experience a
+/// second later.
+pub fn wanting(item: u32, experience: u32) -> NpcRecord {
+    let thanks = EmoteRecord {
+        category: EmoteCategory::GiveEmoteCategory as u32,
+        item,
+        step: 1,
+        action: EmoteType::TellEmoteType as u32,
+        delay: 0.0,
+        text: "Thanks!".into(),
+        amount: 0,
+    };
+    let reward = EmoteRecord {
+        step: 2,
+        action: EmoteType::AwardNoShareXPEmoteType as u32,
+        delay: 1.0,
+        text: String::new(),
+        amount: experience,
+        ..thanks.clone()
+    };
+    NpcRecord {
+        emotes: vec![thanks, reward],
+        ..flinrala()
+    }
 }

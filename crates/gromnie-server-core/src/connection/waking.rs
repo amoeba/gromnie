@@ -1,0 +1,38 @@
+//! What takes a character some time: an NPC goes on talking after a pause, and a
+//! craft is done after a clap. A host waits for that, as there are no timers here.
+
+use std::time::Duration;
+
+use super::Connection;
+
+impl Connection {
+    /// How long until something that the character waits for is due. A host should
+    /// call `wake` then. This changes with every datagram.
+    pub fn wakes_in(&self) -> Option<Duration> {
+        let now = (self.now_fn)();
+        let craft = self.crafting.as_ref().map(|it| it.time_left(now));
+        let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
+        talks.chain(craft).min()
+    }
+
+    /// Do one thing that's due now, if there is any. Returns the datagrams to send to
+    /// the client. Unlike `next_push`, this must not be cancelled, or the client
+    /// doesn't find out what happened.
+    pub async fn wake(&mut self) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let craft = self.crafting.take_if(|it| it.time_left(now).is_zero());
+        match craft {
+            // Another connection may play the character now.
+            Some(craft) if self.is_in_world() => self.finish_craft(&craft).await,
+            Some(_) => Vec::new(),
+            None => self.go_on_talking().await,
+        }
+    }
+}
+
+/// How long until `time`, for something that takes `longest` seconds at most.
+pub(super) fn time_left(time: f64, now: f64, longest: f64) -> Duration {
+    // If it's more, someone set the clock back, and there's no use in waiting.
+    let left = Some(time - now).filter(|left| (0.0..=longest).contains(left));
+    Duration::from_secs_f64(left.unwrap_or(0.0))
+}
