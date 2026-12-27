@@ -7,7 +7,7 @@ use asheron_rs::enums::{GameAction, GameEvent, PropertyString, S2CMessage, Weeni
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::ItemCreateObject;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::fixtures::temporary;
+use gromnie_server_core::fixtures::{FixtureRecord, temporary};
 use gromnie_server_core::items::Position;
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::store::{MemoryStore, Played, Store};
@@ -90,6 +90,12 @@ pub fn killer() -> MonsterRecord {
     drudge
 }
 
+pub fn without_hooks() -> Vec<FixtureRecord> {
+    let mut fixtures = temporary();
+    fixtures.retain(|it| !it.name.ends_with(" Hook"));
+    fixtures
+}
+
 /// A server with the cottages.
 pub struct Settlement {
     pub server: Server,
@@ -97,13 +103,18 @@ pub struct Settlement {
 }
 
 impl Settlement {
+    /// Without the hooks, so that tests about other things don't have to wait for them.
     pub fn new() -> Self {
         Self::with(|store| store)
     }
 
+    pub fn with_hooks() -> Self {
+        Self::with(|store| store.with_fixtures(temporary()))
+    }
+
     pub fn with(more: impl FnOnce(MemoryStore) -> MemoryStore) -> Self {
         let store = Arc::new(FlakyStore {
-            inner: more(MemoryStore::new().with_fixtures(temporary())),
+            inner: more(MemoryStore::new().with_fixtures(without_hooks())),
             ..FlakyStore::default()
         });
         let server = Server::with_store(store.clone());

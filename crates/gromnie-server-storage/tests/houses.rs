@@ -51,7 +51,7 @@ async fn plan(store: &dyn Store, id: u32, house: u32, now: u32, price: u32) -> P
         house,
         now,
         deal,
-        chests: vec![CHEST],
+        storage: vec![CHEST],
     }
 }
 
@@ -115,6 +115,31 @@ async fn only_a_new_owner_empties_the_chest() {
         assert!(buy(store, bo, HOUSE, NOON).await);
         assert_eq!(store.list_items(CHEST).await.unwrap(), []);
         assert_eq!((apples(store, ari).await, apples(store, bo).await), (3, 3));
+    }
+}
+
+/// The world reads what hangs on hooks like this.
+#[tokio::test]
+async fn items_of_several_containers_come_at_once() {
+    const HOOKS: [u32; 3] = [0x7B2B_3022, 0x7B2B_3023, 0x7B2B_3024];
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari").await;
+        for (hook, amount) in [(HOOKS[2], 1), (HOOKS[0], 2)] {
+            let item = NewItem {
+                class: APPLE,
+                amount,
+            };
+            let fill = Move::fill(Vec::new(), &[item]);
+            assert!(store.move_items(hook, &fill).await.unwrap().is_some());
+        }
+        let found = store.list_items_of(&HOOKS).await.unwrap();
+        let amounts: Vec<_> = found.iter().map(|(id, item)| (*id, item.amount)).collect();
+        assert_eq!(amounts, [(HOOKS[0], 2), (HOOKS[2], 1)]);
+        let alone = store.list_items(HOOKS[0]).await.unwrap();
+        assert_eq!(alone, [found[0].1]);
+        assert_eq!(store.list_items_of(&[]).await.unwrap(), []);
+        assert_eq!(apples(store, ari).await, 5);
     }
 }
 

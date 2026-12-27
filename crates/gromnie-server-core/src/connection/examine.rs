@@ -14,6 +14,7 @@ use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
 use super::Connection;
 use super::corpses;
 use super::fixtures::describe_examined;
+use super::hooks;
 use super::inscriptions;
 use crate::examine::{Disclosure, Place, Sheet};
 use crate::monsters::Monster;
@@ -30,8 +31,11 @@ const BOOL_PROPERTIES: u32 = 0x0002;
 const FLOAT_PROPERTIES: u32 = 0x0004;
 const STRING_PROPERTIES: u32 = 0x0008;
 pub(super) const SPELL_BOOK: u32 = 0x0010;
+pub(super) const WEAPON_PROFILE: u32 = 0x0020;
 pub(super) const ARMOR_PROFILE: u32 = 0x0080;
 const CREATURE_PROFILE: u32 = 0x0100;
+/// Which numbers of a weapon spells change.
+pub(super) const WEAPON_HIGHLIGHT: u32 = 0x0800;
 /// The creature's profile has more than its health: the mask for that in
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
 const SHOW_ATTRIBUTES: u32 = 0x8;
@@ -418,9 +422,13 @@ impl Connection {
             Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
             Some(Examined::Corpse(corpse)) => corpses::describe_examined(&corpse),
             Some(Examined::Portal(portal)) => describe_portal(&portal),
-            Some(Examined::Fixture(fixture, door, tenancy)) => {
-                describe_examined(&fixture, door, &tenancy)
-            }
+            Some(Examined::Fixture(fixture, door, tenancy, hung)) => match &hung.item {
+                Some(item) => {
+                    let sheet = self.examine_stack(item.id, &item.stack).await;
+                    hooks::describe_examined(&fixture, &tenancy, &item.stack, sheet)
+                }
+                None => describe_examined(&fixture, door, &tenancy),
+            },
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);
