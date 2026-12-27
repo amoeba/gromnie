@@ -6,7 +6,7 @@ mod common;
 use asheron_rs::enums::{CombatMode, CurVitalId, GameAction};
 use asheron_rs::messages::s2c::QualitiesPrivateUpdateAttribute2ndLevel;
 use common::allegiance::words;
-use common::items::{Test, read};
+use common::items::{Test, press, read};
 use common::*;
 
 const LEVEL: u32 = 0x02E9;
@@ -68,4 +68,27 @@ async fn fighters_get_their_stamina_back_half_as_fast() {
     let stamina: Vec<u32> = stamina.map(|(_, value)| value).collect();
     assert_eq!(stamina, [51, 53, 54, 56]);
     assert_eq!(of(&levels, CurVitalId::CurrentMana).len(), 4);
+}
+
+/// The rates for stamina are from captures. Health and mana are tested where they're worked
+/// out.
+#[tokio::test]
+async fn whoever_rests_gets_their_stamina_back_faster() {
+    for (pose, expected) in [
+        (0x4100_0012, [53, 57, 60]), // 3.75 each time while crouching
+        (0x4100_0013, [54, 59, 60]), // 4.5 while sitting
+        (0x4100_0014, [56, 60, 60]), // 6 while lying
+    ] {
+        let test = Test::new().await;
+        let mut ari = test.play().await;
+        press(&mut ari, 1, Some(pose), 0).await;
+        pass(&test, &mut ari, 1); // The first beat is 5 seconds after this.
+        let mut stamina = 50;
+        for expected in expected {
+            let levels = pass(&test, &mut ari, 5);
+            let level = of(&levels, CurVitalId::CurrentStamina).pop();
+            stamina = level.map_or(stamina, |(_, value)| value);
+            assert_eq!(stamina, expected, "{pose:#x}");
+        }
+    }
 }

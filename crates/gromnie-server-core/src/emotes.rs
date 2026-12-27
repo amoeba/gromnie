@@ -93,8 +93,13 @@ const GESTURES: [Command; 38] = [
     Command::YMCA,
 ];
 
+/// The poses that players take with keys or buttons, to rest.
+const RESTING: [Command; 3] = [Command::Crouch, Command::Sitting, Command::Sleeping];
+
 /// The upper half of a pose's full motion ID, from ACE's `MotionCommand`.
 const POSE: u32 = 0x4300;
+/// The same for those in `RESTING`. In captures from four servers, all 1,162 had it.
+const RESTING_POSE: u32 = 0x4100;
 /// The same for `ATOYOT` only.
 const ATOYOT_POSE: u32 = 0x4200;
 
@@ -125,9 +130,11 @@ impl Pose {
         let command = Command::try_from(id as u16).ok()?;
         let kind = match command {
             Command::ATOYOT => ATOYOT_POSE,
+            _ if RESTING.contains(&command) => RESTING_POSE,
             _ => POSE,
         };
-        let pose = POSES.iter().find(|pose| **pose == command)?;
+        let mut poses = POSES.iter().chain(&RESTING);
+        let pose = poses.find(|pose| **pose == command)?;
         (id >> 16 == kind).then_some(Self(pose))
     }
 
@@ -406,6 +413,9 @@ mod tests {
     fn poses_have_the_ids_that_retail_clients_sent() {
         // From captures of January 2017
         for (id, command) in [
+            (0x4100_0012, Command::Crouch),
+            (0x4100_0013, Command::Sitting),
+            (0x4100_0014, Command::Sleeping),
             (0x4200_00F9, Command::ATOYOT),
             (0x4300_00F7, Command::KneelState),
             (0x4300_0118, Command::SnowAngelState),
@@ -416,7 +426,15 @@ mod tests {
             let pose = Pose::from_motion_id(id).map(Pose::command);
             assert_eq!(pose, Some(command), "{id:#x}");
         }
-        for id in [0, 0x13D, 0x4300_00F9, 0x4200_013D, 0x4300_FFFF, 0x4000_0011] {
+        for id in [
+            0,
+            0x13D,
+            0x4300_00F9,
+            0x4200_013D,
+            0x4300_FFFF,
+            0x4000_0011,
+            0x4300_0012,
+        ] {
             assert_eq!(Pose::from_motion_id(id), None, "{id:#x}");
         }
     }

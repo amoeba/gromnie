@@ -550,6 +550,32 @@ pub fn stand_at(number: u32, mut origin: [f32; 3]) -> Vec<u8> {
     message(0xF7B1, &payload)
 }
 
+pub const TURN_RIGHT: u32 = 0x6500_000D;
+
+/// Say that the player presses a key or none, and what the client heard about last.
+pub async fn press(
+    player: &mut Player,
+    number: u32,
+    key: Option<u32>,
+    control: u16,
+) -> Vec<Received> {
+    let mut standing = stand_at(number, SPAWN);
+    let end = standing.len();
+    standing[end - 10..end - 8].copy_from_slice(&control.to_le_bytes());
+    // What comes after the number and the kind of the action is the same.
+    let place = &standing[end - 44..];
+    let flag = match key {
+        None => 0,
+        Some(TURN_RIGHT) => 0x100,
+        Some(_) => 0x4,
+    };
+    let mut data = super::allegiance::words(&[number, GameAction::MovementMoveToState as u32]);
+    data.extend(super::allegiance::words(&[0x3 | flag, 1, 0x8000_003D]));
+    data.extend(key.into_iter().flat_map(u32::to_le_bytes));
+    data.extend(place);
+    player.send(message(0xF7B1, &data)).await
+}
+
 pub fn inscribe(item: u32, text: &str) -> Vec<u8> {
     let set = WritingSetInscription {
         object_id: ObjectId(item),
