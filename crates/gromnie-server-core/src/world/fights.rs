@@ -195,9 +195,12 @@ impl Session {
         self.tell_own(Fight::Stance { state, is_forced });
     }
 
-    /// Stop attacking at once.
+    /// Stop attacking at once. The next swing is no sooner than after the whole one.
     pub(super) fn give_up(&mut self) {
-        if self.attack.take().is_some() {
+        if let Some(attack) = self.attack.take() {
+            if let Stage::Swinging(_, end) = attack.stage {
+                self.swung_at = end;
+            }
             self.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
         }
     }
@@ -302,8 +305,8 @@ impl State {
         self.sessions.get_mut(&id)?.attack.as_mut()
     }
 
-    /// Swing at the target, or walk up to it first, or give up. Returns whether the
-    /// player swings.
+    /// Swing at the target, or walk up to it first. If it's gone, go on with the next
+    /// one, or give up. Returns whether there can be more to do now.
     fn swing(&mut self, id: u32, at: f64) -> bool {
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
@@ -320,8 +323,13 @@ impl State {
         let target = attack.order.target;
         let there = self.monsters.get_mut(target).map(|it| it.monster.position);
         let Some(there) = there.filter(|there| here.can_charge(there)) else {
-            session.give_up();
-            return false;
+            let Some(next) = attack.next.take() else {
+                session.give_up();
+                return false;
+            };
+            attack.stage = Stage::Waiting(session.swung_at + f64::from(next.power));
+            attack.order = next;
+            return true;
         };
         if !here.can_strike(&there) {
             if !matches!(attack.stage, Stage::Approaching) {
@@ -489,11 +497,15 @@ impl Presence {
             },
         };
         match &mut session.attack {
-            Some(attack) if attack.is_repeated || matches!(attack.stage, Stage::Swinging(..)) => {
+            Some(attack)
+                if matches!(attack.stage, Stage::Swinging(..))
+                    || attack.is_repeated && matches!(attack.stage, Stage::Waiting(_)) =>
+            {
                 attack.next = Some(order);
                 attack.is_cancelled = false;
             }
-            // It didn't start yet, so this one replaces it.
+            // It didn't start yet, or the player is still on the way, so this one
+            // replaces it.
             attack => {
                 // The client's power bar fills after each swing, so nobody has more
                 // power than this sooner.
@@ -644,6 +656,87 @@ mod tests {
         }
         // Each takes 1.1 s, and then 1 s for the power.
         assert_eq!(swings, 5);
+    }
+
+    #[tokio::test]
+    async fn changing_the_stance_in_a_swing_is_no_faster() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        let mut swings = 0;
+        for step in 0..100 {
+            let now = f64::from(step) * 0.1;
+            player.change_stance(now, false);
+            player.change_stance(now, true);
+            player.attack(now, id, AttackHeight::High, 1.0);
+            world.expire(now);
+            swings += count(&fights(&mut player, now), is_swing);
+        }
+        // Each takes 1.1 s, and then 1 s for the power.
+        assert_eq!(swings, 5);
+    }
+
+    fn swings_at(player: &mut Presence, now: f64) -> Vec<u32> {
+        let seen = fights(player, now).into_iter();
+        let targets = seen.filter_map(|fight| match fight {
+            Fight::Swing(strike) => Some(strike.target),
+            _ => None,
+        });
+        targets.collect()
+    }
+
+    /// A player who swung at the first of three monsters, and then was told to attack
+    /// the second one, which is `away` meters away. The third is close too. Returns
+    /// their IDs.
+    async fn on_the_way(away: f32) -> (Arc<World>, Presence, [u32; 3]) {
+        let monster = |id: u32, distance: f32| {
+            let [monster, _] = temporary();
+            MonsterRecord {
+                id: monster.id + id,
+                x: Position::HOLTBURG.origin[0] + distance,
+                y: Position::HOLTBURG.origin[1],
+                ..monster
+            }
+        };
+        let monsters = [monster(0, 1.0), monster(1, away), monster(2, 2.0)];
+        let ids = monsters.each_ref().map(|monster| monster.id);
+        let store = MemoryStore::new().with_monsters(monsters.to_vec());
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let mut player = enter(&world, 1);
+        player.look(0.0);
+        player.change_stance(0.0, true);
+        player.attack(0.0, ids[0], AttackHeight::High, 0.0);
+        player.attack(0.1, ids[1], AttackHeight::High, 0.0);
+        assert_eq!(swings_at(&mut player, 0.1), ids[..1]);
+        (world, player, ids)
+    }
+
+    #[tokio::test]
+    async fn someone_who_walks_up_to_a_monster_can_attack_another() {
+        let (world, mut player, [_, _, near]) = on_the_way(10.0).await;
+        world.expire(2.0);
+        let approaches = |fight: &Fight| matches!(fight, Fight::Approach { .. });
+        assert_eq!(count(&fights(&mut player, 2.0), approaches), 1);
+        player.attack(2.1, near, AttackHeight::High, 0.0);
+        assert_eq!(swings_at(&mut player, 2.1), [near]);
+    }
+
+    #[tokio::test]
+    async fn if_a_target_is_gone_the_next_one_is_attacked() {
+        let (world, mut player, [_, far, near]) = on_the_way(1.5).await;
+        // The swing at the first one is over, and the power bar fills.
+        player.attack(0.2, far, AttackHeight::High, 1.0);
+        world.expire(1.4);
+        fights(&mut player, 1.4);
+        player.attack(1.5, near, AttackHeight::High, 1.0);
+        world.lock().monsters.remove(far);
+        let mut seen = Vec::new();
+        for step in 0..10 {
+            let now = 1.6 + f64::from(step) * 0.2;
+            world.expire(now);
+            seen.extend(swings_at(&mut player, now));
+        }
+        assert_eq!(seen, [near]);
     }
 
     #[tokio::test]

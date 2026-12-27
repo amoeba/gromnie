@@ -20,7 +20,7 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
-use common::items::{DAGGER, HAND, SPAWN, Test, put, read, stand_at, wear};
+use common::items::{DAGGER, HAND, SPAWN, SPAWN_CELL, Test, put, read, stand_at, wear};
 use common::looks::{self, CHOICE, Choice};
 use common::*;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
@@ -180,6 +180,43 @@ async fn everyone_sees_who_is_ready_to_fight() {
     assert_eq!((&own.stance, own.state.flags), (&StanceMode::NonCombat, 0));
     let seen = &free_motions(&bo.pushed(), id)[0];
     assert_eq!(seen.stance, StanceMode::NonCombat);
+}
+
+/// Jump straight up from where characters enter the world.
+fn jump() -> Vec<u8> {
+    let place = [1.0, 0.0, 0.0, 5.0].into_iter().map(f32::to_le_bytes);
+    let mut data = place.collect::<Vec<_>>().concat();
+    data.extend(SPAWN_CELL.to_le_bytes());
+    for value in SPAWN.into_iter().chain([1.0, 0.0, 0.0, 0.0]) {
+        data.extend(value.to_le_bytes());
+    }
+    // Instance, server control, teleport and force position
+    data.extend([1u16, 0, 0, 0].map(u16::to_le_bytes).concat());
+    game_action(GameAction::MovementJump as u32, &data)
+}
+
+#[tokio::test]
+async fn jumping_does_not_change_the_stance() {
+    let server = server(&[]);
+    let (mut bo, _) = enter(&server, "bo").await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    bo.pushed();
+    ari.send(jump()).await;
+    let stances = |received: &[Received]| -> Vec<StanceMode> {
+        let motions = free_motions(received, id).into_iter();
+        motions.map(|motion| motion.stance).collect()
+    };
+    assert_eq!(stances(&bo.pushed()), [StanceMode::HandCombat]);
+    // Nothing is left to tell.
+    assert_eq!(stances(&pass(&server, &mut bo, 3)), []);
+
+    // Nor for someone who comes during the jump.
+    ari.send(jump()).await;
+    let cy = server.add("cy", "cy").await;
+    let mut late = server.log_in("cy").await;
+    let received = late.enter(cy).await;
+    assert_eq!(stances(&received), [StanceMode::HandCombat]);
 }
 
 #[tokio::test]

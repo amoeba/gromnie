@@ -77,7 +77,7 @@ impl Changes {
             position: false,
             jump: jump.is_some(),
             motion: match jump {
-                Some(jump) => state.motion_goes_with(&jump) && state.motion != Motion::default(),
+                Some(jump) => state.motion_goes_with(&jump) && !state.motion.is_standing(),
                 None => state.motion != Motion::default(),
             },
             gestures: Default::default(),
@@ -93,7 +93,7 @@ impl Changes {
         }
         let gestures = self.gestures[1].len() as u16;
         told.gestures = told.gestures.wrapping_sub(gestures);
-        let waits = gestures > 0 || self.state.motion != Motion::default();
+        let waits = gestures > 0 || !self.state.motion.is_standing();
         if let Some(jump) = self.state.jump.filter(|_| self.jump && waits) {
             told.movement = jump.movement_sequence;
         }

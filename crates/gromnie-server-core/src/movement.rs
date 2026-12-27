@@ -323,6 +323,20 @@ pub(crate) struct Motion {
     pub(crate) fights: bool,
 }
 
+impl Motion {
+    /// Standing still in the same stance.
+    pub(crate) fn standing(&self) -> Self {
+        Self {
+            fights: self.fights,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_standing(&self) -> bool {
+        *self == self.standing()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Forward {
     Walk,
@@ -416,7 +430,7 @@ impl Snapshot {
     /// Whether it does anything that others don't see in the jump. They see
     /// it stop first.
     fn moves_since(&self, jump: &Jump) -> bool {
-        self.motion != Motion::default() || self.sequences.gestures != jump.gestures
+        !self.motion.is_standing() || self.sequences.gestures != jump.gestures
     }
 }
 
@@ -974,10 +988,7 @@ impl Body {
 
     /// Stop, but stay ready to fight.
     fn stand(&mut self) {
-        self.state.motion = Motion {
-            fights: self.state.motion.fights,
-            ..Motion::default()
-        };
+        self.state.motion = self.state.motion.standing();
     }
 
     /// Get ready to fight with bare hands, or stop that. Returns what to tell its

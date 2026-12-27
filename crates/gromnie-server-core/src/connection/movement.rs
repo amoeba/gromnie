@@ -310,10 +310,7 @@ impl Connection {
     /// Tell the client whether its own character is ready to fight.
     pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let motion = Motion {
-            fights: state.motion.fights,
-            ..Motion::default()
-        };
+        let motion = state.motion.standing();
         let mut data = describe_motion(&motion, Vec::new(), state.sequences.movement, state);
         data.autonomous = 0; // It's the server's doing.
         self.build_movement(id, MovementData::Type0(data))
@@ -417,7 +414,7 @@ impl Connection {
         if let Some(jump) = jump {
             // According to ACE, a jump out of a run looks wrong unless the
             // character stops first.
-            let still = Motion::default();
+            let still = state.motion.standing();
             let movement = jump.movement_sequence;
             outputs.extend(self.build_motion(id, &still, before, movement, &state));
             let payload = encode_jump(id, &jump, &state.sequences);

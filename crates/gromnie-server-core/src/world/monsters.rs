@@ -28,6 +28,11 @@ impl Monsters {
         self.0.get_mut(&id)
     }
 
+    #[cfg(test)]
+    pub(super) fn remove(&mut self, id: u32) {
+        self.0.remove(&id);
+    }
+
     /// What changed in what someone at `here` sees, who saw `seen` before.
     pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
         let mut sightings = Vec::new();
