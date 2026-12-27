@@ -27,7 +27,9 @@ gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
-`ItemDeleteObject` and the messages of Examining players too. Books are opened with
+`ItemDeleteObject` and the messages of Examining players too. The spellbook and spell bars also use
+`LoginPlayerDescription`, which is the only message that tells clients about them.
+Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
 `EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
