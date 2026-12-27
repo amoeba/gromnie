@@ -258,7 +258,7 @@ impl Connection {
     /// If the server has started on what the client waits for, finish that and send
     /// it. Otherwise a page could still be added to a book after the player did
     /// something else with it.
-    pub(super) async fn finish_started_work(&mut self) -> Vec<Vec<u8>> {
+    async fn finish_started_work(&mut self) -> Vec<Vec<u8>> {
         match &mut self.waiting {
             Some(waiting) if waiting.work.is_some() => {
                 let answer = waiting.answer().await;

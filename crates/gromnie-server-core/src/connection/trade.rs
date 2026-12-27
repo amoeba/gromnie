@@ -46,10 +46,6 @@ impl Connection {
         }
         // The client has to hear of everything in the order of the events' numbers.
         let mut outputs = self.drain_mailbox();
-        if opcode == protocol::GAME_ACTION_ADD_TO_TRADE {
-            // Nobody can change a book once it's offered.
-            outputs.extend(self.finish_started_work().await);
-        }
         let now = (self.now_fn)();
         outputs.extend(match opcode {
             protocol::GAME_ACTION_OPEN_TRADE => self.open_trade(action_data),
