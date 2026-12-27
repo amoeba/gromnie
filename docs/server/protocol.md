@@ -38,7 +38,8 @@ Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`
 Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
-`CombatChangeCombatMode` and `QualitiesPrivateUpdateAttribute2ndLevel`.
+`CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
+`QualitiesPrivateUpdateAttribute2ndLevel`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
