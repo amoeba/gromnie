@@ -30,6 +30,7 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
+use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -336,6 +337,10 @@ impl Store for TestStore {
 
     fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
         self.inner.add_time_played(id, seconds)
+    }
+
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        self.inner.recipes()
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

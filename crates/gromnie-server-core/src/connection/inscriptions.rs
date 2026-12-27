@@ -191,7 +191,7 @@ mod tests {
         ];
         assert_eq!(
             names,
-            [&["Sack", "Book", "Parchment"][..], &wearable].concat()
+            [&["Sack", "Book", "Parchment", "Baking Pan"][..], &wearable].concat()
         );
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));

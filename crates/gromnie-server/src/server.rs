@@ -332,6 +332,7 @@ async fn connection_task(
     leaving.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     while !conn.is_over() {
+        let wakes_in = conn.wakes_in();
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
@@ -352,6 +353,10 @@ async fn connection_task(
             }
             // An NPC says its next line after a pause.
             () = tokio::time::sleep(UPKEEP_INTERVAL), if conn.is_listening() => {}
+            () = tokio::time::sleep(wakes_in.unwrap_or_default()), if wakes_in.is_some() => {
+                let pushes = conn.wake().await;
+                ctx.send(pushes, client).await;
+            }
             // To see if it has left by now
             _ = leaving.tick(), if conn.is_leaving() => {}
             _ = &mut idle.child => {
@@ -767,6 +772,37 @@ mod tests {
             assert!(said.windows(text.len()).any(|part| part == text));
         }
         client.receive(0x2CF).await; // Qualities_PrivateUpdateInt64
+    }
+
+    #[tokio::test]
+    async fn crafting_takes_a_second_whatever_else_the_client_sends() {
+        let started = std::time::Instant::now();
+        let store = Arc::new(MemoryStore::new());
+        let ctx = ConnectionCtx {
+            store: store.clone(),
+            now: Arc::new(move || started.elapsed().as_secs_f64()),
+            ..test_ctx(Duration::from_secs(60)).await
+        };
+        let cook = Client::enter(&ctx, "cook").await;
+        let mut items = Vec::new();
+        for class in [4761, 4746] {
+            // Flour and water
+            let definition = store.item_definitions(&[class]).await.unwrap().remove(0);
+            let one = Stack::new(definition, 1).unwrap();
+            let GiveItem::Given(id) = store.give_item("cook", one).unwrap() else {
+                panic!("couldn't give {class}");
+            };
+            items.extend(id.to_le_bytes());
+        }
+        let started = std::time::Instant::now();
+        cook.action(0x35, &items).await; // InventoryUseWithTargetEvent
+        for _ in 0..8 {
+            cook.action(0x1E9, &1u32.to_le_bytes()).await; // CharacterRequestPing
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        cook.receive(0xF7E0).await; // CommunicationTextboxString
+        let taken = started.elapsed();
+        assert!(taken >= Duration::from_secs(1), "{taken:?}");
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
+use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
@@ -162,6 +163,11 @@ impl From<ItemRow> for ItemRecord {
             place: row.place,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RecipeRow {
+    recipe: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1180,6 +1186,21 @@ impl Store for D1Store {
             let npcs = rows.iter();
             Ok(npcs
                 .filter_map(|row| serde_json::from_str(&row.npc).ok())
+                .collect())
+        })
+    }
+
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(recipes::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<RecipeRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let recipes = rows.iter();
+            Ok(recipes
+                .filter_map(|row| serde_json::from_str(&row.recipe).ok())
                 .collect())
         })
     }
