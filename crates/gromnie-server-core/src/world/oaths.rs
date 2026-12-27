@@ -661,6 +661,7 @@ mod tests {
             CharacterSetup::default(),
             account.into(),
             stats,
+            None,
         )
     }
 

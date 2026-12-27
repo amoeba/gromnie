@@ -24,8 +24,8 @@ struct Tables {
     charters: String,
     /// Whom each character has as a friend.
     friends: String,
-    /// How long each character has been played.
-    time_played: String,
+    /// How long each character has been played, and where it is.
+    progress: String,
     /// What they carry.
     items: String,
     /// Which quests they did, and when.
@@ -43,7 +43,7 @@ impl Tables {
             oaths: format!("{prefix}allegiance_oaths"),
             charters: format!("{prefix}allegiance_charters"),
             friends: format!("{prefix}character_friends"),
-            time_played: format!("{prefix}time_played"),
+            progress: format!("{prefix}character_played"),
             items: format!("{prefix}items"),
             stamps: format!("{prefix}character_stamps"),
         }
@@ -255,7 +255,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 11] {
         oaths,
         charters,
         friends,
-        time_played,
+        progress,
         items,
         stamps,
     } = Tables::new(prefix);
@@ -271,7 +271,7 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 11] {
         ),
         format!("DELETE FROM {stats} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {friends} WHERE character_id IN ({removed})"),
-        format!("DELETE FROM {time_played} WHERE character_id IN ({removed})"),
+        format!("DELETE FROM {progress} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {items} WHERE owner IN ({removed})"),
         format!("DELETE FROM {stamps} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {characters} WHERE id IN ({removed})"),

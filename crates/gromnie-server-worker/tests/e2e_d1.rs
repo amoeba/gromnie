@@ -1524,6 +1524,52 @@ async fn worker_d1_shows_portals() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// D1 has to store where characters are, and give it back.
+#[tokio::test]
+async fn worker_d1_remembers_where_characters_left() {
+    if !gate() {
+        return;
+    }
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-places",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("places", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let (client, _, id) = enter(port, "ari", "Ari").await;
+    client.disconnect().await.unwrap();
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let place = || -> Option<String> {
+        let sql = "SELECT place FROM character_played WHERE character_id = ?1";
+        shard.query_row(sql, [id], |row| row.get(0)).unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while place().is_none() {
+        assert!(Instant::now() < deadline, "the place was never stored");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let town = place().unwrap();
+    assert!(town.starts_with("2847146009 84 7.1 94.005 "), "{town}");
+    drop(worker);
+
+    let sql =
+        "UPDATE character_played SET place = '23200209 60 -10 12 0 -1' WHERE character_id = ?1";
+    assert_eq!(shard.execute(sql, [id]), Ok(1));
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    let origin = [60.0f32, -10.0, 12.0].map(f32::to_le_bytes).concat();
+    client.wait_for(&[words(&[23200209]), origin].concat());
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// Inscriptions are in the shard database, and go with their item.
 #[tokio::test]
 async fn worker_d1_keeps_inscriptions() {

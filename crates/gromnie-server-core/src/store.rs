@@ -55,6 +55,7 @@ use crate::looks::tables::{LookTable, Tables as ImportedLooks};
 use crate::moderation::store::{self as moderation_store, Tables};
 use crate::moderation::{Record, Report, Role, Sanctions};
 use crate::monsters::{self, MonsterRecord};
+use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
@@ -294,14 +295,16 @@ pub trait Store: Send + Sync + 'static {
         key: CharacterKey<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<CharacterRecord>, StoreError>> + Send + 'a>>;
 
-    /// Add to how long a character has been played, up to `MAX_TIME_PLAYED`.
-    /// Returns the new total in seconds. This has to be atomic, so that no two
-    /// connections can lose each other's time.
-    fn add_time_played(
+    /// Add to how long a character has been played, up to `MAX_TIME_PLAYED`, and
+    /// store where it is. `None` leaves the place as it was. Returns what's stored
+    /// then. This has to be atomic, so that no two connections can lose each
+    /// other's time.
+    fn save_played(
         &self,
         character_id: u32,
         seconds: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
+        place: Option<Position>,
+    ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>>;
 
     /// List the items that a character has, in the order of their IDs. Apart
     /// from `create_character`, there's no way to give them more here, as only the
@@ -608,6 +611,23 @@ pub fn old_accounts_sql(prefix: Option<&str>) -> String {
 
 pub const OLD_ACCOUNTS: &str = "this auth database is from an older version, which stored passwords as plain text. Delete it to start over. Delete the shard database too, or whoever registers the name of an old account first gets its characters";
 
+/// What changes while a character is played.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Played {
+    /// How long it has been played.
+    pub seconds: u32,
+    /// Where it was last on the ground. `None` if it never entered the world.
+    pub place: Option<Position>,
+}
+
+impl Played {
+    /// A stored place that makes no sense counts as none.
+    pub fn from_row(seconds: u32, place: Option<&str>) -> Self {
+        let place = place.and_then(Position::from_text);
+        Self { seconds, place }
+    }
+}
+
 /// Canonical schema for the shard database (characters, their friends and items).
 /// Indexes are intentionally omitted: SQLite rejects schema-qualified table
 /// names in CREATE INDEX, and the prototype queries are small enough.
@@ -624,7 +644,7 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.character_friends"),
         None => "character_friends".to_string(),
     };
-    let time_table = time_played_table(prefix);
+    let played_table = played_table(prefix);
     let deletion = crate::shard_sql::deletion_schema(prefix);
     let oaths = crate::shard_sql::oath_schema(prefix);
     let items = crate::items::store::schema(prefix);
@@ -632,20 +652,21 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let pages = books::item_schema(prefix);
     let stamps = stamps::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions} {pages} {stamps}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps}"
     )
 }
 
-fn time_played_table(prefix: Option<&str>) -> String {
-    prefix.map_or_else(String::new, |p| format!("{p}.")) + "time_played"
+fn played_table(prefix: Option<&str>) -> String {
+    prefix.map_or_else(String::new, |p| format!("{p}.")) + "character_played"
 }
 
-/// The statement for `Store::add_time_played`. It takes the character's ID and
-/// the seconds to add, and returns the new `seconds`.
-pub fn add_time_played_sql(prefix: Option<&str>) -> String {
-    let table = time_played_table(prefix);
+/// The statement for `Store::save_played`. It takes the character's ID, the
+/// seconds to add, and the place from `Position::to_text` or NULL. It returns the
+/// new `seconds` and `place`, for `Played::from_row`.
+pub fn save_played_sql(prefix: Option<&str>) -> String {
+    let table = played_table(prefix);
     format!(
-        "INSERT INTO {table} (character_id, seconds) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED})) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}) RETURNING seconds"
+        "INSERT INTO {table} (character_id, seconds, place) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED}), ?3) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}), place = COALESCE(excluded.place, place) RETURNING seconds, place"
     )
 }
 
@@ -680,7 +701,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
 pub struct MemoryStore {
     inner: Arc<Mutex<HashMap<String, StoredAccount>>>,
     stats: Arc<Mutex<HashMap<u32, CharacterStats>>>,
-    time_played: Arc<Mutex<HashMap<u32, u32>>>,
+    progress: Arc<Mutex<HashMap<u32, Played>>>,
     friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
     moderation: Arc<Mutex<Tables>>,
     /// The highest ID that a removed character had. Lock `inner` first.
@@ -965,16 +986,19 @@ impl Store for MemoryStore {
         })
     }
 
-    fn add_time_played(
+    fn save_played(
         &self,
         character_id: u32,
         seconds: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        place: Option<Position>,
+    ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            let mut guard = lock(&self.time_played)?;
-            let total = guard.entry(character_id).or_default();
-            *total = total.saturating_add(seconds).min(MAX_TIME_PLAYED);
-            Ok(*total)
+            let mut guard = lock(&self.progress)?;
+            let progress = guard.entry(character_id).or_default();
+            let total = progress.seconds.saturating_add(seconds);
+            progress.seconds = total.min(MAX_TIME_PLAYED);
+            progress.place = place.or(progress.place);
+            Ok(*progress)
         })
     }
 
@@ -1179,7 +1203,7 @@ impl Store for MemoryStore {
             });
             charters.retain(|monarch, _| !removed.contains(monarch));
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
-            lock(&self.time_played)?.retain(|character, _| !removed.contains(character));
+            lock(&self.progress)?.retain(|character, _| !removed.contains(character));
             lock(&self.items)?.remove_owners(&removed);
             for charter in charters.values_mut() {
                 removed.iter().for_each(|id| charter.forget(*id));

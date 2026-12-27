@@ -315,7 +315,7 @@ impl Connection {
         // This comes last, so that logging off doesn't wait for the store.
         if self.count_time() {
             let (id, _) = self.actor_identity();
-            self.save_time_played(id, self.take_time_played()).await;
+            self.save_played(id, self.take_played()).await;
         }
         outputs
     }
@@ -618,9 +618,13 @@ impl Connection {
                         let _lock = self.world.lock_friends(id).await;
                         let friends = self.load_friends(id).await;
                         let items = self.load_items(id).await;
+                        // Another session can have played the character until
+                        // now.
+                        let unsaved = self.world.take_played(id, (self.now_fn)());
+                        let progress = self.save_played(id, Some(unsaved)).await;
                         let heritage = self.flow.character_setup.heritage_group;
-                        let gained = match (&friends, &items) {
-                            (Some(_), Some(items)) => {
+                        let gained = match (&friends, &items, &progress) {
+                            (Some(_), Some(items), Some(_)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
@@ -632,8 +636,12 @@ impl Connection {
                             }
                             _ => None,
                         };
-                        let (Some((mut stats, leveled)), Some(friends), Some(items)) =
-                            (gained, friends, items)
+                        let (
+                            Some((mut stats, leveled)),
+                            Some(friends),
+                            Some(items),
+                            Some(progress),
+                        ) = (gained, friends, items, progress)
                         else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
@@ -702,7 +710,12 @@ impl Connection {
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();
                         let world = &self.world;
-                        let presence = world.enter(now, fellow, appearance, account, stats.clone());
+                        let place = progress.place;
+                        let presence =
+                            world.enter(now, fellow, appearance, account, stats.clone(), place);
+                        presence.set_age(now, progress.seconds);
+                        let town = stats.starting_town.position();
+                        let place = presence.position().unwrap_or(town);
                         let friends = presence.meet_friends(now, friends);
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
@@ -721,18 +734,9 @@ impl Connection {
                             outputs.extend(self.build_chat_room_tracker(parsed_enter.character_id));
                         }
                         outputs.extend(self.build_textbox_string("Welcome to gromnie."));
-                        // Another session can have played the character until
-                        // now.
-                        let now = (self.now_fn)();
-                        let played = self.world.take_time_played(parsed_enter.character_id, now);
-                        if let Some(age) = self
-                            .save_time_played(parsed_enter.character_id, Some(played))
-                            .await
-                        {
-                            outputs.extend(self.build_age_update(age));
-                        }
+                        outputs.extend(self.build_age_update(progress.seconds));
                         outputs.extend(self.build_login_create_player(parsed_enter.character_id));
-                        let still = Snapshot::at(stats.starting_town.position());
+                        let still = Snapshot::at(place);
                         let hidden = Snapshot {
                             hidden: true,
                             ..still
