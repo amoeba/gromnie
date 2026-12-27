@@ -67,6 +67,7 @@ fn describe(corpse: &Corpse) -> ItemCreateObject {
         scale,
         position: &corpse.position,
         motions_before: 0,
+        positions_before: 0,
         state: PhysicsState::ETHEREAL | PhysicsState::IGNORE_COLLISION | PhysicsState::GRAVITY,
         behavior: ObjectDescriptionFlag::OPENABLE
             | ObjectDescriptionFlag::STUCK

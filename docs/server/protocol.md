@@ -27,8 +27,9 @@ gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
-`ItemDeleteObject` and the messages of Examining players too. Fights with them also
-use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
+`ItemDeleteObject` and the messages of Examining players too. Monsters that chase
+use `MovementSetObjectMovement` and `MovementPositionEvent`. Fights with them also
+use these two, `EffectsSoundEvent`,
 `EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, monsters that die use
 `QualitiesPrivateUpdateInt64`, the corpses of players use
 `CommunicationTextboxString` and the messages of Carrying items, vitae uses
@@ -165,8 +166,8 @@ gifts, and `LoginPlayerDescription`.
 | Simple quests | Event | `CommunicationPopUpString` |
 | Contracts | Action | `SocialAbandonContract` |
 | Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
-| Monsters that stand still | Action | `CombatQueryHealth` |
-| Monsters that stand still | Event | `CombatQueryHealthResponse` |
+| Seeing monsters | Action | `CombatQueryHealth` |
+| Seeing monsters | Event | `CombatQueryHealthResponse` |
 | Fighting monsters in melee | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
 | Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CommunicationTransientString` |
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
@@ -212,8 +213,8 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-Monsters that move aren't in this table: as far as is known, they only need messages
-from the other tables. Whoever builds that adds what else it needs.
+What's missing of Monsters that move isn't in this table: as far as is known, that only
+needs messages from the other tables. Whoever builds that adds what else it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

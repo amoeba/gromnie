@@ -64,6 +64,9 @@ fn one((opcode, payload): &Received) -> Option<Told> {
 fn dummy() -> MonsterRecord {
     let [drudge, _] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 1.0,
         health: 100_000,

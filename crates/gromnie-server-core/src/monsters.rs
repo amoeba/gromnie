@@ -6,8 +6,8 @@
 //! reads them once, so changes need a restart. What happens to a monster is only in
 //! memory: see `world::monsters`.
 //!
-//! They only stand still, and fight those who come close. TODO: How they look is one setup in one color:
-//! many of retail's also had other textures and body parts, or held something.
+//! TODO: How they look is one setup in one color: many of retail's also had other textures
+//! and body parts, or held something.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType};
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::combat::{Damage, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
-use crate::movement::Position;
+use crate::movement::{Position, run_rate};
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
@@ -37,6 +37,11 @@ const MAX_DAMAGE: f32 = 100_000.0;
 const MAX_SWING: f32 = 5.0;
 /// The longest that a monster can fall, in seconds. None of the captures took longer.
 const MAX_FALL: f32 = 5.0;
+/// The farthest that a monster can be from its home. It's how far ACE lets them go unless
+/// they have another limit (`HomeRadius` in `Monster_Navigation.cs`).
+const MAX_HOME_RADIUS: f32 = 192.0;
+/// The fastest that the animation of a monster can be, in m/s.
+const MAX_ANIMATION_SPEED: f32 = 20.0;
 /// How many ways to attack a monster can have.
 const MAX_ATTACKS: usize = 32;
 /// How many kinds of items its corpse can hold.
@@ -79,6 +84,19 @@ pub struct MonsterRecord {
     pub melee_attack: u32,
     pub strength: u32,
     pub quickness: u32,
+    /// How good it is at running, attributes included.
+    pub run: u32,
+    /// How fast it walks and runs in its animations, in m/s. Its size changes that, and
+    /// for running, its skill does too.
+    pub walk_speed: f32,
+    pub run_speed: f32,
+    /// How wide its setup is from the middle, in meters.
+    pub radius: f32,
+    /// From how far away it notices players, in meters.
+    pub awareness: f32,
+    /// How close it runs to a player before it swings, in meters. It's the space
+    /// between them.
+    pub stops_at: f32,
     /// How much experience killing it gives, all in all.
     pub experience: u32,
     /// How long it falls when it dies, in seconds. Then it's gone.
@@ -115,6 +133,10 @@ pub struct MonsterRecord {
     pub qz: f32,
     /// How long it stays away after it died, in seconds.
     pub respawn: u32,
+    /// How far it goes from this place, in meters. The server doesn't know where walls,
+    /// trees and hills are, so this has to be open and flat ground. With 0, it stays where
+    /// it is, and only fights those whom it can reach from there.
+    pub home_radius: f32,
 }
 
 /// A way in which a monster attacks, as it's stored: a row of `monster_attacks`.
@@ -225,6 +247,21 @@ pub(crate) struct Protection {
     pub(crate) resistance: f32,
 }
 
+/// How a monster gets around.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Legs {
+    /// In m/s, all in all.
+    pub(crate) walk_speed: f64,
+    pub(crate) run_speed: f64,
+    /// How much faster it runs than its animation, as clients are told.
+    pub(crate) run_rate: f32,
+    /// How wide it is from the middle.
+    pub(crate) radius: f64,
+    pub(crate) awareness: f32,
+    pub(crate) stops_at: f32,
+    pub(crate) home_radius: f32,
+}
+
 /// A monster that clients can be told about.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Monster {
@@ -244,6 +281,7 @@ pub(crate) struct Monster {
     pub(crate) melee_attack: u32,
     pub(crate) strength: u32,
     pub(crate) quickness: u32,
+    pub(crate) legs: Legs,
     pub(crate) experience: u32,
     pub(crate) falls_for: f32,
     pub(crate) respawn: u32,
@@ -276,6 +314,15 @@ impl MonsterRecord {
             && (0.0..=MAX_RESISTANCE).contains(&self.pierce_resistance)
             && (0.0..=MAX_FALL).contains(&self.falls_for)
             && self.respawn > 0
+            && (0.0..=MAX_ANIMATION_SPEED).contains(&self.walk_speed)
+            && (0.0..=MAX_ANIMATION_SPEED).contains(&self.run_speed)
+            && (0.0..=MAX_HEIGHT).contains(&self.radius)
+            && (0.0..=MAX_HOME_RADIUS).contains(&self.awareness)
+            && (0.0..=MAX_HOME_RADIUS).contains(&self.stops_at)
+            && (0.0..=MAX_HOME_RADIUS).contains(&self.home_radius)
+            // Those who go anywhere have to get there, and back. Indoors, there are walls.
+            && (self.home_radius == 0.0
+                || self.walk_speed > 0.0 && self.run_speed > 0.0 && !position.is_indoors())
             && self.attacks.len() <= MAX_ATTACKS
             && (0.0..=MAX_HEIGHT).contains(&self.height)
             && self.drops.len() <= MAX_DROPS
@@ -288,6 +335,16 @@ impl MonsterRecord {
         let drops: Option<Vec<Drop>> = drops.collect();
         let drops = drops?;
         let colors = [self.base_palette, self.palette];
+        let run_rate = run_rate(self.run);
+        let legs = Legs {
+            walk_speed: f64::from(self.walk_speed * self.scale),
+            run_speed: f64::from(self.run_speed * run_rate * self.scale),
+            run_rate,
+            radius: f64::from(self.radius * self.scale),
+            awareness: self.awareness,
+            stops_at: self.stops_at,
+            home_radius: self.home_radius,
+        };
         fits.then(|| Monster {
             id: self.id,
             class: self.class,
@@ -313,6 +370,7 @@ impl MonsterRecord {
             melee_attack: self.melee_attack,
             strength: self.strength,
             quickness: self.quickness,
+            legs,
             experience: self.experience,
             falls_for: self.falls_for,
             respawn: self.respawn,
@@ -331,17 +389,23 @@ impl MonsterRecord {
     }
 }
 
-/// TODO: These are temporary, until there's data for real ones. They stand a few
-/// steps from where new characters arrive in Holtburg, facing that. What they're
-/// like is from retail captures. How well they fight is from ACE World 0.9.296, with
-/// the armor of an average part of the body.
+/// TODO: These are temporary, until there's data for real ones. They live on the plain
+/// north-northwest of where new characters arrive in Holtburg, about 290 m away. The ground
+/// there is flat for 24 m around each, according to client_cell_1.dat, and nothing is in the
+/// way, according to the client. Closer to the town, there's no such place. What they're
+/// like is from retail captures. How well they fight is from ACE World 0.9.296, with the
+/// armor of an average part of the body.
 ///
 /// The ways to attack, their heights and how long they take are from the client's
 /// combat and motion tables, and fit the captures. There, skulkers hit players low
 /// even with those for high ones. TODO: No capture shows where a rat hits someone, so
 /// that's the height of its attack.
 ///
-/// How high they are is from their setups in client_portal.dat.
+/// How high and wide they are is from their setups in client_portal.dat, and how fast their
+/// animations are from its motion tables. With that and the skill from ACE World, a
+/// skulker runs 5.4 m/s and walks 0.84 m/s, as in the captures. From how far away they
+/// notice someone is from ACE World too. They stop at the shortest distance that retail told
+/// clients in the captures: up to 2.7 m for skulkers and 4.7 m for Tan Rats, by chance.
 ///
 /// The experience is from ACE World, and Drudge Skulkers gave as much in the captures.
 /// How long they fall is from the motion tables, and fits the captures. That they come
@@ -393,6 +457,12 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_attack: 58,
         strength: 70,
         quickness: 110,
+        run: 150,
+        walk_speed: 0.879,
+        run_speed: 2.625,
+        radius: 0.6166,
+        awareness: 10.0,
+        stops_at: 1.1,
         experience: 1000,
         falls_for: 1.333,
         attacks: vec![
@@ -415,13 +485,15 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 0.95,
         base_palette: 0x0400_0F6C,
         palette: 0x0400_0F71,
-        cell: 0xA9B4_0019,
-        x: 94.0,
-        y: 17.0,
-        z: 94.005,
+        cell: 0xA8B5_0034,
+        x: 150.0,
+        y: 84.0,
+        z: 28.005,
+        // To the southeast, where the town is
         qw: 0.385027,
-        qz: 0.922905,
+        qz: -0.922905,
         respawn: 60,
+        home_radius: 24.0,
     };
     let rat = MonsterRecord {
         id: 0x7EDE_E101,
@@ -442,6 +514,12 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_attack: 27,
         strength: 15,
         quickness: 20,
+        run: 40,
+        walk_speed: 1.25,
+        run_speed: 2.922,
+        radius: 0.2786,
+        awareness: 16.0,
+        stops_at: 2.6,
         falls_for: 2.0,
         attacks: vec![
             bite(Command::AttackHigh1, high),
@@ -458,10 +536,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 2.5,
         base_palette: 0x0400_01B4,
         palette: 0x0400_0AEE,
-        x: 75.0,
-        y: 16.0,
-        qw: 0.384875,
-        qz: -0.922969,
+        y: 72.0,
         ..drudge.clone()
     };
     [drudge, rat]
@@ -488,7 +563,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 28] = [
+const DEFINITIONS: [(&str, Column); 34] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -509,6 +584,12 @@ const DEFINITIONS: [(&str, Column); 28] = [
     ("melee_attack", ANY),
     ("strength", ANY),
     ("quickness", ANY),
+    ("run", ANY),
+    ("walk_speed", Column::Real(0, MAX_ANIMATION_SPEED as i32)),
+    ("run_speed", Column::Real(0, MAX_ANIMATION_SPEED as i32)),
+    ("radius", Column::Real(0, MAX_HEIGHT as i32)),
+    ("awareness", Column::Real(0, MAX_HOME_RADIUS as i32)),
+    ("stops_at", Column::Real(0, MAX_HOME_RADIUS as i32)),
     ("experience", ANY),
     ("falls_for", Column::Real(0, MAX_FALL as i32)),
     ("icon", ANY),
@@ -522,12 +603,15 @@ const DEFINITIONS: [(&str, Column); 28] = [
     ("palette", ANY),
 ];
 
-/// The column of `monster_placements` that those of NPCs don't have.
-const RESPAWN: (&str, Column) = ("respawn", Column::Number(1, u32::MAX));
+/// The columns of `monster_placements` that those of NPCs don't have.
+const OF_MONSTERS: [(&str, Column); 2] = [
+    ("respawn", Column::Number(1, u32::MAX)),
+    ("home_radius", Column::Real(0, MAX_HOME_RADIUS as i32)),
+];
 
 /// The columns of `monster_placements`, apart from `temporary`.
 fn placement_columns() -> Vec<(&'static str, Column)> {
-    PLACEMENTS.into_iter().chain([RESPAWN]).collect()
+    PLACEMENTS.into_iter().chain(OF_MONSTERS).collect()
 }
 
 /// The columns of `monster_attacks`, apart from `temporary`.
@@ -564,8 +648,15 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.sounds,
             monster.effects,
         ];
+        let moves = [
+            monster.walk_speed,
+            monster.run_speed,
+            monster.radius,
+            monster.awareness,
+            monster.stops_at,
+        ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -582,6 +673,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_attack,
             monster.strength,
             monster.quickness,
+            monster.run,
+            moves.map(|number| format!("{number:?}")).join(", "),
             monster.experience,
             monster.falls_for,
             looks.map(|id| id.to_string()).join(", "),
@@ -595,8 +688,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         let place = [monster.x, monster.y, monster.z, monster.qw, monster.qz];
         let place = place.map(|number| format!("{number:?}")).join(", ");
         format!(
-            "{}, {}, {}, {place}, {}",
-            monster.id, monster.class, monster.cell, monster.respawn
+            "{}, {}, {}, {place}, {}, {:?}",
+            monster.id, monster.class, monster.cell, monster.respawn, monster.home_radius
         )
     });
     let attacks = monsters.iter().flat_map(|monster| {
@@ -682,20 +775,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_temporary_monsters_are_in_sight_of_where_players_start_but_not_in_reach() {
+    fn the_temporary_monsters_leave_those_alone_who_arrive() {
         for record in temporary() {
             let monster = record.monster().unwrap();
-            assert_eq!(monster.position.cell, Position::HOLTBURG.cell);
-            assert!(!Position::HOLTBURG.can_reach(&monster.position));
-            assert!(Position::HOLTBURG.can_see(&monster.position, false));
+            let way = Position::HOLTBURG.distance(&monster.position);
+            let legs = monster.legs;
+            assert!(way > 2.0 * f64::from(legs.awareness + legs.home_radius));
         }
+    }
+
+    /// The fastest skulkers in the captures ran 5.5 m/s, and they walked 0.80 to 0.89 m/s.
+    /// Rats walked up to 3.2 m/s. The rates are those that retail told clients.
+    #[test]
+    fn monsters_are_as_fast_as_in_the_captures() {
+        let [drudge, rat] = temporary().map(|record| record.monster().unwrap().legs);
+        let round = |legs: Legs| {
+            let numbers = [legs.run_rate.into(), legs.run_speed, legs.walk_speed];
+            numbers.map(|number: f64| (number * 100.0).round() / 100.0)
+        };
+        assert_eq!(round(drudge), [2.18, 5.43, 0.84]);
+        assert_eq!(round(rat), [1.46, 10.65, 3.13]);
     }
 
     #[test]
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 37] = [
+        let changes: [fn(&mut MonsterRecord); 45] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -716,7 +822,15 @@ mod tests {
             |monster| monster.scale = 0.0,
             |monster| monster.scale = f32::NAN,
             |monster| monster.scale = MAX_SCALE + 1.0,
-            |monster| monster.x = 193.0, // Outside of the landblock
+            |monster| monster.walk_speed = 0.0,
+            |monster| monster.run_speed = f32::NAN,
+            |monster| monster.radius = -1.0,
+            |monster| monster.awareness = f32::INFINITY,
+            |monster| monster.stops_at = -1.0,
+            |monster| monster.home_radius = -1.0,
+            |monster| monster.home_radius = MAX_HOME_RADIUS + 1.0,
+            |monster| monster.cell = 0xA9B3_0100, // There are walls
+            |monster| monster.x = 193.0,          // Outside of the landblock
             |monster| monster.attacks[0].command = 0x61, // Not an attack
             |monster| monster.attacks[0].command = 0x1_0062,
             |monster| monster.attacks[0].height = 4,
