@@ -745,7 +745,6 @@ impl Connection {
                 }
                 GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA
                 | GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA
-                | GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
@@ -808,6 +807,10 @@ impl Connection {
                 }
                 GAME_ACTION_REMOVE_SHORTCUT => {
                     self.handle_remove_shortcut(&action.action_data).await;
+                }
+                GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE => {
+                    let name = name_of_game_action_opcode(action.action_opcode);
+                    outputs.extend(self.handle_lifestone_recall(&name).await);
                 }
                 GAME_ACTION_HOUSE_TELE_TO_HOUSE => {
                     let name = name_of_game_action_opcode(action.action_opcode);

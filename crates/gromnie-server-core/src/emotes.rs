@@ -192,11 +192,12 @@ static LOG_OUT: Command = Command::LogOut;
 static CLAP: Command = Command::ClapHands;
 static EAT: Command = Command::Eat;
 static ENTER_PK_LITE: Command = Command::EnterPKLite;
+static ATTUNE: Command = Command::Sanctuary;
 static HEAL_SELF: Command = Command::SkillHealSelf;
 static HEAL_OTHER: Command = Command::SkillHealOther;
 
 /// What a character only does because the server says so. Others are told that too.
-static SERVERS_DOING: [&Command; 4] = [&LOG_OUT, &ENTER_PK_LITE, &HEAL_SELF, &HEAL_OTHER];
+static SERVERS_DOING: [&Command; 5] = [&LOG_OUT, &ENTER_PK_LITE, &ATTUNE, &HEAL_SELF, &HEAL_OTHER];
 
 /// What the server has a character do.
 fn by_server(command: &Command, number: u16) -> PackedMotionCommand {
@@ -221,6 +222,11 @@ pub(crate) fn clap_command(number: u16) -> PackedMotionCommand {
 /// The motion of someone who becomes a Player Killer Lite, for their own client.
 pub(crate) fn pk_lite_command(number: u16) -> PackedMotionCommand {
     by_server(&ENTER_PK_LITE, number)
+}
+
+/// The motion of someone who uses a lifestone, for their own client.
+pub(crate) fn attune_command(number: u16) -> PackedMotionCommand {
+    by_server(&ATTUNE, number)
 }
 
 /// The motion of someone who uses a healing kit on themselves, for their own client.
@@ -277,6 +283,14 @@ impl Gestures {
     pub(crate) fn enter_pk_lite(&mut self) {
         self.add(&Gesture {
             command: &ENTER_PK_LITE,
+            number: 0,
+        });
+    }
+
+    /// Use a lifestone. That's the server's doing, too.
+    pub(crate) fn attune(&mut self) {
+        self.add(&Gesture {
+            command: &ATTUNE,
             number: 0,
         });
     }

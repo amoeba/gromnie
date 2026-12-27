@@ -19,10 +19,15 @@ impl Connection {
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let casting = self.casting.as_ref().map(|it| it.time_left(now));
+        let attuning = self.attuning.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let earned = self.earned_in(now);
         let actions = craft.into_iter().chain(meal).chain(healing);
-        let actions = actions.chain(turning).chain(reading).chain(casting);
+        let actions = actions
+            .chain(turning)
+            .chain(reading)
+            .chain(attuning)
+            .chain(casting);
         let actions = actions.chain(errand).chain(earned);
         talks.chain(actions).min()
     }
@@ -46,6 +51,11 @@ impl Connection {
             if self.is_in_world() {
                 outputs.extend(self.go_on_casting(casting));
             }
+            return outputs;
+        }
+        let attuning = self.attuning.take_if(|it| it.time_left(now).is_zero());
+        if let Some(attuning) = attuning {
+            outputs.extend(self.finish_attuning(&attuning).await);
             return outputs;
         }
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
@@ -85,7 +95,32 @@ impl Connection {
 
 /// How long until `time`, for something that takes `longest` seconds at most.
 pub(super) fn time_left(time: f64, now: f64, longest: f64) -> Duration {
+    // The clock's numbers are so large that this is rounded, by less than a microsecond.
+    const ROUNDING: f64 = 0.001;
     // If it's more, someone set the clock back, and there's no use in waiting.
-    let left = Some(time - now).filter(|left| (0.0..=longest).contains(left));
+    let left = Some(time - now).filter(|left| (0.0..=longest + ROUNDING).contains(left));
     Duration::from_secs_f64(left.unwrap_or(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Large numbers are rounded, so a time that was just set can look too far ahead.
+    #[test]
+    fn waits_do_not_end_early_because_of_rounding() {
+        for longest in [1.8, 5.7] {
+            for step in 0..1000 {
+                let now = 1_798_000_000.0 + f64::from(step) * 0.0137;
+                let left = time_left(now + longest, now, longest).as_secs_f64();
+                assert!((left - longest).abs() < 1e-3, "{left} at {now}");
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_waits_longer_than_they_should() {
+        assert_eq!(time_left(100.0, 50.0, 1.8), Duration::ZERO);
+        assert_eq!(time_left(100.0, 100.5, 1.8), Duration::ZERO);
+    }
 }
