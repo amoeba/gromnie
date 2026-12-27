@@ -92,6 +92,7 @@ fn describe(fixture: &Fixture, door: Door) -> ItemCreateObject {
         effects: None,
         scale: None,
         position: &fixture.position,
+        motions_before: 0,
         state: PhysicsState::IGNORE_COLLISION,
         behavior: ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE,
         useability: Usable::SOURCE_REMOTE,

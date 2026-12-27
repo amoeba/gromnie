@@ -226,6 +226,23 @@ impl Fellowships {
         self.online.insert(fellow.id, fellow);
     }
 
+    /// A character has other vitals now.
+    pub(crate) fn set_vitals(
+        &mut self,
+        now: f64,
+        character: u32,
+        vitals: [u32; VITALS_COUNT],
+    ) -> Outbox {
+        let fellow = self.online.get(&character).cloned();
+        let fellow = fellow.map(|fellow| Fellow { vitals, ..fellow });
+        fellow.map_or_else(Outbox::new, |fellow| self.change(now, fellow))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vitals_of(&self, character: u32) -> Option<[u32; VITALS_COUNT]> {
+        Some(self.online.get(&character)?.vitals)
+    }
+
     /// Change what others see of a character.
     pub(crate) fn change(&mut self, now: f64, fellow: Fellow) -> Outbox {
         let (id, vitals) = (fellow.id, (fellow.max_vitals, fellow.vitals));
@@ -769,6 +786,18 @@ mod tests {
         assert_eq!(f.change(0.0, healthier(2, 5)), told(5));
         f.expire(200.0);
         assert!(f.vitals_due.is_empty() && f.changed_vitals.is_empty());
+    }
+
+    #[test]
+    fn fellows_see_who_gets_hurt() {
+        let mut f = led_by_1(1..=2, &[2]);
+        f.act(NOW, 1, Action::RequestUpdate(true));
+        let hurt = Fellow {
+            vitals: [7, 8, 9],
+            ..healthier(2, 0)
+        };
+        assert_eq!(f.set_vitals(NOW, 2, [7, 8, 9]), [(1, vitals(hurt))]);
+        assert_eq!(f.set_vitals(NOW, 5, [7, 8, 9]), [], "nobody's here");
     }
 
     #[test]

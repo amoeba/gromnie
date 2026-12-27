@@ -117,7 +117,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Monsters that stand still | Action | `CombatQueryHealth` |
 | Monsters that stand still | Event | `CombatQueryHealthResponse` |
 | Fighting monsters with bare hands | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
-| Fighting monsters with bare hands | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent` |
+| Fighting monsters with bare hands | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
+| Fighting monsters with bare hands | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
@@ -156,7 +157,7 @@ other tables. Whoever builds one adds what else it needs.
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
-| Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel`, `QualitiesPrivateUpdateAttribute2ndLevel` |
+| Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel` |
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
 | Movement | Action | `MovementAutonomyLevel`, `MovementJumpNonAutonomous` |
 | Movement | S2C | `QualitiesPrivateRemovePositionEvent`, `QualitiesRemovePositionEvent`, `QualitiesPrivateUpdatePosition`, `QualitiesUpdatePosition`, `MovementPositionAndMovementEvent` |
@@ -171,7 +172,7 @@ other tables. Whoever builds one adds what else it needs.
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 | Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
-| Combat | Event | `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
+| Combat | Event | `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther` |
 | Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |

@@ -14,7 +14,6 @@ use gromnie_server_core::contracts::{ContractRecord, Tracked};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
-use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -1384,13 +1383,8 @@ impl Store for FlakyStore {
         self.inner.find_character(key)
     }
 
-    fn save_played(
-        &self,
-        id: u32,
-        seconds: u32,
-        place: Option<Position>,
-    ) -> StoreFuture<'_, Played> {
-        self.inner.save_played(id, seconds, place)
+    fn save_played(&self, id: u32, progress: Played) -> StoreFuture<'_, Played> {
+        self.inner.save_played(id, progress)
     }
 
     fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {

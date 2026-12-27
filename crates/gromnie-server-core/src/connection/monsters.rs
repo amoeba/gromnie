@@ -35,8 +35,9 @@ fn looks(monster: &Monster) -> ObjDesc {
     }
 }
 
-/// Unlike retail, this leaves out how it moves, as it only stands still.
-fn describe(monster: &Monster) -> ItemCreateObject {
+/// Unlike retail, this leaves out how it moves, as it only stands still. In a fight,
+/// the client sees that with its next swing. `motions` is the number of the latest one.
+fn describe(monster: &Monster, motions: u16) -> ItemCreateObject {
     describe_creature(Creature {
         id: monster.id,
         class: monster.class,
@@ -50,6 +51,7 @@ fn describe(monster: &Monster) -> ItemCreateObject {
         // Retail left it out for those that are as big as their setup.
         scale: Some(monster.scale).filter(|scale| *scale != 1.0),
         position: &monster.position,
+        motions_before: motions,
         state: PhysicsState::REPORT_COLLISION | PhysicsState::GRAVITY,
         behavior: ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE,
         useability: Usable::SOURCE_UNUSABLE,
@@ -70,8 +72,8 @@ impl Connection {
         }
     }
 
-    pub(super) fn build_monster(&mut self, monster: &Monster) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(monster));
+    pub(super) fn build_monster(&mut self, monster: &Monster, motions: u16) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&describe(monster, motions));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 

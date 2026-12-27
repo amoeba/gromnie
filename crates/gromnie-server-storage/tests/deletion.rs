@@ -4,7 +4,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::{
     AddCharacter, AddFriend, CharacterKey, FIRST_CHARACTER_ID, FriendRecord, MAX_CHARACTERS,
-    MemoryStore, Store,
+    MemoryStore, Played, Store,
 };
 use gromnie_server_storage::SqliteStore;
 
@@ -75,7 +75,7 @@ async fn deleted_characters_are_removed_with_all_they_had() {
         for id in [later, first, last] {
             let added = store.add_friend(id, &friend, 50).await.unwrap();
             assert_eq!(added, AddFriend::Added);
-            store.save_played(id, 5, None).await.unwrap();
+            store.save_played(id, Played::for_seconds(5)).await.unwrap();
         }
         let gone = FriendRecord {
             id: first,
@@ -94,7 +94,11 @@ async fn deleted_characters_are_removed_with_all_they_had() {
             assert_eq!(stats.is_some(), exists);
             let friends = store.list_friends(id).await.unwrap();
             assert_eq!(friends.is_empty(), !exists, "{id}");
-            let played = store.save_played(id, 0, None).await.unwrap().seconds;
+            let played = store
+                .save_played(id, Played::default())
+                .await
+                .unwrap()
+                .seconds;
             assert_eq!(played, if id == later { 5 } else { 0 }, "{id}");
         }
         // Someone else's friend stays on their list until they remove it.

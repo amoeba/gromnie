@@ -1,4 +1,4 @@
-//! Fighting with bare hands: what players ask for, and what they see and hear.
+//! Fighting: what players ask for, and what they see and hear.
 //! `world::fights` decides what happens.
 //!
 //! All of this is what retail servers sent in January 2017.
@@ -10,7 +10,8 @@ use asheron_rs::enums::{
 use asheron_rs::gameactions::{CombatChangeCombatMode, CombatTargetedMeleeAttack};
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
-    CombatHandleCommenceAttackEvent, CombatHandleEvasionAttackerNotificationEvent,
+    CombatHandleCommenceAttackEvent, CombatHandleDefenderNotificationEvent,
+    CombatHandleEvasionAttackerNotificationEvent, CombatHandleEvasionDefenderNotificationEvent,
 };
 
 use super::Connection;
@@ -46,6 +47,19 @@ fn splatter(height: &AttackHeight, [is_right, is_front]: [bool; 2]) -> i32 {
         AttackHeight::High => 8,
     };
     SPLATTER + height + i32::from(is_right) * 2 + i32::from(is_front)
+}
+
+/// What someone says who gets such a wound. That's as in the captures, and in ACE
+/// (`TakeDamage` in `Player_Combat.cs`).
+fn wound_sound(kind: &DamageType) -> Sound {
+    let elements = DamageType::COLD | DamageType::FIRE | DamageType::ACID | DamageType::ELECTRIC;
+    if elements.contains(*kind) {
+        Sound::Wound1
+    } else if *kind == DamageType::BLUDGEONING {
+        Sound::Wound2
+    } else {
+        Sound::Wound3
+    }
 }
 
 impl Connection {
@@ -143,6 +157,8 @@ impl Connection {
                 at,
             } => self.build_approach(by, &state, target, &at),
             Fight::Swing(strike) => self.build_swing(&strike),
+            Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
+            Fight::Calmed { monster, state } => self.build_calm(monster, &state),
             Fight::Began => self.build_event(
                 GameEvent::CombatHandleCommenceAttackEvent,
                 &CombatHandleCommenceAttackEvent {},
@@ -163,10 +179,40 @@ impl Connection {
                     attack_conditions: AttackConditionsMask::empty(),
                 },
             ),
-            Fight::Health { monster, share } => self.build_health(monster, share),
+            Fight::Health { target, share } => self.build_health(target, share),
+            Fight::OwnHealth(health) => self.build_own_health(health),
             Fight::Missed(defender_name) => self.build_event(
                 GameEvent::CombatHandleEvasionAttackerNotificationEvent,
                 &CombatHandleEvasionAttackerNotificationEvent { defender_name },
+            ),
+            Fight::Hurt {
+                attacker,
+                kind,
+                damage,
+                share,
+                is_critical,
+                location,
+                health,
+            } => {
+                // In the order of the retail captures.
+                let mut outputs = self.build_own_health(health);
+                outputs.extend(self.build_event(
+                    GameEvent::CombatHandleDefenderNotificationEvent,
+                    &CombatHandleDefenderNotificationEvent {
+                        attacker_name: attacker,
+                        type_: kind,
+                        damage_percent: share,
+                        damage,
+                        location,
+                        critical: is_critical,
+                        attack_conditions: AttackConditionsMask::empty(),
+                    },
+                ));
+                outputs
+            }
+            Fight::Evaded(attacker_name) => self.build_event(
+                GameEvent::CombatHandleEvasionDefenderNotificationEvent,
+                &CombatHandleEvasionDefenderNotificationEvent { attacker_name },
             ),
             Fight::Done(reason) => {
                 let number = reason.map_or(0, |reason| reason as u32);
@@ -179,13 +225,14 @@ impl Connection {
                 target,
                 height,
                 side,
-                is_wound,
+                blood,
+                wound,
             } => {
                 let mut outputs = self.build_sound_of(target, Sound::HitFlesh1, HIT_VOLUME);
-                outputs.extend(self.build_script(target, splatter(&height, side)));
-                if is_wound {
-                    // Retail had another one for each kind of damage.
-                    outputs.extend(self.build_sound_of(target, Sound::Wound2, WOUND_VOLUME));
+                outputs.extend(self.build_script(target, splatter(&height, side), blood));
+                if let Some(kind) = wound {
+                    let sound = wound_sound(&kind);
+                    outputs.extend(self.build_sound_of(target, sound, WOUND_VOLUME));
                 }
                 outputs
             }
@@ -195,6 +242,8 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
+    use asheron_rs::enums::{CurVitalId, S2CMessage};
+
     use super::*;
 
     #[test]
@@ -207,10 +256,32 @@ mod tests {
             GameEvent::CombatHandleEvasionAttackerNotificationEvent as u32,
             0x1B3
         );
+        assert_eq!(
+            GameEvent::CombatHandleDefenderNotificationEvent as u32,
+            0x1B2
+        );
+        assert_eq!(
+            GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32,
+            0x1B4
+        );
+        assert_eq!(
+            S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel as u32,
+            0x2E9
+        );
+        assert_eq!(CurVitalId::CurrentHealth as u32, 2);
         assert_eq!(GameEvent::CombatHandleAttackDoneEvent as u32, 0x1A7);
         assert_eq!(GameEvent::CombatHandleCommenceAttackEvent as u32, 0x1B8);
         assert_eq!(Sound::HitFlesh1 as u32, 0x30);
-        assert_eq!(Sound::Wound2 as u32, 0xD);
+        assert_eq!(wound_sound(&DamageType::BLUDGEONING) as u32, 0xD);
+        assert_eq!(wound_sound(&DamageType::PIERCING) as u32, 0xE);
+        for element in [
+            DamageType::COLD,
+            DamageType::FIRE,
+            DamageType::ACID,
+            DamageType::ELECTRIC,
+        ] {
+            assert_eq!(wound_sound(&element) as u32, 0xC);
+        }
         assert_eq!(PropertyInt::CombatMode as u32, 40);
         assert_eq!(DamageType::BLUDGEONING.bits(), 4);
     }

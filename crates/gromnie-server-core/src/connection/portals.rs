@@ -44,6 +44,7 @@ fn describe(portal: &Portal) -> ItemCreateObject {
         effects: None,
         scale: None,
         position: &portal.position,
+        motions_before: 0,
         state: PhysicsState::ETHEREAL
             | PhysicsState::REPORT_COLLISION
             | PhysicsState::GRAVITY

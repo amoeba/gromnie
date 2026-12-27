@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::monsters::{AttackRecord, MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
@@ -77,6 +77,36 @@ async fn the_operator_can_replace_and_move_monsters() {
     assert_eq!(monsters(&dir.open()).await, [mine, moved, copy]);
 }
 
+#[tokio::test]
+async fn the_operator_can_change_how_monsters_attack() {
+    let dir = TempDir::new("attacks");
+    let [mut first, mut second] = temporary();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_attacks SET damage = 7, temporary = 0 WHERE class = {0} AND command = 0x62;
+             INSERT INTO monster_attacks (class, command, height, target_height, lands, lasts, damage, variance, kind)
+                 SELECT class, 0x65, height, target_height, lands, lasts, damage, variance, kind
+                 FROM monster_attacks WHERE class = {0} AND command = 0x62;
+             UPDATE monster_definitions SET class = 5, temporary = 0 WHERE class = {1};
+             UPDATE monster_placements SET class = 5, temporary = 0 WHERE class = {1};",
+            first.class, second.class
+        ))
+        .unwrap();
+    drop(world);
+    first.attacks[0].damage = 7.0;
+    let copy = AttackRecord {
+        command: 0x65,
+        ..first.attacks[0].clone()
+    };
+    first.attacks.insert(3, copy);
+    // A monster without any attacks is fine.
+    second.class = 5;
+    second.attacks.clear();
+    assert_eq!(monsters(&dir.open()).await, [first, second]);
+}
+
 #[test]
 fn the_database_refuses_what_a_server_could_not_read() {
     let dir = TempDir::new("checks");
@@ -91,6 +121,12 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_definitions SET level = -1",
         "UPDATE monster_definitions SET scale = 9e999",
         "UPDATE monster_definitions SET palette = 4294967296",
+        "UPDATE monster_attacks SET command = 65536",
+        "UPDATE monster_attacks SET height = 0",
+        "UPDATE monster_attacks SET target_height = 4",
+        "UPDATE monster_attacks SET lasts = 6.0",
+        "UPDATE monster_attacks SET damage = -1.0",
+        "UPDATE monster_attacks SET variance = 1.1",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }

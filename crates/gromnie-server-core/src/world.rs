@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
 use crate::examine::Traits;
-use crate::experience::CharacterStats;
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
 use crate::items::Item;
@@ -41,6 +41,7 @@ mod contracts;
 mod examine;
 pub(crate) mod fights;
 mod fixtures;
+mod foes;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
@@ -255,7 +256,8 @@ pub(crate) enum Sighting {
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
-    MonsterAppeared(Arc<Monster>),
+    /// The number is that of its latest motion.
+    MonsterAppeared(Arc<Monster>, u16),
     PortalAppeared(Arc<Portal>),
     FixtureAppeared(Arc<Fixture>, Door),
     /// Someone opened or closed this door, or it closed by itself.
@@ -403,7 +405,9 @@ struct Session {
     swung_at: f64,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
-    /// The monster that the player selected.
+    /// What the vitals were when they were last taken in order to store them.
+    taken_vitals: Option<[u32; VITALS_COUNT]>,
+    /// The monster or player that the player selected.
     watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,
@@ -490,6 +494,7 @@ impl World {
         self.close_doors(&mut state, now);
         state.finish_leaving(now);
         state.go_on_fighting(now);
+        state.go_on_with_monsters(now);
         state.tell_health(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
@@ -554,20 +559,26 @@ impl World {
             let played = session.take_played();
             progress.seconds = progress.seconds.saturating_add(played.seconds);
             progress.place = played.place;
+            progress.vitals = played.vitals;
         }
         progress
     }
 
     /// Give back what `take_played` returned and what couldn't be stored, to
     /// whoever plays the character now or next.
-    pub(crate) fn return_played(&self, character: u32, progress: Played) {
+    pub(crate) fn return_played(&self, character: u32, mut progress: Played) {
         let mut state = self.lock();
         match state.sessions.get_mut(&character) {
-            // It has a newer place.
+            // It has a newer place, and newer vitals.
             Some(session) if session.leaves_at.is_none() => {
                 session.clock.put_back(progress.seconds);
             }
-            _ => state.keep_played(character, progress),
+            _ => {
+                // If there are vitals here, they're from after it began to leave.
+                let newer = state.unsaved.get(&character).and_then(|it| it.vitals);
+                progress.vitals = newer.or(progress.vitals);
+                state.keep_played(character, progress);
+            }
         }
     }
 
@@ -612,10 +623,10 @@ impl World {
     pub(crate) fn enter(
         self: &Arc<Self>,
         now: f64,
-        fellow: Fellow,
+        mut fellow: Fellow,
         appearance: impl Into<Appearance>,
         account: String,
-        stats: CharacterStats,
+        mut stats: CharacterStats,
         place: Option<Position>,
     ) -> Presence {
         let appearance = appearance.into();
@@ -623,7 +634,6 @@ impl World {
         let home = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
-        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut state = self.lock();
         // Hosts may not call `expire` while nobody is connected.
         state.finish_leaving(now);
@@ -638,6 +648,13 @@ impl World {
         clock.put_back(unsaved.seconds);
         // The session before it can have moved after `place` was stored.
         let place = unsaved.place.or(place).unwrap_or(home);
+        let known = stats.current_vitals();
+        if let Some(vitals) = unsaved.vitals {
+            stats.set_vitals(vitals);
+        }
+        fellow.vitals = stats.current_vitals();
+        let has_other_vitals = fellow.vitals != known;
+        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut body = Body::enter(now, home, place);
         body.run_rate = stats.run_rate();
         state.last_token += 1;
@@ -687,6 +704,7 @@ impl World {
                 fights: Vec::new(),
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
+                taken_vitals: None,
                 attacks_once: stats.attacks_once,
                 watched: None,
                 held: Vec::new(),
@@ -697,6 +715,9 @@ impl World {
                 behind: false,
             },
         );
+        if has_other_vitals && let Some(session) = state.sessions.get_mut(&character) {
+            session.tell_own_health();
+        }
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
         state.tell_near([place; 2], Some(character));
@@ -711,6 +732,7 @@ impl World {
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeMap::new(),
             seen_monsters: BTreeMap::new(),
+            seen_swings: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
             attempts: examine::Attempts::default(),
@@ -744,9 +766,11 @@ impl Drop for Hold {
 impl Session {
     /// What there is to store about it. The time counts once.
     fn take_played(&mut self) -> Played {
+        self.taken_vitals = Some(self.details.traits.vitals);
         Played {
             seconds: self.clock.take(),
             place: Some(self.body.ground()),
+            vitals: self.taken_vitals,
         }
     }
 
@@ -811,6 +835,7 @@ impl State {
             let unsaved = self.unsaved.entry(character).or_default();
             unsaved.seconds = unsaved.seconds.saturating_add(progress.seconds);
             unsaved.place = progress.place.or(unsaved.place);
+            unsaved.vitals = progress.vitals.or(unsaved.vitals);
         }
     }
 
@@ -830,10 +855,13 @@ impl State {
     fn leave(&mut self, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
+            let taken = session.taken_vitals;
             let mut progress = session.take_played();
             if session.leaves_at.is_some() {
-                // Whoever logged it off stores that.
+                // Whoever logged it off stores that. But monsters can hit it until it's
+                // gone.
                 progress.place = None;
+                progress.vitals = progress.vitals.filter(|_| progress.vitals != taken);
             }
             self.keep_played(character, progress);
             self.watch.leave(character, &session.friends);
@@ -867,6 +895,10 @@ pub(crate) struct Presence {
     seen_npcs: BTreeMap<u32, Shown>,
     /// The same for monsters.
     seen_monsters: BTreeMap<u32, Shown>,
+    /// How many swings of each monster the client was told about, since the player
+    /// entered the world. A client may still know a monster that it's told about
+    /// again, so these go on then.
+    seen_swings: BTreeMap<u32, u16>,
     /// The same for portals.
     seen_portals: BTreeMap<u32, Shown>,
     /// The same for fixtures.
@@ -929,11 +961,7 @@ impl Presence {
         let shown = session.body.take_visibility();
         // What was played and not stored counts when the character comes back.
         let seconds = std::mem::take(&mut session.clock).take();
-        let played = Played {
-            seconds,
-            place: None,
-        };
-        state.keep_played(self.character, played);
+        state.keep_played(self.character, Played::for_seconds(seconds));
         state.end_trade(self.character);
         state.announce(self.character, now);
         Some((shown, own))
@@ -1157,10 +1185,11 @@ impl Presence {
     }
 
     /// Change what others see of this character.
-    pub(crate) fn update(&self, now: f64, fellow: Fellow) {
+    pub(crate) fn update(&self, now: f64, mut fellow: Fellow) {
         if let Some(mut state) = self.world() {
             if let Some(session) = state.sessions.get_mut(&self.character) {
                 session.member.level = fellow.level;
+                fellow.vitals = session.details.traits.vitals;
             }
             state
                 .allegiances
@@ -1191,7 +1220,9 @@ impl Presence {
         let fights = fights
             .into_iter()
             .filter(|it| it.is_seen_by(self.character, now, &mut self.seen, &self.seen_monsters));
-        sightings.extend(fights.map(Sighting::Fight));
+        let swings = &mut self.seen_swings;
+        let counted = fights.map(|fight| fight.counted(swings));
+        sightings.extend(counted.map(Sighting::Fight));
         // The client gets to know these again, so whoever holds them has to come
         // after that.
         let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
@@ -1485,7 +1516,7 @@ mod tests {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
-            Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
+            Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
             Sighting::FixtureAppeared(fixture, _) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
@@ -1756,10 +1787,10 @@ mod tests {
     #[tokio::test]
     async fn fights_out_of_view_are_told_until_the_client_forgets_who_is_in_them() {
         let world = in_two_rooms().await;
-        let [mut monster, _] = crate::monsters::temporary();
-        (monster.cell, monster.x, monster.y, monster.z) = (0x0107_0102, 0.0, 0.0, 0.0);
-        let target = monster.id;
-        let store = crate::store::MemoryStore::new().with_monsters(vec![monster]);
+        let [mut record, _] = crate::monsters::temporary();
+        (record.cell, record.x, record.y, record.z) = (0x0107_0102, 0.0, 0.0, 0.0);
+        let monster = record.id;
+        let store = crate::store::MemoryStore::new().with_monsters(vec![record]);
         world.load_npcs(&store).await.unwrap();
         world.load_monsters(&store).await.unwrap();
         let mut watcher = enter(&world, fellow(1), 0);
@@ -1771,31 +1802,37 @@ mod tests {
             let mut state = world.lock();
             let body = &mut state.sessions.get_mut(&2).unwrap().body;
             let [_, state_of_fighter] = body.strike();
-            let swing = fights::Fight::Swing(fights::Strike {
-                by: 2,
+            let strike = |by, target| fights::Strike {
+                by,
                 target,
                 command: asheron_rs::enums::Command::Invalid,
                 speed: 1.0,
                 state: state_of_fighter,
-            });
-            let struck = fights::Fight::Struck {
+            };
+            let struck = |target| fights::Fight::Struck {
                 target,
                 height: asheron_rs::enums::AttackHeight::High,
                 side: [true, true],
-                is_wound: false,
+                blood: 1.0,
+                wound: None,
             };
             let fights = &mut state.sessions.get_mut(&1).unwrap().fights;
-            fights.extend([swing, struck]);
+            fights.extend([
+                fights::Fight::Swing(strike(2, monster)),
+                fights::Fight::MonsterSwing(strike(monster, 2)),
+                struck(monster),
+                struck(2),
+            ]);
             drop(state);
             let sightings = watcher.look(now).into_iter();
             sightings
                 .filter(|it| matches!(it, Sighting::Fight(_)))
                 .count()
         };
-        assert_eq!(fights_at(0.0), 2);
+        assert_eq!(fights_at(0.0), 4);
         go(&world, 1, 1.0, 0x100);
-        assert_eq!(fights_at(1.0), 2);
-        assert_eq!(fights_at(2.0), 2, "the client still has both");
+        assert_eq!(fights_at(1.0), 4);
+        assert_eq!(fights_at(2.0), 4, "the client still has both");
         assert_eq!(fights_at(30.0), 0);
     }
 

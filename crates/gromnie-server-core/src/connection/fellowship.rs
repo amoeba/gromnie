@@ -193,7 +193,9 @@ impl Connection {
                 }
                 Sighting::Appeared(avatar, state) => self.build_appearance(&avatar, state),
                 Sighting::NpcAppeared(npc) => self.build_npc(&npc),
-                Sighting::MonsterAppeared(monster) => self.build_monster(&monster),
+                Sighting::MonsterAppeared(monster, motions) => {
+                    self.build_monster(&monster, motions)
+                }
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
                 Sighting::FixtureAppeared(fixture, door) => self.build_fixture(&fixture, door),
                 Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{AttackHeight, Command, WeenieError};
+use asheron_rs::enums::{AttackHeight, Command, DamageLocation, DamageType, WeenieError};
 
 use super::examine::roll;
 use super::monsters::share;
@@ -22,36 +22,36 @@ use crate::movement::{Position, Sequences, Snapshot};
 use crate::skills::{QUICKNESS, STRENGTH};
 
 /// How much of others' fights can wait for a player. They miss the rest.
-const MAX_WAITING: usize = 64;
+pub(super) const MAX_WAITING: usize = 64;
 /// Longer than any swing or pause. What's further ahead is from before the clock
 /// was set back.
-const LONGEST: f64 = 3.0;
+const LONGEST: f64 = 12.0;
 /// How far back something can have been due and still count from then. The pace
 /// doesn't depend on how often a host calls `World::expire`, but after a longer
 /// pause, nobody catches up on swings.
 const CATCH_UP: f64 = 1.0;
-/// The share of a monster's health from which a hit makes the sound of a wound. In
+/// The share of someone's health from which a hit makes the sound of a wound. In
 /// the captures from WintersEbb, that was so for nearly all hits from there up.
-const WOUND: f64 = 0.2;
+pub(super) const WOUND: f64 = 0.2;
 
-/// How often a player hears about the health of the monster that they selected. In
+/// How often a player hears about the health of what they selected. In
 /// the captures and in ACE (`HandleTargetVitals` in `Player_Vitals.cs`), it was
 /// about this often. Both also sent it if it was still the same.
 const HEALTH_INTERVAL: f64 = 5.0;
 
-/// The monster that a player selected.
+/// The monster or player that a player selected.
 #[derive(Debug)]
 pub(super) struct Watched {
-    monster: u32,
+    target: u32,
     /// The health that the player was told about.
     told: u32,
     next_at: f64,
 }
 
 impl Watched {
-    pub(super) fn new(now: f64, monster: u32, told: u32) -> Self {
+    pub(super) fn new(now: f64, target: u32, told: u32) -> Self {
         Self {
-            monster,
+            target,
             told,
             next_at: now + HEALTH_INTERVAL,
         }
@@ -80,6 +80,13 @@ pub(crate) enum Fight {
         at: Position,
     },
     Swing(Strike),
+    /// A monster swings at a player.
+    MonsterSwing(Strike),
+    /// A monster has nobody left to fight.
+    Calmed {
+        monster: u32,
+        state: Snapshot,
+    },
     /// The player's character swings again by itself.
     Began,
     Hit {
@@ -90,6 +97,22 @@ pub(crate) enum Fight {
         is_critical: bool,
     },
     Missed(String),
+    /// A monster hit the player.
+    Hurt {
+        attacker: String,
+        kind: DamageType,
+        damage: u32,
+        /// As in `Hit`
+        share: f64,
+        is_critical: bool,
+        location: DamageLocation,
+        /// How much the player has left.
+        health: u32,
+    },
+    /// The player evaded the attack of this monster.
+    Evaded(String),
+    /// How much health the player's character has.
+    OwnHealth(u32),
     /// The player's swing is over, or didn't happen for this reason.
     Done(Option<WeenieError>),
     /// Something was hit. Everyone near sees that.
@@ -98,11 +121,14 @@ pub(crate) enum Fight {
         height: AttackHeight,
         /// Whether the attacker is to its right, and whether they're in front of it.
         side: [bool; 2],
-        is_wound: bool,
+        /// How fast the effect plays.
+        blood: f32,
+        /// The kind of damage, if the hit makes a wound.
+        wound: Option<DamageType>,
     },
-    /// How much health the monster that the player selected has, from 0 to 1.
+    /// How much health what the player selected has, from 0 to 1.
     Health {
-        monster: u32,
+        target: u32,
         share: f32,
     },
 }
@@ -130,8 +156,13 @@ impl Fight {
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
-            Self::Struck { target, .. } => knows(monsters.get(target)),
-            Self::Health { monster, .. } => knows(monsters.get(monster)),
+            Self::Struck { target, .. } | Self::Health { target, .. } => {
+                let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
+                *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
+            }
+            Self::MonsterSwing(Strike { by: monster, .. }) | Self::Calmed { monster, .. } => {
+                knows(monsters.get(monster))
+            }
             Self::Swing(Strike { by, state, .. }) | Self::Approach { by, state, .. }
                 if *by != me =>
             {
@@ -154,6 +185,19 @@ impl Fight {
             }
             _ => true,
         }
+    }
+
+    /// Number a monster's swing for one client, which was told about this many of
+    /// each monster. Monsters can stand around for as long as the server runs, and
+    /// clients don't show someone new with a number over 0x3FFF: see
+    /// `emotes::Gestures`.
+    pub(super) fn counted(mut self, swings: &mut BTreeMap<u32, u16>) -> Self {
+        if let Self::MonsterSwing(strike) = &mut self {
+            let count = swings.entry(strike.by).or_default();
+            *count = count.wrapping_add(1);
+            strike.state.sequences.gestures = *count;
+        }
+        self
     }
 }
 
@@ -188,15 +232,25 @@ pub(super) struct Attack {
     is_cancelled: bool,
 }
 
-fn is_due(at: f64, now: f64) -> bool {
+pub(super) fn is_due(at: f64, now: f64) -> bool {
     at <= now || at > now + LONGEST
+}
+
+/// From when something counts that was due at `at`.
+pub(super) fn since(at: f64, now: f64) -> f64 {
+    let is_recent = (0.0..=CATCH_UP).contains(&(now - at));
+    if is_recent { at } else { now }
 }
 
 impl Session {
     /// Something in a fight that the player's client has to know.
-    fn tell_own(&mut self, fight: Fight) {
+    pub(super) fn tell_own(&mut self, fight: Fight) {
         self.fights.push(fight);
         self.tell_about_players();
+    }
+
+    pub(super) fn tell_own_health(&mut self) {
+        self.tell_own(Fight::OwnHealth(self.health().0));
     }
 
     fn change_stance(&mut self, fights: bool, is_forced: bool) {
@@ -275,22 +329,51 @@ impl State {
         }
     }
 
-    /// Tell players about the monsters that they selected, if their health changed.
+    /// Whether `by` may attack `target` now, or what to tell them otherwise. Every kind
+    /// of attack asks this when it starts and again when it hits. It isn't about how
+    /// far away the target is, or whether the attacker knows about it.
+    ///
+    /// TODO: Players can't attack each other yet.
+    pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), WeenieError> {
+        let is_monster = |id| self.monsters.has(id);
+        let is_allowed = match self.sessions.get(&target) {
+            // Nobody can hurt someone whose client still loads.
+            Some(player) => is_monster(by) && !player.body.state().hidden,
+            None => is_monster(target) && self.sessions.contains_key(&by),
+        };
+        if is_allowed {
+            Ok(())
+        } else {
+            Err(WeenieError::ActionCancelled)
+        }
+    }
+
+    /// The health of a monster or a player, and the most that they can have.
+    fn health_of(&self, id: u32) -> Option<(u32, u32)> {
+        let player = self.sessions.get(&id).map(Session::health);
+        player.or_else(|| self.monsters.health(id))
+    }
+
+    /// Tell players about what they selected, if its health changed.
     pub(super) fn tell_health(&mut self, now: f64) {
-        for session in self.sessions.values_mut() {
-            let watched = session.watched.as_mut();
-            let Some(watched) = watched.filter(|it| it.is_due(now)) else {
+        let watching = self.sessions.iter().filter_map(|(id, session)| {
+            let watched = session.watched.as_ref()?;
+            watched.is_due(now).then_some((*id, watched.target))
+        });
+        let watching: Vec<(u32, u32)> = watching.collect();
+        for (id, target) in watching {
+            let health = self.health_of(target);
+            let Some(session) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            let Some(watched) = &mut session.watched else {
                 continue;
             };
             watched.next_at = now + HEALTH_INTERVAL;
-            let monster = watched.monster;
-            let Some(living) = self.monsters.get_mut(monster) else {
-                continue;
-            };
-            if living.health != watched.told {
-                watched.told = living.health;
-                let share = share(living.health, living.monster.max_health);
-                session.tell_own(Fight::Health { monster, share });
+            if let Some((health, max)) = health.filter(|(health, _)| *health != watched.told) {
+                watched.told = health;
+                let share = share(health, max);
+                session.tell_own(Fight::Health { target, share });
             }
         }
     }
@@ -305,12 +388,8 @@ impl State {
             let Some(stage) = attack.map(|attack| attack.stage) else {
                 return;
             };
-            let since = |at: f64| {
-                let is_recent = (0.0..=CATCH_UP).contains(&(now - at));
-                if is_recent { at } else { now }
-            };
             let goes_on = match stage {
-                Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at), now),
+                Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at, now), now),
                 Stage::Approaching => self.swing(id, now, now),
                 Stage::Swinging(Some(at), end) if is_due(at, now) => {
                     self.land(id);
@@ -321,7 +400,7 @@ impl State {
                 }
                 Stage::Swinging(None, at) if is_due(at, now) => {
                     if let Some(session) = self.sessions.get_mut(&id) {
-                        session.finish_swing(since(at));
+                        session.finish_swing(since(at, now));
                     }
                     true
                 }
@@ -423,6 +502,12 @@ impl State {
             return;
         };
         let here = *session.body.position();
+        if self.may_attack(id, target).is_err() {
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
         let living = self.monsters.get_mut(target);
         let Some(living) = living.filter(|it| here.can_charge(&it.monster.position)) else {
             return;
@@ -459,14 +544,15 @@ impl State {
             target,
             height,
             side: there.side_of(&here),
-            is_wound: share >= WOUND,
+            blood: 1.0,
+            wound: (share >= WOUND).then_some(DamageType::BLUDGEONING),
         };
         self.show_fight(&there, None, &struck);
     }
 
     /// Tell everyone near `place` about something, except for one character. Someone
     /// with a lot of it waiting misses it.
-    fn show_fight(&mut self, place: &Position, except: Option<u32>, fight: &Fight) {
+    pub(super) fn show_fight(&mut self, place: &Position, except: Option<u32>, fight: &Fight) {
         for (id, session) in &mut self.sessions {
             let is_near = session.body.position().can_see(place, true);
             if Some(*id) != except && is_near && session.fights.len() < MAX_WAITING {
@@ -515,6 +601,7 @@ impl Presence {
             return;
         };
         let state = &mut *state;
+        let refusal = state.may_attack(self.character, target).err();
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return;
         };
@@ -523,11 +610,12 @@ impl Presence {
         let monster = state.monsters.in_sight(here, &self.seen_monsters, target);
         let is_near = monster.is_some_and(|(monster, _)| here.can_charge(&monster.position));
         let can_fight = body.motion.fights && !body.hidden && session.leaves_at.is_none();
-        if !is_near || !can_fight {
+        if refusal.is_some() || !is_near || !can_fight {
             if session.attack.is_some() {
                 session.stop_attacking();
             } else {
-                session.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
+                let reason = refusal.unwrap_or(WeenieError::ActionCancelled);
+                session.tell_own(Fight::Done(Some(reason)));
             }
             return;
         }
@@ -603,6 +691,7 @@ mod tests {
         monster.x = Position::HOLTBURG.origin[0] + 1.0;
         monster.y = Position::HOLTBURG.origin[1];
         monster.melee_defense = 0;
+        monster.attacks.clear();
         change(&mut monster);
         let id = monster.id;
         let store = MemoryStore::new().with_monsters(vec![monster]);
@@ -784,6 +873,7 @@ mod tests {
                 id: monster.id + id,
                 x: Position::HOLTBURG.origin[0] + distance,
                 y: Position::HOLTBURG.origin[1],
+                attacks: Vec::new(),
                 ..monster
             }
         };
@@ -907,7 +997,7 @@ mod tests {
             world.expire(0.5);
             let seen = fights(&mut player, 0.5);
             let wound = seen.iter().find_map(|fight| match fight {
-                Fight::Struck { is_wound, .. } => Some(*is_wound),
+                Fight::Struck { wound, .. } => Some(wound.is_some()),
                 _ => None,
             });
             assert_eq!(wound, Some(expected), "{seen:?}");
