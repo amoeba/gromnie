@@ -282,6 +282,13 @@ impl Connection {
                 };
                 self.build_typed_textbox_string(text, ChatFragmentType::Magic)
             }
+            Fight::Refused { error, name } => self.build_error_about(error, &name),
+            Fight::Pacified { status, number } => {
+                let mut outputs = self.build_error(WeenieError::YouAreNonPKAgain);
+                let (id, _) = self.actor_identity();
+                outputs.extend(self.build_killer_status(id, status, number));
+                outputs
+            }
             Fight::Evaded(attacker_name) => self.build_event(
                 GameEvent::CombatHandleEvasionDefenderNotificationEvent,
                 &CombatHandleEvasionDefenderNotificationEvent { attacker_name },

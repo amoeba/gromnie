@@ -140,7 +140,8 @@ impl Presence {
             .monsters
             .in_sight(&here, &self.seen_monsters, cast.target);
         let Some((monster, _)) = monster else {
-            // TODO: Players can't attack each other yet.
+            // TODO: Player killers can't cast spells at each other yet. That needs their
+            // Magic Defense, `State::is_shielded`, and what the target reads.
             let player = self.player_in_sight(state, &here, cast.target);
             let player = player.map(|player| player.avatar.name.clone());
             let own = state.sessions.get(&self.character).filter(|_| is_own);
@@ -155,7 +156,8 @@ impl Presence {
         if cast.effect == SpellEffect::HealSelf {
             return Err(Refusal::WrongTarget(monster.name.clone()));
         }
-        state.may_attack(self.character, cast.target)?;
+        let allowed = state.may_attack(self.character, cast.target);
+        allowed.map_err(|_| WeenieError::ActionCancelled)?;
         if !here.is_in_range(&monster.position, cast.spell.range) {
             return Err(WeenieError::MissileOutOfRange.into());
         }
