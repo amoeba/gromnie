@@ -194,10 +194,17 @@ fn first_fragment_payload(datagram: &[u8]) -> Vec<u8> {
     datagram[40..20 + size].to_vec()
 }
 
+/// A folder that no other run of these tests uses. It doesn't exist yet.
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let name = format!("gromnie-e2e-{tag}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
 fn make_store(tag: &str, file: bool) -> (TestStore, std::path::PathBuf) {
     if file {
-        let dir = std::env::temp_dir().join(format!("gromnie-e2e-{}", tag));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = temp_dir(tag);
         let store = SqliteStore::open_file(&dir).unwrap();
         store.migrate().unwrap();
         (Arc::new(store), dir)
@@ -353,8 +360,7 @@ async fn character_creation_roster_and_persistence_across_connections() {
 #[tokio::test]
 async fn file_backed_account_survives_restart() {
     // Simulates a full server restart: close the store, re-open the same files.
-    let dir = std::env::temp_dir().join("gromnie-e2e-restart");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = temp_dir("restart");
 
     {
         let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
@@ -382,8 +388,7 @@ async fn file_backed_account_survives_restart() {
 
 #[tokio::test]
 async fn characters_still_start_in_their_town_after_a_restart() {
-    let dir = std::env::temp_dir().join("gromnie-e2e-town");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = temp_dir("town");
     let account = "e2e-town";
     let connect = || async {
         let store = gromnie_server_storage::SqliteStore::open_file(&dir).unwrap();
