@@ -5,8 +5,9 @@
 //! what retail servers did in January 2017, from the 84 deaths in the captures. Whoever
 //! leaves while they fall comes back like everyone else.
 //!
-//! TODO: In retail, players also left a corpse with some of their items, and lost some of
-//! their abilities for a while (vitae).
+//! What they lose, and their corpse, is in `connection::player_corpses`.
+//!
+//! TODO: In retail, players also lost some of their abilities for a while (vitae).
 
 use asheron_rs::enums::DamageType;
 
@@ -14,10 +15,11 @@ use super::deaths::Hurt;
 use super::examine::roll;
 use super::fights::{Fight, is_due};
 use super::homes::Displaced;
-use super::{Presence, Session, State};
+use super::{Presence, Session, State, World};
+use crate::appearance::Appearance;
 use crate::deaths::describe_death;
 use crate::experience::VITALS_COUNT;
-use crate::movement::Snapshot;
+use crate::movement::{Position, Snapshot};
 
 /// How long someone falls until they're somewhere else, in seconds: the median in the
 /// captures, where it took from 0.3 to 1.9. ACE has the whole animation and a second.
@@ -48,6 +50,17 @@ pub(super) struct Blow<'a> {
     pub(super) name: &'a str,
     pub(super) kind: DamageType,
     pub(super) is_critical: bool,
+}
+
+/// Someone died, and hasn't left a corpse yet.
+#[derive(Clone, Debug)]
+pub(crate) struct Death {
+    pub(crate) name: String,
+    pub(crate) appearance: Appearance,
+    /// Where it was.
+    pub(crate) position: Position,
+    /// The name of who or what did it.
+    pub(crate) killer: String,
 }
 
 /// Someone died, as their own client is told.
@@ -120,12 +133,18 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let name = &session.avatar.name;
-        let death = describe_death(name, blow.name, blow.kind, blow.is_critical, roll());
+        let name = session.avatar.name.clone();
+        let death = describe_death(&name, blow.name, blow.kind, blow.is_critical, roll());
         session.is_beaten = is_beaten;
         session.give_up();
         session.mode_after_meal = None;
         session.life = Life::Falling(now + FALLING_TIME);
+        let died = Death {
+            name,
+            appearance: session.avatar.appearance.clone(),
+            position: session.body.footing(),
+            killer: blow.name.into(),
+        };
         let state = session.body.fall();
         session.tell_own(Fight::OwnVital(0, 0));
         session.tell_own(Fight::Fell(Fall {
@@ -143,6 +162,17 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
+        // Player Killers Lite lose nothing to each other.
+        if !is_beaten {
+            self.deaths.insert(id, died);
+        }
+    }
+
+    /// Whether this character died and doesn't fall anymore, so its corpse is due.
+    fn has_died(&self, id: u32) -> bool {
+        let session = self.sessions.get(&id);
+        let falls = session.is_some_and(|it| it.is_falling() && it.leaves_at.is_none());
+        self.deaths.contains_key(&id) && !falls
     }
 
     /// Take those who fell to where they come back, and end the protection of those who
@@ -195,7 +225,22 @@ impl State {
     }
 }
 
+impl World {
+    /// Take the death of a character that has to leave its corpse now.
+    pub(crate) fn take_death(&self, id: u32) -> Option<Death> {
+        let mut state = self.lock();
+        let has_died = state.has_died(id);
+        has_died.then(|| state.deaths.remove(&id)).flatten()
+    }
+}
+
 impl Presence {
+    /// Whether the character died and has to leave its corpse now.
+    pub(crate) fn has_died(&self) -> bool {
+        let state = self.world();
+        state.is_some_and(|state| state.has_died(self.character))
+    }
+
     /// Whether the character died since the last look.
     pub(crate) fn has_news_of_death(&self) -> bool {
         let state = self.world();

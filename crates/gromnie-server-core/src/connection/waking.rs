@@ -34,7 +34,8 @@ impl Connection {
             .chain(recalling)
             .chain(casting);
         let actions = actions.chain(errand).chain(earned).chain(bolt);
-        talks.chain(actions).min()
+        let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
+        talks.chain(actions).chain(corpse).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -45,6 +46,7 @@ impl Connection {
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
         outputs.extend(self.go_on_with_bolts());
+        outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();
         if self.may_have_lost_house {
             outputs.extend(self.finish_loss().await);

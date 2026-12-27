@@ -17,8 +17,9 @@ use super::npcs::{
     CONTAINERS_CAPACITY, Creature, ITEMS_CAPACITY, USABLE, USE_RADIUS, describe_creature,
 };
 use super::portals::MOVEMENT;
+use crate::appearance::body_for;
 use crate::protocol;
-use crate::world::corpses::{Corpse, USE_RADIUS as RADIUS};
+use crate::world::corpses::{Body, Corpse, USE_RADIUS as RADIUS};
 
 /// Retail's number for all corpses, and what it said about each: it's the same in the
 /// captures and in ACE World. ACE itself keeps the effects of the monster.
@@ -32,19 +33,39 @@ const PACKS: u8 = 10;
 const WEIGHT: u16 = 6000;
 
 fn describe(corpse: &Corpse) -> ItemCreateObject {
-    let monster = &*corpse.monster;
+    let (looks, setup, motions, scale) = match &corpse.of {
+        Body::Monster(monster) => (
+            looks(monster),
+            monster.setup,
+            monster.motions,
+            Some(monster.scale).filter(|scale| *scale != 1.0),
+        ),
+        Body::Player(_, appearance) => {
+            let setup = appearance.setup;
+            let body = body_for(setup.heritage_group, setup.gender);
+            let look = appearance.look.as_deref();
+            (
+                appearance.description(),
+                look.and_then(|look| look.setup_id)
+                    .unwrap_or(setup.setup_id),
+                look.and_then(|look| look.motion_table_id)
+                    .unwrap_or(body.motion_table_id),
+                body.scale(),
+            )
+        }
+    };
     let mut object = describe_creature(Creature {
         id: corpse.id,
         class: CLASS,
         name: &corpse.name(),
         icon: ICON,
-        looks: looks(monster),
-        setup: monster.setup,
-        motions: monster.motions,
+        looks,
+        setup,
+        motions,
         sounds: SOUNDS,
         effects: Some(EFFECTS),
-        scale: Some(monster.scale).filter(|scale| *scale != 1.0),
-        position: &monster.position,
+        scale,
+        position: &corpse.position,
         motions_before: 0,
         state: PhysicsState::ETHEREAL | PhysicsState::IGNORE_COLLISION | PhysicsState::GRAVITY,
         behavior: ObjectDescriptionFlag::OPENABLE
@@ -98,13 +119,46 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
+    use asheron_rs::enums::{Gender, HeritageGroup};
     use asheron_rs::readers::ACDataType;
+    use asheron_rs::types::DataId;
 
     use super::*;
+    use crate::appearance::{Appearance, CharacterSetup};
+    use crate::looks::tables::{Look, plain_description};
     use crate::monsters::temporary;
+    use crate::movement::Position;
 
     /// The corpse of a Drudge Skulker in the retail captures, without the opcode.
     const CAPTURED: &str = "449E82C6110100006C0F710F0000000083980100140400000C00000000003D000200000011000000000000002900B1A9C9320A439609844026CB9D42674591BE0000000000000080B27A75BF08000009C20000206E000034DD0700023333733F0000010000000000000001000000000000000000360020001800436F72707365206F662044727564676520536B756C6B65720000150070100002000015200000780A3000000000000040FC17";
+
+    /// In the captures, those of players differ only in how they look.
+    #[test]
+    fn corpses_of_players_look_like_them() {
+        let setup = CharacterSetup::from_raw(HeritageGroup::Lugian as u32, Gender::Male as u32);
+        let mut corpse = Corpse {
+            id: 0x6100_0000,
+            position: Position::HOLTBURG,
+            of: Body::Player("Ari".into(), setup.into()),
+            killer: Some("Tan Rat".into()),
+        };
+        let plain = describe(&corpse);
+        assert_eq!(plain.weenie_description.name, "Corpse of Ari");
+        let body = &plain.physics_description;
+        assert_eq!(body.scale, Some(1.3));
+        assert_eq!(body.setup_id, Some(DataId(setup.setup_id)));
+        assert_eq!(body.motion_id, Some(DataId(0x0900_0216)));
+        let look = Look {
+            setup_id: Some(0x0200_1234),
+            motion_table_id: Some(0x0900_1234),
+            description: plain_description(),
+        };
+        let look = Some(Arc::new(look));
+        corpse.of = Body::Player("Ari".into(), Appearance { setup, look });
+        let body = describe(&corpse).physics_description;
+        assert_eq!(body.setup_id, Some(DataId(0x0200_1234)));
+        assert_eq!(body.motion_id, Some(DataId(0x0900_1234)));
+    }
 
     #[test]
     fn corpses_look_as_in_retail() {
@@ -114,9 +168,11 @@ mod tests {
             .collect();
         let retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
         let [drudge, _] = temporary();
+        let monster = drudge.monster().unwrap();
         let corpse = Corpse {
             id: retail.object_id.0,
-            monster: Arc::new(drudge.monster().unwrap()),
+            position: monster.position,
+            of: Body::Monster(Arc::new(monster)),
             killer: None,
         };
         let mut ours = describe(&corpse);

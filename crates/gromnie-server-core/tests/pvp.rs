@@ -7,6 +7,8 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::Arc;
+
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, CombatMode, Command, GameAction, GameEvent,
     ObjectDescriptionFlag, PropertyInt, Sound, WeenieError, WeenieErrorWithString,
@@ -25,9 +27,12 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, words};
 use common::examining::event;
-use common::items::{read, stand_at};
+use common::items::{PYREAL, read, stand_at};
 use common::looks::object;
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::Stack;
+use gromnie_server_core::store::{MemoryStore, Store};
 
 const TEXT: u32 = 0xF7E0;
 const SOUND: u32 = 0xF750;
@@ -501,6 +506,30 @@ async fn killers_fight_each_other() {
     let after = ari.woken().await;
     let gains = by_ari.iter().chain(&after);
     assert_eq!(gains.filter(|(opcode, _)| *opcode == INT64).count(), 0);
+}
+
+/// As in ACE, unlike those that a monster kills.
+#[tokio::test]
+async fn killers_lose_no_items_to_each_other() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    let mut stats = store
+        .get_stats(bo_id)
+        .await
+        .unwrap()
+        .unwrap_or_else(CharacterStats::new);
+    stats.level = 20;
+    store.save_stats(bo_id, &stats).await.unwrap();
+    let coins = store.item_definitions(&[PYREAL]).await.unwrap().remove(0);
+    let coins = Stack::new(coins, 7).unwrap();
+    store.give_item("Bo", coins).unwrap();
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+    bo.conn.close().await;
+    assert_eq!(store.list_items(bo_id).await.unwrap()[0].amount, 7);
+    assert_eq!(store.corpses().await.unwrap(), []);
 }
 
 #[tokio::test]

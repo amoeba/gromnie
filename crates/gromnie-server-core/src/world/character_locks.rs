@@ -85,7 +85,7 @@ impl World {
     /// The order of all locks, to keep sessions from waiting for each other:
     ///
     /// 1. These, all at once. This takes the lowest ID first.
-    /// 2. `oaths_known`, `ground_known` or `monsters_known`, one at a time.
+    /// 2. `oaths_known`, `ground_known`, `corpses_known` or `monsters_known`, one at a time.
     /// 3. `state`, which nobody holds while awaiting anything.
     ///
     /// If the store doesn't answer, whoever waits already keeps waiting. But after

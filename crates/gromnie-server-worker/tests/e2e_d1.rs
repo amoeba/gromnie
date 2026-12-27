@@ -1912,6 +1912,92 @@ async fn worker_d1_remembers_who_used_the_lifestone() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// D1 has to store the corpse of a player, with what they lost, and remove both.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_keeps_the_corpses_of_players() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-corpses",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("corpses", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let (player, _, id) = enter(port, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_items(&file, &[(258, 5), (259, 5), (273, 100)]).await;
+    drop((player, worker));
+
+    // Someone who loses coins, next to a drudge that kills them with one hit
+    let mut stats = CharacterStats::new();
+    stats.level = 6;
+    let stats = serde_json::to_string(&stats).unwrap();
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "INSERT INTO character_stats (character_id, stats) VALUES (?1, ?2) ON CONFLICT (character_id) DO UPDATE SET stats = excluded.stats";
+    assert_eq!(shard.execute(sql, (id, stats)), Ok(1));
+    let world = file_with(&persist, "monster_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&world).unwrap();
+    let [drudge, _] = monsters::temporary();
+    let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 84.0, y = 8.1, z = 94.005, temporary = 0 WHERE id = ?1";
+    assert_eq!(world.execute(sql, [drudge.id]), Ok(1));
+    let sql =
+        "UPDATE monster_definitions SET melee_attack = 1000000, temporary = 0 WHERE class = ?1";
+    assert_eq!(world.execute(sql, [drudge.class]), Ok(1));
+    let sql = "UPDATE monster_attacks SET damage = 1000, temporary = 0 WHERE class = ?1";
+    assert!(world.execute(sql, [drudge.class]).unwrap() > 0);
+
+    let (worker, port) = start("dies");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+    client.send(0xF7B1, &words(&[0, loaded]));
+    client
+        .0
+        .set_read_timeout(Some(Duration::from_secs(25)))
+        .unwrap();
+    client.wait_for(b"You've lost 50 Pyreals!");
+    let corpse: u32 = shard
+        .query_row("SELECT id FROM player_corpses", [], |row| row.get(0))
+        .unwrap();
+    let inside = || -> Vec<(u32, u32)> {
+        let sql = "SELECT class, amount FROM items WHERE owner = ?1";
+        let mut statement = shard.prepare(sql).unwrap();
+        let rows = statement.query_map([corpse], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    assert_eq!(inside(), [(273, 50)]);
+    drop((client, worker));
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_with("ari", id, b"Corpse of Ari");
+    drop((client, worker));
+
+    let sql = "UPDATE player_corpses SET until = since + 1";
+    assert_eq!(shard.execute(sql, []), Ok(1));
+    let (worker, port) = start("much later");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", id);
+    let count = || -> u32 {
+        let sql = "SELECT count(*) FROM player_corpses";
+        shard.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count() > 0 {
+        assert!(Instant::now() < deadline, "the corpse is still there");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(inside(), []);
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// Inscriptions are in the shard database, and go with their item.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]

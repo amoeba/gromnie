@@ -1,0 +1,312 @@
+//! Integration tests for what players lose when they die, and for their corpses. The
+//! texts and messages are those that retail servers sent in January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{
+    EquipMask, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage, WeenieError,
+};
+use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesPrivateUpdateInt};
+use common::examining::examine;
+use common::items::{
+    APPLE, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, stand_at, told, wear,
+};
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::store::{MemoryStore, Store};
+
+const DONE: Told = Told::Used(WeenieError::None);
+/// Where Ari dies, next to where characters enter the world.
+const DEATHBED: [f32; 3] = [SPAWN[0] - 1.0, SPAWN[1], SPAWN[2]];
+
+/// A drudge that stands 1 m north of where characters enter the world, always hits and
+/// kills whoever it hits.
+fn killer() -> MonsterRecord {
+    let [mut drudge, _] = temporary();
+    for attack in &mut drudge.attacks {
+        attack.damage = 1000.0;
+    }
+    MonsterRecord {
+        x: SPAWN[0],
+        y: SPAWN[1] + 1.0,
+        melee_attack: 1_000_000,
+        ..drudge
+    }
+}
+
+/// Ari, at this level.
+async fn ari(level: u32) -> (Test, Player) {
+    let store = MemoryStore::new().with_monsters(vec![killer()]);
+    let test = Test::with_store(store).await;
+    let mut stats = CharacterStats::new();
+    stats.level = level;
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let mut player = test.play().await;
+    player.send(loaded()).await;
+    player.send(stand_at(1, DEATHBED)).await;
+    (test, player)
+}
+
+fn loaded() -> Vec<u8> {
+    action(GameAction::CharacterLoginCompleteNotification, &[])
+}
+
+fn use_object(id: u32) -> Vec<u8> {
+    action(GameAction::InventoryUseEvent, &[id])
+}
+
+/// Let some time pass, as a host does.
+async fn pass(server: &Server, player: &mut Player, seconds: u64) -> Vec<Received> {
+    let mut received = Vec::new();
+    for _ in 0..seconds {
+        server.wait(1);
+        server.world.expire(server.now());
+        server
+            .world
+            .clear_ground(&*server.store, server.now())
+            .await
+            .unwrap();
+        received.extend(player.pushed());
+        if player.conn.wakes_in().is_some_and(|it| it.is_zero()) {
+            received.extend(player.woken().await);
+        }
+    }
+    received
+}
+
+/// Wait for the drudge to kill Ari, and until they're back. Returns what the client was
+/// told.
+async fn die(test: &Test, player: &mut Player) -> Vec<Received> {
+    let mut received = Vec::new();
+    for _ in 0..10 {
+        received.extend(pass(&test.server, player, 1).await);
+        let is_back = |it: &Received| it.0 == S2CMessage::EffectsPlayerTeleport as u32;
+        if received.iter().any(is_back) {
+            player.send(loaded()).await;
+            received.extend(pass(&test.server, player, 1).await);
+            return received;
+        }
+    }
+    panic!("nobody died");
+}
+
+/// What the client is told about items and containers, and in text.
+fn news(received: &[Received]) -> Vec<Told> {
+    let relevant = [
+        S2CMessage::ItemDeleteObject,
+        S2CMessage::ItemUpdateStackSize,
+        S2CMessage::ItemServerSaysRemove,
+        S2CMessage::CommunicationTextboxString,
+    ]
+    .map(|message| message as u32);
+    let events = [
+        GameEvent::ItemOnViewContents,
+        GameEvent::ItemStopViewingObjectContents,
+        GameEvent::ItemServerSaysContainId,
+        GameEvent::ItemUseDone,
+        GameEvent::CommunicationTransientString,
+    ]
+    .map(|event| event as u32);
+    let is_relevant = |(opcode, payload): &&Received| match *opcode {
+        GAME_EVENT => {
+            let event = payload[8..12].try_into().unwrap();
+            events.contains(&u32::from_le_bytes(event))
+        }
+        opcode if opcode == S2CMessage::QualitiesPrivateUpdateInt as u32 => {
+            read::<QualitiesPrivateUpdateInt>(payload).key == PropertyInt::CoinValue
+        }
+        opcode => relevant.contains(&opcode),
+    };
+    let received: Vec<_> = received.iter().filter(is_relevant).cloned().collect();
+    told(&received)
+}
+
+fn corpses(received: &[Received]) -> Vec<ItemCreateObject> {
+    let created = received.iter();
+    let created = created.filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+    let created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    created
+        .filter(|it| it.weenie_description.name.starts_with("Corpse of "))
+        .collect()
+}
+
+/// The ID of the only corpse.
+fn corpse(received: &[Received]) -> u32 {
+    let corpses = corpses(received);
+    let [corpse] = &corpses[..] else {
+        panic!("{corpses:?}");
+    };
+    assert_eq!(corpse.weenie_description.name, "Corpse of Ari");
+    corpse.object_id.0
+}
+
+const PLACE: &str = "Your corpse is located at (42.1N, 33.6E).";
+
+#[tokio::test]
+async fn players_leave_some_of_their_items_in_their_corpse() {
+    let (test, mut ari) = ari(20).await;
+    // They always lose half of the coins, but only sometimes something else.
+    let coins = test.give(PYREAL, 7).await;
+    let received = die(&test, &mut ari).await;
+    let id = corpse(&received);
+    let expected = [
+        Told::Coins(3),
+        Told::Size(coins, 3, 3),
+        Told::Text("You've lost 4 Pyreals!".into()),
+        Told::Text(PLACE.into()),
+    ];
+    assert_eq!(news(&received), expected);
+    let corpses = corpses(&received);
+    let place = corpses[0].physics_description.position.as_ref().unwrap();
+    let place = &place.frame.origin;
+    assert_eq!([place.x, place.y, place.z], DEATHBED);
+    let examined = examine(&mut ari, id).await;
+    let text = examined.strings.get(&(PropertyString::LongDesc as u32));
+    assert_eq!(text.unwrap(), "Killed by Drudge Skulker.");
+
+    // Others can't open it.
+    let bo = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", bo).await;
+    bo.send(loaded()).await;
+    let refusal = "You do not yet have the right to loot the Corpse of Ari.";
+    let refused = news(&bo.send(use_object(id)).await);
+    assert_eq!(refused, [Told::Status(refusal.into()), DONE]);
+
+    let opened = news(&ari.send(use_object(id)).await);
+    let [Told::Holds(_, inside), DONE] = &opened[..] else {
+        panic!("{opened:?}");
+    };
+    let lost = inside[0];
+    ari.send(put(lost, test.ari, 0)).await;
+    let amounts = test.has().await.iter().map(|it| it.1).sum::<u32>();
+    assert_eq!(amounts, 7);
+    ari.send(use_object(id)).await;
+    let gone = news(&pass(&test.server, &mut ari, 8).await);
+    assert!(gone.contains(&Told::Vanishes(id)), "{gone:?}");
+    assert_eq!(test.store.inner.corpses().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn what_someone_wears_or_holds_can_be_lost_too() {
+    let (test, mut ari) = ari(40).await;
+    let [apples, dagger, cap] = [
+        test.give(APPLE, 5).await,
+        test.give(DAGGER, 1).await,
+        test.give(CAP, 1).await,
+    ];
+    ari.send(wear(dagger, HAND)).await;
+    ari.send(wear(cap, EquipMask::HEAD)).await;
+    let received = die(&test, &mut ari).await;
+    let id = corpse(&received);
+    let told = news(&received);
+    let text = told.iter().find_map(|it| match it {
+        Told::Text(text) if text.starts_with("You've lost") => Some(text),
+        _ => None,
+    });
+    let text = text.unwrap();
+    assert!(
+        text.ends_with('!') && text.contains(", and your "),
+        "{text}"
+    );
+    let left = test.store.inner.list_items(test.ari).await.unwrap();
+    let lost = test.store.inner.list_items(id).await.unwrap();
+    assert!((2..=4).contains(&lost.len()));
+    for item in [dagger, cap] {
+        let is_lost = lost.iter().any(|it| it.id == item);
+        assert_ne!(is_lost, left.iter().any(|it| it.id == item));
+        assert_eq!(is_lost, told.contains(&Told::Contains(item, id, 0)));
+    }
+    let count = |items: &[gromnie_server_core::items::ItemRecord]| -> u32 {
+        items.iter().map(|item| item.amount).sum()
+    };
+    assert_eq!(count(&left) + count(&lost), 7);
+    // Of a stack, it's only one.
+    let apples = left.iter().find(|it| it.id == apples).unwrap();
+    assert!(apples.amount >= 4);
+}
+
+#[tokio::test]
+async fn beginners_lose_nothing_and_leave_no_corpse() {
+    let (test, mut ari) = ari(5).await;
+    test.give(PYREAL, 7).await;
+    let before = test.has().await;
+    let received = die(&test, &mut ari).await;
+    assert!(corpses(&received).is_empty());
+    assert!(!news(&received).iter().any(|it| matches!(it, Told::Text(_))));
+    assert_eq!(test.has().await, before);
+}
+
+/// Otherwise players would lose what's in it.
+#[tokio::test]
+async fn a_corpse_is_still_there_after_a_restart() {
+    let (test, mut ari) = ari(20).await;
+    test.give(PYREAL, 7).await;
+    let id = corpse(&die(&test, &mut ari).await);
+    drop(ari);
+    // Without waiting for anything else
+    let server = Server::with_store(test.store.clone());
+    server.wait((test.server.now() - server.now()) as u64 + 1);
+    let mut ari = server.enter("alice", test.ari).await;
+    ari.send(loaded()).await;
+    let seen = pass(&server, &mut ari, 1).await;
+    assert_eq!(corpse(&seen), id);
+    let opened = news(&ari.send(use_object(id)).await);
+    assert!(matches!(&opened[0], Told::Holds(_, inside) if inside.len() == 1));
+    ari.send(use_object(id)).await;
+
+    // After 5 minutes for each level, it's gone, and so is what was in it.
+    server.wait(6000);
+    pass(&server, &mut ari, 1).await;
+    pass(&server, &mut ari, 1).await;
+    assert_eq!(test.store.inner.corpses().await.unwrap(), []);
+    assert_eq!(test.store.inner.list_items(id).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn whoever_leaves_while_they_fall_loses_items_too() {
+    let (test, mut ari) = ari(20).await;
+    test.give(PYREAL, 7).await;
+    for _ in 0..10 {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        let slain = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+        if !common::allegiance::events(&ari.pushed(), slain).is_empty() {
+            break;
+        }
+    }
+    ari.conn.close().await;
+    let [corpse] = &test.store.inner.corpses().await.unwrap()[..] else {
+        panic!("there's no corpse");
+    };
+    let lost = test.store.inner.list_items(corpse.id).await.unwrap();
+    assert_eq!(lost[0].amount, 4);
+    assert_eq!(test.has().await[0].1, 3);
+}
+
+#[tokio::test]
+async fn nobody_loses_anything_while_the_store_fails() {
+    // Before the items were moved, or after that
+    for is_lost in [false, true] {
+        let (test, mut ari) = ari(20).await;
+        test.give(PYREAL, 7).await;
+        let store = &test.store;
+        let fails = if is_lost {
+            &store.lost_moves
+        } else {
+            &store.failing_moves
+        };
+        fails.store(true, Ordering::Relaxed);
+        die(&test, &mut ari).await;
+        fails.store(false, Ordering::Relaxed);
+        let mut left = test.has().await.iter().map(|it| it.1).sum::<u32>();
+        for corpse in store.inner.corpses().await.unwrap() {
+            let inside = store.inner.list_items(corpse.id).await.unwrap();
+            left += inside.iter().map(|it| it.amount).sum::<u32>();
+        }
+        assert_eq!(left, 7);
+    }
+}

@@ -448,12 +448,16 @@ impl World {
     }
 
     /// Remove the items that have been on the ground for too long, and put those
-    /// back that the world has there. Also remove what was left in corpses that are gone. A host should call this as often as `expire`.
+    /// back that the world has there. Also load the corpses of players, and remove what was
+    /// left in corpses that are gone. A host should call this as often as `expire`.
     /// It only uses the store if there's something to do.
     pub async fn clear_ground(&self, store: &dyn Store, now: f64) -> Result<(), StoreError> {
         let waits = self.lock().ground.waits(now);
-        if !waits && self.has_leftovers() {
-            let result = self.clear_corpses(store).await;
+        if !waits {
+            let result = match self.load_corpses(store).await {
+                Ok(()) if self.has_leftovers() => self.clear_corpses(store).await,
+                result => result,
+            };
             if result.is_err() {
                 self.lock().ground.failed_at = Some(now);
                 return result;

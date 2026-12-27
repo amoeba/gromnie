@@ -82,6 +82,7 @@ pub mod client_packets;
 mod combat;
 mod connection;
 pub mod contracts;
+pub mod corpses;
 mod deaths;
 mod emotes;
 mod examine;

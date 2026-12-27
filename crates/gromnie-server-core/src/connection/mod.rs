@@ -48,6 +48,7 @@ mod moderation;
 mod monsters;
 mod movement;
 mod npcs;
+mod player_corpses;
 mod portals;
 mod recalls;
 mod scrolls;

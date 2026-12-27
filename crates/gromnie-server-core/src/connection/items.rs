@@ -1030,7 +1030,11 @@ impl Connection {
         }
     }
 
-    async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
+    pub(super) async fn store_move(
+        &self,
+        character_id: u32,
+        planned: &Move,
+    ) -> Result<Moved, WeenieError> {
         if planned.changed.is_empty() {
             return Ok(Moved::default());
         }

@@ -32,6 +32,7 @@
 //! handed and returns them unchanged. Any interpretation of that data is the
 //! caller's job.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -41,6 +42,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::contracts::{self, ContractRecord, Tracked};
+use crate::corpses::CorpseRecord;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fixtures::{self, FixtureRecord};
 use crate::hand_ins::HandIn;
@@ -591,6 +593,23 @@ pub trait Store: Send + Sync + 'static {
         purchase: &'a Purchase,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
+    /// The corpses of players.
+    fn corpses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CorpseRecord>, StoreError>> + Send + '_>>;
+
+    /// Add the corpse of a player. This doesn't put anything in it.
+    fn add_corpse<'a>(
+        &'a self,
+        corpse: &'a CorpseRecord,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// Remove the corpse of a player, but not what's in it.
+    fn remove_corpse(
+        &self,
+        id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>>;
+
     /// Take the house of a character away. Returns which it was, if it had one.
     fn abandon_house(
         &self,
@@ -792,9 +811,10 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let pages = books::item_schema(prefix);
     let stamps = stamps::shard_schema(prefix);
     let houses = crate::ownership::schema(prefix);
+    let corpses = crate::corpses::schema(prefix);
     let contracts = contracts::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT, lifestone TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts} {houses}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT, lifestone TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts} {houses} {corpses}"
     )
 }
 
@@ -884,6 +904,7 @@ pub struct MemoryStore {
     fixtures: Arc<Vec<FixtureRecord>>,
     /// Lock the others first.
     houses: Arc<Mutex<Houses>>,
+    corpses: Arc<Mutex<BTreeMap<u32, CorpseRecord>>>,
 }
 
 #[derive(Debug, Default)]
@@ -1776,6 +1797,37 @@ impl Store for MemoryStore {
             let house = owned.find(|it| it.owner == character_id).map(|it| it.house);
             house.inspect(|house| drop(houses.owned.remove(house)));
             Ok(house)
+        })
+    }
+
+    fn corpses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CorpseRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.corpses)?.values().cloned().collect()) })
+    }
+
+    fn add_corpse<'a>(
+        &'a self,
+        corpse: &'a CorpseRecord,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            match lock(&self.corpses)?.entry(corpse.id) {
+                Entry::Occupied(_) => Err(StoreError::new("there's a corpse with this ID")),
+                Entry::Vacant(entry) => {
+                    entry.insert(corpse.clone());
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    fn remove_corpse(
+        &self,
+        id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            lock(&self.corpses)?.remove(&id);
+            Ok(())
         })
     }
 

@@ -126,6 +126,8 @@ pub struct World {
     oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     /// The same for the items on the ground.
     ground_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    /// The same for the corpses of players.
+    corpses_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     npcs: npcs::Npcs,
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
@@ -341,6 +343,8 @@ struct State {
     monsters: monsters::Monsters,
     flights: flights::Flights,
     corpses: corpses::Corpses,
+    /// The players who died and haven't left their corpse yet, by character.
+    deaths: HashMap<u32, player_deaths::Death>,
     opened: containers::Opened,
     doors: fixtures::Doors,
     homes: homes::Homes,
@@ -481,6 +485,7 @@ impl Default for World {
                 monsters: monsters::Monsters::default(),
                 flights: flights::Flights::default(),
                 corpses: corpses::Corpses::default(),
+                deaths: HashMap::new(),
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
                 homes: homes::Homes::default(),
@@ -508,6 +513,7 @@ impl Default for World {
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            corpses_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
