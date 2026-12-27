@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    ContainerProperties, CoverageMask, EquipMask, GameEvent, GameMessageGroup, ItemType,
-    ObjectDescriptionFlag, PhysicsState, Placement, PropertyInstanceId, PropertyInt, S2CMessage,
-    Usable, WeenieError,
+    ContainerProperties, CoverageMask, EquipMask, GameEvent, GameMessageGroup, IconHighlight,
+    ItemType, ObjectDescriptionFlag, PhysicsState, Placement, PropertyInstanceId, PropertyInt,
+    S2CMessage, Usable, WeenieError,
 };
 use asheron_rs::gameactions::{
     InventoryDropItem, InventoryGetAndWieldItem, InventoryPutItemInContainer,
@@ -59,6 +59,7 @@ const ITEMS_CAPACITY: u32 = 0x2;
 pub(super) const VALUE: u32 = 0x8;
 const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
+const ICON_EFFECTS: u32 = 0x80;
 const COMBAT_USE: u32 = 0x200;
 const STACK_SIZE: u32 = 0x1000;
 const MAX_STACK_SIZE: u32 = 0x2000;
@@ -239,6 +240,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.usable.is_some(), USABLE)
         | when(definition.use_radius.is_some(), USE_RADIUS)
         | when(definition.target_kind.is_some(), TARGET_TYPE)
+        | when(definition.icon_effects.is_some(), ICON_EFFECTS)
         | when(definition.icon_overlay.is_some(), ICON_OVERLAY)
         | when(burden.is_some(), BURDEN);
     let mut behavior = ObjectDescriptionFlag::from_bits_retain(definition.behavior);
@@ -306,7 +308,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             useability: definition.usable.map(Usable::from_bits_retain),
             use_radius: definition.use_radius,
             target_type: definition.target_kind.map(ItemType::from_bits_retain),
-            effects: None,
+            effects: definition.icon_effects.map(IconHighlight::from_bits_retain),
             combat_use,
             structure: None,
             max_structure: None,
@@ -1213,6 +1215,7 @@ mod tests {
             target_kind: Some(ItemType::FOOD.bits()),
             icon_overlay: Some(0x10),
             icon_underlay: Some(0x11),
+            icon_effects: Some(IconHighlight::POISONED.bits()),
             items_capacity: Some(24),
             scale: Some(1.5),
             slots: Some(EquipMask::HEAD.bits()),
@@ -1243,6 +1246,7 @@ mod tests {
         assert_eq!(weenie.target_type, Some(ItemType::FOOD));
         assert_eq!(weenie.icon_overlay, Some(PackedDWORD(0x10)));
         assert_eq!(weenie.icon_underlay, Some(PackedDWORD(0x11)));
+        assert_eq!(weenie.effects, Some(IconHighlight::POISONED));
         assert_eq!(weenie.stack_size, Some(2));
         assert_eq!(weenie.burden, Some(150));
         assert_eq!(weenie.items_capacity, Some(24));
@@ -1250,6 +1254,39 @@ mod tests {
         assert_eq!(weenie.priority, Some(CoverageMask::HEAD));
         assert_eq!(weenie.combat_use, Some(CombatUse::Shield));
         assert_eq!(weenie.container_id, Some(ObjectId(7)));
+    }
+
+    /// Apart from the size of the stack and the cooldown, which are left out, this is what
+    /// retail sent in the captures.
+    #[test]
+    fn contract_items_are_as_in_retail() {
+        let contracts = temporary().into_iter().filter(|it| it.contract.is_some());
+        let numbers = contracts.map(|definition| {
+            let (class, contract) = (definition.class, definition.contract.unwrap());
+            let item = Item {
+                id: 0x8000_0000,
+                stack: Stack::new(definition, 1).unwrap(),
+                container: 0,
+                place: 0,
+            };
+            let sent = describe(&item, Place::In(7), 0);
+            let physics = sent.physics_description;
+            assert_eq!(physics.setup_id, Some(DataId(0x0200_00D5)));
+            assert_eq!(physics.sound_id, Some(DataId(0x2000_0014)));
+            assert_eq!(physics.physics_script_id, Some(DataId(0x3400_002B)));
+            let weenie = sent.weenie_description;
+            assert_eq!(weenie.header, 0x8_7098 & !(STACK_SIZE | MAX_STACK_SIZE));
+            assert_eq!(weenie.icon, PackedDWORD(0x6FD9));
+            assert_eq!(weenie.type_, ItemType::GEM);
+            assert_eq!(weenie.behavior.bits(), 0x12);
+            assert_eq!(weenie.value, Some(100));
+            assert_eq!(weenie.useability, Some(Usable::SOURCE_CONTAINED));
+            assert_eq!(weenie.target_type, Some(ItemType::CREATURE));
+            assert_eq!(weenie.effects, Some(IconHighlight::POISONED));
+            (class, contract)
+        });
+        let numbers: Vec<_> = numbers.collect();
+        assert_eq!(numbers, [(44900, 191), (44902, 192), (44907, 199)]);
     }
 
     #[test]

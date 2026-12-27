@@ -2,6 +2,10 @@
 
 use asheron_rs::enums::{ContractId, ContractStage, GameAction, GameEvent};
 use asheron_rs::gameevents::SocialSendClientContractTrackerTable;
+use gromnie_server_core::hand_ins::HandIn;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::store::Store;
 
 use super::items::*;
 use super::*;
@@ -47,4 +51,30 @@ pub fn contracts(received: &[Received]) -> Option<Vec<(u32, u32)>> {
         .collect();
     contracts.sort();
     Some(contracts)
+}
+
+/// The item for `HIDEOUT`.
+pub const HIDEOUT_ITEM: u32 = 44900;
+pub const HIDEOUT: u32 = ContractId::Contract191DrudgeHideout as u32;
+
+/// Store contracts for Ari until there are this many, with numbers that no client knows.
+/// Characters have stats, which this needs, once they entered the world.
+pub async fn fill(test: &Test, count: usize) {
+    let (store, ari) = (&test.store.inner, test.ari);
+    let has = store.tracked(ari).await.unwrap().contracts.len();
+    let stats = store.get_stats(ari).await.unwrap().unwrap();
+    let items = store.list_items(ari).await.unwrap();
+    let classes: Vec<_> = items.iter().map(|item| item.class).collect();
+    let definitions = by_class(store.item_definitions(&classes).await.unwrap());
+    let (inventory, _) = Inventory::new(items, &definitions);
+    for number in has..count {
+        let hand_in = HandIn {
+            deal: inventory.hand_in(None, &[]).unwrap().deal,
+            old_stats: stats.clone(),
+            stats: stats.clone(),
+            contract: Some(10_000 + number as u32),
+        };
+        assert!(store.hand_in(ari, &hand_in).await.unwrap().is_some());
+    }
+    assert_eq!(store.tracked(ari).await.unwrap().contracts.len(), count);
 }

@@ -243,7 +243,7 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
-    /// Use something: a book that the character carries, an NPC, a portal, a
+    /// Use something: a book or a contract that the character carries, an NPC, a portal, a
     /// door or the crystal of a house. The client waits until it's told that this is done, so there's always an answer.
     pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_use(action_data) else {
@@ -261,7 +261,11 @@ impl Connection {
                 outputs.extend(self.build_use_done(WeenieError::None));
                 outputs
             }
-            Ok(None) => self.use_object(now, target).await,
+            Ok(None) => match self.use_contract_item(target).await {
+                Ok(Some(outputs)) => outputs,
+                Ok(None) => self.use_object(now, target).await,
+                Err(reason) => self.build_use_done(reason),
+            },
             Err(reason) => self.build_use_done(reason),
         }
     }
