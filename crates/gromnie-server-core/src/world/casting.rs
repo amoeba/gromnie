@@ -258,8 +258,8 @@ impl Presence {
             self.work(state, now, cast)
         };
         let seen = match &landing {
-            // `State::launch` told everyone.
-            Landing::Failed(_) | Landing::Launched(_) => None,
+            // `State::launch` told everyone, and `show_enchanted` does once it's stored.
+            Landing::Failed(_) | Landing::Launched(_) | Landing::Enchanted => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
@@ -273,6 +273,19 @@ impl Presence {
             state.show_fight(&place, Some(self.character), &seen);
         }
         Some(landing)
+    }
+
+    /// Show the others near that a spell works on the character itself, once it's stored.
+    pub(crate) fn show_enchanted(&self, cast: &Cast) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let session = state.sessions.get(&self.character);
+        let Some(here) = session.map(|session| *session.body.position()) else {
+            return;
+        };
+        let seen = effect(self.character, cast.spell.script as i32, 0.0);
+        state.show_fight(&here, Some(self.character), &seen);
     }
 
     fn work(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {

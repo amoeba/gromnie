@@ -1254,11 +1254,14 @@ async fn logging_off_while_dead_ends_enchantments() {
 #[tokio::test]
 async fn nothing_lasts_if_it_cannot_be_stored() {
     let mut mage = Mage::ready(wizard(), &[]).await;
+    let mut bo = mage.watcher().await;
     mage.cast(INVULNERABILITY, mage.me).await;
     mage.test.store.failing.store(true, Ordering::Relaxed);
     let told = mage.wait(0.45).await;
     assert!(told.contains(&Error(WeenieError::ActionCancelled)));
     assert!(!told.iter().any(|it| matches!(it, Enchanted(..) | Says(..))));
+    let seen = answers(&bo.pushed());
+    assert!(!seen.contains(&Effect(mage.me, 0x16, 0.0)), "{seen:?}");
     assert_eq!(mage.wait(1.08).await, [Done(WeenieError::None)]);
     assert_eq!(mage.ari.conn.wakes_in(), None);
 }

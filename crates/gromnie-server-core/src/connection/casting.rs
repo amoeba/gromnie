@@ -210,6 +210,11 @@ impl Connection {
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
+        if let Some(presence) = &self.presence
+            && landing == Landing::Enchanted
+        {
+            presence.show_enchanted(cast);
+        }
         let (id, _) = self.actor_identity();
         // Mana comes first, then health.
         let mut outputs = self.drain_mailbox();
