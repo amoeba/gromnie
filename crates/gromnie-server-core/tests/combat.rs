@@ -1326,3 +1326,36 @@ async fn the_dead_do_nothing() {
     let seen = bo.pushed();
     assert!(motions(&seen, id).is_empty() && place(&seen, id).is_none());
 }
+
+/// Not even with what they carry, or their client would show them standing again.
+#[tokio::test]
+async fn the_dead_hold_on_to_their_weapon() {
+    let monster = killer();
+    let store = MemoryStore::new().with_monsters(vec![monster]);
+    let test = Test::with_store(store).await;
+    let axe = test.give(AXE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(axe, HAND)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    get_killed(&test.server, &mut ari);
+    let mut received = ari.send(put(axe, test.ari, 0)).await;
+    received.extend(ari.pushed());
+    let failed = events(
+        &received,
+        GameEvent::CharacterServerSaysAttemptFailed as u32,
+    );
+    assert_eq!(words(&[axe, WeenieError::YoureTooBusy as u32]), failed[0]);
+    assert!(free_motions(&received, test.ari).is_empty());
+    // They can once they're back.
+    pass(&test.server, &mut ari, 2);
+    ari.send(loaded()).await;
+    let received = ari.send(put(axe, test.ari, 0)).await;
+    assert!(
+        events(
+            &received,
+            GameEvent::CharacterServerSaysAttemptFailed as u32
+        )
+        .is_empty()
+    );
+}
