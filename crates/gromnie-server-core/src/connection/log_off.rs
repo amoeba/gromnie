@@ -91,6 +91,7 @@ impl Connection {
         }
         // This comes last, as the work before it can hold the character's lock.
         self.save_earned(id).await;
+        self.leave_corpse_behind(id).await;
     }
 
     fn forget_character(&mut self) {
@@ -169,6 +170,7 @@ impl Connection {
         async move {
             helper.save_played(id, played).await;
             helper.save_earned(id).await;
+            helper.leave_corpse_behind(id).await;
             let payloads = helper.encode_roster(&account).await.map_err(|err| {
                 helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
             });

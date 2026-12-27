@@ -154,16 +154,12 @@ impl SpellRecord {
     }
 
     /// The points of health that a bolt takes (ACE's `CalculateDamage` in
-    /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it.
-    pub(crate) fn damage(&self, roll: f64, critical: bool, skill: u32, resistance: f32) -> u32 {
+    /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it. A critical hit
+    /// adds half of `critical`: for monsters that's `most`, and for players `least`.
+    pub(crate) fn damage(&self, roll: f64, critical: u32, skill: u32, resistance: f32) -> u32 {
         let spare = f64::from(skill.saturating_sub(self.power));
         let bonus = f64::from(self.least) * spare / 1000.0;
-        let more = if critical {
-            0.5 * f64::from(self.most)
-        } else {
-            0.0
-        };
-        let whole = f64::from(self.points(roll)) + bonus + more;
+        let whole = f64::from(self.points(roll)) + bonus + 0.5 * f64::from(critical);
         (whole * f64::from(resistance)).round() as u32
     }
 
@@ -606,13 +602,14 @@ mod tests {
             [30.7, 37.7, 75.0]
         );
         assert_eq!(
-            [0.0, 0.999].map(|roll| wave.damage(roll, false, 1, 1.0)),
+            [0.0, 0.999].map(|roll| wave.damage(roll, 0, 1, 1.0)),
             [16, 31]
         );
         // Half of the most is 15.5, and 500 points are half of the least.
-        assert_eq!(wave.damage(0.0, true, 1, 1.0), 32);
-        assert_eq!(wave.damage(0.0, false, 501, 1.0), 24);
-        assert_eq!(wave.damage(0.0, false, 1, 0.66), 11);
+        assert_eq!(wave.damage(0.0, wave.most, 1, 1.0), 32);
+        assert_eq!(wave.damage(0.0, wave.least, 1, 1.0), 24);
+        assert_eq!(wave.damage(0.0, 0, 501, 1.0), 24);
+        assert_eq!(wave.damage(0.0, 0, 1, 0.66), 11);
     }
 
     #[test]

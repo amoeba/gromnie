@@ -197,6 +197,23 @@ impl Position {
         })
     }
 
+    /// As the client shows it on the map, such as "42.1N, 33.6E". `None` indoors.
+    pub(crate) fn coordinates(&self) -> Option<String> {
+        if self.is_indoors() {
+            return None;
+        }
+        let along = |landblock: u32, meters: f32, signs: [char; 2]| {
+            // A landblock is 192 m wide, and a unit of the map 240 m.
+            let along = (f64::from(landblock) * 192.0 + f64::from(meters)) / 240.0 - 101.95;
+            let sign = signs[usize::from(along < 0.0)];
+            format!("{:.1}{sign}", along.abs())
+        };
+        let [east, north] = self.landblock();
+        let [x, y, _] = self.origin;
+        let (north, east) = (along(north, y, ['N', 'S']), along(east, x, ['E', 'W']));
+        Some(format!("{north}, {east}"))
+    }
+
     pub(crate) fn is_indoors(&self) -> bool {
         self.cell & 0xFFFF >= 0x100
     }
@@ -1689,6 +1706,31 @@ mod tests {
         }
         let far = format!("{} 1 1 NaN 1 0", Position::HOLTBURG.cell);
         assert_eq!(Position::from_text(&far), None);
+    }
+
+    /// Where players died in the captures from Solclaim, Verdantine and Morningthaw, and
+    /// where they read that their corpse was.
+    #[test]
+    fn coordinates_are_those_that_retail_told() {
+        for (cell, x, y, text) in [
+            (0xA9B4_0022, 98.126, 24.735, "42.2N, 33.7E"),
+            (0xA9B4_0029, 122.81, 19.65, "42.1N, 33.8E"),
+            (0xA9B4_0024, 116.53, 77.44, "42.4N, 33.7E"),
+            (0xA9B4_0019, 86.13, 7.73, "42.1N, 33.6E"),
+            (0x2F2F_0022, 119.97, 33.36, "64.2S, 63.9W"),
+        ] {
+            let place = Position {
+                cell,
+                origin: [x, y, 0.0],
+                ..Position::HOLTBURG
+            };
+            assert_eq!(place.coordinates().as_deref(), Some(text));
+        }
+        let indoors = Position {
+            cell: 0xA9B4_0100,
+            ..Position::HOLTBURG
+        };
+        assert_eq!(indoors.coordinates(), None);
     }
 
     #[test]

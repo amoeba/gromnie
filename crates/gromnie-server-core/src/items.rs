@@ -15,6 +15,7 @@ pub mod books;
 pub mod deals;
 pub mod definitions;
 pub mod inscriptions;
+pub(crate) mod losses;
 pub mod moves;
 pub mod placements;
 pub mod store;

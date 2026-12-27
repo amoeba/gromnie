@@ -11,9 +11,11 @@ use std::sync::Arc;
 
 use asheron_rs::enums::EquipMask;
 
+use super::deals::PYREAL;
+use super::losses::Losses;
 use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
-    Spot, Stack, WORN, hand,
+    Spot, Stack, WORN, grouped, hand,
 };
 use crate::chests::Capacity;
 use crate::stamps::StampChange;
@@ -174,6 +176,20 @@ impl Move {
 /// Where the client has to show an item that was put somewhere: how many others
 /// of its kind are in front of it.
 pub type Position = usize;
+
+/// What a character loses to its corpse.
+#[derive(Debug)]
+pub(crate) struct Lost {
+    pub(crate) planned: Move,
+    /// The items that are in the corpse then.
+    pub(crate) whole: Vec<u32>,
+    /// The stacks of coins that are gone. The corpse has new ones.
+    pub(crate) spent: Vec<u32>,
+    /// The stacks that got smaller.
+    pub(crate) left: Vec<Item>,
+    /// As retail told it to the player.
+    pub(crate) message: String,
+}
 
 /// What a character carries.
 #[derive(Clone, Debug, Default)]
@@ -570,6 +586,87 @@ impl Inventory {
         Ok((self.plan(vec![(&item).into()]), item))
     }
 
+    /// Have the character lose these to its new corpse `to`: coins, and one of each item.
+    pub(crate) fn lose(&self, losses: &Losses, to: u32) -> Lost {
+        let mut lost = Vec::new();
+        let (mut whole, mut spent, mut left) = (Vec::new(), Vec::new(), Vec::new());
+        let mut message = Vec::new();
+        let theirs = |id: Option<u32>, item: &Item, amount: u32, place: usize| ChangedItem {
+            id,
+            amount,
+            container: 0,
+            place: place as u32,
+            theirs: true,
+            ..item.into()
+        };
+
+        let mut changed = Vec::new();
+        let mut owed = losses.coins;
+        let coins = self.items.iter().filter(|it| it.stack.class() == PYREAL);
+        for item in coins.clone() {
+            let paid = owed.min(item.stack.amount.into());
+            owed -= paid;
+            let mut item = item.clone();
+            item.stack.amount -= paid as u16;
+            match (paid, item.stack.amount) {
+                (0, _) => continue,
+                (_, 0) => spent.push(item.id),
+                _ => left.push(item.clone()),
+            }
+            changed.push((&item).into());
+        }
+        if let Some(coin) = coins.clone().next() {
+            let total = losses.coins - owed;
+            let mut rest = total;
+            while rest > 0 {
+                let amount = rest.min(coin.stack.definition.max_stack.max(1).into());
+                rest -= amount;
+                lost.push(theirs(None, coin, amount, lost.len()));
+            }
+            match total {
+                0 => {}
+                1 => message.push(coin.stack.definition.name.clone()),
+                _ => {
+                    let coins = coin.stack.definition.plural();
+                    message.push(format!("{} {coins}", grouped(total.into())));
+                }
+            }
+        }
+
+        let items = losses.items.iter().filter_map(|id| self.carried(*id).ok());
+        for item in items {
+            message.push(format!("your {}", item.stack.definition.name));
+            if item.stack.amount == 1 {
+                whole.push(item.id);
+                lost.push(theirs(Some(item.id), item, 1, lost.len()));
+                continue;
+            }
+            lost.push(theirs(None, item, 1, lost.len()));
+            let mut item = item.clone();
+            item.stack.amount -= 1;
+            changed.push((&item).into());
+            left.push(item);
+        }
+        changed.extend(lost);
+        let mut planned = self.plan(changed);
+        planned.to = Some(Recipient {
+            id: to,
+            before: Vec::new(),
+        });
+        let message = match message.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, others)) => format!("{}, and {last}", others.join(", ")),
+            None => String::new(),
+        };
+        Lost {
+            planned,
+            whole,
+            spent,
+            left,
+            message: format!("You've lost {message}!"),
+        }
+    }
+
     /// Put some of a stack on the ground, but not all. Returns the same as
     /// `split`.
     pub fn split_to_ground(
@@ -947,6 +1044,54 @@ mod tests {
     }
 
     const CHEST: u32 = 0x6000_0000;
+
+    #[test]
+    fn a_corpse_gets_what_its_character_loses() {
+        const CORPSE: u32 = 0x6100_0000;
+        let mut items = Items::default();
+        for (class, amount) in [
+            (PYREAL, 3),
+            (PYREAL, 25_000),
+            (PYREAL, 25_000),
+            (PYREAL, 25_000),
+            (DAGGER, 1),
+            (APPLE, 5),
+        ] {
+            items.give(OWNER, stack(class, amount)).unwrap();
+        }
+        let inventory = has(&items);
+        let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
+        let [few, full, part, rest, dagger, apples] = ids[..] else {
+            panic!("{ids:?}");
+        };
+        let losses = Losses {
+            coins: 37_502,
+            items: vec![dagger, apples],
+        };
+        let lost = inventory.lose(&losses, CORPSE);
+        let message = "You've lost 37,502 Pyreals, your Dagger, and your Apple!";
+        assert_eq!(lost.message, message);
+        assert_eq!((lost.whole, lost.spent), (vec![dagger], vec![few, full]));
+        let left = lost.left.iter().map(|item| (item.id, item.stack.amount));
+        assert!(left.eq([(part, 12_501), (apples, 4)]));
+        items.change(OWNER, &lost.planned).unwrap().unwrap();
+        let inside = [(PYREAL, 25_000), (PYREAL, 12_502), (DAGGER, 1), (APPLE, 1)];
+        let mut in_corpse = items.list(CORPSE);
+        in_corpse.sort_by_key(|item| item.place);
+        let in_corpse = in_corpse.iter().map(|item| (item.class, item.amount));
+        assert!(in_corpse.eq(inside));
+        let left = [(part, 12_501), (rest, 25_000), (apples, 4)];
+        let has = items.list(OWNER).into_iter();
+        assert!(has.map(|item| (item.id, item.amount)).eq(left));
+
+        // Someone else's items don't count, and one thing alone needs no comma.
+        let losses = Losses {
+            coins: 0,
+            items: vec![999, apples],
+        };
+        let lost = inventory.lose(&losses, CORPSE);
+        assert_eq!(lost.message, "You've lost your Apple!");
+    }
 
     fn filled(new: &[(u32, u16)]) -> Items {
         let mut items = Items::default();

@@ -299,6 +299,26 @@ mod tests {
         );
     }
 
+    /// Neither the first one to hit it, nor the last.
+    #[tokio::test]
+    async fn whoever_did_the_most_damage_may_open_the_corpse_first() {
+        let (world, _players, id) = world(&[1, 2, 3]).await;
+        let mut state = world.lock();
+        for (player, damage) in [(1, 10), (2, 20), (3, 12)] {
+            state.hurt_monster(0.0, player, id, damage);
+        }
+        drop(state);
+        world.expire(2.0);
+        let state = world.lock();
+        let corpse = 0x6000_0000;
+        assert_eq!(
+            state.corpses.get(corpse).unwrap().killer.as_deref(),
+            Some("P2")
+        );
+        let may_loot = |player| state.corpses.may_loot(2.0, player, corpse).is_ok();
+        assert_eq!([1, 2, 3].map(may_loot), [false, true, false]);
+    }
+
     #[test]
     fn what_a_monster_got_back_counts_against_everyone() {
         let mut harm = Harm::default();

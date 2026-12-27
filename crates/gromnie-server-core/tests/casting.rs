@@ -11,11 +11,13 @@ use asheron_rs::enums::{
     ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
     EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
     PhysicsState, PropertyBool, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleVictimNotificationEventOther,
-    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
-    MagicPurgeEnchantments, MagicRemoveEnchantment, MagicUpdateEnchantment,
+    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
+    ItemUseDone, LoginPlayerDescription, MagicPurgeEnchantments, MagicRemoveEnchantment,
+    MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
@@ -889,16 +891,239 @@ async fn some_spells_cannot_be_cast() {
     assert_eq!(mage.cast(HEAL_SELF, me).await, tired);
 }
 
+fn refusals(received: &[Received]) -> Vec<(WeenieErrorWithString, String)> {
+    let is_refusal = |event: &[u8]| {
+        event[8..12] == (GameEvent::CommunicationWeenieErrorWithString as u32).to_le_bytes()
+    };
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let refusals = events.filter(|(_, event)| is_refusal(event));
+    let refusals = refusals.map(|(_, event)| read(&event[12..]));
+    refusals
+        .map(|it: CommunicationWeenieErrorWithString| (it.type_, it.text))
+        .collect()
+}
+
+fn pk_lite() -> Vec<u8> {
+    action(GameAction::CharacterEnterPKLite, &[])
+}
+
+impl Mage {
+    /// Ready to cast spells at Bo, who's 2 m north. If they are killers, both are
+    /// Player Killers Lite.
+    async fn facing_bo(theirs: CharacterStats, are_killers: bool) -> (Self, Player, u32) {
+        let mut mage = Self::new(wizard(), &[]).await;
+        let id = mage.test.server.add("bo", "Bo").await;
+        let store = &mage.test.store.inner;
+        store.save_stats(id, &theirs).await.unwrap();
+        let mut bo = mage.test.server.enter("bo", id).await;
+        bo.send(loaded()).await;
+        let [x, y, z] = SPAWN;
+        bo.send(stand_at(1, [x, y + 2.0, z])).await;
+        if are_killers {
+            for player in [&mut mage.ari, &mut bo] {
+                player.send(pk_lite()).await;
+                player.wake().await;
+            }
+        }
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        bo.pushed();
+        (mage, bo, id)
+    }
+}
+
+/// Someone with this much health of 505, so nothing kills them by accident.
+fn healthy(health: u32) -> CharacterStats {
+    let mut stats = CharacterStats::new();
+    stats.attributes[1].innate = 1000;
+    stats.vitals[0].current = health;
+    stats
+}
+
+/// What both read is what retail sent.
 #[tokio::test]
-async fn other_players_are_no_targets_yet() {
-    let mut mage = Mage::ready(wizard(), &[]).await;
-    let id = mage.test.server.add("bo", "Bo").await;
-    let mut bo = mage.test.server.enter("bo", id).await;
+async fn killers_can_harm_each_other() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    mage.cast(HARM_OTHER, id).await;
+    bo.pushed();
+    let told = mage.wait(0.5).await;
+    let [
+        Vital(CurVitalId::CurrentMana, 40),
+        Says(MAGIC, text),
+        Stands(..),
+        Effect(on, script, 0.0),
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*on, id);
+    let taken = number(
+        text,
+        "With Harm Other I you drain ",
+        " points of health from Bo.",
+    );
+    assert!((4..=6).contains(&taken), "{taken}");
+    let text = format!("Ari casts Harm Other I and drains {taken} points of your health.");
+    let seen = answers(&bo.pushed());
+    let expected = [
+        Vital(CurVitalId::CurrentHealth, 400 - taken),
+        Says(MAGIC, text),
+        Effect(id, *script, 0.0),
+    ];
+    assert_eq!(seen[..3], expected, "{seen:?}");
+}
+
+#[tokio::test]
+async fn killers_can_drain_health_from_each_other() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    mage.cast(DRAIN_HEALTH, id).await;
+    bo.pushed();
+    let told = answers(&mage.ari.wake().await);
+    let end = " points of health due to casting Drain Health Other I on Bo";
+    let is_gain = |it: &&Answer| matches!(it, Says(_, text) if text.ends_with(end));
+    assert!(told.iter().any(|it| is_gain(&it)), "{told:?}");
+    let seen = answers(&bo.pushed());
+    let [
+        Vital(CurVitalId::CurrentHealth, left),
+        Says(MAGIC, text),
+        ..,
+    ] = &seen[..]
+    else {
+        panic!("{seen:?}");
+    };
+    let end = " points of health due to Ari casting Drain Health Other I on you";
+    assert_eq!(number(text, "You lose ", end), 400 - left);
+}
+
+#[tokio::test]
+async fn a_shock_wave_hits_another_killer() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    let wave = mage.launch(id).await;
+    let seen = answers(&bo.pushed());
+    assert!(seen.contains(&Flies(wave)), "{seen:?}");
+    let told = answers(&mage.ari.wake().await);
+    let Some(Says(MAGIC, text)) = told.last() else {
+        panic!("{told:?}");
+    };
+    let (critical, hit) = match text.strip_prefix("Critical hit! ") {
+        Some(hit) => ("Critical hit! ", hit),
+        None => ("", &**text),
+    };
+    // It depends on how much of the health it is.
+    let is_hard = hit.starts_with("You bash ");
+    let [own, theirs] = [["graze", "grazes"], ["bash", "bashes"]][usize::from(is_hard)];
+    let start = format!("You {own} Bo for ");
+    let damage = number(hit, &start, " points with Shock Wave I.");
+    let seen = answers(&bo.pushed());
+    let text = format!("{critical}Ari {theirs} you for {damage} points with Shock Wave I.");
+    let expected = [
+        Bursts(wave),
+        Effect(wave, 5, 0.0),
+        Effect(id, 0x5F, 1.0),
+        Vital(CurVitalId::CurrentHealth, 400 - damage),
+        Says(MAGIC, text),
+    ];
+    assert_eq!(seen, expected);
+}
+
+/// The one who resists reads about it too, and both hear it.
+#[tokio::test]
+async fn killers_can_resist_spells() {
+    let mut stats = healthy(400);
+    // Magic Defense comes from focus and self.
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 100_000;
+    }
+    for spell in [HARM_OTHER, SHOCK_WAVE] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(stats.clone(), true).await;
+        mage.cast(spell, id).await;
+        let mut told = answers(&mage.ari.wake().await);
+        if spell == SHOCK_WAVE {
+            told = answers(&mage.ari.wake().await);
+        }
+        let text = "Bo resists your spell";
+        assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+        assert!(told.contains(&Sound(id, Sound::ResistSpell)), "{told:?}");
+        let seen = answers(&bo.pushed());
+        let text = "You resist the spell cast by Ari";
+        assert!(seen.contains(&Says(MAGIC, text.into())), "{seen:?}");
+        assert!(seen.contains(&Sound(id, Sound::ResistSpell)), "{seen:?}");
+        assert!(!seen.iter().any(|it| matches!(it, Vital(..))), "{seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn spells_can_kill_another_killer() {
+    for spell in [HARM_OTHER, SHOCK_WAVE] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(1), true).await;
+        mage.cast(spell, id).await;
+        let mut told = answers(&mage.ari.wake().await);
+        if spell == SHOCK_WAVE {
+            told = answers(&mage.ari.wake().await);
+        }
+        let kills = told.iter().filter(|it| matches!(it, Kills(_)));
+        assert_eq!(kills.count(), 1, "{told:?}");
+        let seen = answers(&bo.pushed());
+        assert!(seen.contains(&Dies(id)), "{seen:?}");
+        assert!(!seen.iter().any(|it| matches!(it, Says(..))), "{seen:?}");
+    }
+}
+
+/// The lifestone protects them, although they're ready for the next fight.
+#[tokio::test]
+async fn spells_do_nothing_to_those_who_just_died() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(1), true).await;
+    mage.cast(HARM_OTHER, id).await;
+    mage.ari.wake().await;
+    mage.ari.wake().await;
+    mage.pass(2);
+    bo.pushed();
     bo.send(loaded()).await;
+    bo.woken().await;
+    let [x, y, z] = SPAWN;
+    bo.send(stand_at(2, [x, y + 2.0, z])).await;
+    bo.send(pk_lite()).await;
+    bo.wake().await;
     mage.ari.pushed();
-    let text = "Harm Other I cannot be cast on Bo.".into();
+    let begins = mage.cast(HARM_OTHER, id).await;
+    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+    bo.pushed();
+    let told = answers(&mage.ari.wake().await);
+    assert!(told.contains(&Effect(id, 0x33, 1.0)), "{told:?}");
+    assert!(!told.iter().any(|it| matches!(it, Says(..))), "{told:?}");
+    let seen = answers(&bo.pushed());
+    let error = Error(WeenieError::LifestoneMagicProtectsYou);
+    assert!(seen.contains(&error), "{seen:?}");
+    assert!(!seen.iter().any(|it| matches!(it, Vital(..))), "{seen:?}");
+}
+
+/// As in ACE, that's only refused once the spell would work, and costs mana.
+#[tokio::test]
+async fn nobody_can_harm_other_players() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    let begins = mage.cast(HARM_OTHER, id).await;
+    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+    bo.pushed();
+    let told = mage.ari.wake().await;
+    let own = WeenieErrorWithString::YouFailToAffectYouAreNotPK;
+    assert_eq!(refusals(&told), [(own, "Bo".into())]);
+    let told = answers(&told);
+    assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
+    let seen = bo.pushed();
+    let theirs = WeenieErrorWithString::FailsToAffectYouTheyAreNotPK;
+    assert_eq!(refusals(&seen), [(theirs, "Ari".into())]);
+    let seen = answers(&seen);
+    assert!(!seen.iter().any(|it| matches!(it, Vital(..) | Effect(..))));
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+/// Players have no armor yet that it could weaken.
+#[tokio::test]
+async fn players_are_no_targets_for_imperil() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    let text = "Imperil Other I cannot be cast on Bo.".into();
     let refused = [Status(text), Done(WeenieError::None)];
-    assert_eq!(mage.cast(HARM_OTHER, id).await, refused);
+    assert_eq!(mage.cast(IMPERIL, id).await, refused);
     assert_eq!(answers(&bo.pushed()), []);
 }
 
