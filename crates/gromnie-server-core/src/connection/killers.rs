@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use asheron_rs::enums::{ChatFragmentType, PropertyInt, Sound, WeenieError};
+use asheron_rs::enums::{PropertyInt, Sound, WeenieError};
 use asheron_rs::messages::s2c::QualitiesUpdateInt;
 use asheron_rs::types::ObjectId;
 
@@ -54,9 +54,7 @@ impl Connection {
         });
         // If they were ready to fight, the client is told first that they aren't.
         outputs.extend(self.drain_mailbox());
-        outputs.extend(self.build_own_turning(&start.state));
-        let (_, name) = self.actor_identity();
-        outputs.extend(self.build_looks_for_fight(&name));
+        outputs.extend(self.build_start(&start));
         outputs
     }
 
@@ -74,11 +72,6 @@ impl Connection {
             Some(Err(reason)) => self.build_error(reason),
             None => Vec::new(),
         }
-    }
-
-    pub(super) fn build_looks_for_fight(&mut self, name: &str) -> Vec<Vec<u8>> {
-        let text = format!("{name} is looking for a fight!");
-        self.build_typed_textbox_string(&text, ChatFragmentType::Recall)
     }
 
     /// Tell the client that someone's status changed. `number` is that of the change.

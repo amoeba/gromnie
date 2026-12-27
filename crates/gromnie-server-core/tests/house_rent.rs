@@ -212,6 +212,17 @@ async fn the_crystal_tells_whether_the_rent_is_paid() {
     assert_eq!(text, "This house is available for purchase.\n");
 }
 
+#[tokio::test]
+async fn nobody_recalls_to_a_house_that_is_lost_by_now() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    settlement.server.wait(30 * DAY);
+    let received = ari.act(RECALL, &[]).await;
+    let error = WeenieError::YouMustOwnHouseToUseCommand as u32;
+    assert_eq!(errors(&received), [error]);
+    assert_eq!(settlement.owned().await, []);
+}
+
 /// The messages are those of 8 logins in the captures.
 #[tokio::test]
 async fn an_owner_who_does_not_pay_loses_the_house() {
