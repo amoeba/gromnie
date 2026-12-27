@@ -82,9 +82,10 @@ impl Bolt {
         BOLTS.iter().find(|bolt| bolt.class == class)
     }
 
-    /// What the caster reads that this does to someone, if it takes this share of their
-    /// health: `GetAttackVerb` in ACE's `Strings.cs`. The captures have all four.
-    pub(crate) fn verb(share: f64) -> &'static str {
+    /// What the caster reads that this much damage does to someone who can have `health`:
+    /// `GetAttackVerb` in ACE's `Strings.cs`. The captures have all four.
+    pub(crate) fn verb(damage: u32, health: u32) -> &'static str {
+        let share = f64::from(damage) / f64::from(health);
         if share > 0.5 {
             "crush"
         } else if share > 0.25 {
@@ -174,7 +175,7 @@ mod tests {
 
     #[test]
     fn words_depend_on_the_share_of_the_health() {
-        let verbs = [0.1, 0.25, 0.5, 0.51].map(Bolt::verb);
-        assert_eq!(verbs, ["graze", "bash", "smash", "crush"]);
+        let verbs = [20, 21, 50, 51, 100, 101].map(|damage| Bolt::verb(damage, 200));
+        assert_eq!(verbs, ["graze", "bash", "bash", "smash", "smash", "crush"]);
     }
 }

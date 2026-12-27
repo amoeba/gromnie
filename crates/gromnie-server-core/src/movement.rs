@@ -1520,6 +1520,32 @@ mod tests {
     }
 
     #[test]
+    fn what_is_ahead_can_be_in_the_next_landblock() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        // From the edges in the north, west, south and east, looking there
+        let cases = [
+            ([100.0, 191.5], [1.0, 0.0], 0xA9B5, [100.0, 0.7]),
+            ([0.5, 100.0], [half, half], 0xA8B4, [191.3, 100.0]),
+            ([100.0, 0.5], [0.0, 1.0], 0xA9B3, [100.0, 191.3]),
+            ([191.5, 100.0], [half, -half], 0xAAB4, [0.7, 100.0]),
+        ];
+        for ([x, y], [w, z], block, expected) in cases {
+            let here = Position::new(0xA9B4_0001, [x, y, 94.0], [w, 0.0, 0.0, z]).unwrap();
+            let ahead = here.ahead(1.2, 0.5);
+            assert_eq!(ahead.cell >> 16, block);
+            for (v, expected) in ahead.origin.into_iter().zip(expected) {
+                assert!((v - expected).abs() < 0.001, "{ahead:?}");
+            }
+            assert!((here.distance(&ahead) - 1.3).abs() < 0.001, "{ahead:?}");
+            assert!(here.angle_to(&ahead) < 0.001);
+        }
+        let inside = Position::new(0xA9B4_0100, [0.5, 1.0, 94.0], [half, 0.0, 0.0, half]);
+        let ahead = inside.unwrap().ahead(1.2, 0.0);
+        assert_eq!(ahead.cell, 0xA9B4_0100);
+        assert!((ahead.origin[0] + 0.7).abs() < 0.001, "{ahead:?}");
+    }
+
+    #[test]
     fn sides_are_seen_from_the_one_who_was_hit() {
         // A drudge in a capture faced almost north, and the player was at its left
         // and behind it.

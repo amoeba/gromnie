@@ -6,7 +6,6 @@ use asheron_rs::enums::{AttackHeight, Sound};
 
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, is_due};
-use super::monsters::share;
 use super::{Presence, State};
 use crate::bolts::{Bolt, Path, path};
 use crate::combat::{hit_chance, splatter};
@@ -171,7 +170,7 @@ impl State {
         let news = if hurt.is_fatal {
             Fight::Killed(describe_kill(&monster.name, kind, is_critical, roll()))
         } else {
-            let verb = Bolt::verb(f64::from(share(damage, monster.max_health)));
+            let verb = Bolt::verb(damage, monster.max_health);
             let critical = if is_critical { "Critical hit! " } else { "" };
             Fight::Magic(format!(
                 "{critical}You {verb} {} for {damage} points with {}.",
