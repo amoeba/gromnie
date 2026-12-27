@@ -587,6 +587,22 @@ async fn putting_the_weapon_away_ends_the_fight() {
     assert_eq!(modes(&received), [CombatMode::NON_COMBAT.bits() as i32]);
 }
 
+/// Clients only ask for these with a bow or a wand, which nobody can fight with yet.
+#[tokio::test]
+async fn nobody_shoots_or_casts_with_an_axe() {
+    let test = Test::new().await;
+    let axe = test.give(AXE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(axe, HAND)).await;
+    for mode in [CombatMode::MISSLE, CombatMode::MAGIC] {
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        let received = ari.send(change_mode(mode)).await;
+        let stance = &free_motions(&received, test.ari)[0].stance;
+        assert_eq!(*stance, StanceMode::NonCombat);
+        assert_eq!(modes(&received), [CombatMode::NON_COMBAT.bits() as i32]);
+    }
+}
+
 /// The combat modes that the server set.
 fn modes(received: &[Received]) -> Vec<i32> {
     let ints = all::<QualitiesPrivateUpdateInt>(received, INT).into_iter();

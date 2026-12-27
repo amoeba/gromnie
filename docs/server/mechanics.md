@@ -82,7 +82,7 @@ What's still missing:
 - Worcer, whose own quest led players to the cave.
 - The cave's monsters (Blood Shreths and a Hunter Shreth), its four chests, and the
   Armory Door in front of the axe. The way to the axe is open.
-- The axe's inscription by its maker, its colors, and what it does as a weapon.
+- The axe's inscription by its maker, its colors, and what examining it shows about its damage.
 - Bound items staying with someone who dies, as nobody can die yet.
 - What other quests need: a limit to how often someone can ever take an item, stamps
   from anything else than taking an item or an NPC, such as doors, portals and killing

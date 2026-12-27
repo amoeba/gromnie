@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use asheron_rs::enums::{
-    AttackHeight, Command, DamageLocation, DamageType, EquipMask, WeenieError,
+    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, WeenieError,
 };
 
 use super::examine::roll;
@@ -621,17 +621,17 @@ impl Presence {
         }
     }
 
-    /// Get ready to fight with what the character holds, or stop that.
-    pub(crate) fn change_stance(&self, now: f64, fights: bool) {
+    /// Get ready to fight with what the character holds, or stop that. If that isn't
+    /// the `mode` that the client asked for, they stay at peace.
+    pub(crate) fn change_stance(&self, now: f64, mode: CombatMode) {
         self.in_fight(|session| {
-            let stance = match fights {
-                true => session.stance_with_held(),
-                false => Stance::Peace,
-            };
+            let held = Some(session.stance_with_held());
+            let stance = held.filter(|stance| stance.mode() == mode);
+            let stance = stance.unwrap_or(Stance::Peace);
             if !stance.fights() {
                 session.give_up();
             }
-            session.change_stance(stance, stance.fights() != fights);
+            session.change_stance(stance, stance.mode() != mode);
         });
         if let Some(mut state) = self.world() {
             state.announce(self.character, now);
@@ -660,8 +660,9 @@ impl Presence {
         let here = &body.position;
         let monster = state.monsters.in_sight(here, &self.seen_monsters, target);
         let is_near = monster.is_some_and(|(monster, _)| here.can_charge(&monster.position));
-        let can_fight =
-            body.motion.stance.is_melee() && !body.hidden && session.leaves_at.is_none();
+        let can_fight = body.motion.stance.mode() == CombatMode::MELEE
+            && !body.hidden
+            && session.leaves_at.is_none();
         if refusal.is_some() || !is_near || !can_fight {
             if session.attack.is_some() {
                 session.stop_attacking();
@@ -752,7 +753,7 @@ mod tests {
         world.load_monsters(&store).await.unwrap();
         let mut player = enter(&world, 1);
         player.look(0.0);
-        player.change_stance(0.0, true);
+        player.change_stance(0.0, CombatMode::MELEE);
         player.look(0.0);
         (world, player, id)
     }
@@ -859,8 +860,8 @@ mod tests {
         let mut swings = 0;
         for step in 0..100 {
             let now = f64::from(step) * 0.1;
-            player.change_stance(now, false);
-            player.change_stance(now, true);
+            player.change_stance(now, CombatMode::NON_COMBAT);
+            player.change_stance(now, CombatMode::MELEE);
             player.attack(now, id, AttackHeight::High, 1.0);
             world.expire(now);
             swings += count(&fights(&mut player, now), is_swing);
@@ -950,7 +951,7 @@ mod tests {
         world.load_monsters(&store).await.unwrap();
         let mut player = enter(&world, 1);
         player.look(0.0);
-        player.change_stance(0.0, true);
+        player.change_stance(0.0, CombatMode::MELEE);
         player.attack(0.0, ids[0], AttackHeight::High, 0.0);
         player.attack(0.1, ids[1], AttackHeight::High, 0.0);
         assert_eq!(swings_at(&mut player, 0.1), ids[..1]);
@@ -1091,7 +1092,7 @@ mod tests {
         let (_, state) = player.log_off(0.1).unwrap();
         assert!(!state.motion.stance.fights());
         player.attack(0.2, id, AttackHeight::High, 1.0);
-        player.change_stance(0.2, true);
+        player.change_stance(0.2, CombatMode::MELEE);
         world.expire(2.0);
         assert_eq!(fights(&mut player, 2.0), cancelled);
     }
