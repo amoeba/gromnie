@@ -35,7 +35,7 @@ impl Connection {
             stats.gain_experience(earned);
             (before.0, stats.total_experience - before.1)
         };
-        let Some((stats, (granted, gained))) = self.update_stats(id, change).await else {
+        let Some((stats, (before, gained))) = self.update_stats(id, change).await else {
             self.world.return_earned(id, earned);
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
@@ -43,6 +43,9 @@ impl Connection {
         self.show_stats(&stats);
         // What an NPC gave is stored already, but the client may not know about it yet.
         let untold = self.flow.talks.iter().map(Talk::untold).sum();
+        // That can have lifted them over a level that they were granted.
+        let granted = self.flow.talks.iter().map(|talk| talk.granted);
+        let granted = granted.fold(before, u32::max);
         let told = stats.without_experience(untold, granted);
         let old_level = told.without_experience(gained, granted).level;
         self.build_gain(gained, old_level, &told)

@@ -45,7 +45,7 @@ pub(crate) struct Talk {
     /// a reward, nobody needs them.
     last: CharacterStats,
     /// The player's `granted_level` before the first reward that isn't told in full.
-    granted: u32,
+    pub(super) granted: u32,
 }
 
 /// Something that the client is told.

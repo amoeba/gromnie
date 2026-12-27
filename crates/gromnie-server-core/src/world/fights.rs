@@ -350,7 +350,10 @@ impl Session {
         let repeats = !self.attacks_once && !is_over;
         if let Some(mut attack) = self.attack.take() {
             let again = repeats.then(|| attack.order.clone());
-            let next = attack.next.take().or(again);
+            let target = attack.order.target;
+            let next = attack.next.take();
+            let next = next.filter(|next| !is_over || next.target != target);
+            let next = next.or(again);
             self.attack = next.filter(|_| !attack.is_cancelled).map(|order| Attack {
                 stage: Stage::Waiting(at + f64::from(order.power)),
                 order,
@@ -904,6 +907,18 @@ mod tests {
         }
         // Each takes 1.1 s, and then 1 s for the power.
         assert_eq!(swings, 5);
+    }
+
+    #[tokio::test]
+    async fn nobody_attacks_a_dead_monster_that_they_asked_to_attack_again() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.attack(0.0, id, AttackHeight::High, 0.0);
+        player.attack(0.1, id, AttackHeight::Low, 0.0);
+        world.lock().hurt_monster(0.2, 2, id, u32::MAX);
+        world.expire(1.4);
+        let seen = fights(&mut player, 1.4).into_iter();
+        let done = seen.filter(|it| matches!(it, Fight::Done(_)));
+        assert_eq!(done.collect::<Vec<_>>(), [Fight::Done(None)]);
     }
 
     #[tokio::test]

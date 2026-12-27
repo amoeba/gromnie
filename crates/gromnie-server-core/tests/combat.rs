@@ -4,8 +4,10 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::task::{Context, Waker};
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, DamageType, GameAction, GameEvent,
@@ -26,12 +28,13 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
 use common::items::{
-    BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, put, read, stand_at, wear,
+    APPLE, BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, give, put, read, stand_at,
+    wanting, wear,
 };
 use common::looks::{self, CHOICE, Choice};
 use common::*;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::store::{MemoryStore, Store};
 
 const MOTION: u32 = 0xF74C;
 const SOUND: u32 = 0xF750;
@@ -1025,4 +1028,56 @@ async fn experience_waits_for_the_next_visit_if_it_could_not_be_stored() {
     assert_eq!(experience(&ari.woken().await), [2000]);
     let stats = server.store.get_stats(id).await.unwrap().unwrap();
     assert_eq!(stats.total_experience, 2000);
+}
+
+/// The store can take long, and the client can leave in the meantime.
+#[tokio::test]
+async fn a_player_can_disconnect_while_their_experience_is_stored() {
+    let (store, server, mut ari, id) = unpaid().await;
+    store.failing_saves.store(false, Ordering::Relaxed);
+    store.hanging_stats.store(true, Ordering::Relaxed);
+    ari.start_log_off().await;
+    ari.pushed();
+    store.hanging_stats.store(false, Ordering::Relaxed);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut closed = pin!(ari.conn.close());
+    let mut polls = 0..100;
+    assert!(polls.any(|_| closed.as_mut().poll(&mut context).is_ready()));
+    let stats = server.store.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 2000);
+}
+
+/// Otherwise the new client wouldn't hear about it.
+#[tokio::test]
+async fn a_replaced_client_leaves_experience_to_the_new_one() {
+    let (store, server, mut old, id) = unpaid().await;
+    let mut new = server.enter("ari", id).await;
+    store.failing_saves.store(false, Ordering::Relaxed);
+    old.conn.close().await;
+    assert_eq!(experience(&new.woken().await), [2000]);
+}
+
+/// An operator gave them a level, and an NPC experience that they don't know of yet.
+#[tokio::test]
+async fn a_kill_during_a_talk_is_no_reason_to_reach_a_level_again() {
+    let mut npc = wanting(APPLE, 2000);
+    npc.emotes[1].delay = 60.0;
+    let monster = MonsterRecord {
+        health: 1,
+        experience: 2000,
+        ..dummy()
+    };
+    let store = MemoryStore::new().with_npcs(vec![npc.clone()]);
+    let test = Test::with_store(store.with_monsters(vec![monster.clone()])).await;
+    let apple = test.give(APPLE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    let mut stats = test.store.get_stats(test.ari).await.unwrap().unwrap();
+    stats.level = 3;
+    test.store.save_stats(test.ari, &stats).await.unwrap();
+    ari.send(give(npc.id, apple, 1)).await;
+    let received = kill(&test.server, &mut ari, monster.id).await;
+    assert_eq!(experience(&received), [3000]);
+    let ints = all::<QualitiesPrivateUpdateInt>(&received, INT);
+    assert!(ints.iter().all(|it| it.key != PropertyInt::Level));
 }
