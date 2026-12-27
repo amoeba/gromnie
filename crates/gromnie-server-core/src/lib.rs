@@ -90,6 +90,7 @@ pub mod fixtures;
 mod fragments;
 pub mod hand_ins;
 pub mod handshake;
+mod healing;
 pub mod houses;
 pub mod items;
 mod killers;

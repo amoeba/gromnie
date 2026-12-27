@@ -63,6 +63,8 @@ const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
 const ICON_EFFECTS: u32 = 0x80;
 const COMBAT_USE: u32 = 0x200;
+const STRUCTURE: u32 = 0x400;
+const MAX_STRUCTURE: u32 = 0x800;
 const STACK_SIZE: u32 = 0x1000;
 const MAX_STACK_SIZE: u32 = 0x2000;
 const CONTAINER: u32 = 0x4000;
@@ -229,6 +231,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(parent.is_some(), PARENT)
         | when(spot.is_some(), POSITION);
     let combat_use = definition.combat_use.and_then(|n| n.try_into().ok());
+    let uses = stack.uses();
     let value = Some(stack.value()).filter(|value| *value > 0);
     let header = when(value.is_some(), VALUE)
         | when(container.is_some(), CONTAINER)
@@ -237,6 +240,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.slots.is_some(), VALID_SLOTS)
         | when(definition.coverage.is_some(), COVERAGE)
         | when(combat_use.is_some(), COMBAT_USE)
+        | when(uses.is_some(), STRUCTURE | MAX_STRUCTURE)
         | when(is_stack, STACK_SIZE | MAX_STACK_SIZE)
         | when(definition.items_capacity.is_some(), ITEMS_CAPACITY)
         | when(definition.plural.is_some(), PLURAL_NAME)
@@ -314,8 +318,8 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             target_type: definition.target_kind.map(ItemType::from_bits_retain),
             effects: definition.icon_effects.map(IconHighlight::from_bits_retain),
             combat_use,
-            structure: None,
-            max_structure: None,
+            structure: uses.map(|(left, _)| left),
+            max_structure: uses.map(|(_, max)| max),
             stack_size: is_stack.then_some(stack.amount),
             max_stack_size: is_stack.then_some(definition.max_stack),
             container_id: container,
@@ -1196,6 +1200,19 @@ impl Connection {
         self.build_ui_message(S2CMessage::ItemServerSaysRemove as u32, &payload)
     }
 
+    /// Tell the client how often an item can still be used.
+    pub(super) fn build_uses(&mut self, item: &Item) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.item_sequences.entry(item.id).or_default().uses;
+        *sequence = sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&QualitiesUpdateInt {
+            sequence: *sequence,
+            object_id: ObjectId(item.id),
+            key: PropertyInt::Structure,
+            value: item.stack.uses().map_or(0, |(left, _)| left.into()),
+        });
+        self.build_ui_message(S2CMessage::QualitiesUpdateInt as u32, &payload)
+    }
+
     pub(super) fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item.id).or_default().amount;
         *sequence = sequence.wrapping_add(1);
@@ -1303,6 +1320,45 @@ mod tests {
         });
         let numbers: Vec<_> = numbers.collect();
         assert_eq!(numbers, [(44900, 191), (44902, 192), (44907, 199)]);
+    }
+
+    /// This is what retail sent about Handy Healing Kits in the captures.
+    #[test]
+    fn healing_kits_are_as_in_retail() {
+        let mut all = temporary().into_iter();
+        let kit = all.find(|it| it.class == 628).unwrap();
+        let mut item = Item {
+            id: 0x8000_0000,
+            stack: Stack::new(kit, 1).unwrap(),
+            container: 0,
+            place: 0,
+        };
+        for (uses, left, value) in [
+            (None, 20, Some(10)),
+            (Some(19), 19, Some(9)),
+            (Some(1), 1, None),
+        ] {
+            item.stack.uses = uses;
+            let sent = describe(&item, Place::In(7), 0);
+            let physics = sent.physics_description;
+            assert_eq!(physics.flags, SETUP | ANIMATION_FRAME);
+            assert_eq!(physics.setup_id, Some(DataId(0x0200_02FA)));
+            let weenie = sent.weenie_description;
+            let without_value = 0x28_4C10;
+            let flag = if value.is_some() { VALUE } else { 0 };
+            assert_eq!(weenie.header, without_value | flag);
+            assert_eq!(weenie.icon, PackedDWORD(0x32EF));
+            assert_eq!(weenie.type_, ItemType::MISC);
+            assert_eq!(weenie.behavior.bits(), 0x1_0012);
+            assert_eq!(weenie.value, value);
+            assert_eq!(weenie.useability.map(|it| it.bits()), Some(0x22_0008));
+            assert_eq!(weenie.target_type, Some(ItemType::CREATURE));
+            assert_eq!(
+                (weenie.structure, weenie.max_structure),
+                (Some(left), Some(20))
+            );
+            assert_eq!(weenie.burden, Some(50));
+        }
     }
 
     /// This is what retail sent about those of higher levels, apart from the value.

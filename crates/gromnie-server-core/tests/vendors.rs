@@ -119,6 +119,7 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0006, 377, "Potion of Healing", Some(170), Some(1)),
             (0x7F00_0007, 378, "Stamina Potion", Some(75), Some(1)),
             (0x7F00_0008, 379, "Mana Potion", Some(170), Some(1)),
+            (0x7F00_0009, 628, "Handy Healing Kit", Some(10), None),
         ]
     );
 }

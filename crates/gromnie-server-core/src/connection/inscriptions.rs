@@ -1,14 +1,15 @@
 //! Inscribing items, and what an item looks like up close.
 
-use asheron_rs::enums::{ObjectDescriptionFlag, PropertyInt, PropertyString};
+use asheron_rs::enums::{ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString};
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::PackableList;
 
 use super::Connection;
-use super::examine::{SPELL_BOOK, int, properties};
+use super::examine::{SPELL_BOOK, int, properties, with_floats};
 use super::items::parse;
 use super::spells::layered;
+use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::{Definition, Stack, is_item_id};
 use crate::protocol;
@@ -24,6 +25,11 @@ pub(super) struct ItemSheet {
     /// How many pages a book has, and can have. The second is what the client is told
     /// when the book is opened, as in retail.
     pub(super) pages: Option<(u32, u32)>,
+    /// How often it can still be used, and how often a new one can, if it's used up bit
+    /// by bit.
+    pub(super) uses: Option<(u16, u16)>,
+    /// What it does for whoever heals someone with it.
+    pub(super) kit: Option<Kit>,
     pub(super) inscription: Option<Inscription>,
     /// `BondedStatus` and `AttunedStatus`
     pub(super) bonded: Option<u8>,
@@ -62,6 +68,13 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::AppraisalPages, int(pages)));
         ints.push((PropertyInt::AppraisalMaxPages, int(max_pages)));
     }
+    if let Some((left, max)) = sheet.uses {
+        ints.push((PropertyInt::MaxStructure, max.into()));
+        ints.push((PropertyInt::Structure, left.into()));
+    }
+    if let Some(kit) = &sheet.kit {
+        ints.push((PropertyInt::BoostValue, int(kit.bonus)));
+    }
     let bonds = [
         (PropertyInt::Bonded, sheet.bonded),
         (PropertyInt::Attuned, sheet.attuned),
@@ -74,16 +87,20 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         strings.push((PropertyString::Inscription, inscription.text));
         strings.push((PropertyString::ScribeName, inscription.scribe));
     }
-    let Some(spell) = sheet.spell else {
-        return properties(target, ints, strings);
-    };
-    strings.push((PropertyString::Use, READ.into()));
-    let mut info = properties(target, ints, strings);
-    info.flags |= SPELL_BOOK;
-    info.spell_book = Some(PackableList {
-        count: 1,
-        list: vec![layered(spell)],
-    });
+    if sheet.spell.is_some() {
+        strings.push((PropertyString::Use, READ.into()));
+    }
+    let factor = sheet
+        .kit
+        .map(|kit| (PropertyFloat::HealkitMod, kit.factor.into()));
+    let mut info = with_floats(properties(target, ints, strings), Vec::from_iter(factor));
+    if let Some(spell) = sheet.spell {
+        info.flags |= SPELL_BOOK;
+        info.spell_book = Some(PackableList {
+            count: 1,
+            list: vec![layered(spell)],
+        });
+    }
     info
 }
 
@@ -122,6 +139,8 @@ impl Connection {
             value: stack.value(),
             burden,
             pages: book.map(|book| (book.pages.len() as u32, book.max_pages)),
+            uses: stack.uses(),
+            kit: Kit::of(&stack.definition),
             inscription,
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
@@ -219,7 +238,17 @@ mod tests {
         ];
         assert_eq!(
             names,
-            [&["Sack", "Book", "Parchment", "Baking Pan"][..], &others].concat()
+            [
+                &[
+                    "Handy Healing Kit",
+                    "Sack",
+                    "Book",
+                    "Parchment",
+                    "Baking Pan"
+                ][..],
+                &others
+            ]
+            .concat()
         );
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));

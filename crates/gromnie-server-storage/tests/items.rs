@@ -24,7 +24,8 @@ const GUIDE: u32 = 29328;
 const LETTER: u32 = 30492;
 const DAGGER: u32 = 314;
 const SHIRT: u32 = 130;
-const ALL: [u32; 6] = [APPLE, 259, PYREAL, SACK, DAGGER, SHIRT];
+const KIT: u32 = 628;
+const ALL: [u32; 7] = [APPLE, 259, PYREAL, SACK, DAGGER, SHIRT, KIT];
 
 /// A store that the operator can put items in.
 trait Operated: Store {
@@ -126,6 +127,7 @@ async fn items_belong_to_who_was_given_them() {
             amount,
             container: 0,
             place: u32::MAX,
+            uses: None,
         };
         let has = store.list_items(ari).await.unwrap();
         assert_eq!(has, [item(0, APPLE, 3), item(2, APPLE, 3)]);
@@ -279,6 +281,7 @@ async fn a_character_starts_with_items_only_if_it_is_new() {
             amount,
             container: 0,
             place: u32::MAX,
+            uses: None,
         });
         assert_eq!(has, expected);
 
@@ -385,6 +388,8 @@ async fn the_database_refuses_definitions_that_cannot_be() {
         "max_stack = 65536",
         "items_capacity = 256",
         "max_pages = 256",
+        "max_uses = 0",
+        "max_uses = 65536",
         "temporary = 2",
     ] {
         let sql = format!("UPDATE item_definitions SET {change} WHERE class = 258");
@@ -633,6 +638,91 @@ async fn food_is_used_up_for_what_it_restores() {
     }
 }
 
+/// A healing kit is used up bit by bit. How often it can still be used stays with it,
+/// whoever has it.
+#[tokio::test]
+async fn an_item_keeps_its_uses_until_the_last_one() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        store.give("Ari", stack(KIT, 1).await).unwrap();
+        let id = FIRST_ITEM_ID;
+        let uses = async |owner| {
+            let items = store.list_items(owner).await.unwrap();
+            items.iter().map(|it| it.uses).collect::<Vec<_>>()
+        };
+        let use_once = async |owner| {
+            let has = inventory(&*store, owner).await;
+            has.use_once(id).unwrap()
+        };
+        assert_eq!(uses(ari).await, [None]);
+        let unused = inventory(&*store, ari).await;
+        for left in (17..20).rev() {
+            let used = use_once(ari).await;
+            assert_eq!(used.taken[0].stack.uses(), Some((left, 20)));
+            let moved = store.make_deal(ari, &used.deal).await.unwrap();
+            assert!(moved.is_some());
+            // Not a second time
+            assert_eq!(store.make_deal(ari, &used.deal).await.unwrap(), None);
+            assert_eq!(uses(ari).await, [Some(left)]);
+        }
+        // Nobody can use a plan from when it was new.
+        let outdated = unused.drop(id, spot(1.0)).unwrap().0;
+        assert_eq!(store.move_items(ari, &outdated).await.unwrap(), None);
+
+        // On the ground
+        let has = inventory(&*store, ari).await;
+        let planned = has.drop(id, spot(1.0)).unwrap().0;
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        let row = store.ground_items().await.unwrap().remove(0);
+        assert_eq!(row.uses, Some(17));
+        // To someone else, and back in a trade
+        let reaches = reaching(&*store, bo, &row).await;
+        let planned = reaches.put(id, 0, 0).unwrap().0;
+        assert!(store.move_items(bo, &planned).await.unwrap().is_some());
+        assert_eq!(uses(bo).await, [Some(17)]);
+        let has = inventory(&*store, bo).await;
+        let theirs = inventory(&*store, ari).await;
+        let planned = has.trade(&[id], ari, &theirs, &[]).unwrap().0;
+        assert!(store.move_items(bo, &planned).await.unwrap().is_some());
+        assert_eq!(uses(ari).await, [Some(17)]);
+
+        for _ in 0..17 {
+            let used = use_once(ari).await;
+            store.make_deal(ari, &used.deal).await.unwrap().unwrap();
+        }
+        assert_eq!(uses(ari).await, []);
+        assert_eq!(uses(bo).await, []);
+    }
+}
+
+#[tokio::test]
+async fn vendors_pay_less_for_a_used_kit() {
+    let store = MemoryStore::new();
+    let ari = add(&store, "Ari").await;
+    store.give("Ari", stack(KIT, 1).await).unwrap();
+    let coins = by_class(vec![definition(&store, PYREAL).await.unwrap()]);
+    let terms = Terms {
+        rate: 1.0,
+        kinds: u32::MAX,
+        min_value: 0,
+        max_value: u32::MAX,
+    };
+    let mut prices = Vec::new();
+    for _ in 0..20 {
+        let has = inventory(&store, ari).await;
+        let sold = has.sell(&terms, &[(FIRST_ITEM_ID, 1)], &coins[&PYREAL]);
+        prices.push(sold.map(|sold| sold.given[0].stack.amount()).ok());
+        let used = has.use_once(FIRST_ITEM_ID).unwrap();
+        store.make_deal(ari, &used.deal).await.unwrap().unwrap();
+    }
+    // Half a point for each use, rounded down
+    let expected = (1..=20)
+        .rev()
+        .map(|uses| Some(uses / 2).filter(|it| *it > 0));
+    assert_eq!(prices, expected.collect::<Vec<_>>());
+}
+
 /// Two connections could plan a move at the same time, or one could repeat it.
 #[tokio::test]
 async fn only_the_first_of_two_moves_is_made() {
@@ -863,6 +953,7 @@ async fn only_one_can_take_an_item() {
             amount: 7,
             location: spot(1.0).position.to_text(),
             dropped_at: spot(1.0).since,
+            uses: None,
         };
         assert_eq!(on_ground, std::slice::from_ref(&row));
 
@@ -1050,6 +1141,10 @@ async fn the_database_refuses_items_that_are_in_two_places() {
         format!("owner = 1 WHERE owner = {ari}"),
         format!("location = '1 2 3' WHERE owner = {ari}"),
         format!("container = 4294967295 WHERE owner = {ari}"),
+        "uses = 0".into(),
+        "uses = 65536".into(),
+        "uses = 'many'".into(),
+        "uses = 1.5".into(),
     ] {
         let result = dir.execute(&format!("UPDATE items SET {change}"));
         assert!(result.is_err(), "{change}");
@@ -1057,11 +1152,12 @@ async fn the_database_refuses_items_that_are_in_two_places() {
 }
 
 #[test]
-fn a_database_from_before_packs_or_the_ground_is_refused() {
+fn a_database_from_before_packs_the_ground_or_uses_is_refused() {
     for columns in [
         "",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1)",
+        ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1), dropped_at REAL CHECK (1)",
     ] {
         let dir = TempDir::new("old");
         drop(dir.open());

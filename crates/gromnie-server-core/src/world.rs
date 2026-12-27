@@ -50,6 +50,7 @@ mod foes;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
+pub(crate) mod healing;
 pub(crate) mod holding;
 pub(crate) mod homes;
 mod killers;
