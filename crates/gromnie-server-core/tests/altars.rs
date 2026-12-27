@@ -360,25 +360,31 @@ fn stand_away(number: u32, meters: f32) -> Vec<u8> {
     stand_at(number, [85.0 - meters, 7.1, 94.005])
 }
 
-/// Clients stop walking once there are 5 m in between, so the altar's center is further
-/// away than that.
+/// How far from the center of each altar the client stops walking, in meters: 5 m, the
+/// character's radius of 0.68 m and the altar's own, which are in `client_portal.dat`.
+const STOPS: [(u32, f32); 2] = [(BAEL_ZHARON, 8.19), (ASHERON, 7.11)];
+
 #[tokio::test]
 async fn altars_work_from_where_players_stop_walking() {
-    let place = Place::new();
-    let (mut ari, _) = place.come("Ari").await;
-    ari.send(stand_away(1, 6.0)).await;
-    assert_eq!(pray(&mut ari, ASHERON).await, [Moves(ASHERON, 1)]);
+    for (altar, meters) in STOPS {
+        let place = Place::new();
+        let (mut ari, _) = place.come("Ari").await;
+        ari.send(stand_away(1, meters)).await;
+        assert_eq!(pray(&mut ari, altar).await, [Moves(altar, 1)]);
+    }
 }
 
 #[tokio::test]
 async fn players_walk_up_to_an_altar_that_is_too_far_away() {
-    let place = Place::new();
-    let (mut ari, _) = place.come("Ari").await;
-    ari.send(stand_away(1, 15.0)).await;
-    assert_eq!(pray(&mut ari, ASHERON).await, []);
-    assert_eq!(told(&ari.send(stand_away(2, 7.0)).await), []);
-    let arrived = told(&ari.send(stand_away(3, 6.2)).await);
-    assert_eq!(arrived, [Moves(ASHERON, 1)]);
+    for (altar, meters) in STOPS {
+        let place = Place::new();
+        let (mut ari, _) = place.come("Ari").await;
+        ari.send(stand_away(1, 15.0)).await;
+        assert_eq!(pray(&mut ari, altar).await, []);
+        assert_eq!(told(&ari.send(stand_away(2, meters + 1.5)).await), []);
+        let arrived = told(&ari.send(stand_away(3, meters)).await);
+        assert_eq!(arrived, [Moves(altar, 1)]);
+    }
 }
 
 /// As in ACE.
