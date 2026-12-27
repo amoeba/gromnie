@@ -31,6 +31,9 @@ const SETUPS: [u32; 7] = [
 /// portal, and its radius. They're from those setups in `client_portal.dat`.
 const CENTER: f64 = 1.42;
 const RADIUS: f64 = 1.357;
+/// How close players have to be to use one, in meters: the client walks right into it.
+/// It's what retail said.
+pub(crate) const USE_RADIUS: f32 = -0.1;
 /// How far apart the places on the way are that are looked at, in meters. It's
 /// far less than the size of the spheres.
 const STEP: f64 = 0.25;

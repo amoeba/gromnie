@@ -32,7 +32,9 @@ use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
 `EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, monsters that die use
 `QualitiesPrivateUpdateInt64`, and the option to repeat
 attacks uses the same messages as the one to accept gifts. The spellbook and spell bars also use
-`LoginPlayerDescription`, which is the only message that tells clients about them.
+`LoginPlayerDescription`, which is the only message that tells clients about the bars.
+Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
+`CommunicationTextboxString`, `EffectsPlayScriptType`, and the messages of Carrying items.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
@@ -78,7 +80,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
-| Spellbook and spell bars | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
+| Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
+| Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -160,7 +163,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 
 Walking up to things has none either. The server sends `MovementSetObjectMovement`, and
 goes by the reports under Movement to find out when someone arrives. The answers are
-those for what the player wanted: `ItemUseDone` or `CharacterServerSaysAttemptFailed`.
+those for what the player wanted: `ItemUseDone`, after `CommunicationWeenieError` if it
+didn't happen, or `CharacterServerSaysAttemptFailed`.
 
 ## In scope, not supported yet
 
@@ -189,7 +193,7 @@ other tables. Whoever builds one adds what else it needs.
 | Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
-| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | Death | Action | `InventoryNoLongerViewingContents` |

@@ -6,6 +6,7 @@
 use super::fights::Fight;
 use super::{Presence, State};
 use crate::movement::Position;
+use crate::portals;
 
 /// How close players have to be to NPCs to use them, in meters. It's what retail
 /// said for most of them.
@@ -28,6 +29,8 @@ pub(crate) enum Manner {
     Attack,
     /// They want to use it, from this many meters away.
     Use(f32),
+    /// They want to go through this portal.
+    Enter,
     PickUp,
 }
 
@@ -55,8 +58,8 @@ impl Presence {
         let here = *state.sessions.get(&self.character)?.body.position();
         let (target, at, manner, radius) = match goal {
             Goal::Use(id) => {
-                let at = self.npc_in_sight(&here, id)?.position;
-                (id, at, Manner::Use(NPC_RADIUS), NPC_RADIUS)
+                let (at, manner, radius) = self.way_to_use(&here, id)?;
+                (id, at, manner, radius)
             }
             Goal::PickUp(id) => {
                 let at = self.lying_in_sight(state, id)?.position;
@@ -73,6 +76,19 @@ impl Presence {
                 is_in_reach: here.can_reach(&at),
             },
         })
+    }
+
+    /// `None` if there's nothing with this ID that can be used.
+    fn way_to_use(&self, here: &Position, id: u32) -> Option<(Position, Manner, f32)> {
+        if let Some(portal) = self.portal_in_sight(here, id) {
+            return Some((portal.position, Manner::Enter, portals::USE_RADIUS));
+        }
+        if let Some(fixture) = self.fixture_in_sight(here, id) {
+            let radius = fixture.kind.use_radius()?;
+            return Some((fixture.position, Manner::Use(radius), radius));
+        }
+        let npc = self.npc_in_sight(here, id)?;
+        Some((npc.position, Manner::Use(NPC_RADIUS), NPC_RADIUS))
     }
 
     /// `None` if the goal is gone.

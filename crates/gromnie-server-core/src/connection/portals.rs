@@ -14,7 +14,7 @@ use super::npcs::{
 };
 use super::world_entry::{EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error};
 use crate::looks::tables::plain_description;
-use crate::portals::Portal;
+use crate::portals::{self, Portal};
 use crate::protocol;
 use crate::world::Passage;
 
@@ -28,8 +28,6 @@ const MOTIONS: u32 = 0x0900_0003;
 const STANDS: [u8; 8] = [0, 0, StanceMode::NonCombat as u8, 0, 0, 0, 0, 0];
 /// Without the 0x06000000 that such IDs start with.
 const ICON: u32 = 0x106B;
-/// The client walks right into it.
-const RADIUS: f32 = -0.1;
 
 fn describe(portal: &Portal) -> ItemCreateObject {
     let object = describe_creature(Creature {
@@ -53,7 +51,7 @@ fn describe(portal: &Portal) -> ItemCreateObject {
             | ObjectDescriptionFlag::ATTACKABLE
             | ObjectDescriptionFlag::PORTAL,
         useability: Usable::SOURCE_REMOTE,
-        use_radius: Some(RADIUS),
+        use_radius: Some(portals::USE_RADIUS),
         radar: RadarBehavior::ShowAlways,
         radar_color: None,
     });

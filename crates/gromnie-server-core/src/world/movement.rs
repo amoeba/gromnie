@@ -105,8 +105,8 @@ impl Changes {
 #[derive(Debug)]
 pub(crate) struct Followed {
     pub(crate) correction: Option<Correction>,
-    /// If the character got into a portal.
-    pub(crate) passage: Option<Passage>,
+    /// If the character got into a portal: its ID, and what came of it.
+    pub(crate) passage: Option<(u32, Passage)>,
     /// Whether the player moves the character now, instead of the server.
     pub(crate) takes_over: bool,
 }
@@ -234,7 +234,10 @@ impl Presence {
             jump,
         };
         let portal = self.world.portals.entered_on(&way);
-        let passage = portal.and_then(|portal| state.pass(now, self.character, portal));
+        let passage = portal.and_then(|portal| {
+            let passage = state.pass(now, self.character, portal)?;
+            Some((portal.id, passage))
+        });
         Some(Followed {
             correction,
             passage,
@@ -248,6 +251,31 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         let body = session.body.clap(now);
+        state.announce(self.character, now);
+        Some(body)
+    }
+
+    /// Start to read a scroll. Someone who's ready to fight stops that first, as in ACE.
+    /// Returns how the character moves, for its own client, or `None` if it can't now.
+    pub(crate) fn read(&self, now: f64) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        // The client is still loading then.
+        if session.body.state().hidden {
+            return None;
+        }
+        session.stop_fighting();
+        let body = session.body.read();
+        state.announce(self.character, now);
+        Some(body)
+    }
+
+    /// Stop reading. Returns the same as `read`, unless the character does something else
+    /// already.
+    pub(crate) fn finish_reading(&self, now: f64) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let body = session.body.finish_reading()?;
         state.announce(self.character, now);
         Some(body)
     }

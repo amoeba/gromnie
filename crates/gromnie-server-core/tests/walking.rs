@@ -5,7 +5,9 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{CombatMode, GameAction, GameEvent, S2CMessage, StanceMode, WeenieError};
+use asheron_rs::enums::{
+    CombatMode, Command, GameAction, GameEvent, S2CMessage, StanceMode, WeenieError,
+};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
 use common::allegiance::{events, words};
@@ -16,6 +18,10 @@ use gromnie_server_core::npcs::{NpcRecord, temporary};
 const JUMP: u32 = GameAction::MovementJump as u32;
 const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
 const DONE: Told = Told::Used(WeenieError::None);
+/// In the captures, uses that didn't happen ended with one of these before `DONE`: the
+/// first when the player moved, the other when they did something else.
+const LOST: Told = Told::Mistake(WeenieError::CantGetThere);
+const CANCELLED: Told = Told::Mistake(WeenieError::ActionCancelled);
 const WALK_FORWARD: u32 = 0x4500_0005;
 const TURN_RIGHT: u32 = 0x6500_000D;
 
@@ -259,7 +265,7 @@ async fn moving_ends_the_walk() {
         assert_eq!(without_motions(received), []);
         let received = press(&mut ari, 2, Some(key), control).await;
         assert!(motions(&received, test.ari).is_empty(), "they go on");
-        assert_eq!(without_motions(received), [DONE], "{key:x}");
+        assert_eq!(without_motions(received), [LOST, DONE], "{key:x}");
         let received = walk_to(&test, &mut ari, 3, 10.0).await;
         assert_eq!(without_motions(received), []);
     }
@@ -271,7 +277,7 @@ async fn jumping_ends_the_walk() {
     let (test, mut ari) = ready(vec![npc.clone()]).await;
     let control = control(&ari.send(use_it(npc.id)).await, test.ari);
     let received = ari.send(jump(1, control)).await;
-    assert_eq!(without_motions(received), [DONE]);
+    assert_eq!(without_motions(received), [LOST, DONE]);
     let received = walk_to(&test, &mut ari, 2, 10.0).await;
     assert_eq!(without_motions(received), []);
 }
@@ -285,13 +291,17 @@ async fn who_never_arrives_gets_an_answer_and_stops() {
     tell(&mut ari, drop_item(apples)).await;
     let failed = Told::Refused(apples, WeenieError::CantGetThere);
     assert_eq!(WeenieError::CantGetThere as u32, 0x39);
+    assert_eq!(WeenieError::ActionCancelled as u32, 0x36);
     walk_to(&test, &mut ari, 1, -6.0).await;
-    for (message, answer) in [(use_it(npc.id), DONE), (put(apples, test.ari, 0), failed)] {
+    for (message, answer) in [
+        (use_it(npc.id), vec![LOST, DONE]),
+        (put(apples, test.ari, 0), vec![failed]),
+    ] {
         ari.send(message).await;
         assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 15);
         let received = ari.wake().await;
         assert!(stops(&received, test.ari));
-        assert_eq!(without_motions(received), [answer]);
+        assert_eq!(without_motions(received), answer);
         assert_eq!(ari.conn.wakes_in(), None);
     }
 }
@@ -311,7 +321,7 @@ async fn doing_something_else_ends_the_walk() {
     let received = ari.send(use_it(near.id)).await;
     assert!(stops(&received, test.ari));
     let said = Told::Says(near.id, near.greeting.clone());
-    assert_eq!(without_motions(received), [DONE, DONE, said]);
+    assert_eq!(without_motions(received), [CANCELLED, DONE, DONE, said]);
 
     // The same again starts again.
     ari.send(use_it(far.id)).await;
@@ -320,7 +330,7 @@ async fn doing_something_else_ends_the_walk() {
         motions(&received, test.ari)[..],
         [_, MovementData::Type6(_)]
     ));
-    assert_eq!(without_motions(received), [DONE]);
+    assert_eq!(without_motions(received), [CANCELLED, DONE]);
 
     // An attack, even if it's refused
     let attack = GameAction::CombatTargetedMeleeAttack;
@@ -550,4 +560,89 @@ async fn others_see_someone_stop_who_is_turning_into_a_player_killer_lite() {
     assert_eq!(told_events(&received, GameEvent::ItemUseDone), 1);
     test.server.wait(1);
     assert!(stops(&bob.pushed(), test.ari));
+}
+
+/// The class of the Scroll of Harm Other.
+const SCROLL: u32 = 1554;
+
+/// Someone who has loaded the world and has a scroll, and an NPC that's far away.
+async fn ready_to_read() -> (Test, Player, NpcRecord, u32) {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let scroll = test.give(SCROLL, 1).await;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    ari.send(action(loaded, &[])).await;
+    ari.pushed();
+    (test, ari, npc, scroll)
+}
+
+/// The client stops walking to read.
+#[tokio::test]
+async fn reading_a_scroll_ends_the_walk() {
+    let (test, mut ari, npc, scroll) = ready_to_read().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    ari.send(use_it(npc.id)).await;
+    bob.pushed();
+    let received = ari.send(use_it(scroll)).await;
+    let reads = |received: &[Received]| {
+        let last = motions(received, test.ari).pop();
+        let Some(MovementData::Type0(motion)) = last else {
+            panic!("{last:?}");
+        };
+        motion.state.forward_command == Some(Command::Reading)
+    };
+    assert!(reads(&received));
+    test.server.wait(1);
+    assert!(reads(&bob.pushed()));
+    assert_eq!(told_events(&received, GameEvent::ItemUseDone), 1);
+    // Only the scroll is left to wait for.
+    let received = ari.wake().await;
+    assert_eq!(told_events(&received, GameEvent::MagicUpdateSpell), 1);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// They still learn the spell, on their way.
+#[tokio::test]
+async fn the_end_of_reading_does_not_stop_a_walk() {
+    let (test, mut ari, npc, scroll) = ready_to_read().await;
+    ari.send(use_it(scroll)).await;
+    walk(&ari.send(use_it(npc.id)).await, test.ari);
+    let received = ari.wake().await;
+    assert_eq!(told_events(&received, GameEvent::MagicUpdateSpell), 1);
+    assert!(motions(&received, test.ari).is_empty());
+    let received = walk_to(&test, &mut ari, 1, 8.0).await;
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    assert_eq!(without_motions(received), [DONE, said]);
+}
+
+/// The client starts to read when it hears about that, whatever it did before. Letting
+/// go of a key later doesn't end that either.
+#[tokio::test]
+async fn old_reports_and_letting_go_of_a_key_do_not_end_the_reading() {
+    for (key, late) in [(None, 1), (Some(WALK_FORWARD), 1), (None, 0)] {
+        let (test, mut ari, _, scroll) = ready_to_read().await;
+        let bo = test.server.add("bob", "Bo").await;
+        let mut bob = test.server.enter("bob", bo).await;
+        ari.pushed();
+        let control = control(&ari.send(use_it(scroll)).await, test.ari);
+        bob.pushed();
+        press(&mut ari, 1, key, control - late).await;
+        test.server.wait(1);
+        assert_eq!(motions(&bob.pushed(), test.ari).len(), 0, "{key:?} {late}");
+        assert!(stops(&ari.wake().await, test.ari), "{key:?} {late}");
+        assert!(stops(&bob.pushed(), test.ari), "{key:?} {late}");
+    }
+}
+
+/// The client knew about the reading, so the character moves there too.
+#[tokio::test]
+async fn moving_ends_the_reading_pose() {
+    let (test, mut ari, _, scroll) = ready_to_read().await;
+    let control = control(&ari.send(use_it(scroll)).await, test.ari);
+    press(&mut ari, 1, Some(WALK_FORWARD), control).await;
+    let received = ari.wake().await;
+    assert!(motions(&received, test.ari).is_empty());
+    assert_eq!(told_events(&received, GameEvent::MagicUpdateSpell), 1);
 }

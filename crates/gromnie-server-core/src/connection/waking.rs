@@ -14,10 +14,16 @@ impl Connection {
         let craft = self.crafting.as_ref().and_then(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
+        let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let earned = self.earned_in(now);
-        let due = talks.chain(craft).chain(turning);
-        due.chain(errand).chain(earned).min()
+        talks
+            .chain(craft)
+            .chain(turning)
+            .chain(reading)
+            .chain(errand)
+            .chain(earned)
+            .min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -27,6 +33,13 @@ impl Connection {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
         let now = (self.now_fn)();
+        let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
+        if let Some(reading) = reading {
+            if self.is_in_world() {
+                outputs.extend(self.finish_reading(&reading).await);
+            }
+            return outputs;
+        }
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         if errand.is_some_and(|left| left.is_zero()) {
             outputs.extend(self.settle_errand().await);

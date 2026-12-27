@@ -70,6 +70,18 @@ pub(crate) enum Kind {
     Crystal(Offer),
 }
 
+impl Kind {
+    /// How close players have to be to use it, in meters. It's what retail said.
+    /// `None` for what can't be used.
+    pub(crate) fn use_radius(&self) -> Option<f32> {
+        match self {
+            Self::Door => Some(2.0),
+            Self::Crystal(_) => Some(3.0),
+            Self::Sign | Self::House(_) => None,
+        }
+    }
+}
+
 /// A fixture that clients can be told about.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fixture {

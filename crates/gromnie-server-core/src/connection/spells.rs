@@ -24,7 +24,7 @@ const PAGE: SpellBookPage = SpellBookPage {
 };
 
 /// The layer only means something for enchantments.
-fn layered(id: u16) -> LayeredSpellId {
+pub(super) fn layered(id: u16) -> LayeredSpellId {
     LayeredSpellId {
         id: SpellId(id),
         layer: 0,

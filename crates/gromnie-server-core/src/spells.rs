@@ -3,7 +3,7 @@
 //! The table `spells` in the world database has the spells. Clients have their
 //! names, icons and texts themselves, and only get their numbers.
 //!
-//! Nobody can cast them yet.
+//! Nobody can cast them yet. `connection::scrolls` has learning them.
 
 use std::collections::BTreeSet;
 
@@ -73,8 +73,13 @@ impl Spellbook {
     }
 
     /// In the order of their numbers.
-    pub(crate) fn known(&self) -> &BTreeSet<u16> {
+    pub fn known(&self) -> &BTreeSet<u16> {
         &self.known
+    }
+
+    /// Returns whether that's new. It isn't on any bar then.
+    pub(crate) fn learn(&mut self, spell: u16) -> bool {
+        self.known.insert(spell)
     }
 
     pub(crate) fn bars(&self) -> &[Vec<u16>; BARS] {
