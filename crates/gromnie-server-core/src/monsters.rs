@@ -30,6 +30,8 @@ const MAX_DAMAGE: f32 = 100_000.0;
 /// The longest that a swing can take at normal speed, in seconds. The slowest one of
 /// the monsters here takes less than 2.
 const MAX_SWING: f32 = 5.0;
+/// The longest that a monster can fall, in seconds. None of the captures took longer.
+const MAX_FALL: f32 = 5.0;
 /// How many ways to attack a monster can have.
 const MAX_ATTACKS: usize = 32;
 /// The first and the last of the client's commands for attacks without weapons.
@@ -65,6 +67,10 @@ pub struct MonsterRecord {
     pub melee_attack: u32,
     pub strength: u32,
     pub quickness: u32,
+    /// How much experience killing it gives, all in all.
+    pub experience: u32,
+    /// How long it falls when it dies, in seconds. Then it's gone.
+    pub falls_for: f32,
     /// The ways in which it attacks, in the order of their commands. Without any, it
     /// doesn't.
     pub attacks: Vec<AttackRecord>,
@@ -91,6 +97,8 @@ pub struct MonsterRecord {
     /// Which way it faces, as the W and Z of a quaternion. The others are 0.
     pub qw: f32,
     pub qz: f32,
+    /// How long it stays away after it died, in seconds.
+    pub respawn: u32,
 }
 
 /// A way in which a monster attacks, as it's stored: a row of `monster_attacks`.
@@ -179,6 +187,9 @@ pub(crate) struct Monster {
     pub(crate) melee_attack: u32,
     pub(crate) strength: u32,
     pub(crate) quickness: u32,
+    pub(crate) experience: u32,
+    pub(crate) falls_for: f32,
+    pub(crate) respawn: u32,
     pub(crate) attacks: Vec<Attack>,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
@@ -203,6 +214,8 @@ impl MonsterRecord {
             && (1..=MAX_HEALTH).contains(&self.health)
             && (0.0..=MAX_RESISTANCE).contains(&self.bludgeon_resistance)
             && (0.0..=MAX_RESISTANCE).contains(&self.slash_resistance)
+            && (0.0..=MAX_FALL).contains(&self.falls_for)
+            && self.respawn > 0
             && self.attacks.len() <= MAX_ATTACKS
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
@@ -230,6 +243,9 @@ impl MonsterRecord {
             melee_attack: self.melee_attack,
             strength: self.strength,
             quickness: self.quickness,
+            experience: self.experience,
+            falls_for: self.falls_for,
+            respawn: self.respawn,
             attacks,
             icon: self.icon,
             setup: self.setup,
@@ -252,6 +268,11 @@ impl MonsterRecord {
 /// combat and motion tables, and fit the captures. There, skulkers hit players low
 /// even with those for high ones. TODO: No capture shows where a rat hits someone, so
 /// that's the height of its attack.
+///
+/// The experience is from ACE World, and Drudge Skulkers gave as much in the captures.
+/// How long they fall is from the motion tables, and fits the captures. That they come
+/// back after a minute is the maintainer's choice, for testing. In ACE World, that takes
+/// from 10 seconds to 40 minutes, and most often half an hour.
 pub fn temporary() -> [MonsterRecord; 2] {
     let [high, medium, low] =
         [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
@@ -289,6 +310,8 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_attack: 58,
         strength: 70,
         quickness: 110,
+        experience: 1000,
+        falls_for: 1.333,
         attacks: vec![
             fist(Command::AttackHigh1, high, low, 0.467, 1.233),
             fist(Command::AttackMed1, medium, medium, 0.467, 0.767),
@@ -309,6 +332,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         z: 94.005,
         qw: 0.385027,
         qz: 0.922905,
+        respawn: 60,
     };
     let rat = MonsterRecord {
         id: 0x7EDE_E101,
@@ -326,6 +350,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_attack: 27,
         strength: 15,
         quickness: 20,
+        falls_for: 2.0,
         attacks: vec![
             bite(Command::AttackHigh1, high),
             bite(Command::AttackMed1, medium),
@@ -362,7 +387,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 22] = [
+const DEFINITIONS: [(&str, Column); 24] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -380,6 +405,8 @@ const DEFINITIONS: [(&str, Column); 22] = [
     ("melee_attack", ANY),
     ("strength", ANY),
     ("quickness", ANY),
+    ("experience", ANY),
+    ("falls_for", Column::Real(0, MAX_FALL as i32)),
     ("icon", ANY),
     ("setup", ANY),
     ("motions", ANY),
@@ -389,6 +416,14 @@ const DEFINITIONS: [(&str, Column); 22] = [
     ("base_palette", ANY),
     ("palette", ANY),
 ];
+
+/// The column of `monster_placements` that those of NPCs don't have.
+const RESPAWN: (&str, Column) = ("respawn", Column::Number(1, u32::MAX));
+
+/// The columns of `monster_placements`, apart from `temporary`.
+fn placement_columns() -> Vec<(&'static str, Column)> {
+    PLACEMENTS.into_iter().chain([RESPAWN]).collect()
+}
 
 /// The columns of `monster_attacks`, apart from `temporary`.
 const ATTACK_COLUMNS: [(&str, Column); 9] = [
@@ -417,7 +452,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -431,6 +466,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_attack,
             monster.strength,
             monster.quickness,
+            monster.experience,
+            monster.falls_for,
             looks.map(|id| id.to_string()).join(", "),
             monster.scale,
             monster.base_palette,
@@ -441,8 +478,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         let place = [monster.x, monster.y, monster.z, monster.qw, monster.qz];
         let place = place.map(|number| format!("{number:?}")).join(", ");
         format!(
-            "{}, {}, {}, {place}",
-            monster.id, monster.class, monster.cell
+            "{}, {}, {}, {place}, {}",
+            monster.id, monster.class, monster.cell, monster.respawn
         )
     });
     let attacks = monsters.iter().flat_map(|monster| {
@@ -469,7 +506,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     );
     let placements = table(
         &table_name(prefix, "monster_placements"),
-        &PLACEMENTS,
+        &placement_columns(),
         1,
         &placements,
     );
@@ -485,7 +522,8 @@ pub fn list(prefix: Option<&str>) -> String {
         "monster_attacks",
     ]
     .map(|name| table_name(prefix, name));
-    let of_placement = PLACEMENTS.iter().map(|(name, _)| ("p", *name));
+    let of_placement = placement_columns();
+    let of_placement = of_placement.iter().map(|(name, _)| ("p", *name));
     let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
     let fields: Vec<String> = of_placement
         .chain(of_definition)
@@ -518,7 +556,7 @@ mod tests {
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 28] = [
+        let changes: [fn(&mut MonsterRecord); 31] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -531,6 +569,9 @@ mod tests {
             |monster| monster.bludgeon_resistance = -1.0,
             |monster| monster.bludgeon_resistance = f32::NAN,
             |monster| monster.slash_resistance = -1.0,
+            |monster| monster.falls_for = -1.0,
+            |monster| monster.falls_for = f32::NAN,
+            |monster| monster.respawn = 0,
             |monster| monster.scale = 0.0,
             |monster| monster.scale = f32::NAN,
             |monster| monster.scale = MAX_SCALE + 1.0,

@@ -79,6 +79,7 @@ fn describe_motion(
         Forward::Run => (Command::RunForward, rate),
         Forward::Back => (Command::WalkForward, -BACKWARDS_SPEED * rate),
         Forward::Pose(pose) => (pose.command(), pose.speed()),
+        Forward::Dead => (Command::Dead, 1.0),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {
         Sidestep::Left => (Command::SideStepRight, -sideways),
@@ -177,6 +178,8 @@ fn describe_approach(
         Manner::Attack => (0x0041_EFF0, 0.5, 0.1, CHARGING_RANGE, 1.5),
         Manner::Use(radius) => (0x0041_EE4F, radius, 0.0, f32::MAX, 1.0),
         Manner::Enter => (0x0041_EA4F, portals::USE_RADIUS, 0.0, f32::MAX, 1.0),
+        Manner::Give => (0x0041_EE4F, ITEM_RADIUS, 0.0, 100.0, 1.0),
+        Manner::Trade => (0x0041_EE4F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::PickUp => (0x0041_EE0F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
     };
     MovementDataType6 {
@@ -435,8 +438,9 @@ impl Connection {
         self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 
-    /// Show the client a monster that doesn't fight anymore.
-    pub(super) fn build_calm(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
+    /// Show the client a monster that does something else than swing: it doesn't fight
+    /// anymore, or it dies.
+    pub(super) fn build_monster_motion(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
         let movement = state.sequences.movement;
         let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
         data.autonomous = 0; // It's the server's doing.

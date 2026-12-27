@@ -444,28 +444,21 @@ async fn an_npc_does_not_take_what_it_does_not_want() {
 
 #[tokio::test]
 async fn an_impossible_request_is_refused() {
-    let far = NpcRecord {
-        id: flinrala().id + 1,
-        y: 7.1 + 5.5,
-        x: 84.0,
-        ..flinrala()
-    };
     let hidden = NpcRecord {
-        id: flinrala().id + 2,
+        id: flinrala().id + 1,
         cell: 0x0101_0001,
         x: 1.0,
         y: 1.0,
         ..flinrala()
     };
-    let test = Test::with_npcs(vec![wanting(APPLE, 200), far.clone(), hidden.clone()]).await;
+    let test = Test::with_npcs(vec![wanting(APPLE, 200), hidden.clone()]).await;
     let apples = test.give(APPLE, 5).await;
     test.server.add("bob", "Bo").await;
     let theirs = test.give_to("Bo", APPLE, 1).await;
     let mut ari = test.play().await;
     for (npc, item, amount, reason) in [
-        (far.id, apples, 1, WeenieError::YouHaveMovedTooFar),
         (hidden.id, apples, 1, WeenieError::NoObject),
-        (flinrala().id + 3, apples, 1, WeenieError::NoObject),
+        (flinrala().id + 2, apples, 1, WeenieError::NoObject),
         (
             flinrala().id,
             theirs,

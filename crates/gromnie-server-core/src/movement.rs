@@ -422,6 +422,8 @@ pub(crate) enum Forward {
     Run,
     Back,
     Pose(Pose),
+    /// It falls down and dies.
+    Dead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

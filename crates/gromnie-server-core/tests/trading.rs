@@ -101,9 +101,9 @@ async fn a_trade_needs_another_player_who_is_near() {
     bob.send(stand_at(1, [x + 6.0, y, z])).await;
     alice.pushed();
     test.server.wait(10);
-    let too_far = [status("Bo is too far away to trade")];
-    assert_eq!(tell(&mut alice, open(bo)).await, too_far);
-    bob.send(stand_at(2, [x + 4.0, y, z])).await;
+    let too_far = [Told::Mistake(WeenieError::CantGetThere)];
+    assert_eq!(tell_from_afar(&mut alice, open(bo)).await, too_far);
+    bob.send(stand_at(2, [x + 2.0, y, z])).await;
     alice.pushed();
     test.server.wait(10);
     assert_eq!(hears(&mut bob), []);
@@ -238,8 +238,8 @@ async fn a_trade_ends_when_someone_walks_away() {
     assert_eq!(hears_of_trades(&mut alice), ENDS);
     assert_eq!(hears_of_trades(&mut bob), ENDS);
     assert_eq!(
-        tell(&mut alice, open(bo)).await,
-        [status("Bo is too far away to trade")]
+        tell_from_afar(&mut alice, open(bo)).await,
+        [Told::Mistake(WeenieError::CantGetThere)]
     );
 }
 

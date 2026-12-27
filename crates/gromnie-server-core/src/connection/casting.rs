@@ -21,6 +21,7 @@ use crate::skills;
 use crate::spells::SpellRecord;
 use crate::world::casting::{Cast, FIZZLE, Landing, Refusal};
 use crate::world::examine::roll;
+use crate::world::fights::Fight;
 
 /// Longer than any part of a spell, in seconds.
 const LONGEST: f64 = 10.0;
@@ -216,20 +217,23 @@ impl Connection {
                 "You cast {spell} and restore {} of your health.",
                 count(*points)
             )),
-            Landing::Harmed(name, points) => Some(format!(
+            Landing::Harmed(name, points, _) => Some(format!(
                 "With {spell} you drain {} of health from {name}.",
                 count(*points)
             )),
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
-            Landing::Drained(_, 0) => None,
-            Landing::Drained(name, points) => Some(format!(
+            Landing::Drained(_, 0, _) => None,
+            Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
                 count(*points)
             )),
         };
         if let Some(text) = text {
             outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+        }
+        if let Landing::Harmed(.., Some(kill)) | Landing::Drained(.., Some(kill)) = &landing {
+            outputs.extend(self.build_fight(Fight::Killed(kill.clone())));
         }
         let stands = self.presence.as_ref().and_then(|it| it.finish_pose(now));
         let stands = stands.map(|state| self.build_own_motion(&state, &state.motion));

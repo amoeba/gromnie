@@ -12,6 +12,7 @@ use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleCommenceAttackEvent, CombatHandleDefenderNotificationEvent,
     CombatHandleEvasionAttackerNotificationEvent, CombatHandleEvasionDefenderNotificationEvent,
+    CombatHandleVictimNotificationEventOther,
 };
 
 use super::Connection;
@@ -165,7 +166,7 @@ impl Connection {
             Fight::Resisted(id) => self.build_sound_of(id, Sound::ResistSpell, 1.0),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
-            Fight::Calmed { monster, state } => self.build_calm(monster, &state),
+            Fight::Calmed { monster, state } => self.build_monster_motion(monster, &state),
             Fight::Began => self.build_event(
                 GameEvent::CombatHandleCommenceAttackEvent,
                 &CombatHandleCommenceAttackEvent {},
@@ -189,6 +190,11 @@ impl Connection {
             ),
             Fight::Health { target, share } => self.build_health(target, share),
             Fight::OwnVital(index, value) => self.build_own_vital(index, value),
+            Fight::Killed(message) => self.build_event(
+                GameEvent::CombatHandleVictimNotificationEventOther,
+                &CombatHandleVictimNotificationEventOther { message },
+            ),
+            Fight::Died { monster, state } => self.build_monster_motion(monster, &state),
             Fight::Missed(defender_name) => self.build_event(
                 GameEvent::CombatHandleEvasionAttackerNotificationEvent,
                 &CombatHandleEvasionAttackerNotificationEvent { defender_name },

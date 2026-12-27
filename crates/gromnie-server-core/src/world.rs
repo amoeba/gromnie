@@ -40,6 +40,7 @@ use crate::time_played::Clock;
 pub(crate) mod casting;
 pub(crate) mod character_locks;
 mod contracts;
+mod deaths;
 pub(crate) mod errands;
 pub(crate) mod examine;
 pub(crate) mod fights;
@@ -332,6 +333,9 @@ struct State {
     /// they were played since, and where they were. It counts when the character
     /// comes back.
     unsaved: HashMap<u32, Played>,
+    /// Experience from fights that isn't stored, by character. It's stored as soon as
+    /// the character's connection gets to it, even if that's the next one.
+    earned: HashMap<u32, u64>,
     /// When `keep_current` last did something.
     kept_current_at: f64,
     watch: friends::Watch,
@@ -470,6 +474,7 @@ impl Default for World {
                 held: HashMap::new(),
                 watch: friends::Watch::default(),
                 unsaved: HashMap::new(),
+                earned: HashMap::new(),
                 kept_current_at: f64::NEG_INFINITY,
             }),
             accounts: Arc::default(),
@@ -512,6 +517,7 @@ impl World {
         self.close_doors(&mut state, now);
         state.finish_leaving(now);
         state.go_on_fighting(now);
+        state.go_on_with_the_dead(now);
         state.go_on_with_monsters(now);
         state.regenerate(now);
         state.tell_health(now);

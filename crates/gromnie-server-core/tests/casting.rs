@@ -12,8 +12,8 @@ use asheron_rs::enums::{
     MovementOption, PropertyBool, S2CMessage, SkillId, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
-    CombatHandleAttackDoneEvent, CommunicationTransientString, CommunicationWeenieError,
-    ItemUseDone, LoginPlayerDescription,
+    CombatHandleAttackDoneEvent, CombatHandleVictimNotificationEventOther,
+    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
@@ -59,6 +59,9 @@ enum Answer {
     Status(String),
     Done(WeenieError),
     AttackDone(u32),
+    /// This monster falls down.
+    Dies(u32),
+    Kills(String),
     Other(u32),
 }
 use Answer::*;
@@ -81,6 +84,9 @@ fn answer((opcode, payload): &Received) -> Answer {
                 let Some(command) = data.state.forward_command else {
                     return Stands(id, data.stance);
                 };
+                if command == Command::Dead {
+                    return Dies(id);
+                }
                 assert_eq!(data.stance, StanceMode::Magic);
                 assert_eq!(data.state.forward_speed, Some(2.0));
                 Gesture(id, command)
@@ -130,6 +136,8 @@ fn answer((opcode, payload): &Received) -> Answer {
         Error(read::<CommunicationWeenieError>(payload).type_)
     } else if is(GameEvent::CommunicationTransientString) {
         Status(read::<CommunicationTransientString>(payload).message)
+    } else if is(GameEvent::CombatHandleVictimNotificationEventOther) {
+        Kills(read::<CombatHandleVictimNotificationEventOther>(payload).message)
     } else if is(GameEvent::CombatHandleAttackDoneEvent) {
         AttackDone(read::<CombatHandleAttackDoneEvent>(payload).number)
     } else {
@@ -450,6 +458,38 @@ async fn drain_health_moves_health_to_the_caster() {
     ];
     assert_eq!(mage.wait(0.53).await, expected);
     assert_eq!(mage.wait(1.07).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn spells_can_kill() {
+    let monster = MonsterRecord {
+        health: 3,
+        ..dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let (me, target) = (mage.me, monster.id);
+    let mut bo = mage.watcher().await;
+    mage.cast(HARM_OTHER, target).await;
+    bo.pushed();
+    let effect = Effect(target, 0x20, 0.0);
+    let harmed = "With Harm Other I you drain 3 points of health from Drudge Skulker.";
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Dies(target),
+        Says(MAGIC, harmed.into()),
+        Kills("You killed Drudge Skulker!".into()),
+        Stands(me, StanceMode::Magic),
+        effect.clone(),
+    ];
+    assert_eq!(mage.wait(0.5).await, expected);
+    let seen = answers(&bo.pushed());
+    assert!(
+        seen.contains(&Dies(target)) && seen.contains(&effect),
+        "{seen:?}"
+    );
+    mage.ari.wake().await;
+    let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+    assert!(stats.total_experience > 1000, "{}", stats.total_experience);
 }
 
 #[tokio::test]

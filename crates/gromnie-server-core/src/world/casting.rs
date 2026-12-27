@@ -3,13 +3,15 @@
 
 use std::panic::AssertUnwindSafe;
 
-use asheron_rs::enums::WeenieError;
+use asheron_rs::enums::{DamageType, WeenieError};
 use tokio::sync::OnceCell;
 
+use super::deaths::Hurt;
 use super::examine::roll;
 use super::fights::Fight;
 use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
+use crate::deaths::describe_kill;
 use crate::emotes::Pose;
 use crate::movement::{Snapshot, Stance};
 use crate::spells::{SpellEffect, SpellRecord};
@@ -48,6 +50,10 @@ impl World {
     }
 }
 
+/// What these spells do to health: `Health` in ACE's `DamageType`, which asheron-rs
+/// doesn't have.
+const LOST_HEALTH: DamageType = DamageType::from_bits_retain(0x80);
+
 /// Why a spell can't be cast.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Refusal {
@@ -84,6 +90,9 @@ impl Cast {
     }
 }
 
+/// What the caster reads about the target's death.
+pub(crate) type Kill = String;
+
 /// How a spell went. What everyone sees is told separately.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Landing {
@@ -93,9 +102,9 @@ pub(crate) enum Landing {
     Failed(WeenieError),
     Resisted(String),
     Healed(u32),
-    Harmed(String, u32),
+    Harmed(String, u32, Option<Kill>),
     /// How much the caster got.
-    Drained(String, u32),
+    Drained(String, u32, Option<Kill>),
 }
 
 impl Presence {
@@ -213,6 +222,8 @@ impl Presence {
         let mana = session.details.traits.vitals[MANA].checked_sub(cast.cost());
         let here = *session.body.position();
         state.set_vital(now, self.character, MANA, mana.unwrap_or(0));
+        // It can die now.
+        let there = state.monsters.place(cast.target);
         let landing = if cast.fizzles || !is_ready || mana.is_none() {
             Landing::Fizzled(roll() as f32)
         } else {
@@ -221,12 +232,9 @@ impl Presence {
         let seen = match &landing {
             Landing::Failed(_) => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
-            Landing::Resisted(_) => state
-                .monsters
-                .place(cast.target)
-                .map(|there| (there, Fight::Resisted(cast.target))),
+            Landing::Resisted(_) => there.map(|there| (there, Fight::Resisted(cast.target))),
             _ => {
-                let there = state.monsters.place(cast.target).unwrap_or(here);
+                let there = there.unwrap_or(here);
                 let script = cast.spell.script as i32;
                 // In the captures, these had speed 0.
                 Some((there, effect(cast.target, script, 0.0)))
@@ -258,20 +266,27 @@ impl Presence {
         let Some(living) = state.monsters.get_mut(cast.target) else {
             return Landing::Failed(WeenieError::TargetNotAcquired);
         };
-        let name = living.monster.name.clone();
+        let (me, name) = (self.character, living.monster.name.clone());
         // The same chance as in melee: ACE's `MagicDefenseCheck` in `WorldObject_Magic.cs`.
         if roll() >= hit_chance(cast.skill, living.monster.magic_defense) {
             return Landing::Resisted(name);
         }
         if cast.effect == SpellEffect::Harm {
-            let taken = state.hurt_monster(cast.target, cast.spell.points(roll()));
-            return Landing::Harmed(name, taken);
+            let hurt = state.hurt_monster(now, me, cast.target, cast.spell.points(roll()));
+            let kill = describe(&name, hurt);
+            return Landing::Harmed(name, hurt.taken, kill);
         }
         let [taken, gained] = cast.spell.drained(living.health, missing);
-        state.hurt_monster(cast.target, taken);
-        state.set_vital(now, self.character, HEALTH, health + gained);
-        Landing::Drained(name, gained)
+        let hurt = state.hurt_monster(now, me, cast.target, taken);
+        state.set_vital(now, me, HEALTH, health + gained);
+        let kill = describe(&name, hurt);
+        Landing::Drained(name, gained, kill)
     }
+}
+
+fn describe(name: &str, hurt: Hurt) -> Option<Kill> {
+    let kill = || describe_kill(name, LOST_HEALTH, false, roll());
+    hurt.is_fatal.then(kill)
 }
 
 fn effect(on: u32, script: i32, speed: f32) -> Fight {
