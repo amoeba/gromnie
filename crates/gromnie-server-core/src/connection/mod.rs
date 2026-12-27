@@ -38,6 +38,7 @@ mod inscriptions;
 mod items;
 mod killers;
 mod kills;
+mod lifestones;
 mod log_off;
 mod looks;
 mod meals;
@@ -119,6 +120,8 @@ pub struct Connection {
     reading: Option<scrolls::Reading>,
     /// The spell that it casts.
     casting: Option<casting::Casting>,
+    /// While the character uses a lifestone.
+    attuning: Option<lifestones::Attuning>,
     /// What to do once the character has walked there.
     errand: Option<errands::Errand>,
     /// The number of the last dialog about that.
@@ -160,6 +163,7 @@ impl Connection {
             crafting: None,
             reading: None,
             casting: None,
+            attuning: None,
             errand: None,
             last_question: 0,
             meal: None,
@@ -777,9 +781,8 @@ impl Connection {
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();
                         let world = &self.world;
-                        let place = progress.place;
                         let presence =
-                            world.enter(now, fellow, appearance, account, stats.clone(), place);
+                            world.enter(now, fellow, appearance, account, stats.clone(), progress);
                         presence.set_age(now, progress.seconds);
                         let town = stats.starting_town.position();
                         let place = presence.position().unwrap_or(town);

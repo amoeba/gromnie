@@ -305,7 +305,14 @@ mod tests {
         stats.vitals[0].current = 1050;
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
         let setup = CharacterSetup::default();
-        world.enter(now, fellow, setup, String::new(), stats, None)
+        world.enter(
+            now,
+            fellow,
+            setup,
+            String::new(),
+            stats,
+            crate::store::Played::default(),
+        )
     }
 
     fn play(world: &Arc<World>, now: f64, id: u32) -> Presence {

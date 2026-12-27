@@ -130,6 +130,16 @@ pub(super) fn properties(
     }
 }
 
+/// An answer with only texts.
+pub(super) fn texts(target: u32, strings: Vec<(PropertyString, String)>) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        flags: STRING_PROPERTIES,
+        success: true,
+        string_properties: Some(table(STRING_BUCKETS, strings)),
+        ..nothing(target)
+    }
+}
+
 /// The same with these numbers too, if there are any.
 pub(super) fn with_floats(
     answer: ItemSetAppraiseInfo,

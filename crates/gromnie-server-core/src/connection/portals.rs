@@ -29,6 +29,14 @@ const STANDS: [u8; 8] = [0, 0, StanceMode::NonCombat as u8, 0, 0, 0, 0, 0];
 /// Without the 0x06000000 that such IDs start with.
 const ICON: u32 = 0x106B;
 
+/// The movement of something that only stands there.
+pub(super) fn stands() -> PackableList<u8> {
+    PackableList {
+        count: STANDS.len() as u32,
+        list: STANDS.to_vec(),
+    }
+}
+
 fn describe(portal: &Portal) -> ItemCreateObject {
     let object = describe_creature(Creature {
         id: portal.id,
@@ -58,10 +66,7 @@ fn describe(portal: &Portal) -> ItemCreateObject {
     ItemCreateObject {
         physics_description: PhysicsDesc {
             flags: SETUP | MOTION_TABLE | MOVEMENT | POSITION,
-            movement_buffer: Some(PackableList {
-                count: STANDS.len() as u32,
-                list: STANDS.to_vec(),
-            }),
+            movement_buffer: Some(stands()),
             autonomous: Some(false),
             sound_id: None,
             ..object.physics_description

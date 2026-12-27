@@ -55,6 +55,7 @@ pub(crate) mod healing;
 pub(crate) mod holding;
 pub(crate) mod homes;
 mod killers;
+mod lifestones;
 pub(crate) mod meals;
 mod monsters;
 mod npcs;
@@ -154,6 +155,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Someone near reached the maximum of something.
     Fireworks(u32),
+    /// Someone near uses this lifestone.
+    Attunes(u32),
     /// Someone near with this name becomes a Player Killer Lite.
     LooksForFight(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
@@ -599,6 +602,7 @@ impl World {
             progress.seconds = progress.seconds.saturating_add(played.seconds);
             progress.place = played.place;
             progress.vitals = played.vitals;
+            progress.lifestone = played.lifestone;
         }
         progress
     }
@@ -659,8 +663,8 @@ impl World {
     }
 
     /// Bring a character into the world, until the returned guard is dropped.
-    /// If it already is in the world, that session ends. It enters at `place`, or
-    /// in its town if that's `None`.
+    /// If it already is in the world, that session ends. It enters at the place in
+    /// `stored`, or in its town if that has none.
     pub(crate) fn enter(
         self: &Arc<Self>,
         now: f64,
@@ -668,11 +672,11 @@ impl World {
         appearance: impl Into<Appearance>,
         account: String,
         mut stats: CharacterStats,
-        place: Option<Position>,
+        stored: Played,
     ) -> Presence {
         let appearance = appearance.into();
         let setup = appearance.setup;
-        let home = stats.starting_town.position();
+        let town = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
@@ -687,8 +691,8 @@ impl World {
         state.leave(character);
         let unsaved = state.unsaved.remove(&character).unwrap_or_default();
         clock.put_back(unsaved.seconds);
-        // The session before it can have moved after `place` was stored.
-        let place = unsaved.place.or(place).unwrap_or(home);
+        // The session before it can have moved after its place was stored.
+        let place = unsaved.place.or(stored.place).unwrap_or(town);
         // The house may have been sold since.
         let place = match self.eviction(&state, &account, &place) {
             Some(order) => order.exit,
@@ -701,7 +705,8 @@ impl World {
         fellow.vitals = stats.current_vitals();
         let has_other_vitals = fellow.vitals != known;
         let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
-        let mut body = Body::enter(now, home, place);
+        let mut body = Body::enter(now, town, place);
+        body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
         body.run_rate = stats.run_rate();
         state.last_token += 1;
         let token = state.last_token;
@@ -820,7 +825,7 @@ impl Session {
     fn take_played(&mut self) -> Played {
         // Whoever dies and leaves comes back as if they had waited.
         let (place, vitals) = if self.is_falling() {
-            (self.body.home, self.vitals_after_death())
+            (self.body.comes_back_to(), self.vitals_after_death())
         } else {
             (self.body.ground(), self.details.traits.vitals)
         };
@@ -830,6 +835,7 @@ impl Session {
             seconds: self.clock.take(),
             place: self.taken_place,
             vitals: self.taken_vitals,
+            lifestone: self.body.lifestone(),
         }
     }
 
@@ -895,6 +901,7 @@ impl State {
             unsaved.seconds = unsaved.seconds.saturating_add(progress.seconds);
             unsaved.place = progress.place.or(unsaved.place);
             unsaved.vitals = progress.vitals.or(unsaved.vitals);
+            unsaved.lifestone = progress.lifestone.or(unsaved.lifestone);
         }
     }
 
@@ -920,6 +927,7 @@ impl State {
                 // Whoever logged it off stores that. But monsters can hit and kill it until
                 // it's gone.
                 progress.place = progress.place.filter(|_| progress.place != place);
+                progress.lifestone = None;
                 progress.vitals = progress.vitals.filter(|_| progress.vitals != vitals);
             }
             self.keep_played(character, progress);
@@ -1551,7 +1559,7 @@ mod tests {
             setup,
             String::new(),
             CharacterStats::new(),
-            None,
+            crate::store::Played::default(),
         )
     }
 

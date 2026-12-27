@@ -1171,8 +1171,8 @@ fn texts(received: &[Received]) -> Vec<String> {
 
 /// Where a client is told that a character is now.
 fn place(received: &[Received], id: u32) -> Option<[f32; 3]> {
-    let places = all::<MovementPositionEvent>(received, 0xF748).into_iter();
-    let place = places.filter(|it| it.object_id.0 == id).next_back()?;
+    let mut places = all::<MovementPositionEvent>(received, 0xF748).into_iter();
+    let place = places.rfind(|it| it.object_id.0 == id)?;
     let place = place.position.origin.location;
     Some([place.x, place.y, place.z])
 }
@@ -1299,8 +1299,8 @@ async fn a_player_who_leaves_while_they_fall_comes_back_like_others() {
     let description: LoginPlayerDescription = read(&events(&received, DESCRIPTION)[0]);
     let health = description.qualities.attributes.unwrap().health.unwrap();
     assert_eq!(health.current, 41);
-    let new = all::<ItemCreateObject>(&received, CREATE).into_iter();
-    let own = new.filter(|it| it.object_id.0 == id).next_back().unwrap();
+    let mut new = all::<ItemCreateObject>(&received, CREATE).into_iter();
+    let own = new.rfind(|it| it.object_id.0 == id).unwrap();
     let place = own.physics_description.position.unwrap().frame.origin;
     assert_eq!([place.x, place.y, place.z], SPAWN);
 }
@@ -1408,6 +1408,39 @@ async fn the_dead_do_not_finish_what_they_began() {
         assert_eq!(motion.stance, StanceMode::NonCombat);
         assert_eq!(motion.state.forward_command, None);
         assert_eq!(test.has().await, [(item, 1, 0)], "{class} {hears}");
+    }
+}
+
+/// They come back in their town then, as they weren't attuned yet.
+#[tokio::test]
+async fn whoever_dies_at_the_lifestone_is_not_attuned() {
+    for hears in [true, false] {
+        let store = MemoryStore::new().with_monsters(vec![killer()]);
+        let store = store.with_fixtures(gromnie_server_core::fixtures::temporary());
+        let server = Server::with_store(Arc::new(store));
+        let (mut ari, id) = enter(&server, "ari").await;
+        let next_to_both = [83.5, 10.5, SPAWN[2]];
+        ari.send(stand_at(2, next_to_both)).await;
+        let lifestone = words(&[0x7A9B_404F]);
+        let using = game_action(GameAction::InventoryUseEvent as u32, &lifestone);
+        let mut received = ari.send(using).await;
+        for _ in 0..10 {
+            server.wait(1);
+            server.world.expire(server.now());
+            if hears {
+                received.extend(ari.pushed());
+            }
+        }
+        received.extend(ari.woken().await);
+        assert_eq!(events(&received, SLAIN).len(), 1);
+        let ended = events(&received, GameEvent::ItemUseDone as u32);
+        let ended = ended.iter().map(|it| read::<ItemUseDone>(it).failure_type);
+        let ended: Vec<WeenieError> = ended.collect();
+        assert_eq!(ended, [WeenieError::ActionCancelled], "{hears}");
+        assert_eq!(place(&received, id), Some(SPAWN));
+        ari.send(loaded()).await;
+        let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+        assert_eq!(place(&ari.send(recall).await, id), Some(SPAWN));
     }
 }
 

@@ -3,8 +3,7 @@
 //! Retail had everyone but the Olthoi go through a dungeon first, the Training
 //! Academy. These are the places where players came out of it.
 //!
-//! TODO: undecided. Retail brought players back to where they logged off. Here,
-//! they always enter the world in the town where they started.
+//! Recalls also lead there, except `/lifestone` for those who used one.
 
 use serde::{Deserialize, Serialize};
 

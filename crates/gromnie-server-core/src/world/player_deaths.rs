@@ -1,7 +1,7 @@
 //! How players die and come back.
 //!
 //! Whoever has no health left falls, and can't do anything. A moment later, they're where
-//! they started, and nothing hurts them for a while unless they attack. All of that is
+//! they used a lifestone last, or where they started, and nothing hurts them for a while unless they attack. All of that is
 //! what retail servers did in January 2017, from the 84 deaths in the captures. Whoever
 //! leaves while they fall comes back like everyone else.
 //!
@@ -167,11 +167,11 @@ impl State {
             return;
         };
         session.life = Life::Mortal;
-        let home = session.body.home;
+        let place = session.body.comes_back_to();
         let vitals = session.vitals_after_death();
         session.details.traits.vitals = vitals;
         session.tell_own_vitals();
-        let correction = self.teleport(now, id, home);
+        let correction = self.teleport(now, id, place);
         if let Some(session) = self.sessions.get_mut(&id) {
             session.displaced = correction.map(|correction| Displaced {
                 evicted_by: None,
@@ -207,6 +207,8 @@ impl Presence {
 mod tests {
     use std::sync::Arc;
 
+    use asheron_rs::enums::WeenieError;
+
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
@@ -222,6 +224,13 @@ mod tests {
         world.lock().sessions[&1].vitals_after_death()
     }
 
+    fn at(place: Position) -> Played {
+        Played {
+            place: Some(place),
+            ..Played::default()
+        }
+    }
+
     /// Someone who isn't where they started.
     fn enter(world: &Arc<World>) -> Presence {
         let stats = CharacterStats::new();
@@ -231,7 +240,7 @@ mod tests {
             origin: AWAY,
             ..Position::HOLTBURG
         };
-        let mut player = world.enter(0.0, fellow, setup, String::new(), stats, Some(place));
+        let mut player = world.enter(0.0, fellow, setup, String::new(), stats, at(place));
         player.finish_loading(0.0);
         player.look(0.0);
         player
@@ -310,6 +319,44 @@ mod tests {
         hurt(&world, 0.0, u32::MAX);
         let played = world.take_played(1, 0.5);
         assert_is_back(&world, played);
+    }
+
+    /// Someone who attuned themselves at a lifestone comes back there, even if they leave
+    /// or another connection takes over while they fall.
+    #[test]
+    fn those_who_used_a_lifestone_come_back_there() {
+        let lifestone = Position {
+            origin: [90.0, 20.0, 94.0],
+            ..Position::HOLTBURG
+        };
+        for leaves in [false, true] {
+            let world = Arc::new(World::new());
+            let player = enter(&world);
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.body.set_lifestone(Some(lifestone));
+            drop(state);
+            hurt(&world, 0.0, u32::MAX);
+            if leaves {
+                let played = world.take_played(1, 0.5);
+                assert_eq!(played.place, Some(lifestone));
+                assert_eq!(played.lifestone, Some(lifestone));
+            } else {
+                world.expire(1.1);
+                assert_eq!(player.position(), Some(lifestone));
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_who_fell_is_attuned() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        let here = player.position().unwrap();
+        hurt(&world, 0.0, u32::MAX);
+        let cancelled = Some(Err(WeenieError::ActionCancelled));
+        assert_eq!(player.finish_attuning(0.5, &here), cancelled);
+        assert_eq!(world.lock().sessions[&1].body.lifestone(), None);
     }
 
     #[test]
@@ -399,7 +446,7 @@ mod tests {
         let fellow = Fellow::new(2, "Bo", &stats);
         let setup = CharacterSetup::default();
         let place = *world.lock().sessions[&1].body.position();
-        let mut other = world.enter(0.0, fellow, setup, "b".into(), stats, Some(place));
+        let mut other = world.enter(0.0, fellow, setup, "b".into(), stats, at(place));
         other.finish_loading(0.0);
         other.look(0.0);
         player.look(0.0);
