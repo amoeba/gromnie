@@ -22,6 +22,7 @@ mod combat;
 mod contracts;
 mod crafting;
 mod effects;
+mod errands;
 mod examine;
 mod fellowship;
 mod fixtures;
@@ -107,6 +108,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps.
     crafting: Option<crafting::Crafting>,
+    /// What to do once the character has walked there.
+    errand: Option<errands::Errand>,
     /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
     /// The account's place among those that are logged in.
@@ -136,6 +139,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            errand: None,
             turning: None,
             login: None,
             trusts_sender: false,

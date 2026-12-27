@@ -22,10 +22,16 @@ use crate::skills;
 
 /// How far speech and emotes carry, in meters. It's ACE's value.
 const HEARING_RANGE: f64 = 96.0;
-/// How close players have to be to deal with each other, in meters. In ACE,
-/// the server walks a player to within 2 m. This one doesn't walk anyone, and
-/// it can be behind on where they are.
+/// How close players have to be to deal with each other or with anything else, in
+/// meters. In ACE, the server walks a player to within 2 m. This one can be behind on
+/// where they are.
 const REACH: f64 = 5.0;
+/// How far apart the centers of two things can be that touch, in meters. The client
+/// walks up to something until there's only so much space in between, and the server
+/// doesn't know how wide everything is. In the retail captures from Darktide, about 90% of
+/// the players who had been walked somewhere stood no further away than this and the
+/// distance that they were sent to.
+const TOUCHING: f64 = 1.5;
 /// How far someone who becomes a Player Killer Lite can be from where they started, in
 /// meters. It's GDLE's limit for recalls (`SetupRecall` in `UseManager.cpp`). In the
 /// retail captures, 3.68 m was near enough and 5.67 m wasn't.
@@ -251,6 +257,12 @@ impl Position {
 
     pub(crate) fn can_reach(&self, other: &Self) -> bool {
         self.is_within(REACH, other)
+    }
+
+    /// Whether there's no more than `radius` between someone here and something at
+    /// `other`.
+    pub(crate) fn is_beside(&self, other: &Self, radius: f32) -> bool {
+        self.is_within(f64::from(radius) + TOUCHING, other)
     }
 
     /// Whether someone who became a Player Killer Lite here was near enough to where
@@ -640,6 +652,16 @@ impl Report {
         let (motion, gestures) = reader.motion()?;
         let report = reader.report(sequence, Kind::Motion(motion))?;
         Some(Self { gestures, ..report })
+    }
+
+    /// Whether the player does something that ends what the server has the character
+    /// do. Letting go of a key doesn't.
+    pub(crate) fn takes_over(&self) -> bool {
+        match self.kind {
+            Kind::Position => false,
+            Kind::Motion(motion) => !motion.is_standing(),
+            Kind::Jump(_) => true,
+        }
     }
 
     /// Movement_Jump. ACE and asheron-rs expect the sequence numbers right
@@ -1068,6 +1090,14 @@ impl Body {
             self.has_news = true;
             (own, None)
         }
+    }
+
+    /// Stop walking up to something. Returns what to tell its own client.
+    pub(crate) fn halt(&mut self) -> Snapshot {
+        self.stand();
+        bump(&mut self.state.sequences.movement);
+        self.has_news = true;
+        self.take_control()
     }
 
     /// Stop for something in a fight that others are told with where it is.

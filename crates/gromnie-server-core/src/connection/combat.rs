@@ -97,11 +97,13 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_ATTACK size={}", action_data.len()));
             return Vec::new();
         };
+        let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         if let Some(presence) = &self.presence {
             presence.attack(now, attack.object_id.0, attack.height, attack.power);
         }
-        self.drain_mailbox()
+        outputs.extend(self.drain_mailbox());
+        outputs
     }
 
     pub(super) fn handle_cancel_attack(&mut self) -> Vec<Vec<u8>> {
@@ -156,7 +158,8 @@ impl Connection {
                 state,
                 target,
                 at,
-            } => self.build_approach(by, &state, target, &at),
+                manner,
+            } => self.build_approach(by, &state, target, &at, manner),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
             Fight::Calmed { monster, state } => self.build_calm(monster, &state),

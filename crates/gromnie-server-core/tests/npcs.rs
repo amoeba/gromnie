@@ -15,7 +15,7 @@ use asheron_rs::gameevents::{CommunicationHearDirectSpeech, ItemSetAppraiseInfo,
 use asheron_rs::messages::s2c::{ItemCreateObject, ItemDeleteObject};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
-use common::allegiance::{TEXT, events, words};
+use common::allegiance::{events, words};
 use common::running::{SPAWN, run};
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
@@ -204,18 +204,6 @@ async fn an_npc_without_a_line_says_nothing() {
     let received = use_object(&mut ari, npc.id).await;
     assert_eq!(done(&received), WeenieError::None);
     assert_eq!(received.len(), 1);
-}
-
-#[tokio::test]
-async fn an_npc_that_is_too_far_away_does_not_speak() {
-    let npc = npc(5.5);
-    let server = server(std::slice::from_ref(&npc));
-    let (mut ari, _) = enter(&server, "Ari").await;
-    let received = use_object(&mut ari, npc.id).await;
-    assert_eq!(done(&received), WeenieError::None);
-    assert_eq!(told(&received), []);
-    let text = only(&received, TEXT);
-    assert!(text.windows(7).any(|part| part == b"too far"));
 }
 
 #[tokio::test]

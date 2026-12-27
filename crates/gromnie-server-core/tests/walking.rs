@@ -1,0 +1,329 @@
+//! Integration tests for walking up to something that's too far away, before the
+//! character does something with it. The messages are those that retail servers sent
+//! in January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use asheron_rs::enums::{CombatMode, GameAction, S2CMessage, StanceMode, WeenieError};
+use asheron_rs::messages::s2c::MovementSetObjectMovement;
+use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
+use common::allegiance::words;
+use common::items::*;
+use common::*;
+use gromnie_server_core::npcs::{NpcRecord, temporary};
+
+const JUMP: u32 = GameAction::MovementJump as u32;
+const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
+const DONE: Told = Told::Used(WeenieError::None);
+const WALK_FORWARD: u32 = 0x4500_0005;
+const TURN_RIGHT: u32 = 0x6500_000D;
+
+/// An NPC this far north of where characters enter the world. It says one line.
+fn npc(meters: f32) -> NpcRecord {
+    let [greeter, ..] = temporary();
+    NpcRecord {
+        x: SPAWN[0],
+        y: SPAWN[1] + meters,
+        shop: None,
+        emotes: Vec::new(),
+        ..greeter
+    }
+}
+
+fn use_it(id: u32) -> Vec<u8> {
+    action(GameAction::InventoryUseEvent, &[id])
+}
+
+/// Say that the character got this far north by itself.
+async fn walk_to(test: &Test, player: &mut Player, number: u32, meters: f32) -> Vec<Received> {
+    test.server.wait(1);
+    let [x, y, z] = SPAWN;
+    player.send(stand_at(number, [x, y + meters, z])).await
+}
+
+/// Say that the player presses a key, `meters` north.
+async fn press(player: &mut Player, number: u32, key: Option<u32>, meters: f32) -> Vec<Received> {
+    let standing = stand_at(number, [SPAWN[0], SPAWN[1] + meters, SPAWN[2]]);
+    // What comes after the number and the kind of the action is the same.
+    let place = &standing[standing.len() - 44..];
+    let flag = match key {
+        None => 0,
+        Some(TURN_RIGHT) => 0x100,
+        Some(_) => 0x4,
+    };
+    let mut data = words(&[number, GameAction::MovementMoveToState as u32]);
+    data.extend(words(&[0x3 | flag, 1, 0x8000_003D]));
+    data.extend(key.into_iter().flat_map(u32::to_le_bytes));
+    data.extend(place);
+    player.send(message(0xF7B1, &data)).await
+}
+
+fn motions(received: &[Received], id: u32) -> Vec<MovementData> {
+    let motions = received.iter().filter(|(opcode, _)| *opcode == MOTION);
+    let motions = motions.map(|(_, payload)| read::<MovementSetObjectMovement>(payload));
+    let own = motions.filter(|motion| motion.object_id.0 == id);
+    own.map(|motion| motion.movement_data).collect()
+}
+
+/// The only walk that a client is told about.
+fn walk(received: &[Received], id: u32) -> MovementDataType6 {
+    let mut motions = motions(received, id);
+    assert_eq!(motions.len(), 1, "{motions:?}");
+    match motions.remove(0) {
+        MovementData::Type6(walk) => walk,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Whether the client is told that its character stands still now.
+fn stops(received: &[Received], id: u32) -> bool {
+    let motions = motions(received, id);
+    let stands = |motion: &MovementData| match motion {
+        MovementData::Type0(motion) => motion.state.forward_command.is_none(),
+        _ => false,
+    };
+    motions.last().is_some_and(stands)
+}
+
+/// What the client is told, apart from how characters move, where they are, and
+/// whether they're hidden.
+fn without_motions(received: Vec<Received>) -> Vec<Told> {
+    const STATE: u32 = S2CMessage::ItemSetState as u32;
+    const POSITION: u32 = S2CMessage::MovementPositionEvent as u32;
+    let rest = received.into_iter().filter(|(opcode, payload)| {
+        let is_character = payload[3] & 0x80 == 0;
+        !(*opcode == MOTION || [STATE, POSITION].contains(opcode) && is_character)
+    });
+    told(&rest.collect::<Vec<_>>())
+}
+
+fn distances(how: &MoveToMovementParameters) -> [f32; 6] {
+    [
+        how.distance_to_object,
+        how.min_distance,
+        how.fail_distance,
+        how.animation_speed,
+        how.walk_run_threshold,
+        how.desired_heading,
+    ]
+}
+
+async fn ready(npcs: Vec<NpcRecord>) -> (Test, Player) {
+    let test = Test::with_npcs(npcs).await;
+    let mut ari = test.play().await;
+    ari.pushed();
+    (test, ari)
+}
+
+#[tokio::test]
+async fn a_player_walks_up_to_an_npc_and_then_uses_it() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    bob.pushed();
+    ari.pushed();
+
+    let received = ari.send(use_it(npc.id)).await;
+    let how = walk(&received, test.ari);
+    assert_eq!(how.target.0, npc.id);
+    assert_eq!(how.origin.landcell.0, npc.cell);
+    assert_eq!(how.origin.location.y, npc.y);
+    assert_eq!((how.autonomous, how.stance), (0, StanceMode::NonCombat));
+    assert_eq!(how.move_to_params.bitmember, 0x0041_EE4F);
+    let expected = [3.0, 0.0, f32::MAX, 1.0, 15.0, 0.0];
+    assert_eq!(distances(&how.move_to_params), expected);
+    assert!((how.my_run_rate - 1.1919).abs() < 1e-4);
+    assert_eq!(without_motions(received), [], "the client has to wait");
+    assert_eq!(walk(&bob.pushed(), test.ari).target.0, npc.id);
+
+    let received = walk_to(&test, &mut ari, 1, 6.0).await;
+    assert_eq!(without_motions(received), []);
+    // Within 3 m and a bit for how wide both are
+    let received = walk_to(&test, &mut ari, 2, 8.0).await;
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    assert_eq!(without_motions(received), [DONE, said]);
+    // Only once
+    let received = walk_to(&test, &mut ari, 3, 8.5).await;
+    assert_eq!(without_motions(received), []);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+#[tokio::test]
+async fn nobody_walks_to_an_npc_that_is_near() {
+    let npc = npc(4.4);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let received = ari.send(use_it(npc.id)).await;
+    assert!(motions(&received, test.ari).is_empty());
+    let said = Told::Says(npc.id, npc.greeting.clone());
+    assert_eq!(told(&received), [DONE, said]);
+}
+
+#[tokio::test]
+async fn a_player_walks_up_to_an_item_and_then_picks_it_up() {
+    let (test, mut ari) = ready(vec![]).await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = {
+        ari.log_off().await;
+        test.play().await
+    };
+    tell(&mut ari, drop_item(apples)).await;
+    walk_to(&test, &mut ari, 1, 10.0).await;
+    ari.pushed();
+
+    let received = ari.send(put(apples, test.ari, 0)).await;
+    let how = walk(&received, test.ari);
+    assert_eq!(how.target.0, apples);
+    assert_eq!(how.move_to_params.bitmember, 0x0041_EE0F);
+    let expected = [0.6, 0.0, f32::MAX, 1.0, 15.0, 0.0];
+    assert_eq!(distances(&how.move_to_params), expected);
+    assert_eq!(without_motions(received), []);
+
+    assert_eq!(
+        without_motions(walk_to(&test, &mut ari, 2, 4.0).await),
+        [],
+        "4 m is too far"
+    );
+    assert_eq!(test.has().await, []);
+    let received = walk_to(&test, &mut ari, 3, 1.5).await;
+    let taken = [
+        Told::Burden(250),
+        Told::Contains(apples, test.ari, 0),
+        Told::Taken(apples),
+        Told::ContainerIs(apples, test.ari),
+    ];
+    assert_eq!(without_motions(received), taken);
+    assert_eq!(test.has().await, [(apples, 5, 0)]);
+}
+
+#[tokio::test]
+async fn an_item_that_someone_else_took_meanwhile_is_not_picked_up() {
+    let test = Test::new().await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    tell(&mut ari, drop_item(apples)).await;
+    walk_to(&test, &mut ari, 1, 10.0).await;
+    ari.send(put(apples, test.ari, 0)).await;
+    bob.pushed();
+    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
+    let received = walk_to(&test, &mut ari, 2, 9.0).await;
+    let gone = Told::Refused(apples, WeenieError::IllegalInventoryTransaction);
+    assert!(stops(&received, test.ari));
+    let told = without_motions(received);
+    assert_eq!(told, [Told::Vanishes(apples), gone]);
+    assert_eq!(test.has().await, []);
+}
+
+#[tokio::test]
+async fn moving_ends_the_walk() {
+    let npc = npc(12.0);
+    for key in [WALK_FORWARD, TURN_RIGHT] {
+        let (test, mut ari) = ready(vec![npc.clone()]).await;
+        ari.send(use_it(npc.id)).await;
+        // The player let go of a key before the walk began.
+        let received = press(&mut ari, 1, None, 0.0).await;
+        assert_eq!(without_motions(received), []);
+        let received = press(&mut ari, 2, Some(key), 0.0).await;
+        assert!(motions(&received, test.ari).is_empty(), "they go on");
+        assert_eq!(without_motions(received), [DONE], "{key:x}");
+        let received = walk_to(&test, &mut ari, 3, 10.0).await;
+        assert_eq!(without_motions(received), []);
+    }
+}
+
+#[tokio::test]
+async fn jumping_ends_the_walk() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    ari.send(use_it(npc.id)).await;
+    let standing = stand_at(1, SPAWN);
+    let place = &standing[standing.len() - 44..standing.len() - 4];
+    let mut data = words(&[1, JUMP]);
+    data.extend([0.5f32, 0.0, 0.0, 5.0].map(f32::to_le_bytes).concat());
+    data.extend(place);
+    let received = ari.send(message(0xF7B1, &data)).await;
+    assert_eq!(without_motions(received), [DONE]);
+    let received = walk_to(&test, &mut ari, 2, 10.0).await;
+    assert_eq!(without_motions(received), []);
+}
+
+#[tokio::test]
+async fn who_never_arrives_gets_an_answer_and_stops() {
+    let npc = npc(12.0);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    tell(&mut ari, drop_item(apples)).await;
+    let failed = Told::Refused(apples, WeenieError::CantGetThere);
+    assert_eq!(WeenieError::CantGetThere as u32, 0x39);
+    walk_to(&test, &mut ari, 1, -5.0).await;
+    for (message, answer) in [(use_it(npc.id), DONE), (put(apples, test.ari, 0), failed)] {
+        ari.send(message).await;
+        assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 15);
+        let received = ari.wake().await;
+        assert!(stops(&received, test.ari));
+        assert_eq!(without_motions(received), [answer]);
+        assert_eq!(ari.conn.wakes_in(), None);
+    }
+}
+
+#[tokio::test]
+async fn doing_something_else_ends_the_walk() {
+    let far = npc(12.0);
+    let near = NpcRecord {
+        id: far.id + 1,
+        greeting: "Hello.".into(),
+        ..npc(2.0)
+    };
+    let (test, mut ari) = ready(vec![far.clone(), near.clone()]).await;
+
+    // Something near: the character stays.
+    ari.send(use_it(far.id)).await;
+    let received = ari.send(use_it(near.id)).await;
+    assert!(stops(&received, test.ari));
+    let said = Told::Says(near.id, near.greeting.clone());
+    assert_eq!(without_motions(received), [DONE, DONE, said]);
+
+    // The same again starts again.
+    ari.send(use_it(far.id)).await;
+    let received = ari.send(use_it(far.id)).await;
+    assert!(matches!(
+        motions(&received, test.ari)[..],
+        [_, MovementData::Type6(_)]
+    ));
+    assert_eq!(without_motions(received), [DONE]);
+
+    // An attack, even if it's refused
+    let attack = GameAction::CombatTargetedMeleeAttack;
+    let received = ari.send(action(attack, &[far.id, 1, 0])).await;
+    assert!(received.iter().any(|(opcode, _)| *opcode == MOTION));
+    assert_eq!(ari.conn.wakes_in(), None);
+
+    test.server.wait(10);
+    ari.send(use_it(far.id)).await;
+    ari.send(game_action(RECALL, &[])).await;
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+#[tokio::test]
+async fn someone_ready_to_fight_walks_too() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let mode = [CombatMode::MELEE.bits()];
+    ari.send(action(GameAction::CombatChangeCombatMode, &mode))
+        .await;
+    let received = ari.send(use_it(npc.id)).await;
+    assert_eq!(walk(&received, test.ari).stance, StanceMode::HandCombat);
+}
+
+#[tokio::test]
+async fn logging_off_ends_the_walk() {
+    let npc = npc(12.0);
+    let (_test, mut ari) = ready(vec![npc.clone()]).await;
+    ari.send(use_it(npc.id)).await;
+    ari.start_log_off().await;
+    assert_eq!(ari.conn.wakes_in(), None);
+}
