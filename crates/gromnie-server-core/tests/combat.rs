@@ -5,21 +5,23 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, DamageType, GameAction, GameEvent,
-    MovementOption, PropertyDataId, PropertyInt, Sound, StanceMode, WeenieError,
+    MovementOption, PropertyDataId, PropertyInt, PropertyInt64, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
-    CombatHandleEvasionDefenderNotificationEvent, CombatQueryHealthResponse,
-    LoginPlayerDescription,
+    CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
+    CombatQueryHealthResponse, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
-    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, MovementPositionEvent,
-    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2nd,
+    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, ItemDeleteObject,
+    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2nd,
     QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt,
+    QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
@@ -41,6 +43,10 @@ const DESCRIPTION: u32 = GameEvent::LoginPlayerDescription as u32;
 const HURT: u32 = GameEvent::CombatHandleDefenderNotificationEvent as u32;
 const EVADED: u32 = GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32;
 const OWN_LEVEL: u32 = 0x02E9;
+const KILLED: u32 = GameEvent::CombatHandleVictimNotificationEventOther as u32;
+const INT64: u32 = 0x02CF;
+const CREATE: u32 = 0xF745;
+const DELETE: u32 = 0xF747;
 const DONE: u32 = GameEvent::CombatHandleAttackDoneEvent as u32;
 const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 
@@ -876,4 +882,147 @@ async fn players_see_the_health_of_someone_they_selected_go_down() {
     let told = healths(&pass(&server, &mut bo, 20));
     assert!((1..=4).contains(&told.len()), "{told:?}");
     assert!(told.iter().all(|it| it.0 == id && it.1 < before));
+}
+
+/// Fight a monster until it's dead. Returns what the player was told.
+async fn kill(server: &Server, player: &mut Player, id: u32) -> Vec<Received> {
+    player.send(change_mode(CombatMode::MELEE)).await;
+    let mut received = player.send(attack(id, AttackHeight::High, 0.0)).await;
+    for _ in 0..200 {
+        server.wait(1);
+        server.world.expire(server.now());
+        received.extend(player.pushed());
+        received.extend(player.woken().await);
+        if !events(&received, KILLED).is_empty() {
+            return received;
+        }
+    }
+    panic!("nobody died");
+}
+
+/// What the client is told about the experience that the character has in all.
+fn experience(received: &[Received]) -> Vec<i64> {
+    let told = all::<QualitiesPrivateUpdateInt64>(received, INT64).into_iter();
+    let total = told.filter(|it| it.key == PropertyInt64::TotalExperience);
+    total.map(|it| it.value).collect()
+}
+
+fn gone(received: &[Received], id: u32) -> usize {
+    let gone = all::<ItemDeleteObject>(received, DELETE).into_iter();
+    gone.filter(|it| it.object_id.0 == id).count()
+}
+
+fn appeared(received: &[Received], id: u32) -> usize {
+    let new = all::<ItemCreateObject>(received, CREATE).into_iter();
+    new.filter(|it| it.object_id.0 == id).count()
+}
+
+#[tokio::test]
+async fn a_monster_dies_and_comes_back() {
+    let monster = MonsterRecord {
+        health: 5,
+        ..dummy()
+    };
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    select(&mut bo, monster.id).await;
+    let before = server.store.get_stats(id).await.unwrap().unwrap();
+    let received = kill(&server, &mut ari, monster.id).await;
+
+    // That's instead of the message about a hit.
+    let deaths = events(&received, KILLED);
+    assert_eq!(deaths.len(), 1);
+    let text = read::<CombatHandleVictimNotificationEventOther>(&deaths[0]).message;
+    assert!(text.contains("Drudge Skulker"), "{text}");
+    let hits = events(&received, HIT);
+    let told = hits.iter().map(|hit| read(hit));
+    let told = told.map(|hit: CombatHandleAttackerNotificationEvent| hit.damage);
+    assert!(told.sum::<u32>() < 5);
+
+    // A Drudge Skulker gave this much in the captures.
+    let total = before.total_experience + 1000;
+    assert_eq!(experience(&received), [total as i64]);
+    let after = server.store.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(after.total_experience, total);
+    assert_eq!(
+        after.available_experience,
+        before.available_experience + 1000
+    );
+
+    // Everyone sees it fall. It's gone once it lies there, after 1.3 seconds.
+    let seen = bo.pushed();
+    for received in [&received, &seen] {
+        let motion = free_motions(received, monster.id).pop().unwrap();
+        assert_eq!(motion.state.forward_command, Some(Command::Dead));
+        assert_eq!(gone(received, monster.id), 0);
+    }
+    let received = pass(&server, &mut ari, 2);
+    let seen = bo.pushed();
+    assert_eq!(gone(&received, monster.id), 1);
+    assert_eq!(gone(&seen, monster.id), 1);
+    // The player doesn't attack it any longer, and isn't told that something failed.
+    assert_eq!(done(&received), [0]);
+    let received = pass(&server, &mut ari, 50);
+    assert!(swings(&received, id).is_empty());
+    assert_eq!(appeared(&received, monster.id), 0);
+    assert!(experience(&ari.woken().await).is_empty());
+
+    // It comes back after a minute, as good as new.
+    let received = pass(&server, &mut ari, 15);
+    assert_eq!(appeared(&received, monster.id), 1);
+    assert_eq!(health(&mut ari, monster.id).await, 1.0);
+    let received = kill(&server, &mut ari, monster.id).await;
+    assert_eq!(experience(&received), [total as i64 + 1000]);
+}
+
+/// Someone who killed a monster, although the store fails since then.
+async fn unpaid() -> (Arc<FlakyStore>, Server, Player, u32) {
+    let monster = MonsterRecord {
+        health: 1,
+        ..dummy()
+    };
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    let (mut ari, id) = enter(&server, "ari").await;
+    store.failing_saves.store(true, Ordering::Relaxed);
+    let received = kill(&server, &mut ari, monster.id).await;
+    assert!(experience(&received).is_empty());
+    (store, server, ari, id)
+}
+
+#[tokio::test]
+async fn experience_that_could_not_be_stored_counts_later() {
+    let (store, server, mut ari, id) = unpaid().await;
+    // The host doesn't have to try all the time.
+    assert!(ari.conn.wakes_in().unwrap().as_secs() >= 3);
+    store.failing_saves.store(false, Ordering::Relaxed);
+    assert!(experience(&ari.woken().await).is_empty());
+    server.wait(5);
+    assert_eq!(experience(&ari.woken().await), [2000]);
+    assert_eq!(ari.conn.wakes_in(), None);
+    let stats = server.store.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 2000);
+}
+
+#[tokio::test]
+async fn experience_is_stored_when_the_player_leaves() {
+    let (store, server, mut ari, id) = unpaid().await;
+    store.failing_saves.store(false, Ordering::Relaxed);
+    ari.conn.close().await;
+    let stats = server.store.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 2000);
+}
+
+#[tokio::test]
+async fn experience_waits_for_the_next_visit_if_it_could_not_be_stored() {
+    let (store, server, mut ari, id) = unpaid().await;
+    ari.log_off().await;
+    store.failing_saves.store(false, Ordering::Relaxed);
+    ari.enter(id).await;
+    assert_eq!(experience(&ari.woken().await), [2000]);
+    let stats = server.store.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 2000);
 }

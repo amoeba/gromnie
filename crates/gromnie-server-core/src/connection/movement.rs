@@ -77,6 +77,7 @@ fn describe_motion(
         Forward::Run => (Command::RunForward, rate),
         Forward::Back => (Command::WalkForward, -BACKWARDS_SPEED * rate),
         Forward::Pose(pose) => (pose.command(), 1.0),
+        Forward::Dead => (Command::Dead, 1.0),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {
         Sidestep::Left => (Command::SideStepRight, -sideways),
@@ -397,8 +398,9 @@ impl Connection {
         self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 
-    /// Show the client a monster that doesn't fight anymore.
-    pub(super) fn build_calm(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
+    /// Show the client a monster that does something else than swing: it doesn't fight
+    /// anymore, or it dies.
+    pub(super) fn build_monster_motion(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
         let movement = state.sequences.movement;
         let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
         data.autonomous = 0; // It's the server's doing.

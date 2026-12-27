@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::deaths::{Fate, Harm};
 use super::fights::Watched;
 use super::foes::Stage;
 use super::view::{Shown, Viewer};
@@ -15,7 +16,11 @@ use crate::store::{Store, StoreError};
 /// A monster in the world, and what happened to it.
 pub(super) struct Living {
     pub(super) monster: Arc<Monster>,
+    /// What it was like at first. It turns around in fights.
+    pub(super) placed: Arc<Monster>,
     pub(super) health: u32,
+    pub(super) fate: Fate,
+    pub(super) harm: Harm,
     /// What it does, if it's in a fight.
     pub(super) stage: Option<Stage>,
     /// Whether it's in the stance for fighting.
@@ -30,8 +35,9 @@ pub(super) struct Living {
 pub(super) struct Monsters(BTreeMap<u32, Living>);
 
 impl Monsters {
+    /// Whether there's a living monster with this ID.
     pub(super) fn has(&self, id: u32) -> bool {
-        self.0.contains_key(&id)
+        self.0.get(&id).is_some_and(Living::is_alive)
     }
 
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Living> {
@@ -42,13 +48,15 @@ impl Monsters {
         self.0.get_mut(&id)
     }
 
+    /// Where a living monster stands.
     pub(super) fn place(&self, id: u32) -> Option<Position> {
-        Some(self.0.get(&id)?.monster.position)
+        let living = self.0.get(&id).filter(|it| it.is_alive())?;
+        Some(living.monster.position)
     }
 
     /// How healthy a monster is, and the most that it can be.
     pub(super) fn health(&self, id: u32) -> Option<(u32, u32)> {
-        let living = self.0.get(&id)?;
+        let living = self.0.get(&id).filter(|it| it.is_alive())?;
         Some((living.health, living.monster.max_health))
     }
 
@@ -58,7 +66,9 @@ impl Monsters {
         let is_busy = |living: &Living| {
             let here = &living.monster.position;
             let attacks = !living.monster.attacks.is_empty();
-            living.stage.is_some() || attacks && places.iter().any(|it| here.can_strike(it))
+            living.is_alive()
+                && (living.stage.is_some()
+                    || attacks && places.iter().any(|it| here.can_strike(it)))
         };
         let busy = self.0.iter().filter(|(_, living)| is_busy(living));
         busy.map(|(id, _)| *id).collect()
@@ -72,6 +82,13 @@ impl Monsters {
     /// What changed in what `viewer` sees, who saw `seen` before.
     pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
         let look = |(id, living): (&u32, &Living)| {
+            match living.fate {
+                Fate::Alive => {}
+                // Nobody has to get to know it anymore.
+                Fate::Dying(_) if seen.contains_key(id) => {}
+                Fate::Dying(_) => return None,
+                Fate::Dead(_) => return seen.remove(id).map(|_| Sighting::Left(*id)),
+            }
             let appeared = || Sighting::MonsterAppeared(living.monster.clone(), living.motions);
             viewer.look_at(*id, &living.monster.position, seen, appeared)
         };
@@ -87,6 +104,9 @@ impl Monsters {
         id: u32,
     ) -> Option<(Arc<Monster>, u32)> {
         let living = self.0.get(&id)?;
+        if matches!(living.fate, Fate::Dead(_)) {
+            return None;
+        }
         let sees = seen.contains_key(&id) && here.can_see(&living.monster.position, true);
         sees.then(|| (living.monster.clone(), living.health))
     }
@@ -110,13 +130,17 @@ impl World {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
+            let monster = Arc::new(monster);
             let living = Living {
+                placed: monster.clone(),
                 health: monster.max_health,
+                fate: Fate::Alive,
+                harm: Harm::default(),
                 stage: None,
                 is_roused: false,
                 motions: 0,
                 regeneration: Regeneration::default(),
-                monster: Arc::new(monster),
+                monster,
             };
             monsters.insert(id, living);
         }

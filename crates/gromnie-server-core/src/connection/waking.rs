@@ -15,7 +15,9 @@ impl Connection {
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
-        talks.chain(craft).chain(turning).chain(errand).min()
+        let earned = self.earned_in(now);
+        let due = talks.chain(craft).chain(turning);
+        due.chain(errand).chain(earned).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -23,6 +25,7 @@ impl Connection {
     /// doesn't find out what happened.
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
+        outputs.extend(self.collect_experience().await);
         let now = (self.now_fn)();
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         if errand.is_some_and(|left| left.is_zero()) {

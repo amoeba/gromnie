@@ -37,11 +37,14 @@ impl State {
             let outbox = self.fellowships.set_vitals(now, id, vitals);
             self.deliver(outbox);
         }
-        for living in self.monsters.all_mut() {
+        for living in self.monsters.all_mut().filter(|it| it.is_alive()) {
             let max = living.monster.max_health;
             let beats = living.regeneration.beats(now);
-            let from = [living.health, max];
-            living.health = living.regeneration.gain(0, MONSTERS, beats, from);
+            let before = living.health;
+            living.health = living.regeneration.gain(0, MONSTERS, beats, [before, max]);
+            if living.health > before {
+                living.harm.heal(living.health - before, max - before);
+            }
             if living.health >= max {
                 // It starts to count when something hurts it.
                 living.regeneration = Regeneration::default();
