@@ -256,8 +256,8 @@ pub fn temporary() -> [PortalRecord; 4] {
         to_qw: -std::f32::consts::FRAC_1_SQRT_2,
         to_qz: -std::f32::consts::FRAC_1_SQRT_2,
         cell: 0xA9B4_0019,
-        x: 90.0,
-        y: 12.0,
+        x: 92.0,
+        y: 4.0,
         z: 94.0,
         qw: 1.0,
         qz: 0.0,
@@ -365,6 +365,7 @@ pub fn list(prefix: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::body_for;
 
     #[test]
     fn nobody_arrives_inside_of_the_next_portal() {
@@ -372,6 +373,30 @@ mod tests {
         for (from, to) in [(&cave, &surface), (&surface, &cave)] {
             let distance = from.destination.distance(&to.position);
             assert!(distance > 5.0, "{}: {distance}", from.name);
+        }
+    }
+
+    /// The portal to Hotel Swank takes everyone, so nobody should get into it by accident.
+    #[test]
+    fn no_portal_is_on_the_way_from_the_start_to_anything_in_holtburg() {
+        let npcs = crate::npcs::temporary().map(|it| (it.cell, [it.x, it.y, it.z]));
+        let monsters = crate::monsters::temporary().map(|it| (it.cell, [it.x, it.y, it.z]));
+        let fixtures = crate::fixtures::temporary().into_iter();
+        let fixtures = fixtures.map(|it| (it.cell, [it.x, it.y, it.z]));
+        let places = npcs.into_iter().chain(monsters).chain(fixtures);
+        let near = places.filter(|(cell, _)| cell >> 16 == Position::HOLTBURG.cell >> 16);
+        let near: Vec<_> = near.collect();
+        assert!(near.len() >= 7);
+        for portal in temporary().map(|record| record.portal().unwrap()) {
+            for (cell, place) in &near {
+                let way = Way {
+                    body: body_for(1, 1),
+                    from: Position::HOLTBURG,
+                    to: Position::new(*cell, *place, [1.0, 0.0, 0.0, 0.0]).unwrap(),
+                    jump: None,
+                };
+                assert!(!portal.is_entered_on(&way), "{}: {place:?}", portal.name);
+            }
         }
     }
 
