@@ -352,6 +352,7 @@ mod tests {
             "Chainmail Girth",
             "War Axe",
             "Training Shortbow",
+            "Yumi",
             "Training Wand",
             "Foci of Enchantment",
             "Foci of Artifice",

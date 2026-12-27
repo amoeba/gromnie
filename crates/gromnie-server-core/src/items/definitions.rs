@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
-use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
+use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW, YUMI};
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES_AND_PIERCES};
 use crate::stamps;
@@ -417,7 +417,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 52] {
+pub(crate) fn temporary() -> [Definition; 53] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1020,6 +1020,34 @@ pub(crate) fn temporary() -> [Definition; 52] {
                 EquipMask::AMMUNITION,
                 0x10E6,
                 0x0200_0124,
+            )
+        },
+        // A monster holds this. Its looks are from the captures, and the rest is from ACE World,
+        // apart from the time: with 0, monsters reload as fast as in the captures, which isn't
+        // so with ACE's 20. In retail, it was destroyed with whoever had it. So that no player
+        // can ever wield it, it doesn't say here in which slots it would go.
+        Definition {
+            value: 140,
+            burden: 980,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
+            weapon_time: Some(0),
+            weapon_type: Some(WeaponType::Bow as u32),
+            damage_factor: Some(1.5),
+            missile_speed: Some(27.3),
+            scale: Some(1.1),
+            combat_use: Some(CombatUse::Missile as u8),
+            ammunition_type: Some(AmmoType::ARROW.bits()),
+            slots: None,
+            ..wearable(
+                YUMI,
+                "Yumi",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::MISSILE_WEAPON,
+                0x1590,
+                0x0200_0128,
             )
         },
         // For casting spells. This is from ACE World.

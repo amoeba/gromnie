@@ -13,6 +13,9 @@ pub(crate) const TRAINING_SHORTBOW: u32 = 12741;
 /// Its name is just "Arrow".
 pub(crate) const TRAINING_ARROW: u32 = 31717;
 
+/// What some monsters shoot with. Players can't have one: see its definition.
+pub(crate) const YUMI: u32 = 23735;
+
 /// How long a character takes to raise a bow, in seconds: the link from `NonCombat` to
 /// `BowCombat` in the motion table of humans (0x09000001 in client_portal.dat).
 pub(crate) const RAISING_TIME: f64 = 0.507;

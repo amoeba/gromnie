@@ -7,6 +7,7 @@
 
 use asheron_rs::enums::DamageType;
 
+use crate::monsters::Monster;
 use crate::movement::Position;
 
 /// What a kind of bolt looks like and does.
@@ -64,9 +65,14 @@ pub(crate) const HUMAN: Build = Build {
 };
 
 impl Build {
+    pub(crate) fn of(monster: &Monster) -> Self {
+        let height = f64::from(monster.height * monster.scale);
+        Self::new(height, monster.legs.radius)
+    }
+
     /// Of someone with this height and radius. In the setups of humans and of the monsters
     /// here with two feet, the radius is that of a sphere times the square root of 2.
-    pub(crate) fn new(height: f64, radius: f64) -> Self {
+    fn new(height: f64, radius: f64) -> Self {
         Self {
             height,
             bump: radius * std::f64::consts::FRAC_1_SQRT_2,

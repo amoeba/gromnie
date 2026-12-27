@@ -25,7 +25,9 @@ const CRITICAL_CHANCE: f64 = 0.05;
 const BURNT_OUT: f64 = 5.0;
 /// The IDs of bolts come after those of items. They're used again when all were.
 const FIRST_ID: u32 = LAST_ITEM_ID + 1;
-const IDS: u32 = u32::MAX - FIRST_ID;
+const IDS: u32 = FIRST_HELD_ID - FIRST_ID;
+/// Then come those of what monsters hold.
+pub(super) const FIRST_HELD_ID: u32 = 0xFF00_0000;
 
 /// Something that flies.
 #[derive(Clone, Debug, PartialEq)]
@@ -192,10 +194,7 @@ impl State {
 
     /// How big a player or a monster is.
     fn build_of(&self, id: u32) -> Build {
-        self.monsters.living(id).map_or(HUMAN, |monster| {
-            let height = f64::from(monster.height * monster.scale);
-            Build::new(height, monster.legs.radius)
-        })
+        self.monsters.living(id).map_or(HUMAN, Build::of)
     }
 
     fn tell_watchers(&mut self, flight: &Flight, fight: &Fight) {
