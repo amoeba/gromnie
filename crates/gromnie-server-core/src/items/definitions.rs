@@ -26,6 +26,10 @@ use crate::combat::Damage;
 use crate::stamps;
 use crate::store::StoreError;
 
+/// Where trinkets are worn. asheron-rs has no name for it; it's `TrinketOne` in
+/// ACE's `EquipMask.cs`.
+const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x400_0000);
+
 /// A kind of item: a row of `item_definitions`, with a field for each column
 /// except `temporary`. The numbers are as the client gets them.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -900,40 +904,43 @@ pub(crate) fn temporary() -> [Definition; 41] {
         pathwarden_armor(
             33597,
             "Plate Hauberk",
-            EquipMask::from_bits_retain(0x1E00),
-            CoverageMask::from_bits_retain(0x3C00),
+            EquipMask::CHEST | EquipMask::ABDOMEN | EquipMask::UPPER_ARMS | EquipMask::LOWER_ARMS,
+            CoverageMask::CHEST
+                | CoverageMask::ABDOMEN
+                | CoverageMask::UPPER_ARMS
+                | CoverageMask::LOWER_ARMS,
             2500,
             (0x12F6, 0x0200_00D4, 0x1000_00A5),
         ),
         pathwarden_armor(
             33601,
             "Plate Leggings",
-            EquipMask::from_bits_retain(0x6000),
-            CoverageMask::from_bits_retain(0x300),
+            EquipMask::UPPER_LEGS | EquipMask::LOWER_LEGS,
+            CoverageMask::UPPER_LEGS | CoverageMask::LOWER_LEGS,
             2000,
             (0x0FDC, 0x0200_01A8, 0x1000_0016),
         ),
         pathwarden_armor(
             33605,
             "Sollerets",
-            EquipMask::from_bits_retain(0x100),
-            CoverageMask::from_bits_retain(0x1_0000),
+            EquipMask::FEET,
+            CoverageMask::FEET,
             540,
             (0x0FAD, 0x0200_00DE, 0x1000_028B),
         ),
         pathwarden_armor(
             33606,
             "Gauntlets",
-            EquipMask::from_bits_retain(0x20),
-            CoverageMask::from_bits_retain(0x8000),
+            EquipMask::HANDS,
+            CoverageMask::HANDS,
             900,
             (0x0FCD, 0x0200_00D8, 0x1000_0011),
         ),
         pathwarden_armor(
             33607,
             "Helm",
-            EquipMask::from_bits_retain(0x1),
-            CoverageMask::from_bits_retain(0x4000),
+            EquipMask::HEAD,
+            CoverageMask::HEAD,
             600,
             (0x0FCF, 0x0200_00DA, 0x1000_002C),
         ),
@@ -943,7 +950,17 @@ pub(crate) fn temporary() -> [Definition; 41] {
             usable: Some(
                 (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_CONTAINED).bits(),
             ),
-            target_kind: Some(0x891F),
+            target_kind: Some(
+                (ItemType::MELEE_WEAPON
+                    | ItemType::ARMOR
+                    | ItemType::CLOTHING
+                    | ItemType::JEWELRY
+                    | ItemType::CREATURE
+                    | ItemType::MISSILE_WEAPON
+                    | ItemType::GEM
+                    | ItemType::CASTER)
+                    .bits(),
+            ),
             icon_effects: Some(IconHighlight::MAGICAL.bits()),
             sounds: None,
             effects: None,
@@ -964,7 +981,17 @@ pub(crate) fn temporary() -> [Definition; 41] {
             bonded: Some(BondedStatus::Bonded as u8),
             value: 0,
             burden: 250,
-            coverage: Some(0x1_7F00),
+            coverage: Some(
+                (CoverageMask::HEAD
+                    | CoverageMask::CHEST
+                    | CoverageMask::ABDOMEN
+                    | CoverageMask::UPPER_ARMS
+                    | CoverageMask::LOWER_ARMS
+                    | CoverageMask::UPPER_LEGS
+                    | CoverageMask::LOWER_LEGS
+                    | CoverageMask::FEET)
+                    .bits(),
+            ),
             ..clothing(
                 0x1000_018E,
                 4,
@@ -973,7 +1000,14 @@ pub(crate) fn temporary() -> [Definition; 41] {
                     40439,
                     "Pathwarden Robe",
                     ItemType::CLOTHING,
-                    EquipMask::from_bits_retain(0x7F01),
+                    EquipMask::HEAD
+                        | EquipMask::CHEST
+                        | EquipMask::ABDOMEN
+                        | EquipMask::UPPER_ARMS
+                        | EquipMask::LOWER_ARMS
+                        | EquipMask::UPPER_LEGS
+                        | EquipMask::LOWER_LEGS
+                        | EquipMask::FEET,
                     0x1B92,
                     0x0200_01A6,
                 ),
@@ -988,7 +1022,7 @@ pub(crate) fn temporary() -> [Definition; 41] {
                 41513,
                 "Pathwarden Trinket",
                 ItemType::JEWELRY,
-                EquipMask::from_bits_retain(0x400_0000),
+                TRINKET_SLOT,
                 0x6AA4,
                 0x0200_0179,
             )
