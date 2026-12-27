@@ -22,6 +22,7 @@ use crate::appearance::Appearance;
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
+use crate::fixtures::Fixture;
 use crate::items::Item;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
@@ -36,6 +37,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
 mod examine;
+mod fixtures;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
@@ -49,6 +51,7 @@ mod staff;
 pub(crate) mod trades;
 
 pub(crate) use examine::Examined;
+pub(crate) use fixtures::Door;
 pub(crate) use friends::Friend;
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
@@ -106,6 +109,7 @@ pub struct World {
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
     portals: portals::Portals,
+    fixtures: fixtures::Fixtures,
 }
 
 /// What others see of a character.
@@ -241,6 +245,9 @@ pub(crate) enum Sighting {
     NpcAppeared(Arc<Npc>),
     MonsterAppeared(Arc<Monster>),
     PortalAppeared(Arc<Portal>),
+    FixtureAppeared(Arc<Fixture>, Door),
+    /// Someone opened or closed this door, or it closed by itself.
+    DoorMoved(u32, Door),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -288,6 +295,7 @@ struct State {
     ground: ground::Ground,
     trades: trades::Trades,
     monsters: monsters::Monsters,
+    doors: fixtures::Doors,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -394,6 +402,7 @@ impl Default for World {
                 ground: ground::Ground::default(),
                 trades: trades::Trades::default(),
                 monsters: monsters::Monsters::default(),
+                doors: fixtures::Doors::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -421,6 +430,7 @@ impl Default for World {
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
             portals: portals::Portals::default(),
+            fixtures: fixtures::Fixtures::default(),
         }
     }
 }
@@ -441,11 +451,13 @@ impl World {
 
     /// Drop invitations and offers that nobody answered in time, and tell the
     /// players. Take those out of the world who have logged off.
+    /// Close doors that were open for long enough.
     /// Also tell them about friends who came or went, and about vitals
     /// and movement that were held back. All of these also happen when players do
     /// something, so a host only has to call this every `UPKEEP_INTERVAL`.
     pub fn expire(&self, now: f64) {
         let mut state = self.lock();
+        self.close_doors(&mut state, now);
         state.finish_leaving(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
@@ -661,6 +673,7 @@ impl World {
             seen_npcs: BTreeSet::new(),
             seen_monsters: BTreeSet::new(),
             seen_portals: BTreeSet::new(),
+            seen_fixtures: BTreeMap::new(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -817,6 +830,8 @@ pub(crate) struct Presence {
     seen_monsters: BTreeSet<u32>,
     /// The same for portals.
     seen_portals: BTreeSet<u32>,
+    /// The same for fixtures, and how often each had moved when the client was told.
+    seen_fixtures: BTreeMap<u32, u16>,
     attempts: examine::Attempts,
 }
 
@@ -1227,6 +1242,8 @@ impl Presence {
         sightings.extend(self.world.npcs.look(&here, &mut self.seen_npcs));
         sightings.extend(state.monsters.look(&here, &mut self.seen_monsters));
         sightings.extend(self.world.portals.look(&here, &mut self.seen_portals));
+        let fixtures = &self.world.fixtures;
+        sightings.extend(fixtures.look(&here, &state.doors, &mut self.seen_fixtures));
         sightings
     }
 
@@ -1380,6 +1397,8 @@ mod tests {
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
+            Sighting::FixtureAppeared(fixture, _) => format!("fixture {}", fixture.id),
+            Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Shown(_) => "shown".into(),

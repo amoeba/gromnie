@@ -56,7 +56,7 @@ const ANIMATION_FRAME: u32 = 0x2_0000;
 // These are from ACProtocol's protocol.xml, and ACE's WeenieHeaderFlag has the same.
 const PLURAL_NAME: u32 = 0x1;
 const ITEMS_CAPACITY: u32 = 0x2;
-const VALUE: u32 = 0x8;
+pub(super) const VALUE: u32 = 0x8;
 const USABLE: u32 = 0x10;
 const USE_RADIUS: u32 = 0x20;
 const COMBAT_USE: u32 = 0x200;
@@ -68,7 +68,7 @@ const VALID_SLOTS: u32 = 0x1_0000;
 const SLOTS: u32 = 0x2_0000;
 const COVERAGE: u32 = 0x4_0000;
 const TARGET_TYPE: u32 = 0x8_0000;
-const BURDEN: u32 = 0x20_0000;
+pub(super) const BURDEN: u32 = 0x20_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;

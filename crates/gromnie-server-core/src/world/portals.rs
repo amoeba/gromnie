@@ -28,6 +28,14 @@ pub(super) struct Portals(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Portal>>>>
 pub(crate) type Passage = Result<Correction, WeenieError>;
 
 impl Portals {
+    pub(super) fn are_loaded(&self) -> bool {
+        self.0.initialized()
+    }
+
+    pub(super) fn has(&self, id: u32) -> bool {
+        self.0.get().is_some_and(|all| all.contains_key(&id))
+    }
+
     fn all(&self) -> impl Iterator<Item = &Arc<Portal>> {
         self.0.get().into_iter().flat_map(BTreeMap::values)
     }
