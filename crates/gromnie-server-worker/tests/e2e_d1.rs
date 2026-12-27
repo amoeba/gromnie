@@ -1986,33 +1986,18 @@ fn change_shard(file: &Path, sql: &str) {
 /// Run statements on the shard database, in D1 itself. Returns the rows of the
 /// first one.
 fn run_on_d1(persist: &Path, statements: &str) -> Vec<serde_json::Value> {
-    run_on_database(persist, "shard", 2, statements)
-}
-
-/// The same for the database with this name, whose ID in `wrangler.toml` ends with
-/// `id`.
-fn run_on_database(
-    persist: &Path,
-    name: &str,
-    id: u32,
-    statements: &str,
-) -> Vec<serde_json::Value> {
     let config = persist.join("wrangler.toml");
-    let binding = name.to_uppercase();
-    let name = format!("gromnie-{name}");
-    let database = format!(
-        r#"name = "gromnie-server"
+    let database = r#"name = "gromnie-server"
 compatibility_date = "2026-12-18"
 
 [[d1_databases]]
-binding = "{binding}"
-database_name = "{name}"
-database_id = "00000000-0000-0000-0000-{id:012}"
-"#
-    );
+binding = "SHARD"
+database_name = "gromnie-shard"
+database_id = "00000000-0000-0000-0000-000000000002"
+"#;
     std::fs::write(&config, database).unwrap();
     let output = Command::new("npx")
-        .args(["wrangler@latest", "d1", "execute", &name])
+        .args(["wrangler@latest", "d1", "execute", "gromnie-shard"])
         .args(["--local", "--json", "--command", statements])
         .arg("--persist-to")
         .arg(persist)
