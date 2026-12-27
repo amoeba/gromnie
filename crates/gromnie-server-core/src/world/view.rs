@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use super::{Presence, Sighting, World};
 use crate::movement::Position;
@@ -29,6 +30,15 @@ const KEPT_FOR: f64 = 21.0;
 /// How long to wait before reading the rooms of a landblock again if that failed,
 /// in seconds.
 const RETRY_AFTER: f64 = 30.0;
+
+/// How many fixtures a client is told about at once, and how long until there can be
+/// more, in seconds. A whole settlement can come into sight at the same time.
+///
+/// In the busiest of the 5 captures from January 2017 in which somebody came through
+/// Evensong Settlement, retail sent 49 of its objects within 0.1 seconds, which were
+/// 6.7 kB. This is about 6 kB.
+const FIXTURES_AT_ONCE: usize = 45;
+const PAUSE: f64 = 0.1;
 
 /// What a client can know about an object that it was told about.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +160,53 @@ impl Viewer {
             Outlook::Gone => Some(Sighting::Left(id)),
             Outlook::Unseen | Outlook::Known | Outlook::Forgotten => None,
         }
+    }
+}
+
+/// Spreads the fixtures that come into sight, so that a client doesn't get too many at
+/// once. Nothing else has to wait: not what moves, and not those who are there.
+#[derive(Debug, Default)]
+pub(super) struct Pace {
+    /// How many can still come before `more_at`.
+    left: usize,
+    more_at: f64,
+    /// Whether some are left out until then.
+    is_waiting: bool,
+}
+
+impl Pace {
+    /// Those of `new` that the client can be told about now: the nearest ones. Each comes
+    /// with how far away it is.
+    pub(super) fn admit<T>(&mut self, now: f64, mut new: Vec<(f64, T)>) -> Vec<T> {
+        if self.time_left(now).is_zero() {
+            self.left = FIXTURES_AT_ONCE;
+            self.more_at = now + PAUSE;
+        }
+        // Those that are as far away as each other keep their order.
+        new.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        self.is_waiting = new.len() > self.left;
+        new.truncate(self.left);
+        self.left -= new.len();
+        new.into_iter().map(|(_, it)| it).collect()
+    }
+
+    /// Nothing waits anymore.
+    pub(super) fn stop(&mut self) {
+        self.is_waiting = false;
+    }
+
+    /// How long until the client can be told about more, if there are any.
+    pub(super) fn wakes_in(&self, now: f64) -> Option<Duration> {
+        self.is_waiting.then(|| self.time_left(now))
+    }
+
+    fn time_left(&self, now: f64) -> Duration {
+        // A clock in seconds only has so many digits.
+        const ROUNDING: f64 = 1e-3;
+        let left = self.more_at - now;
+        // If it's more, someone set the clock back.
+        let is_possible = (0.0..=PAUSE + ROUNDING).contains(&left);
+        Duration::from_secs_f64(if is_possible { left } else { 0.0 })
     }
 }
 
