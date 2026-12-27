@@ -41,7 +41,7 @@ impl Connection {
             return self.build_error(WeenieError::YouHaveBeenInPKBattleTooRecently);
         }
         // As in ACE
-        if self.is_occupied() {
+        if self.is_occupied() || self.is_dying() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         self.teleport_with(name, Presence::recall).await

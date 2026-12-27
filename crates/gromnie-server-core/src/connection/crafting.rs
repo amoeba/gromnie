@@ -130,6 +130,7 @@ impl Connection {
             || self.meal.is_some()
             || self.healing.is_some()
             || self.is_occupied()
+            || self.is_dying()
     }
 
     /// The same, but not for crafting, eating and healing. This also keeps the character

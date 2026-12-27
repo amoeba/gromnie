@@ -99,7 +99,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 Casting spells and Players who die. Player Killers use the same messages, and those of the
 corpses of players. The option to read who was defeated uses the same as the one to accept
 gifts, and `LoginPlayerDescription`. So does the one to accept permissions to loot corpses,
-which also use `CommunicationTextboxString` and `CommunicationTransientString`.
+which also use `CommunicationTextboxString` and `CommunicationTransientString`. `/die`
+also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -175,6 +176,7 @@ which also use `CommunicationTextboxString` and `CommunicationTransientString`.
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Bows | Action | `CombatTargetedMissileAttack` |
 | Monsters that die | Event | `CombatHandleVictimNotificationEventOther` |
+| Players who die | Action | `CharacterSuicide` |
 | Players who die | Event | `CombatHandleVictimNotificationEventSelf` |
 | Players who die | S2C | `CombatHandlePlayerDeathEvent` |
 | Passive regeneration | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
@@ -252,7 +254,6 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 | --- | --- | --- |
 | Spellcasting | Action | `ItemQueryItemMana` |
 | Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `ItemQueryItemManaResponse` |
-| Death | Action | `CharacterSuicide` |
 | Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out
