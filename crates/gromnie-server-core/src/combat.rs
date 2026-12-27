@@ -120,6 +120,7 @@ pub(crate) fn points(damage: f32) -> u32 {
 /// ACE's numbers (`WorldObjects/Player_Combat.cs`, `GetAttackStamina`) don't fit the
 /// captures. There, a swing with the whole bar cost 2 with one weapon (burden 161 to 412)
 /// and 3 with a shield too (720 to 1,140), and one with a third of it or less always 1.
+/// That the burden makes the difference, and not the shield, is as in ACE.
 /// What the power does is GDLE's formula, which fits. Endurance made it cheaper: 0.969 of
 /// that at 100 and 0.722 at 200, over 60,000 swings, by rounding up or down at random.
 /// The rest of the line through those two is a guess, with ACE's limit of a half.

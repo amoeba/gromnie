@@ -1257,6 +1257,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_exhausted_do_not_evade_players() {
+        let (world, _player, _) = ready(|_| {}).await;
+        let defense = |stamina| {
+            let mut state = world.lock();
+            let details = &mut state.sessions.get_mut(&1).unwrap().details;
+            details.traits.vitals[STAMINA] = stamina;
+            let target = state.target(0.0, 1, DamageType::BLUDGEONING);
+            target.unwrap().melee_defense
+        };
+        assert!(defense(1) > 0);
+        assert_eq!(defense(0), 0);
+    }
+
+    #[tokio::test]
     async fn the_exhausted_hit_as_with_an_empty_power_bar() {
         for (stamina, most) in [(0, 20), (60, 60)] {
             let (world, mut player, id) = ready(|_| {}).await;

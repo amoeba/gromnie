@@ -9,7 +9,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{AttackHeight, CombatMode, CurVitalId, GameAction, GameEvent, S2CMessage};
 use asheron_rs::gameevents::CommunicationTransientString;
 use asheron_rs::messages::s2c::QualitiesPrivateUpdateAttribute2ndLevel;
-use common::items::{SPAWN, action, read};
+use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, action, read, wear};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
@@ -133,6 +133,32 @@ async fn swings_cost_stamina_when_they_start() {
         // Only later swings have an event for their start too.
         let told = attack(&mut ari, monster.id, power).await;
         assert_eq!(told, [Stamina(left)], "power {power}");
+    }
+}
+
+/// The captures have no weapon this heavy by itself, only with a shield. This is what
+/// follows from their burden.
+#[tokio::test]
+async fn heavier_things_make_swings_cost_more() {
+    const AXE: u32 = 5027;
+    // Burden 940, 1360 and 0
+    for (held, left) in [(&[AXE][..], 47), (&[AXE, BUCKLER], 47), (&[], 48)] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let mut items = Vec::new();
+        for class in held {
+            items.push(test.give(*class, 1).await);
+        }
+        let mut ari = test.play().await;
+        let loaded = GameAction::CharacterLoginCompleteNotification;
+        ari.send(action(loaded, &[])).await;
+        for (item, slot) in items.into_iter().zip([HAND, SHIELD]) {
+            ari.send(wear(item, slot)).await;
+        }
+        get_ready(&mut ari).await;
+        let told = attack(&mut ari, monster.id, 1.0).await;
+        assert_eq!(told, [Stamina(left)], "{held:?}");
     }
 }
 
