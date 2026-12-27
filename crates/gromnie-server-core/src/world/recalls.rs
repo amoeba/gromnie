@@ -2,13 +2,10 @@
 
 use asheron_rs::enums::WeenieError;
 
-use super::healing::STAMINA;
+use super::healing::MANA;
 use super::{News, Presence, State};
 use crate::emotes::Deed;
 use crate::movement::{Correction, Position, Snapshot};
-
-/// The place of mana among a character's vitals.
-const MANA: usize = STAMINA + 1;
 
 /// Someone who starts something that takes a while, and for which they have to stay
 /// where they are.

@@ -9,6 +9,7 @@ use tokio::sync::OnceCell;
 use super::deaths::Hurt;
 use super::examine::roll;
 use super::fights::Fight;
+use super::healing::{HEALTH, MANA};
 use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
@@ -22,10 +23,6 @@ use crate::store::{Store, StoreError};
 const TURNING_SPEED: f64 = 1.5;
 /// Someone who has to turn less than this already faces the target.
 const FACING: f64 = 0.01;
-
-/// The place of a vital in `Traits`.
-const HEALTH: usize = 0;
-const MANA: usize = 2;
 
 /// Mana for a spell that fizzles, as in ACE and GDLE.
 const FIZZLE_COST: u32 = 5;
@@ -233,16 +230,16 @@ impl Presence {
         }
         // They may have put the wand away.
         let is_ready = session.body.state().motion.stance == Stance::Magic;
-        let mana = session.details.traits.vitals[MANA].checked_sub(cast.cost());
+        let has_mana = session.details.traits.vitals[MANA] >= cast.cost();
         let here = *session.body.position();
-        state.leave_mana(now, self.character, mana.unwrap_or(0));
+        state.spend(now, self.character, MANA, cast.cost());
         let resisted = Fight::Sound {
             by: cast.target,
             sound: Sound::ResistSpell,
         };
         // It can die now.
         let there = state.monsters.place(cast.target);
-        let landing = if cast.fizzles || !is_ready || mana.is_none() {
+        let landing = if cast.fizzles || !is_ready || !has_mana {
             Landing::Fizzled(roll() as f32)
         } else {
             self.work(state, now, cast)
@@ -322,20 +319,5 @@ impl Session {
         } else {
             Ok(())
         }
-    }
-}
-
-impl State {
-    /// Leave a player's character this much mana. Its client and its fellows are told.
-    fn leave_mana(&mut self, now: f64, id: u32, mana: u32) {
-        let Some(session) = self.sessions.get_mut(&id) else {
-            return;
-        };
-        let vitals = &mut session.details.traits.vitals;
-        vitals[MANA] = mana;
-        let vitals = *vitals;
-        session.tell_own(Fight::OwnVital(MANA, mana));
-        let outbox = self.fellowships.set_vitals(now, id, vitals);
-        self.deliver(outbox);
     }
 }

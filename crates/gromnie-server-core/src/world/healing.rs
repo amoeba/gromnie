@@ -9,8 +9,9 @@ use crate::killers::KillerStatus;
 use crate::movement::{Position, Snapshot};
 
 // Where they are in `Traits::vitals`.
-const HEALTH: usize = 0;
+pub(super) const HEALTH: usize = 0;
 pub(super) const STAMINA: usize = 1;
+pub(super) const MANA: usize = 2;
 
 /// Someone who starts to heal.
 #[derive(Debug)]
