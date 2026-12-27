@@ -37,8 +37,12 @@ Books are opened with
 Portals use those two and the messages of Examining players as well,
 `EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
 `CommunicationWeenieError` to say why they refuse someone.
-Signs, doors and empty houses also use those two, `ItemCreateObject`,
+Signs, doors and houses also use those two, `ItemCreateObject`,
 `ItemDeleteObject`, `MovementSetObjectMovement` and the messages of Examining players.
+Buying a house also uses the messages of Carrying items, `QualitiesPrivateUpdateInt`,
+`CommunicationTextboxString`, `CommunicationWeenieError` and
+`CommunicationWeenieErrorWithString`, and moving someone out of one those of Recall
+commands.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
@@ -47,7 +51,9 @@ and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Weari
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
-`CommunicationWeenieError`, and the messages of Carrying items. Items also use `ItemAppraise`
+`CommunicationWeenieError`, and the messages of Carrying items. Its option to see the
+chance first uses the same messages as the one to accept gifts, and
+`LoginPlayerDescription`. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that give a
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
@@ -123,11 +129,13 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
-| Basic crafting | Action | `InventoryUseWithTargetEvent` |
+| Basic crafting | Action | `InventoryUseWithTargetEvent`, `CharacterConfirmationResponse` |
+| Basic crafting | Event | `CharacterConfirmationRequest` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
-| Signs, doors and empty houses | Action | `HouseQueryHouse` |
-| Signs, doors and empty houses | Event | `HouseHouseProfile`, `HouseHouseStatus` |
+| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseAbandonHouse`, `HouseQueryLord` |
+| Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString` |
+| Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
 | Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
@@ -181,9 +189,8 @@ other tables. Whoever builds one adds what else it needs.
 | Death | Action | `InventoryNoLongerViewingContents` |
 | Death | Event | `ItemStopViewingObjectContents` |
 | Death | S2C | `CombatHandlePlayerDeathEvent` |
-| Housing | Action | `HouseBuyHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
-| Housing | S2C | `HouseUpdateRestrictions` |
-| Housing | Event | `HouseHouseData`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
+| Housing | Action | `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
+| Housing | Event | `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseAvailableHouses` |
 
 ## Undecided
 
@@ -217,7 +224,7 @@ a mechanic that's in scope needs it, and move it to that mechanic's row above.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesUpdateBool`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesUpdateDataId`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
 
 ## Packet flags
 

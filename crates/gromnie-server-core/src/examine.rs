@@ -84,8 +84,7 @@ pub(crate) fn chance(assess_person: u32, deception: u32) -> f64 {
     if deception == 0 {
         return 1.0;
     }
-    let lead = f64::from(assess_person) - f64::from(deception);
-    1.0 - 1.0 / (1.0 + (0.03 * lead).exp())
+    crate::skills::chance(assess_person, deception)
 }
 
 /// What a player sees of another one.

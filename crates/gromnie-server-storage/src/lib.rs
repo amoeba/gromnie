@@ -46,6 +46,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::ownership::{self, OwnedHouse, Purchase};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::rooms::store as room_store;
@@ -507,6 +508,32 @@ impl SqliteStore {
         let moved = hand_ins::handed_in(hand_in, is_marked, &rows)?;
         transaction.commit().map_err(err)?;
         Ok(moved)
+    }
+
+    /// Buy a house, completely or not at all. This runs every statement, also if the
+    /// first one did nothing, so that it's the same as D1.
+    fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
+        let [owners, before, changed] = ownership::item_parameters(buyer, purchase);
+        let house = purchase.house;
+        let [claim, pay, clean_up, note, unmark] = ownership::buy(SHARD);
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        let params = (buyer, house, purchase.now, &owners, &before);
+        let claimed = transaction.query_row(&claim, params, |_| Ok(()));
+        let is_new = claimed.optional().map_err(err)?.is_some();
+        let rows: Vec<MovedRow> = {
+            let mut stmt = transaction.prepare(&pay).map_err(err)?;
+            let rows = stmt.query_map((house, &owners, &before, &changed), moved_row);
+            let rows = rows.map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        transaction.execute(&clean_up, []).map_err(err)?;
+        transaction.execute(&note, [house]).map_err(err)?;
+        transaction.execute(&unmark, [house]).map_err(err)?;
+        // An error undoes it.
+        let is_bought = ownership::bought(purchase, is_new, &rows)?;
+        transaction.commit().map_err(err)?;
+        Ok(is_bought)
     }
 }
 
@@ -1297,6 +1324,57 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let monsters = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(monsters.collect())
+        })
+    }
+
+    fn owned_houses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<OwnedHouse>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&ownership::list(SHARD)).map_err(err)?;
+            let houses = stmt.query_map([], |row| {
+                Ok(OwnedHouse {
+                    house: row.get(0)?,
+                    owner: row.get(1)?,
+                    owner_name: row.get(2)?,
+                    account: row.get(3)?,
+                    bought_at: row.get(4)?,
+                })
+            });
+            houses.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn last_house_purchase<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let sql = ownership::last_purchase(SHARD);
+            let conn = self.lock()?;
+            let found = conn.query_row(&sql, [account], |row| row.get(0));
+            found.optional().map_err(err)
+        })
+    }
+
+    fn buy_house<'a>(
+        &'a self,
+        character_id: u32,
+        purchase: &'a Purchase,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.finish_purchase(character_id, purchase) })
+    }
+
+    fn abandon_house(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let sql = ownership::abandon(SHARD);
+            let conn = self.lock()?;
+            let house = conn.query_row(&sql, [character_id], |row| row.get(0));
+            house.optional().map_err(err)
         })
     }
 

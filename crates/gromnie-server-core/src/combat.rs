@@ -34,8 +34,7 @@ pub(crate) struct Damage {
 
 /// How likely an attack is to hit (`WorldObjects/SkillCheck.cs`).
 pub(crate) fn hit_chance(attack: u32, defense: u32) -> f64 {
-    let ahead = f64::from(attack) - f64::from(defense);
-    1.0 - 1.0 / (1.0 + (0.03 * ahead).exp())
+    crate::skills::chance(attack, defense)
 }
 
 /// What strength multiplies the damage by (`WorldObjects/SkillFormula.cs`,

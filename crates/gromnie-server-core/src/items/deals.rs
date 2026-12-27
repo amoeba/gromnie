@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::moves::{ChangedItem, Inventory};
 use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
-use crate::recipes::Recipe;
+use crate::recipes::Outcome;
 
 /// The class of coins, each of which is worth 1. Nothing else counts as money.
 pub const PYREAL: u32 = 273;
@@ -194,14 +194,19 @@ impl Inventory {
         self.exchange(taken, &gifts.collect::<Vec<_>>())
     }
 
-    /// Use up as much of both items as the recipe says, by their IDs, for what it
-    /// makes. That's always a new item, as in retail.
-    pub fn craft(&self, source: u32, target: u32, recipe: &Recipe) -> Result<Exchange, NoDeal> {
+    /// Use up as much of both items as this says, by their IDs, for what it makes, if
+    /// anything. That's always a new item, as in retail.
+    pub(crate) fn craft(
+        &self,
+        source: u32,
+        target: u32,
+        outcome: &Outcome,
+    ) -> Result<Exchange, NoDeal> {
         if source == target {
             return Err(NoDeal::BadRequest);
         }
         let mut taken = Vec::new();
-        for (id, used) in [(source, recipe.source_used), (target, recipe.target_used)] {
+        for (id, used) in [(source, outcome.source_used), (target, outcome.target_used)] {
             let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
             let left = item.stack.amount.checked_sub(used);
             item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
@@ -214,8 +219,9 @@ impl Inventory {
                 taken.push(item);
             }
         }
-        let result = &recipe.result;
-        self.exchange(taken, &[(result.definition.clone(), result.amount.into())])
+        let result = outcome.result.iter();
+        let result = result.map(|it| (it.definition.clone(), it.amount.into()));
+        self.exchange(taken, &result.collect::<Vec<_>>())
     }
 
     /// Take these, which have what's left of each, and give the others instead.
@@ -290,16 +296,48 @@ impl Inventory {
         })
     }
 
+    /// Pay these amounts of these classes, for nothing in return here. Only the items
+    /// with these IDs are used, and only as much of them as it takes.
+    pub fn spend(&self, offered: &[u32], costs: &[(u32, u32)]) -> Result<Exchange, NoDeal> {
+        if costs.is_empty() || offered.iter().any(|id| self.carried(*id).is_err()) {
+            return Err(NoDeal::BadRequest);
+        }
+        let mut taken: Vec<Item> = Vec::new();
+        for (class, amount) in costs {
+            if taken.iter().any(|item| item.stack.class() == *class) {
+                return Err(NoDeal::BadRequest);
+            }
+            taken.extend(self.take_class(*class, *amount, |id| offered.contains(&id))?);
+        }
+        // Also what nobody sees now
+        let is_used_up = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
+        if self.records.iter().any(|it| is_used_up(it.container)) {
+            return Err(NoDeal::NotEmpty);
+        }
+        self.exchange(taken, &[])
+    }
+
     /// Take this many coins, first from the main pack. Returns what's left of
     /// those stacks.
     fn pay(&self, price: u32) -> Result<Vec<Item>, NoDeal> {
-        let coins = self
+        self.take_class(PYREAL, price, |_| true)
+    }
+
+    /// Take this much of a class, first from the main pack, from the items whose IDs
+    /// may be used. Returns what's left of those stacks.
+    fn take_class(
+        &self,
+        class: u32,
+        amount: u32,
+        may_use: impl Fn(u32) -> bool,
+    ) -> Result<Vec<Item>, NoDeal> {
+        let usable = self
             .items
             .iter()
-            .filter(|item| item.stack.class() == PYREAL && item.container != ON_GROUND)
-            .filter(|item| !self.kept.contains(&item.id));
-        let (main, rest): (Vec<_>, Vec<_>) = coins.partition(|item| item.container == 0);
-        let mut missing = price;
+            .filter(|item| item.stack.class() == class && item.container != ON_GROUND)
+            .filter(|item| !self.kept.contains(&item.id) && may_use(item.id));
+        let (main, rest): (Vec<_>, Vec<_>) = usable.partition(|item| item.container == 0);
+        let mut missing = amount;
         let mut paid = Vec::new();
         for item in main.into_iter().chain(rest) {
             if missing == 0 {
@@ -691,11 +729,11 @@ mod tests {
         assert!(sell(&items, terms(0.9), &[(apples, 5)]).is_ok());
     }
 
-    fn recipe(source_used: u16, target_used: u16, class: u32, amount: u16) -> Recipe {
-        Recipe {
+    fn recipe(source_used: u16, target_used: u16, class: u32, amount: u16) -> Outcome {
+        Outcome {
             source_used,
             target_used,
-            result: stack(class, amount),
+            result: Some(stack(class, amount)),
             text: "You make it.".into(),
         }
     }
@@ -781,5 +819,45 @@ mod tests {
             .unwrap();
         let coins = sale.given.iter().map(|item| item.stack.amount);
         assert_eq!(coins.collect::<Vec<_>>(), [25_000, 25_000, 10_000]);
+    }
+
+    #[test]
+    fn a_price_is_paid_only_with_what_was_offered() {
+        let (writ, heart) = (11710, 3672);
+        let items = with(&[(PYREAL, 200), (PYREAL, 200), (writ, 2), (heart, 1)]);
+        let mut inventory = has(&items);
+        let id = |class, nth| {
+            let mut all: Vec<u32> = items.list(OWNER).iter().map(|it| it.id).collect();
+            all.sort_unstable();
+            let first = [PYREAL, PYREAL, writ, heart]
+                .iter()
+                .position(|it| *it == class);
+            all[first.unwrap() + nth]
+        };
+        let coins = [id(PYREAL, 0), id(PYREAL, 1)];
+        let (writs, hearts) = (id(writ, 0), id(heart, 0));
+        let price = [(PYREAL, 300), (writ, 1), (heart, 1)];
+        let offered = [hearts, coins[0], coins[1], writs];
+
+        let paid = inventory.spend(&offered, &price).unwrap();
+        let left = |class| -> Vec<u16> {
+            let taken = paid.taken.iter().filter(|it| it.stack.class() == class);
+            taken.map(|it| it.stack.amount).collect()
+        };
+        assert_eq!(left(PYREAL), [0, 100]);
+        assert_eq!((left(writ), left(heart)), (vec![1], vec![0]));
+        assert!(paid.given.is_empty());
+
+        let spend = |inventory: &Inventory, ids: &[u32]| inventory.spend(ids, &price).err();
+        // The player has more coins, but didn't offer them.
+        let fewer = [hearts, coins[0], writs];
+        assert_eq!(spend(&inventory, &fewer), Some(NoDeal::TooExpensive));
+        let twice = [hearts, coins[0], coins[0], writs];
+        assert_eq!(spend(&inventory, &twice), Some(NoDeal::TooExpensive));
+        let unknown = [&offered[..], &[1]].concat();
+        assert_eq!(spend(&inventory, &unknown), Some(NoDeal::BadRequest));
+        // Someone else may be about to get this one.
+        inventory.keep(vec![hearts]);
+        assert_eq!(spend(&inventory, &offered), Some(NoDeal::TooExpensive));
     }
 }

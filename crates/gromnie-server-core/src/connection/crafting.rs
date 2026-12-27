@@ -3,22 +3,32 @@
 //! All of this is what retail servers sent in January 2017, for the 100 crafts in
 //! the 14 captures with the most cooking. The character claps, and the rest comes
 //! when that's over.
+//!
+//! Players can choose to see the chance first, if it can fail. That's from all 609
+//! such dialogs in the captures.
+//!
+//! TODO: Retail also gave experience for using the skill.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use asheron_rs::enums::{GameEvent, PropertyInt, WeenieError};
-use asheron_rs::gameactions::InventoryUseWithTargetEvent;
-use asheron_rs::gameevents::CommunicationWeenieError;
+use asheron_rs::enums::{CharacterOptions1, ConfirmationType, GameEvent, PropertyInt, WeenieError};
+use asheron_rs::gameactions::{CharacterConfirmationResponse, InventoryUseWithTargetEvent};
+use asheron_rs::gameevents::{CharacterConfirmationRequest, CommunicationWeenieError};
 
 use super::Connection;
 use super::items::{parse, total_burden};
 use super::waking::time_left;
+use crate::experience::CharacterStats;
 use crate::items::Item;
 use crate::items::deals::NoDeal;
 use crate::items::moves::Inventory;
 use crate::protocol;
-use crate::recipes::Recipe;
+use crate::recipes::{Outcome, Recipe, describe};
+use crate::world::examine::roll;
+
+/// The number of the option to see the chance first, from ACE's CharacterOption.
+const SHOW_CHANCE: u32 = 0x1A;
 
 /// How long someone claps, in seconds: the animation for `ClapHands` in the motion
 /// table of characters (0x09000001 in client_portal.dat) has 30 frames, and shows 30
@@ -30,18 +40,52 @@ use crate::recipes::Recipe;
 /// after the character arrived from a portal.
 const CLAP_TIME: f64 = 1.0;
 
-/// What a player uses on what, while their character claps.
+/// What a player uses on what, until it's done.
 #[derive(Debug)]
 pub(super) struct Crafting {
     source: u32,
     target: u32,
-    ends_at: f64,
+    waits_for: WaitsFor,
+}
+
+#[derive(Debug)]
+enum WaitsFor {
+    /// The character claps until then.
+    Clap(f64),
+    /// The answer to the dialog with this number.
+    ///
+    /// TODO: undecided: whether it ends without one. ACE gives up after 30 seconds. In
+    /// the captures, players took up to 7.5.
+    Answer(u32),
 }
 
 impl Crafting {
-    pub(super) fn time_left(&self, now: f64) -> Duration {
-        time_left(self.ends_at, now, CLAP_TIME)
+    /// How long it still takes, unless that's up to the player.
+    pub(super) fn time_left(&self, now: f64) -> Option<Duration> {
+        match self.waits_for {
+            WaitsFor::Clap(ends_at) => Some(time_left(ends_at, now, CLAP_TIME)),
+            WaitsFor::Answer(_) => None,
+        }
     }
+}
+
+/// The answer to a dialog about crafting. `None` if it's something else.
+pub(super) fn parse_answer(opcode: u32, data: &[u8]) -> Option<CharacterConfirmationResponse> {
+    if opcode != protocol::GAME_ACTION_CONFIRMATION_RESPONSE {
+        return None;
+    }
+    let answer: CharacterConfirmationResponse = parse(data)?;
+    (answer.type_ == ConfirmationType::Craft).then_some(answer)
+}
+
+/// The first set of all of a player's options, with only the one about crafting.
+pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
+    let mut all = CharacterOptions1::empty();
+    all.set(
+        CharacterOptions1::USE_CRAFT_SUCCESS_DIALOG,
+        stats.shows_chance,
+    );
+    all
 }
 
 /// What a player wants to use on what, with everything else that they have.
@@ -51,14 +95,31 @@ struct Attempt {
     target: Item,
 }
 
+impl Attempt {
+    fn has_enough(&self, recipe: &Recipe) -> bool {
+        let [source, target] = recipe.needs();
+        self.source.stack.amount >= source && self.target.stack.amount >= target
+    }
+}
+
 /// Why nothing came of it.
 enum Failure {
     NoRecipe,
+    Untrained,
     TooHeavy,
     /// For the result.
     NoRoom,
     /// Something went wrong, which is in the log if it's the server's fault.
     Failed,
+    /// It isn't known how good the character is.
+    Unknown(WeenieError),
+}
+
+/// What comes after the clap.
+enum Decision<'a> {
+    /// Show the player this chance first.
+    Ask(f64),
+    Do(&'a Outcome),
 }
 
 impl Connection {
@@ -78,11 +139,7 @@ impl Connection {
         }
         // As in ACE (`UseObjectOnTarget` in `RecipeManager.cs`). Retail had this error
         // for using things too.
-        if self
-            .presence
-            .as_ref()
-            .is_some_and(|it| it.is_ready_to_fight())
-        {
+        if self.is_ready_to_fight() {
             return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
         }
         let (source, target) = (request.object_id.0, request.target_id.0);
@@ -92,13 +149,48 @@ impl Connection {
         self.crafting = Some(Crafting {
             source,
             target,
-            ends_at: (self.now_fn)() + CLAP_TIME,
+            waits_for: WaitsFor::Clap((self.now_fn)() + CLAP_TIME),
         });
         self.clap()
     }
 
-    /// The clap is over. A lot can have happened to the items in the meantime.
-    pub(super) async fn finish_craft(&mut self, crafting: &Crafting) -> Vec<Vec<u8>> {
+    /// The player says whether to go on. This counts once, and only for the last dialog.
+    pub(super) async fn handle_craft_answer(
+        &mut self,
+        answer: &CharacterConfirmationResponse,
+    ) -> Vec<Vec<u8>> {
+        let is_asked = |it: &mut Crafting| match it.waits_for {
+            WaitsFor::Answer(number) => number == answer.context,
+            WaitsFor::Clap(_) => false,
+        };
+        let Some(crafting) = self.crafting.take_if(is_asked) else {
+            self.log(&format!("UNEXPECTED_CRAFT_ANSWER {}", answer.context));
+            return Vec::new();
+        };
+        if !answer.accepted {
+            let mut outputs = self.build_error(WeenieError::YouChickenOut);
+            outputs.extend(self.build_use_done(WeenieError::YouChickenOut));
+            return outputs;
+        }
+        // ACE checks this again too.
+        if self.is_ready_to_fight() {
+            return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
+        }
+        self.finish_craft(crafting, true).await
+    }
+
+    fn is_ready_to_fight(&self) -> bool {
+        let presence = self.presence.as_ref();
+        presence.is_some_and(|it| it.is_ready_to_fight())
+    }
+
+    /// The clap is over, or the player said yes. A lot can have happened to the items in
+    /// the meantime.
+    pub(super) async fn finish_craft(
+        &mut self,
+        crafting: Crafting,
+        is_confirmed: bool,
+    ) -> Vec<Vec<u8>> {
         let attempt = self.attempt(crafting.source, crafting.target).await;
         let found = match attempt {
             Ok(attempt) => self.find_recipe(&attempt).await.map(|it| (attempt, it)),
@@ -108,7 +200,20 @@ impl Connection {
             Ok(found) => found,
             Err(reason) => return self.build_use_done(reason),
         };
-        let failure = match self.craft(&attempt, recipe).await {
+        let outcome = match &recipe {
+            Some(recipe) if !attempt.has_enough(recipe) => Err(Failure::Failed),
+            Some(recipe) => match self.decide(recipe, is_confirmed).await {
+                Ok(Decision::Do(outcome)) => Ok(outcome),
+                Ok(Decision::Ask(chance)) => return self.ask(crafting, chance),
+                Err(failure) => Err(failure),
+            },
+            None => Err(Failure::NoRecipe),
+        };
+        let crafted = match outcome {
+            Ok(outcome) => self.craft(&attempt, outcome).await,
+            Err(failure) => Err(failure),
+        };
+        let failure = match crafted {
             Ok(outputs) => return outputs,
             Err(failure) => failure,
         };
@@ -120,6 +225,8 @@ impl Connection {
                 outputs.extend(self.build_status(&text));
                 WeenieError::CraftGeneralErrorNoUiMsg
             }
+            Failure::Untrained => WeenieError::YouAreNotTrainedInThatTradeSkill,
+            Failure::Unknown(reason) => return self.build_use_done(reason),
             Failure::TooHeavy => {
                 outputs.extend(self.build_error(WeenieError::YouAreTooEncumbered));
                 WeenieError::CraftGeneralErrorUiMsg
@@ -181,16 +288,56 @@ impl Connection {
         }
     }
 
+    /// Whether it works this time.
+    async fn decide<'a>(
+        &self,
+        recipe: &'a Recipe,
+        is_confirmed: bool,
+    ) -> Result<Decision<'a>, Failure> {
+        let Some(risk) = &recipe.risk else {
+            return Ok(Decision::Do(&recipe.made));
+        };
+        let (character_id, _) = self.actor_identity();
+        let stats = self.load_stats(character_id).await;
+        let stats = stats.map_err(Failure::Unknown)?;
+        let level = stats.skill_level(risk.skill).ok_or(Failure::Untrained)?;
+        let chance = risk.chance(level);
+        let presence = self.presence.as_ref();
+        if !is_confirmed && presence.is_some_and(|it| it.shows_chance()) {
+            return Ok(Decision::Ask(chance));
+        }
+        let outcome = match roll() < chance {
+            true => &recipe.made,
+            false => &risk.failed,
+        };
+        Ok(Decision::Do(outcome))
+    }
+
+    /// Show the chance, and wait for the answer.
+    fn ask(&mut self, crafting: Crafting, chance: f64) -> Vec<Vec<u8>> {
+        self.last_question = self.last_question.wrapping_add(1);
+        let context_id = self.last_question;
+        self.crafting = Some(Crafting {
+            waits_for: WaitsFor::Answer(context_id),
+            ..crafting
+        });
+        let request = CharacterConfirmationRequest {
+            confirmation_type: ConfirmationType::Craft,
+            context_id,
+            text: describe(chance),
+        };
+        self.build_event(GameEvent::CharacterConfirmationRequest, &request)
+    }
+
     /// Returns what the client is told, in retail's order.
     async fn craft(
         &mut self,
         attempt: &Attempt,
-        recipe: Option<Arc<Recipe>>,
+        outcome: &Outcome,
     ) -> Result<Vec<Vec<u8>>, Failure> {
-        let recipe = recipe.ok_or(Failure::NoRecipe)?;
         let inventory = &attempt.inventory;
         let (character_id, _) = self.actor_identity();
-        let crafted = inventory.craft(attempt.source.id, attempt.target.id, &recipe);
+        let crafted = inventory.craft(attempt.source.id, attempt.target.id, outcome);
         let mut exchange = crafted.map_err(|reason| match reason {
             NoDeal::NoRoom => Failure::NoRoom,
             _ => Failure::Failed,
@@ -232,7 +379,7 @@ impl Connection {
         for item in left {
             outputs.extend(self.build_stack_size(item));
         }
-        outputs.extend(self.build_textbox_string(&recipe.text));
+        outputs.extend(self.build_textbox_string(&outcome.text));
         for item in gone {
             outputs.extend(self.build_item_gone(item.id));
         }
@@ -241,6 +388,26 @@ impl Connection {
             outputs.extend(self.build_given_item(item));
         }
         Ok(outputs)
+    }
+
+    /// Change the option to see the chance first, if it's that one. Returns whether it is.
+    pub(super) async fn handle_craft_option(&self, option: u32, on: bool) -> bool {
+        if option == SHOW_CHANCE {
+            self.show_chance(on).await;
+        }
+        option == SHOW_CHANCE
+    }
+
+    pub(super) async fn set_craft_option(&self, all: CharacterOptions1) {
+        self.show_chance(all.contains(CharacterOptions1::USE_CRAFT_SUCCESS_DIALOG))
+            .await;
+    }
+
+    async fn show_chance(&self, on: bool) {
+        let presence = self.presence.as_ref();
+        if presence.is_some_and(|it| it.show_chance(on)) {
+            self.save(|stats| stats.shows_chance = on).await;
+        }
     }
 
     pub(super) fn build_error(&mut self, type_: WeenieError) -> Vec<Vec<u8>> {
@@ -257,5 +424,47 @@ fn name(item: &Item) -> String {
     match item.stack.amount {
         1 => definition.name.clone(),
         _ => definition.plural(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        let digits = hex.as_bytes().chunks(2);
+        let digits = digits.map(|two| std::str::from_utf8(two).unwrap());
+        digits
+            .map(|two| u8::from_str_radix(two, 16).unwrap())
+            .collect()
+    }
+
+    /// Message 5818326 of pkt_2017-1-29_1485718290_log.pcap.zst (Darktide), without its
+    /// headers.
+    #[test]
+    fn dialogs_are_as_in_retail() {
+        let request = CharacterConfirmationRequest {
+            confirmation_type: ConfirmationType::Craft,
+            context_id: 962,
+            text: describe(0.341),
+        };
+        let expected = bytes(
+            "05000000C20300003B00596F752064657465726D696E65207468617420796F75206861766520612033342070657263656E74206368616E636520746F20737563636565642E000000",
+        );
+        assert_eq!(protocol::encode_message(&request), expected);
+    }
+
+    /// Message 143022 of pkt_2017-1-17_1484699075_log.pcap.zst (Frostfell), without its
+    /// headers.
+    #[test]
+    fn answers_are_read_as_retail_clients_sent_them() {
+        let opcode = protocol::GAME_ACTION_CONFIRMATION_RESPONSE;
+        let answer = parse_answer(opcode, &bytes("050000001A00000000000000")).unwrap();
+        assert_eq!((answer.context, answer.accepted), (26, false));
+        // About a fellowship
+        let other = bytes("040000001A00000000000000");
+        assert!(parse_answer(opcode, &other).is_none());
+        assert!(parse_answer(opcode, &[]).is_none());
+        assert!(parse_answer(opcode + 1, &bytes("050000001A00000000000000")).is_none());
     }
 }
