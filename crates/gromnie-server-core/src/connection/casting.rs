@@ -19,7 +19,7 @@ use super::waking::time_left;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
-use crate::world::casting::{Cast, FIZZLE, Landing, Refusal};
+use crate::world::casting::{Cast, FIZZLE, Landing, Refusal, count};
 use crate::world::examine::roll;
 use crate::world::fights::Fight;
 
@@ -243,6 +243,7 @@ impl Connection {
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
             Landing::Drained(_, 0, _) | Landing::Launched(_) => None,
+            Landing::Refused | Landing::Shielded => None,
             Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
                 count(*points)
@@ -259,7 +260,7 @@ impl Connection {
         let stands = stands.unwrap_or_default();
         let effect = match landing {
             Landing::Fizzled(speed) => self.build_script(id, FIZZLE, speed),
-            Landing::Failed(_) => Vec::new(),
+            Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
             Landing::Launched(ref flying) => self.build_launch(flying),
             Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
             _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
@@ -297,11 +298,4 @@ fn cast_on(spell: &str, target: &str, is_refreshed: bool) -> String {
         String::new()
     };
     format!("You cast {spell} on {target}{refreshing}")
-}
-
-fn count(points: u32) -> String {
-    match points {
-        1 => "1 point".into(),
-        _ => format!("{points} points"),
-    }
 }
