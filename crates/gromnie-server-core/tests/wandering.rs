@@ -24,7 +24,7 @@ const FAR: f32 = 3.2;
 /// A chicken that lives this far north of where characters enter the world, and looks
 /// north.
 fn chicken(north: f32) -> MonsterRecord {
-    let [_, _, _, chicken, _] = temporary();
+    let [_, _, _, chicken, ..] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
         x: SPAWN[0],
@@ -238,4 +238,71 @@ async fn gestures_and_swings_are_counted_together() {
     assert_eq!(all, expected);
     let theirs = numbers(&pass(&server, &mut bo, &chicken, 1));
     assert_eq!(theirs.first(), Some(&1));
+}
+
+/// The Chicken near Holtburg runs across the road and back, as in the captures. About every
+/// ten seconds, it either does that or scratches.
+#[tokio::test]
+async fn the_chicken_crosses_the_road() {
+    let [.., road] = temporary();
+    let chicken = MonsterRecord {
+        class: road.class,
+        idles: road.idles,
+        idles_every: road.idles_every,
+        home_radius: road.home_radius,
+        ..chicken(2.0)
+    };
+    let (server, mut ari) = enter(&chicken).await;
+    let steps = pass(&server, &mut ari, &chicken, 2000);
+    let (mut began, mut gestures, mut ways) = (Vec::new(), 0, Vec::new());
+    for (i, (at, step)) in steps.iter().enumerate() {
+        match step {
+            Step::Moves(MovementData::Type7(way)) => {
+                let how = &way.move_to_params;
+                assert_eq!(how.bitmember, 0x0041_EE4F);
+                let distances = [how.distance_to_object, how.min_distance, how.fail_distance];
+                assert_eq!(distances, [2.0, 0.0, f32::MAX]);
+                assert_eq!([how.animation_speed, how.walk_run_threshold], [1.0, 15.0]);
+                assert!((way.my_run_rate - 1.359).abs() < 1e-3);
+                let to = &way.origin.location;
+                assert!((to.x - chicken.x).abs() < 1e-3);
+                // Where it comes to a stop, and when
+                let rest = &steps[i + 1..];
+                let next = rest.iter().position(|(_, it)| matches!(it, Step::Moves(_)));
+                if let Some(next) = next {
+                    let Step::At(far, _) = rest[next - 1].1 else {
+                        panic!("{:?}", &rest[..=next]);
+                    };
+                    ways.push((to.y - chicken.y, how.desired_heading, far));
+                    // 4.6 s for the way, 0.8 s for the turn and 1 s to stop
+                    let took = rest[next].0 - at;
+                    assert!((6.3..6.9).contains(&took), "{took}");
+                }
+                began.push(*at);
+            }
+            Step::Moves(data) => {
+                if let Some(command) = gesture(data) {
+                    assert_eq!(command, Command::Twitch1);
+                    gestures += 1;
+                    began.push(*at);
+                }
+            }
+            Step::At(..) => {}
+        }
+    }
+    for (i, (to, heading, far)) in ways.iter().enumerate() {
+        // It lives south of the road here, and looks north.
+        let expected = if i % 2 == 0 {
+            [17.97, 180.0, 15.4]
+        } else {
+            [-2.55, 0.0, 0.0]
+        };
+        for (is, should) in [to, heading, far].into_iter().zip(expected) {
+            assert!((is - should).abs() < 0.05, "{i}: {is} instead of {should}");
+        }
+    }
+    let gaps = began.windows(2).map(|two| two[1] - two[0]);
+    assert!(gaps.clone().all(|gap| (8.7..11.5).contains(&gap)));
+    let share = ways.len() as f32 / (ways.len() + gestures) as f32;
+    assert!((0.15..0.52).contains(&share), "{share}");
 }

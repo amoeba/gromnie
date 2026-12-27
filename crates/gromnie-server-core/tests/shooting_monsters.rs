@@ -28,7 +28,7 @@ const ARROW: u32 = 31717;
 
 /// A Small Shadow Child north of where characters enter the world. It always hits.
 fn child(away: f32) -> MonsterRecord {
-    let [.., child] = temporary();
+    let [.., child, _] = temporary();
     MonsterRecord {
         cell: SPAWN_CELL,
         x: SPAWN[0],
