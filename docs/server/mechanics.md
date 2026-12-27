@@ -125,9 +125,10 @@ from 204 uses in retail captures of January 2017, unless it says otherwise.
 - **What it's for:** the server stores where the player stood. `/lifestone` leads there
   from then on, and so will death. Using it again replaces the place. Those who never
   used one go to the town where they started. Alcott says the same about it.
-- **When it doesn't work:** for someone who's more than 5 m away by the end, as in ACE,
-  or who's busy with something else. Nobody in the captures tried either. Someone who's
-  ready to fight stops that first, also as in ACE.
+- **When it doesn't work:** for someone who's more than 5.1 m away by the end, or who's
+  busy with something else. Nobody in the captures was refused: the furthest was 5.06 m
+  away. The text for being too far away is ACE's. Someone who's ready to fight stops
+  that first, also as in ACE.
 
 ACE refuses `/lifestone` to those who never used one. The server doesn't, as they'd have
 no other way back to their town.

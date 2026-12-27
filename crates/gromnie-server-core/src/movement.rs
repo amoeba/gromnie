@@ -36,6 +36,10 @@ const TOUCHING: f64 = 1.5;
 /// meters. It's GDLE's limit for recalls (`SetupRecall` in `UseManager.cpp`). In the
 /// retail captures, 3.68 m was near enough and 5.67 m wasn't.
 const TURNING_RANGE: f64 = 5.0;
+/// How far someone who uses a lifestone can be from it by the end, in meters. In the
+/// retail captures, the furthest was 5.06 m away. Nobody was refused, so what retail's
+/// limit was isn't known.
+const ATTUNING_RANGE: f64 = 5.1;
 /// How close a player has to be to a monster to hit it, in meters. It's ACE's
 /// `StickyDistance` (`Player_Melee.cs`), but between their centers.
 const STRIKING_RANGE: f64 = 4.0;
@@ -269,6 +273,11 @@ impl Position {
     /// they started.
     pub(crate) fn is_still_at(&self, start: &Self) -> bool {
         self.is_within(TURNING_RANGE, start)
+    }
+
+    /// Whether someone here is near enough to a lifestone to finish using it.
+    pub(crate) fn can_attune_to(&self, lifestone: &Self) -> bool {
+        self.is_within(ATTUNING_RANGE, lifestone)
     }
 
     pub(crate) fn can_strike(&self, other: &Self) -> bool {

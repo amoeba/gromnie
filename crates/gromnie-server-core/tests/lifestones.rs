@@ -307,7 +307,18 @@ async fn players_walk_up_to_it_first() {
     assert!(arrives.contains(&Attunes(ari.id)), "{arrives:?}");
 }
 
-/// In the captures, they were up to 5.06 m away from it by then. ACE has the same error.
+#[tokio::test]
+async fn as_far_away_as_in_the_captures_is_near_enough() {
+    let town = Town::new();
+    let (mut ari, _) = town.visit("Ari", NEAR, 9).await;
+    ari.act(USE, &[LIFESTONE]).await;
+    town.server.wait(1);
+    // 5.06 m to the east of it
+    ari.go([86.39, 11.7974, 94.005]).await;
+    assert!(told(&ari.player.wake().await).contains(&attuned()));
+}
+
+/// ACE has the same error.
 #[tokio::test]
 async fn whoever_goes_away_meanwhile_is_not_attuned() {
     let town = Town::new();

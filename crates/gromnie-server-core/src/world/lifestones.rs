@@ -53,7 +53,7 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         // ACE's reason. In the captures, nobody was too far away.
-        if !session.body.position().can_reach(at) {
+        if !session.body.position().can_attune_to(at) {
             return Some(Err(WeenieError::YouHaveMovedTooFar));
         }
         let place = session.body.ground();
