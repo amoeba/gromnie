@@ -554,6 +554,46 @@ async fn casters_can_change_their_mind_while_they_turn() {
     assert_eq!(mage.ari.conn.wakes_in(), None);
 }
 
+#[tokio::test]
+async fn nothing_is_paid_if_the_target_is_too_far_away_after_the_turn() {
+    let monster = MonsterRecord {
+        x: SPAWN[0] + 9.5,
+        y: SPAWN[1],
+        ..dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let turns = [Turns(mage.me, monster.id)];
+    assert_eq!(mage.cast(HARM_OTHER, monster.id).await, turns);
+    let [x, y, z] = SPAWN;
+    mage.send(stand_at(2, [x - 1.0, y, z])).await;
+    let too_far = [Done(WeenieError::MissileOutOfRange)];
+    assert_eq!(answers(&mage.ari.wake().await), too_far);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+/// Both are for the right hand.
+#[tokio::test]
+async fn nobody_holds_a_wand_and_a_weapon_at_once() {
+    let test = Test::new().await;
+    let dagger = test.give(DAGGER, 1).await;
+    let wand = test.give(WAND, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(dagger, HAND)).await;
+    let refused = [Told::Refused(
+        wand,
+        WeenieError::ConflictingInventoryLocation,
+    )];
+    assert_eq!(tell(&mut ari, wear(wand, EquipMask::WAND)).await, refused);
+    ari.send(put(dagger, test.ari, 0)).await;
+    let told = tell(&mut ari, wear(wand, EquipMask::WAND)).await;
+    assert_eq!(told[0], Told::Wears(wand, EquipMask::WAND.bits()));
+    let refused = [Told::Refused(
+        dagger,
+        WeenieError::ConflictingInventoryLocation,
+    )];
+    assert_eq!(tell(&mut ari, wear(dagger, HAND)).await, refused);
+}
+
 /// The gesture stops the walk, so the client hears that it's over.
 #[tokio::test]
 async fn a_spell_ends_a_walk_that_began_during_the_turn() {

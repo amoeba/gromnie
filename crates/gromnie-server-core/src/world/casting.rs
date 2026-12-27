@@ -188,10 +188,12 @@ impl Presence {
     /// for its own client. A lot can have happened while it turned.
     pub(crate) fn begin_cast(&self, now: f64, cast: &Cast) -> Result<Snapshot, Refusal> {
         let mut state = self.world().ok_or(WeenieError::ActionCancelled)?;
+        let session = state.sessions.get(&self.character);
+        session.ok_or(WeenieError::ActionCancelled)?.check_magic()?;
+        self.angle_to_target(&state, cast)?;
         let target = state.monsters.place(cast.target);
         let session = state.sessions.get_mut(&self.character);
         let session = session.ok_or(WeenieError::ActionCancelled)?;
-        session.check_magic()?;
         if let Some(target) = target {
             // Its client may not have said so yet.
             session.body.face(&target);

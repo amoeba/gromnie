@@ -13,6 +13,7 @@ use asheron_rs::enums::EquipMask;
 
 use super::{
     Definition, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, ON_GROUND, Spot, Stack, WORN,
+    hand,
 };
 use crate::stamps::StampChange;
 
@@ -426,7 +427,11 @@ impl Inventory {
             let known = self.items.iter().find(|item| item.id == other.id);
             match (covers(&item), known.and_then(covers)) {
                 (Some(new), Some(there)) => new & there != 0,
-                _ => EquipMask::from_bits_retain(other.place).intersects(slots),
+                _ => {
+                    let there = EquipMask::from_bits_retain(other.place);
+                    let same_hand = hand(slots).is_some() && hand(slots) == hand(there);
+                    same_hand || there.intersects(slots)
+                }
             }
         });
         if is_used {
