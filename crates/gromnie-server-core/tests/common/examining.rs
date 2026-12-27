@@ -31,6 +31,7 @@ pub struct Seen {
     pub flags: u32,
     pub ints: BTreeMap<u32, i32>,
     pub strings: BTreeMap<u32, String>,
+    pub spells: Vec<u16>,
 }
 
 impl Seen {
@@ -42,6 +43,7 @@ impl Seen {
             flags: INTS | string_flag,
             ints: ints.iter().map(|(k, v)| (k.clone() as u32, *v)).collect(),
             strings: strings.collect(),
+            spells: Vec::new(),
         }
     }
 }
@@ -62,11 +64,13 @@ pub async fn examine(player: &mut Player, item: u32) -> Seen {
         assert_eq!(t.max_size, 8, "as in retail");
         t.table
     });
+    let spells = info.spell_book.into_iter().flat_map(|book| book.list);
     Seen {
         success: info.success,
         flags: info.flags,
         ints: ints.map(|(k, v)| (k as u32, v)).collect(),
         strings: strings.map(|(k, v)| (k as u32, v)).collect(),
+        spells: spells.map(|spell| spell.id.0).collect(),
     }
 }
 

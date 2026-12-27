@@ -123,6 +123,11 @@ enum Decision<'a> {
 }
 
 impl Connection {
+    /// Whether the character does something that has to be over before anything like it.
+    pub(super) fn is_busy(&self) -> bool {
+        self.crafting.is_some() || self.turning.is_some() || self.reading.is_some()
+    }
+
     /// Use an item on another. The client waits until it's told that this is done,
     /// so there's always an answer. The maintainer wants no limit on how often,
     /// apart from the clap.
@@ -134,7 +139,7 @@ impl Connection {
         };
         // Clients wait, but in the captures, retail said this to someone who was busy
         // with something else, and forgot about the second item. ACE says it here too.
-        if self.crafting.is_some() || self.turning.is_some() {
+        if self.is_busy() {
             return self.build_use_done(WeenieError::YoureTooBusy);
         }
         // As in ACE (`UseObjectOnTarget` in `RecipeManager.cs`). Retail had this error

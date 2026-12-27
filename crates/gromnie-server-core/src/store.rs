@@ -1727,4 +1727,15 @@ mod tests {
         assert_eq!(error, "no character IDs are left");
         assert_eq!(add("Ari").await.unwrap(), AddCharacter::NameInUse);
     }
+
+    /// D1 runs a schema line by line. SQLite doesn't, so other tests can't see this.
+    #[test]
+    fn schemas_have_each_statement_on_one_line() {
+        for schema in [auth_schema(None), shard_schema(None), world_schema(None)] {
+            for line in schema.lines().filter(|line| !line.trim().is_empty()) {
+                let end = line.trim_end();
+                assert!(end.ends_with(';'), "{end}");
+            }
+        }
+    }
 }

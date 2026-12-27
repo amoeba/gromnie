@@ -30,7 +30,7 @@ impl Turning {
 impl Connection {
     /// Start to become a Player Killer Lite. Returns what the client is told.
     pub(super) fn handle_pk_lite(&mut self) -> Vec<Vec<u8>> {
-        if self.turning.is_some() || self.crafting.is_some() {
+        if self.is_busy() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         // The client stops walking for the motion.
