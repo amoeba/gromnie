@@ -138,6 +138,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Whether to wait before reading stats.
+    pub hanging_reads: AtomicBool,
     /// Whether to wait before replacing stats.
     pub hanging_stats: AtomicBool,
     /// Only for replacing stats.
@@ -166,7 +168,7 @@ pub struct FlakyStore {
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
     pub failing_books: AtomicBool,
-    /// Only for completing quests.
+    /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
@@ -244,7 +246,13 @@ impl FlakyStore {
 
 impl Store for FlakyStore {
     fn get_stats(&self, id: u32) -> StoreFuture<'_, Option<CharacterStats>> {
-        self.unless_failing(self.inner.get_stats(id))
+        let result = self.unless_failing(self.inner.get_stats(id));
+        Box::pin(async move {
+            while self.hanging_reads.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
+            result.await
+        })
     }
 
     fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {

@@ -114,7 +114,7 @@ Cloudflare, see
 | Items and inventory | Using items other than for basic crafting, books and vendors, and giving them to anyone but players and NPCs; shortcuts to spells. Carrying, dropping, giving, trading, wearing, holding and examining items and examining players are in |
 | Crafting | Tinkering and salvage. Basic crafting is in |
 | Death and PvP | Corpses, looting permissions, player killer status |
-| Monsters and NPCs | AI, spawns, movement, dialogue beyond one line. NPCs that stand still and speak, vendors, simple quests and monsters that stand still are in |
+| Monsters and NPCs | AI, spawns, movement, dialogue beyond one line, other than what an NPC says when it takes an item. NPCs that stand still and speak, vendors, simple quests and monsters that stand still are in |
 | Contracts | The contract tracker, which is the client's list of quests. It only gets their numbers, and has the texts of retail's quests for those. Simple quests are in |
 | Housing | Buying, renting, guests, storage. Recalling to a house is in, as a recall command |
 | Chess | The board game |

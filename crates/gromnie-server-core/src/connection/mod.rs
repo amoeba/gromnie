@@ -43,6 +43,7 @@ mod titles;
 mod trade;
 mod training;
 mod vendors;
+mod waking;
 mod world_entry;
 
 use admission::Admission;
@@ -166,10 +167,6 @@ impl Connection {
     /// It's safe to cancel this. Outside of the world, it only finishes if a
     /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
-        let talk = self.go_on_talking().await;
-        if !talk.is_empty() {
-            return talk;
-        }
         let Some(login) = &self.login else {
             return std::future::pending().await;
         };

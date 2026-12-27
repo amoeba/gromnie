@@ -351,8 +351,6 @@ async fn connection_task(
             pushes = conn.next_push() => {
                 ctx.send(pushes, client).await;
             }
-            // An NPC says its next line after a pause.
-            () = tokio::time::sleep(UPKEEP_INTERVAL), if conn.is_listening() => {}
             () = tokio::time::sleep(wakes_in.unwrap_or_default()), if wakes_in.is_some() => {
                 let pushes = conn.wake().await;
                 ctx.send(pushes, client).await;
