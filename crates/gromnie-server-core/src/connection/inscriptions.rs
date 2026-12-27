@@ -163,6 +163,10 @@ impl Connection {
             scribe: name,
             text: set.inscription,
         };
+        // Another connection may play the character now, and offer the item.
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
         if let Err(err) = self.store.inscribe(id, &inscription).await {
             self.log(&format!("STORE_ERROR inscribe({id}): {err}"));
         }
@@ -180,7 +184,7 @@ mod tests {
         let all = temporary().into_iter();
         let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
-        let wearable = [
+        let others = [
             "Dagger",
             "Buckler",
             "Cloth Cap",
@@ -188,10 +192,11 @@ mod tests {
             "Pants",
             "Shoes",
             "Brogord's Axe",
+            "Iron Heart",
         ];
         assert_eq!(
             names,
-            [&["Sack", "Book", "Parchment", "Baking Pan"][..], &wearable].concat()
+            [&["Sack", "Book", "Parchment", "Baking Pan"][..], &others].concat()
         );
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));

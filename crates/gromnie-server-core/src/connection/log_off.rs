@@ -16,6 +16,7 @@ use crate::protocol::{
     ParsedOrderedGameAction, encode_message, parse_communication_talk,
 };
 use crate::store::Played;
+use crate::world::character_locks::CharacterLocks;
 use crate::world::{Presence, SpeechKind};
 
 /// The payloads of the character list and the world info, unless the store
@@ -58,6 +59,17 @@ impl Connection {
         self.presence.as_ref().is_some_and(Presence::is_current)
     }
 
+    /// Wait until nothing else changes what this character has, or what `other` has if
+    /// that changes too. Hold on to this while storing the change. Returns nothing if
+    /// another connection plays the character by then.
+    pub(super) async fn lock_items(&self, other: Option<u32>) -> Option<CharacterLocks> {
+        let (id, _) = self.actor_identity();
+        let characters = [id, other.unwrap_or(id)];
+        let locks = self.world.lock_characters(&characters, &*self.now_fn);
+        let locks = locks.await;
+        self.is_in_world().then_some(locks)
+    }
+
     /// Log the character off without waiting for it, and store how long it was
     /// played and where it is. Others still see it for a moment. This connection can't act for
     /// it anymore, not even with a message that had only arrived in part.
@@ -83,6 +95,7 @@ impl Connection {
         self.logging_off = None;
         self.waiting = None;
         self.crafting = None;
+        self.turning = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
@@ -98,6 +111,7 @@ impl Connection {
         self.waiting = None;
         // Nothing has been used up yet.
         self.crafting = None;
+        self.turning = None;
         self.count_time();
         let played = self.take_played();
         let now = (self.now_fn)();

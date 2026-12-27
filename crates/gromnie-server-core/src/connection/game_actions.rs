@@ -15,11 +15,12 @@ use crate::experience::CharacterStats;
 use crate::items::STARTING_ITEMS;
 use crate::name::format_character_name;
 use crate::protocol;
+use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
     GAME_ACTION_ACCEPT_TRADE, GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_PAGE,
-    GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_ADD_TO_TRADE, GAME_ACTION_APPRAISE,
-    GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_ADD_SPELL_FAVORITE, GAME_ACTION_ADD_TO_TRADE,
+    GAME_ACTION_APPRAISE, GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
     GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
@@ -30,30 +31,37 @@ use crate::protocol::{
     GAME_ACTION_FELLOWSHIP_ASSIGN_NEW_LEADER, GAME_ACTION_FELLOWSHIP_CHANGE_OPENNESS,
     GAME_ACTION_FELLOWSHIP_CREATE, GAME_ACTION_FELLOWSHIP_DISMISS, GAME_ACTION_FELLOWSHIP_QUIT,
     GAME_ACTION_FELLOWSHIP_RECRUIT, GAME_ACTION_FELLOWSHIP_UPDATE_REQUEST,
-    GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE, GAME_ACTION_HOUSE_TELE_TO_HOUSE,
-    GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_INSCRIBE, GAME_ACTION_MERGE_STACKS,
-    GAME_ACTION_MODIFY_ACCOUNT_SQUELCH, GAME_ACTION_MODIFY_CHARACTER_SQUELCH,
-    GAME_ACTION_MODIFY_GLOBAL_SQUELCH, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION,
-    GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_OPEN_TRADE,
-    GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
-    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT,
+    GAME_ACTION_FINISH_BARBER, GAME_ACTION_GIVE, GAME_ACTION_HOUSE_QUERY_HOUSE,
+    GAME_ACTION_HOUSE_TELE_TO_HOUSE, GAME_ACTION_HOUSE_TELE_TO_MANSION, GAME_ACTION_INSCRIBE,
+    GAME_ACTION_MERGE_STACKS, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
+    GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
+    GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
+    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_OPEN_TRADE, GAME_ACTION_PUT_ITEM_IN_CONTAINER,
+    GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND,
+    GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT, GAME_ACTION_REMOVE_SPELL_FAVORITE,
     GAME_ACTION_RESET_TRADE, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
     GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_SPLIT_TO_GROUND,
-    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
-    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, GAME_ACTION_USE_ON,
-    GAME_ACTION_WEAR_ITEM, GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE,
+    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPELLBOOK_FILTER, GAME_ACTION_SPLIT_STACK,
+    GAME_ACTION_SPLIT_TO_GROUND, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
+    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE,
+    GAME_ACTION_USE_ON, GAME_ACTION_WEAR_ITEM, GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
 use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_SELL};
+use crate::protocol::{
+    GAME_ACTION_CANCEL_ATTACK, GAME_ACTION_CHANGE_COMBAT_MODE, GAME_ACTION_ENTER_PK_LITE,
+    GAME_ACTION_MELEE_ATTACK,
+};
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::skills::Skills;
+use crate::spells::Spellbook;
 use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
 use crate::titles::Titles;
 use crate::world::DEFAULT_AFK_MESSAGE;
+use crate::world::character_locks::CharacterLocks;
 use crate::world::{MessageTooLong, Sent, Speech, SpeechKind, Tell, TellError};
 use asheron_rs::enums::{
     Channel, CharGenResponseType, CharacterOptions2, ChatFragmentType, ChatType, GameMessageGroup,
@@ -319,14 +327,29 @@ impl Connection {
     }
 
     /// Change what's stored about this character. If that fails, the change
-    /// still lasts until the player leaves. Returns whether it worked.
+    /// still lasts until the player leaves. Returns whether it worked. If another
+    /// connection plays the character by then, it doesn't know about the change, so
+    /// that isn't stored.
     pub(super) async fn save(&self, change: impl Fn(&mut CharacterStats)) -> bool {
+        match self.lock_items(None).await {
+            Some(locks) => self.save_locked(&locks, change).await,
+            None => false,
+        }
+    }
+
+    /// The same for those who have the character's lock already.
+    pub(super) async fn save_locked(
+        &self,
+        _: &CharacterLocks,
+        change: impl Fn(&mut CharacterStats),
+    ) -> bool {
         let (id, _) = self.actor_identity();
         self.update_stats(id, change).await.is_some()
     }
 
-    /// Change one option. Only those for chat channels, allegiances, gifts, trades, being
-    /// examined and appearing offline do something. Returns what the client is told.
+    /// Change one option. Only those for chat channels, allegiances, gifts, trades,
+    /// attacks, being examined and appearing offline do something. Returns what the
+    /// client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -343,6 +366,7 @@ impl Connection {
         if self.handle_disclosure_option(action_data).await
             || self.handle_gift_option(option, on).await
             || self.handle_trade_option(option, on).await
+            || self.handle_attack_option(option, on).await
         {
             return Vec::new();
         }
@@ -388,6 +412,7 @@ impl Connection {
         self.set_disclosure_options(first, options).await;
         self.set_gift_option(first).await;
         self.set_trade_option(first).await;
+        self.set_attack_option(first).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -587,8 +612,18 @@ impl Connection {
                     return;
                 }
             };
+            let spells = match self.store.spells().await {
+                Ok(spells) => Spellbook::starting(&skills, spells),
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR spells: {err}"));
+                    // ACE's DatabaseDown
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt0x0006));
+                    return;
+                }
+            };
             let stats = CharacterStats {
                 skills,
+                spells,
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
                 looks: Some(looks),
                 starting_town,
@@ -705,16 +740,15 @@ impl Connection {
                 | GAME_ACTION_HOUSE_TELE_TO_MANSION
                 | GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_recall(&name));
+                    outputs.extend(self.handle_recall(&name).await);
                 }
                 opcode @ (GAME_ACTION_MOVEMENT_MOVE_TO_STATE
                 | GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION
                 | GAME_ACTION_MOVEMENT_JUMP) => {
-                    outputs.extend(self.handle_movement(
-                        opcode,
-                        action.sequence,
-                        &action.action_data,
-                    ));
+                    outputs.extend(
+                        self.handle_movement(opcode, action.sequence, &action.action_data)
+                            .await,
+                    );
                 }
                 opcode @ (GAME_ACTION_MODIFY_CHARACTER_SQUELCH
                 | GAME_ACTION_MODIFY_ACCOUNT_SQUELCH) => {
@@ -754,10 +788,23 @@ impl Connection {
                     outputs.extend(self.handle_trade(opcode, &action.action_data).await);
                 }
                 GAME_ACTION_ADD_SHORTCUT => self.handle_add_shortcut(&action.action_data).await,
+                GAME_ACTION_ADD_SPELL_FAVORITE => {
+                    self.handle_add_spell_favorite(&action.action_data).await;
+                }
+                GAME_ACTION_REMOVE_SPELL_FAVORITE => {
+                    self.handle_remove_spell_favorite(&action.action_data).await;
+                }
+                GAME_ACTION_SPELLBOOK_FILTER => {
+                    self.handle_spellbook_filter(&action.action_data).await;
+                }
                 GAME_ACTION_REMOVE_SHORTCUT => {
                     self.handle_remove_shortcut(&action.action_data).await;
                 }
+                GAME_ACTION_HOUSE_QUERY_HOUSE => outputs.extend(self.handle_query_house()),
                 GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),
+                GAME_ACTION_ABANDON_CONTRACT => {
+                    outputs.extend(self.handle_abandon_contract(&action.action_data).await);
+                }
                 GAME_ACTION_USE_ON => {
                     outputs.extend(self.handle_use_on(&action.action_data).await);
                 }
@@ -801,6 +848,14 @@ impl Connection {
                 GAME_ACTION_QUERY_HEALTH => {
                     outputs.extend(self.handle_query_health(&action.action_data));
                 }
+                GAME_ACTION_CHANGE_COMBAT_MODE => {
+                    outputs.extend(self.handle_combat_mode(&action.action_data));
+                }
+                GAME_ACTION_MELEE_ATTACK => {
+                    outputs.extend(self.handle_attack(&action.action_data));
+                }
+                GAME_ACTION_ENTER_PK_LITE => outputs.extend(self.handle_pk_lite()),
+                GAME_ACTION_CANCEL_ATTACK => outputs.extend(self.handle_cancel_attack()),
                 opcode @ (GAME_ACTION_BUY | GAME_ACTION_SELL) => {
                     let answer = self.handle_deal(opcode, &action.action_data);
                     outputs.extend(answer.await);

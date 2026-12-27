@@ -42,6 +42,8 @@ pub struct Choice {
     pub clothing_hues: [f64; 4],
     /// Where it starts, by number.
     pub town: u32,
+    /// The skills that it trains, and how far, as in `SkillAdvancementClass`.
+    pub skills: &'static [(u32, u32)],
 }
 
 pub const CHOICE: Choice = Choice {
@@ -58,6 +60,7 @@ pub const CHOICE: Choice = Choice {
     clothes: NAKED,
     clothing_hues: [0.0; 4],
     town: 0,
+    skills: &[],
 };
 
 pub const NAKED: [[u32; 2]; 4] = [[u32::MAX, 0]; 4];
@@ -84,7 +87,11 @@ impl Choice {
         }
         data.extend([0; 9 * 4]); // Template, attributes and so on
         data.extend(55u32.to_le_bytes());
-        data.extend([0; 55 * 4]); // Skills
+        let mut skills = [0; 55];
+        for (id, class) in self.skills {
+            skills[*id as usize] = *class;
+        }
+        data.extend(skills.iter().flat_map(|class| class.to_le_bytes()));
         data.extend(string_bytes(name));
         data.extend(self.town.to_le_bytes());
         data.extend([0; 3 * 4]); // Admin, envoy and checksum

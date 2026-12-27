@@ -4,10 +4,7 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::future::Future;
-use std::pin::pin;
 use std::sync::atomic::Ordering;
-use std::task::{Context, Waker};
 
 use asheron_rs::enums::{GameAction, GameEvent};
 use asheron_rs::gameactions::{CharacterAddShortCut, CharacterRemoveShortCut};
@@ -141,7 +138,7 @@ async fn impossible_shortcuts_change_nothing() {
         (1, bo, 0),
         (1, 0, 0),
         (1, others + 1, 0),
-        // Spells aren't supported.
+        // Spells go on bars of their own.
         (1, bread, 1),
         (1, 0, 1),
     ] {
@@ -257,21 +254,25 @@ async fn whoever_was_replaced_cannot_change_shortcuts() {
 }
 
 #[tokio::test]
-async fn whoever_is_replaced_while_the_store_is_busy_changes_nothing() {
+async fn a_new_client_waits_until_the_last_change_is_stored() {
     let test = Test::new().await;
     let apples = test.give(APPLE, 5).await;
-    for (message, slot) in [(add(2, apples), 1), (remove(1), 3)] {
+    let bread = test.give(BREAD, 1).await;
+    let changes = [
+        (add(2, apples), vec![(1, bread), (2, apples)]),
+        (remove(2), vec![(1, bread)]),
+    ];
+    for (message, expected) in changes {
         let mut old = test.play().await;
         test.store.hanging_stats.store(true, Ordering::Relaxed);
-        let mut late = pin!(old.send(message));
-        let mut context = Context::from_waker(Waker::noop());
-        assert!(late.as_mut().poll(&mut context).is_pending());
+        let mut late: Later<_> = Box::pin(old.send(message));
+        assert!(poll_once(&mut late).is_none());
         test.store.hanging_stats.store(false, Ordering::Relaxed);
-        let mut new = test.play().await;
-        change(&mut new, [add(slot, apples)]).await;
-        assert_eq!(late.await, []);
+        let (_, mut new, waited) = interrupt(late, test.play()).await;
+        assert!(waited);
+        change(&mut new, [add(1, bread)]).await;
         drop(new);
-        assert_eq!(test.enter_again().await.1, Some(vec![(slot, apples)]));
+        assert_eq!(test.enter_again().await.1, Some(expected));
     }
 }
 

@@ -166,6 +166,7 @@ impl Connection {
                     Vec::new()
                 }
             }
+            News::LooksForFight(name) => self.build_looks_for_fight(&name),
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
@@ -194,8 +195,13 @@ impl Connection {
                 Sighting::NpcAppeared(npc) => self.build_npc(&npc),
                 Sighting::MonsterAppeared(monster) => self.build_monster(&monster),
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
+                Sighting::FixtureAppeared(fixture, door) => self.build_fixture(&fixture, door),
+                Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
+                }
+                Sighting::Turned(id, status, number) => {
+                    self.build_killer_status(id, status, number)
                 }
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),
@@ -204,6 +210,7 @@ impl Connection {
                 Sighting::ItemLeft(id) => self.build_ground_item_gone(id),
                 Sighting::Holds(held) => self.build_held_item(&held),
                 Sighting::PutAway(id) => self.build_put_away(id),
+                Sighting::Fight(fight) => self.build_fight(fight),
                 Sighting::Received(delivery) => {
                     let clothes = self.flow.wardrobe.clothes.clone();
                     let mut told = self.build_delivery(delivery);

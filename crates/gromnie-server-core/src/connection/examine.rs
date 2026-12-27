@@ -6,12 +6,13 @@ use std::hash::Hash;
 
 use asheron_rs::enums::{
     CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
-    PortalBitmask, PropertyInt, PropertyString,
+    PortalBitmask, PropertyBool, PropertyInt, PropertyString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
 
 use super::Connection;
+use super::fixtures::describe_examined;
 use super::inscriptions;
 use crate::examine::{Disclosure, Place, Sheet};
 use crate::monsters::Monster;
@@ -24,16 +25,12 @@ use crate::world::Examined;
 // masks for Item_SetAppraiseInfo in its protocol.xml, and ACE's
 // IdentifyResponseFlags.
 const INT_PROPERTIES: u32 = 0x0001;
+const BOOL_PROPERTIES: u32 = 0x0002;
 const STRING_PROPERTIES: u32 = 0x0008;
 const CREATURE_PROFILE: u32 = 0x0100;
 /// The creature's profile has more than its health: the mask for that in
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
 const SHOW_ATTRIBUTES: u32 = 0x8;
-
-/// Someone who isn't a player killer, and can't be attacked by other players:
-/// ACE's PlayerKillerStatus.NPK, which is also what retail sent about most
-/// players.
-const NOT_A_PLAYER_KILLER: i32 = 0x2;
 
 /// Someone whom players can't attack: ACE's PlayerKillerStatus.RubberGlue, which
 /// is what retail sent about NPCs.
@@ -41,6 +38,7 @@ const CANNOT_BE_ATTACKED: i32 = 0x10;
 
 // How many buckets the client's hash tables have, as in retail captures.
 const INT_BUCKETS: u16 = 16;
+const BOOL_BUCKETS: u16 = 8;
 const STRING_BUCKETS: u16 = 8;
 
 // The numbers of the options, from ACE's CharacterOption.
@@ -129,6 +127,21 @@ pub(super) fn properties(
     }
 }
 
+/// An answer with only bools and texts.
+pub(super) fn with_bools<const N: usize>(
+    target: u32,
+    bools: [(PropertyBool, bool); N],
+    strings: Vec<(PropertyString, String)>,
+) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        flags: BOOL_PROPERTIES | STRING_PROPERTIES,
+        success: true,
+        bool_properties: Some(table(BOOL_BUCKETS, bools)),
+        string_properties: Some(table(STRING_BUCKETS, strings)),
+        ..nothing(target)
+    }
+}
+
 /// The answer when there's nothing to see. This is ACE's. Retail didn't answer,
 /// but then the client shows an hourglass until the player examines something
 /// else.
@@ -189,10 +202,13 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
             creature_type(sheet.heritage) as i32,
         ),
         // Retail only left this out if the player didn't see through a player
-        // killer, and there are none here.
+        // killer.
         (PropertyInt::Level, int(sheet.level)),
         (PropertyInt::Gender, int(sheet.gender)),
-        (PropertyInt::PlayerKillerStatus, NOT_A_PLAYER_KILLER),
+        (
+            PropertyInt::PlayerKillerStatus,
+            sheet.killer_status.number(),
+        ),
         (PropertyInt::HeritageGroup, int(sheet.heritage)),
         (PropertyInt::CharacterTitleId, int(traits.title)),
         // Retail sent it even if it's 0.
@@ -341,7 +357,7 @@ fn describe_portal(portal: &Portal) -> ItemSetAppraiseInfo {
 }
 
 impl Connection {
-    /// Examine a player, an NPC, a monster, a portal or an item. Returns what the
+    /// Examine a player, an NPC, a monster, a portal, a fixture or an item. Returns what the
     /// client is told.
     pub(super) async fn handle_examine(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_appraise(action_data) else {
@@ -368,6 +384,7 @@ impl Connection {
             Some(Examined::Npc(npc)) => describe_npc(&npc),
             Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
             Some(Examined::Portal(portal)) => describe_portal(&portal),
+            Some(Examined::Fixture(fixture, door)) => describe_examined(&fixture, door),
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);

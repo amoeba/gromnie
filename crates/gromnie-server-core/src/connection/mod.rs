@@ -18,16 +18,20 @@ mod builders;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod combat;
+mod contracts;
 mod crafting;
 mod effects;
 mod examine;
 mod fellowship;
+mod fixtures;
 mod friends;
 mod game_actions;
 mod gifts;
 mod hand_ins;
 mod inscriptions;
 mod items;
+mod killers;
 mod log_off;
 mod looks;
 mod moderation;
@@ -37,6 +41,7 @@ mod npcs;
 mod portals;
 mod shortcuts;
 mod skills;
+mod spells;
 mod staff;
 mod state;
 mod titles;
@@ -64,6 +69,7 @@ use asheron_rs::readers::ACDataType;
 use crate::appearance::Appearance;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
+use crate::killers::KillerStatus;
 use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
@@ -101,6 +107,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps.
     crafting: Option<crafting::Crafting>,
+    /// While the character becomes a Player Killer Lite.
+    turning: Option<killers::Turning>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -128,6 +136,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            turning: None,
             login: None,
             trusts_sender: false,
         }
@@ -293,6 +302,7 @@ impl Connection {
         };
         self.trusts_sender = true;
         self.flow.last_heard = (self.now_fn)();
+        outputs.extend(self.finish_started_page().await);
 
         self.log(&format!(
             "INBOUND phase={} len={}",
@@ -585,7 +595,7 @@ impl Connection {
                         }
                         // Until this is dropped, no character of the account can
                         // be deleted.
-                        let Some(_hold) = self.world.hold(&account) else {
+                        let Some(hold) = self.world.hold(&account, (self.now_fn)()) else {
                             self.log(&format!("ENTER_WORLD_REJECTED account={account}: busy"));
                             outputs.extend(self.build_character_error(
                                 CharacterErrorType::EnterGameCharacterInWorld,
@@ -622,16 +632,18 @@ impl Connection {
                         // Experience gaining: welcome grant on the first world entry
                         // (before building PlayerDescription so it reflects it).
                         let id = parsed_enter.character_id;
-                        let _lock = self.world.lock_friends(id).await;
+                        let clock = &*self.now_fn;
+                        let _lock = self.world.lock_characters(&[id], clock).await;
                         let friends = self.load_friends(id).await;
                         let items = self.load_items(id).await;
+                        let tracker = self.load_tracker(id).await;
                         // Another session can have played the character until
                         // now.
                         let unsaved = self.world.take_played(id, (self.now_fn)());
                         let progress = self.save_played(id, Some(unsaved)).await;
                         let heritage = self.flow.character_setup.heritage_group;
-                        let gained = match (&friends, &items, &progress) {
-                            (Some(_), Some(items), Some(_)) => {
+                        let gained = match (&friends, &items, &progress, &tracker) {
+                            (Some(_), Some(items), Some(_), Some(_)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
@@ -648,7 +660,8 @@ impl Connection {
                             Some(friends),
                             Some(items),
                             Some(progress),
-                        ) = (gained, friends, items, progress)
+                            Some(tracker),
+                        ) = (gained, friends, items, progress, tracker)
                         else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
@@ -665,6 +678,7 @@ impl Connection {
                             return outputs;
                         };
                         self.flow.load = Load::new(items.items());
+                        self.flow.tracker = tracker;
                         // The client isn't told about the other items, but they
                         // can come back.
                         stats.shortcuts.retain(|item| item == id || items.has(item));
@@ -691,6 +705,17 @@ impl Connection {
                         self.load_npcs().await;
                         self.load_monsters().await;
                         self.load_portals().await;
+                        self.load_fixtures().await;
+                        // From here on, this doesn't wait for anything until the
+                        // character is in the world.
+                        if !hold.is_current() {
+                            self.log(&format!("ENTER_WORLD_REJECTED account={account}: too late"));
+                            outputs.extend(self.build_character_error(
+                                CharacterErrorType::EnterGameCharacterInWorld,
+                            ));
+                            self.flow.phase = Phase::AwaitEnterWorldRequest;
+                            return outputs;
+                        }
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,
@@ -705,6 +730,7 @@ impl Connection {
                                 &stats.titles,
                             ),
                         );
+                        outputs.extend(self.build_contracts());
                         // Enter the world here, so that the client gets news about
                         // its friends from when this list was made.
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);
@@ -713,6 +739,7 @@ impl Connection {
                             id: parsed_enter.character_id,
                             name: name.clone(),
                             appearance: Appearance { setup, look },
+                            killer_status: KillerStatus::default(),
                         };
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();
@@ -770,6 +797,7 @@ impl Connection {
                         if knows_oaths {
                             outputs.extend(self.build_first_standing());
                         }
+                        self.load_rooms().await;
                         outputs.extend(self.build_sightings());
                         if let Some(notice) = self.gag_notice() {
                             outputs.extend(self.build_textbox_string(&notice));

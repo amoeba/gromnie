@@ -1,10 +1,9 @@
 //! End-to-end tests for the Cloudflare Worker driver with D1 storage.
 //!
 //! Each test boots `wrangler dev` (local D1) and drives the worker with the
-//! real `gromnie-client` over UDP. Tests are gated behind
-//! `GROMNIE_E2E_WORKER=1` — they need `wrangler` on PATH, a built worker
-//! (`build/index.js`; run `worker-build --release --panic-unwind` first) and
-//! take ~30-60s each. `GROMNIE_E2E_WORKER=workerd` uses workerd with
+//! real `gromnie-client` over UDP. They need `npx` and a built worker, so they
+//! only run with `--ignored`. Build it again after each change: the tests can't
+//! tell whether it's an old one. `GROMNIE_E2E_WORKER=workerd` uses workerd with
 //! `workerd.capnp` instead, which is how to self-host it.
 
 use std::io::{Cursor, Read, Write};
@@ -14,7 +13,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags, S2CMessage};
+use asheron_rs::enums::{
+    ContractId, ContractStage, GameAction, GameEvent, PacketHeaderFlags, S2CMessage,
+};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -30,33 +31,27 @@ use gromnie_server_core::protocol::{
     OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
     build_c2s_packet, parse_fragment,
 };
+use gromnie_server_core::rooms::{self, Rooms};
 use gromnie_server_core::store::{MemoryStore, Store};
-use gromnie_server_core::{monsters, npcs, portals};
+use gromnie_server_core::{fixtures, monsters, npcs, portals};
 
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
 
-fn gate() -> bool {
-    if std::env::var("GROMNIE_E2E_WORKER").is_err() {
-        eprintln!("skipping worker e2e (set GROMNIE_E2E_WORKER=1)");
-        return false;
-    }
-    if Command::new("npx")
-        .arg("wrangler@latest")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping worker e2e (npx wrangler not available)");
-        return false;
-    }
-    if !std::path::Path::new("build/index.js").exists() {
-        eprintln!(
-            "skipping worker e2e (build/index.js missing — run `worker-build --release --panic-unwind`)"
-        );
-        return false;
-    }
-    true
+/// Whether to run the worker with workerd instead of `wrangler dev`.
+fn uses_workerd() -> bool {
+    std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime == "workerd")
+}
+
+/// Fail if there's nothing to test. If the tests only skipped themselves, they'd
+/// look like they passed.
+fn require_worker() {
+    assert!(
+        Path::new("build/index.js").exists(),
+        "there's no worker in build/. Run `worker-build --release --panic-unwind` in crates/gromnie-server-worker first"
+    );
+    let npx = Command::new("npx").arg("--version").output();
+    assert!(npx.is_ok(), "npx isn't installed: {npx:?}");
 }
 
 fn free_udp_port() -> u16 {
@@ -126,7 +121,7 @@ database_id = "00000000-0000-0000-0000-000000000003"
         let log = std::fs::File::create(temp_dir.join("wrangler.log")).unwrap();
         let log2 = log.try_clone().unwrap();
         let mut cmd = Command::new("npx");
-        if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime == "workerd") {
+        if uses_workerd() {
             std::fs::create_dir_all(persist).unwrap();
             cmd.args(["--yes", "workerd@latest", "serve", "--experimental"])
                 .args(["--verbose", "workerd.capnp"])
@@ -237,11 +232,20 @@ impl Drop for WorkerGuard {
 
 #[cfg(unix)]
 fn kill_tree(pid: u32) {
-    // Kill the workerd process group.
-    let _ = Command::new("kill")
-        .arg("-TERM")
-        .arg(format!("-{pid}"))
-        .status();
+    // Kill the workerd process group, and wait until its ports are free again.
+    // After a SIGTERM, workerd can take half a minute to finish.
+    for signal in ["-TERM", "-KILL"] {
+        let kill = |signal: &str| {
+            let group = format!("-{pid}");
+            let output = Command::new("kill").args([signal, &group]).output();
+            output.is_ok_and(|output| output.status.success())
+        };
+        kill(signal);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while kill("-0") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -258,10 +262,9 @@ fn kill_tree(pid: u32) {
 use std::os::unix::process::CommandExt;
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_flow_and_durability() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -347,10 +350,9 @@ async fn worker_d1_flow_and_durability() {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_chat_echo() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -441,10 +443,9 @@ fn login_request_with(account: &str, password: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_accepts_several_new_accounts() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -473,10 +474,9 @@ async fn worker_d1_accepts_several_new_accounts() {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_registers_a_name_with_one_password() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -541,10 +541,9 @@ fn is_let_in(socket: &UdpSocket) -> Option<bool> {
 
 /// The real client's login has to fail at once, and say why.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_explains_a_wrong_password() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port = free_udp_port();
     let persist = std::env::temp_dir().join(format!(
@@ -585,10 +584,9 @@ fn auth_database(dir: &std::path::Path) -> Option<rusqlite::Connection> {
 
 /// Older versions stored passwords as plain text.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_refuses_accounts_from_an_older_version() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-plain",
@@ -687,18 +685,20 @@ impl SkillClient {
         self.0.send(&packet).unwrap();
     }
 
-    /// Wait for a datagram that has these bytes.
-    fn wait_for(&self, expected: &[u8]) {
+    /// Wait for a datagram that has these bytes. Returns all that arrived.
+    fn wait_for(&self, expected: &[u8]) -> Vec<u8> {
         let mut datagram = [0; 2048];
+        let mut received = Vec::new();
         loop {
             let what = String::from_utf8_lossy(expected);
             let size = self.0.recv(&mut datagram);
             let size = size.unwrap_or_else(|err| panic!("waiting for {what:?}: {err}"));
+            received.extend(&datagram[..size]);
             if datagram[..size]
                 .windows(expected.len())
                 .any(|w| w == expected)
             {
-                return;
+                return received;
             }
         }
     }
@@ -708,22 +708,28 @@ impl SkillClient {
     }
 
     fn enter_as(&self, account: &str, character: u32) {
+        self.enter_with(account, character, b"Welcome to gromnie.");
+    }
+
+    /// Enter the world, and wait for a datagram that has these bytes.
+    fn enter_with(&self, account: &str, character: u32, expected: &[u8]) {
         self.send(0xF7C8, &[]);
         self.wait_for(&0xF7DFu32.to_le_bytes());
         let who = [words(&[character]), string_bytes(account)];
         self.send(0xF657, &who.concat());
-        self.wait_for(b"Welcome to gromnie.");
+        self.wait_for(expected);
     }
 }
 
 #[tokio::test]
-async fn worker_d1_stores_skills() {
-    if !gate() {
-        return;
-    }
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_stores_skills_and_spells() {
+    require_worker();
 
     const HEALING: usize = 21;
+    const WAR_MAGIC: usize = 34;
     const COOKING: u32 = 39;
+    const FLAME_BOLT: u32 = 27;
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-skills",
         std::process::id()
@@ -740,6 +746,7 @@ async fn worker_d1_stores_skills() {
     let client = SkillClient::connect(port);
     let mut classes = [0; 55];
     classes[HEALING] = 2;
+    classes[WAR_MAGIC] = 2;
     let creation = [
         string_bytes("worker-skills"),
         words(&[1, 1, 1]),
@@ -754,28 +761,38 @@ async fn worker_d1_stores_skills() {
     client.send(0xF656, &creation.concat());
     client.wait_for(&words(&[0xF643, 1, FIRST_ID])); // Created
     client.enter(FIRST_ID);
-    // 52 credits, and one for level 2. Healing was 6, and Cooking is 4.
+    // 52 credits, and one for level 2. Healing was 6, War Magic 16, and Cooking is 4.
     let train = words(&[0, 0x47, COOKING, 4]);
     client.send(0xF7B1, &train);
-    client.wait_for(b"Cooking trained. You now have 43 credits available.");
+    client.wait_for(b"Cooking trained. You now have 27 credits available.");
+    // Take the first spell off the first bar.
+    client.send(0xF7B1, &words(&[0, 0x1E4, FLAME_BOLT, 0]));
+    // The answer to this comes after that.
+    client.send(0xF7B1, &train);
+    client.wait_for(b"Failed to train Cooking! You now have 27 credits available.");
     drop(worker);
 
-    // Both are still there after a restart. Entering gave no level this time.
+    // All of it is still there after a restart. Entering gave no level this time.
     let (worker, port) = start("second");
     let client = SkillClient::connect(port);
-    client.enter(FIRST_ID);
+    client.send(0xF7C8, &[]);
+    client.wait_for(&0xF7DFu32.to_le_bytes());
+    let who = [words(&[FIRST_ID]), string_bytes("worker-skills")];
+    client.send(0xF657, &who.concat());
+    // The first spell bar: Force Bolt, Frost Bolt and Shock Wave.
+    client.wait_for(&words(&[3, 86, 28, 64]));
+    client.wait_for(b"Welcome to gromnie.");
     client.send(0xF7B1, &train);
-    client.wait_for(b"Failed to train Cooking! You now have 43 credits available.");
+    client.wait_for(b"Failed to train Cooking! You now have 27 credits available.");
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
 
 /// Anyone can send a login that seems to come from a player's address.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn other_logins_do_not_keep_a_player_out() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (port_udp, port_http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -866,10 +883,9 @@ async fn sees(client: &GromnieClient, expected: &[&str], timeout: Duration) {
 
 /// Each player has their own UDP flow, and so their own worker invocation.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn players_meet_across_worker_invocations() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -994,10 +1010,9 @@ impl QuietClient {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn held_back_movement_is_told_when_nobody_sends_anything() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -1061,10 +1076,9 @@ fn file_with(dir: &Path, table: &str) -> Option<PathBuf> {
 
 /// Characters whose IDs are from before those were in retail's range.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_refuses_old_character_ids() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-ids",
@@ -1104,10 +1118,9 @@ async fn worker_d1_refuses_old_character_ids() {
 /// A new character has items, and the operator gives them another with the SQL in
 /// the README. This also shows that D1 allows what the schema does to number items.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-items",
@@ -1251,7 +1264,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     drop(worker);
 
     // workerd without wrangler has no way to run SQL from outside.
-    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+    if !uses_workerd() {
         let has = inventory(&file, owner).await;
         let merge = statements(owner, &has.merge(newest, new, 2).unwrap().0);
         let split = statements(owner, &has.split(new, 0, 0, 1).unwrap().0);
@@ -1347,10 +1360,9 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
 
 /// What's in books is in the world database, line breaks included.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_opens_books_and_keeps_what_is_written() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     const GUIDE: u32 = 29328;
     const BOOK: u32 = 0x8000_0100;
@@ -1424,7 +1436,7 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
     drop(worker);
 
     // Pages go with their book. workerd without wrangler can't run this.
-    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+    if !uses_workerd() {
         let count = || {
             let sql = "SELECT COUNT(*) FROM item_pages";
             shard
@@ -1440,10 +1452,9 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
 
 /// D1 has to accept the schemas for NPCs and monsters, and give all of them back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_shows_the_npcs_and_monsters() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1455,7 +1466,7 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let (client, mut events, _) = enter(udp, "ari", "Ari").await;
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
     let monsters = monsters::temporary().map(|monster| (monster.id, monster.name));
-    let mut expected = [npcs, monsters].concat();
+    let mut expected = [&npcs[..], &monsters].concat();
     let creatures = async {
         while !expected.is_empty() {
             let event = events.recv().await.unwrap();
@@ -1477,10 +1488,9 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
 
 /// D1 has to accept the schema for portals, and give them back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_shows_portals() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-portals",
@@ -1524,12 +1534,127 @@ async fn worker_d1_shows_portals() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// D1 has to give back which rooms can be seen from which, also if that's more
+/// than one row.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_shows_what_is_in_view_in_dungeons() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-rooms",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("rooms", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let says_so = |worker: &WorkerGuard| {
+        let log = std::fs::read_to_string(worker.temp_dir.join("wrangler.log")).unwrap();
+        log.contains("players won't see everything in dungeons")
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    assert!(says_so(&worker));
+    drop(worker);
+
+    // Ari is in the first room, which only sees the second one.
+    let every_other = |number: u16| (0x200 + number % 400..60_000).step_by(2).collect();
+    let others = (0x200..0x210).map(|number| (number, false, every_other(number)));
+    let rooms = [(0x100, false, vec![0x101]), (0x101, false, vec![0x100])];
+    let rooms = Rooms::new(rooms.into_iter().chain(others));
+    let file = file_with(&persist, "portal_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&file).unwrap();
+    for statement in rooms::store::replace(None, &[(0x0107, rooms)].into()) {
+        world.execute_batch(&statement).unwrap();
+    }
+    let count = "SELECT count(*) FROM rooms";
+    let parts: u32 = world.query_row(count, [], |row| row.get(0)).unwrap();
+    assert!(parts > 1);
+    let [cave, surface] = portals::temporary();
+    for (portal, cell) in [(&surface, 0x0107_0200), (&cave, 0x0107_0101)] {
+        let sql = "UPDATE portal_placements SET cell = ?1, x = 9.0, y = 9.0, z = 0.0, temporary = 0 WHERE id = ?2";
+        assert_eq!(world.execute(sql, [cell, portal.id]), Ok(1));
+    }
+    drop(world);
+    let place = format!("{} 0 0 0 1 0", 0x0107_0100);
+    let file = shard_file(&persist).expect("a shard database");
+    change_shard(
+        &file,
+        &format!("UPDATE character_played SET place = '{place}'"),
+    );
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let about = |id: u32| words(&[S2CMessage::ItemCreateObject as u32, id]);
+    let received = client.wait_for(&about(cave.id));
+    // They're sent in the order of their IDs.
+    assert!(surface.id < cave.id);
+    let unseen = about(surface.id);
+    assert!(!received.windows(8).any(|bytes| bytes == unseen));
+    assert!(!says_so(&worker));
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// D1 has to accept the schema for fixtures and houses, and give them back.
+/// The crystal of a house is only shown if what it costs could be read too.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_shows_fixtures() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-fixtures",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("fixtures", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    // All are too far away to be seen, so the operator moves one.
+    let fixtures = fixtures::temporary();
+    let crystal = fixtures.iter().find(|it| it.house.is_some()).unwrap();
+    let file = file_with(&persist, "fixture_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&file).unwrap();
+    let sql = "UPDATE fixture_placements SET cell = 0xA9B40019, x = 90.0, y = 7.1, z = 94.005, temporary = 0 WHERE id = ?1";
+    assert_eq!(world.execute(sql, [crystal.id]), Ok(1));
+    drop(world);
+
+    let (worker, port) = start("again");
+    let (client, mut events, _) = enter(port, "bob", "Bo").await;
+    let shown = async {
+        loop {
+            if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
+                object_id,
+                name,
+                ..
+            })) = events.recv().await.unwrap()
+                && object_id == crystal.id
+            {
+                break name;
+            }
+        }
+    };
+    let name = tokio::time::timeout(Duration::from_secs(20), shown).await;
+    assert_eq!(name.expect("never saw the crystal"), crystal.name);
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// D1 has to store where characters are, and give it back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_remembers_where_characters_left() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-places",
@@ -1572,10 +1697,9 @@ async fn worker_d1_remembers_where_characters_left() {
 
 /// Inscriptions are in the shard database, and go with their item.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_keeps_inscriptions() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     const SACK: u32 = 166;
     const ITEM: u32 = 0x8000_0100;
@@ -1619,7 +1743,7 @@ async fn worker_d1_keeps_inscriptions() {
     drop(worker);
 
     // workerd without wrangler can't run this.
-    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+    if !uses_workerd() {
         let count = || {
             let sql = "SELECT COUNT(*) FROM item_inscriptions";
             let count = shard.query_row(sql, [], |row| row.get::<_, u32>(0));
@@ -1634,10 +1758,9 @@ async fn worker_d1_keeps_inscriptions() {
 
 /// A deal changes and adds several items in one transaction.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_makes_deals_with_vendors() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1660,7 +1783,7 @@ async fn worker_d1_makes_deals_with_vendors() {
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [vendor, _] = npcs::temporary();
+    let [vendor, ..] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // An apple for 10, and a sack for 88. That leaves 2 of the first 100 pyreals.
     let wanted = [1, 0x7F00_0000, 1, 0x7F00_0002];
@@ -1687,10 +1810,9 @@ async fn worker_d1_makes_deals_with_vendors() {
 
 /// The recipes are in the world database, and what they make in the shard one.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_makes_things_out_of_items() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1713,7 +1835,7 @@ async fn worker_d1_makes_things_out_of_items() {
         .unwrap();
     let client = SkillClient::connect_as(udp, "ari");
     client.enter_as("ari", owner);
-    let [vendor, _] = npcs::temporary();
+    let [vendor, ..] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // 3 flour for 13, and a water for 3
     let wanted = [3, 0x7F00_0003, 1, 0x7F00_0004];
@@ -1768,10 +1890,9 @@ async fn wait_for_items(file: &Path, expected: &[(u32, u32)]) {
 /// Handing in an item changes the items and the stats in one transaction, and what
 /// the NPC says about it comes without another request.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_hands_in_items_once() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1800,12 +1921,17 @@ async fn worker_d1_hands_in_items_once() {
     drop(worker);
 
     // Flinrala stands next to new characters and wants apples, until she has one.
-    let [greeter, flinrala] = npcs::temporary();
+    // Buckminster is there too.
+    let [greeter, flinrala, _, buckminster, _] = npcs::temporary();
     let world = format!(
-        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}; UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
-        greeter.cell, greeter.x, greeter.y, flinrala.id
+        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
+        greeter.cell, greeter.x, greeter.y, flinrala.id, buckminster.id
     );
-    run_on_database(&persist, "world", 3, &world);
+    // Not through wrangler, which can't change workerd's databases.
+    let world_file = file_with(&persist, "npc_placements").expect("a world database");
+    let database = rusqlite::Connection::open(world_file).unwrap();
+    database.execute_batch(&world).unwrap();
+    drop(database);
     let mut worker = WorkerGuard::new("hand-ins", udp, http, &persist, "hand-ins");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
 
@@ -1823,6 +1949,110 @@ async fn worker_d1_hands_in_items_once() {
 
     client.send(0xF7B1, &request);
     become_state([Some(3), Some(31_000)]).await;
+
+    // Buckminster gives experience, coins and a stamp for nothing, but only once.
+    let rewards = || {
+        let shard = rusqlite::Connection::open(&file).unwrap();
+        let sql = "SELECT (SELECT SUM(amount) FROM items WHERE class = 273), (SELECT times FROM character_stamps WHERE quest = 'BartenderFound1111')";
+        let row = shard.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        row.unwrap()
+    };
+    let (coins, stamps): (Option<u32>, Option<u32>) = rewards();
+    assert_eq!(stamps, None);
+    let once = (Some(coins.unwrap_or(0) + 500), Some(1));
+    let use_event = GameAction::InventoryUseEvent as u32;
+    let request = words(&[0, use_event, buckminster.id]);
+    client.send(0xF7B1, &request);
+    client.wait_for(b"Always a pleasure to see a new face in town.");
+    client.wait_for(b"You've earned 9,300 experience.");
+    client.wait_for(b"Buckminster gives you 500 Pyreals.");
+    client.wait_for(b"if you ever get lost in this world");
+    become_state([Some(3), Some(40_300)]).await;
+    assert_eq!(rewards(), once);
+    client.send(0xF7B1, &request);
+    client.wait_for(b"Make sure you stop by the Pathwarden");
+    assert_eq!(state(), Some([Some(3), Some(40_300)]));
+    assert_eq!(rewards(), once);
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// An operator who deletes the world database doesn't lose what characters have, as the
+/// README says. Contracts are the example here: this also shows that D1 keeps them.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_keeps_contracts_in_a_new_world_database() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-contracts",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let worker = WorkerGuard::new("contracts", udp, http, &persist, label);
+        (worker, udp)
+    };
+    let world_file = || file_with(&persist, "npc_placements").expect("a world database");
+    let change_world = |sql: &str| {
+        let database = rusqlite::Connection::open(world_file()).unwrap();
+        database.execute_batch(sql).unwrap();
+    };
+    // Find the Pathwarden, with version 0
+    let contract = |stage| [0, ContractId::Contract189FindThePathwarden as u32, stage];
+
+    let (mut worker, port) = start("new");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let [greeter, _, _, buckminster, _] = npcs::temporary();
+    change_world(&format!(
+        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}",
+        greeter.cell, greeter.x, greeter.y, buckminster.id
+    ));
+    let (mut worker, port) = start("gives");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let use_event = GameAction::InventoryUseEvent as u32;
+    client.send(0xF7B1, &words(&[0, use_event, buckminster.id]));
+    client.wait_for(&words(&contract(ContractStage::New as u32)));
+    let in_progress = contract(ContractStage::InProgress as u32);
+    client.wait_for(&words(&in_progress));
+    drop(worker);
+
+    // An older version had no such column.
+    change_world("ALTER TABLE npc_emotes RENAME COLUMN gift TO something");
+    let (worker, port) = start("refuses");
+    let answer = worker.first_answer();
+    assert!(answer.contains("\"migrated\":false"), "{answer}");
+    let what = "the world database is from another version";
+    assert!(answer.contains(what), "{answer}");
+    assert_eq!(logs_in(port, "ari", "pw"), None);
+    let log = std::fs::read_to_string(worker.temp_dir.join("wrangler.log")).unwrap();
+    assert!(log.contains(what), "{log}");
+    drop(worker);
+
+    let old = world_file();
+    for end in ["", "-wal", "-shm"] {
+        let mut file = old.clone().into_os_string();
+        file.push(end);
+        let _ = std::fs::remove_file(file);
+    }
+    assert!(!old.exists());
+    let (mut worker, port) = start("starts over");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_with("ari", FIRST_ID, &words(&in_progress));
+    let abandon = GameAction::SocialAbandonContract as u32;
+    client.send(0xF7B1, &words(&[0, abandon, in_progress[1]]));
+    // Both times are 0. The client removes it, and doesn't show it first.
+    let gone = [&in_progress[..], &[0, 0, 0, 0, 1, 0]].concat();
+    client.wait_for(&words(&gone));
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let sql = "SELECT (SELECT COUNT(*) FROM character_contracts), (SELECT COUNT(*) FROM character_stamps)";
+    let left = shard.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
+    assert_eq!(left, Ok((0, 1)));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
@@ -1846,10 +2076,9 @@ async fn wait_for_placed_items(file: &Path) {
 /// Taking an item of a quest moves it and stamps the character in one transaction.
 /// Then another one comes back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_gives_the_items_of_quests_once() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1923,7 +2152,7 @@ async fn worker_d1_gives_the_items_of_quests_once() {
 
     // As if that was a day ago.
     let day_ago = "UPDATE character_stamps SET stamped_at = stamped_at - 86400";
-    run_on_d1(&persist, day_ago);
+    change_shard(&file, day_ago);
     take(second);
     become_state(&|state| state == (None, 2, Some(2))).await;
     drop(worker);
@@ -1933,10 +2162,9 @@ async fn worker_d1_gives_the_items_of_quests_once() {
 /// D1 has to say whether it did what a moderator wants, or whether they lost the
 /// right to it meanwhile.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_checks_moderators_when_it_stores() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -2008,36 +2236,29 @@ fn statements(owner: u32, planned: &Move) -> String {
         .replace("?3", &format!("'{changed}'"))
 }
 
+/// Change one row of the shard database while the server runs, which works with
+/// wrangler and with workerd.
+fn change_shard(file: &Path, sql: &str) {
+    let shard = rusqlite::Connection::open(file).unwrap();
+    shard.busy_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(shard.execute(sql, []), Ok(1));
+}
+
 /// Run statements on the shard database, in D1 itself. Returns the rows of the
 /// first one.
 fn run_on_d1(persist: &Path, statements: &str) -> Vec<serde_json::Value> {
-    run_on_database(persist, "shard", 2, statements)
-}
-
-/// The same for the database with this name, whose ID in `wrangler.toml` ends with
-/// `id`.
-fn run_on_database(
-    persist: &Path,
-    name: &str,
-    id: u32,
-    statements: &str,
-) -> Vec<serde_json::Value> {
     let config = persist.join("wrangler.toml");
-    let binding = name.to_uppercase();
-    let name = format!("gromnie-{name}");
-    let database = format!(
-        r#"name = "gromnie-server"
+    let database = r#"name = "gromnie-server"
 compatibility_date = "2026-12-18"
 
 [[d1_databases]]
-binding = "{binding}"
-database_name = "{name}"
-database_id = "00000000-0000-0000-0000-{id:012}"
-"#
-    );
+binding = "SHARD"
+database_name = "gromnie-shard"
+database_id = "00000000-0000-0000-0000-000000000002"
+"#;
     std::fs::write(&config, database).unwrap();
     let output = Command::new("npx")
-        .args(["wrangler@latest", "d1", "execute", &name])
+        .args(["wrangler@latest", "d1", "execute", "gromnie-shard"])
         .args(["--local", "--json", "--command", statements])
         .arg("--persist-to")
         .arg(persist)

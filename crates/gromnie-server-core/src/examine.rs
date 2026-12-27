@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
+use crate::killers::KillerStatus;
 use crate::skills::{self, ASSESS_PERSON, DECEPTION};
 
 /// What a player chose about being examined. It's all off for new characters, as
@@ -36,6 +37,8 @@ pub(crate) struct Traits {
     pub(crate) titles: u32,
     pub(crate) assess_person: u32,
     pub(crate) deception: u32,
+    /// How good the character is at fighting with bare hands.
+    pub(crate) unarmed: u32,
 }
 
 impl Traits {
@@ -54,6 +57,7 @@ impl Traits {
             titles: u32::try_from(stats.titles.earned().len()).unwrap_or(u32::MAX),
             assess_person: skill(ASSESS_PERSON),
             deception: skill(DECEPTION),
+            unarmed: stats.unarmed_skill(),
         }
     }
 }
@@ -78,6 +82,7 @@ pub(crate) struct Sheet {
     pub(crate) level: u32,
     pub(crate) heritage: u32,
     pub(crate) gender: u32,
+    pub(crate) killer_status: KillerStatus,
     pub(crate) traits: Traits,
     pub(crate) fellowship: Option<String>,
     pub(crate) allegiance: Option<Bond>,

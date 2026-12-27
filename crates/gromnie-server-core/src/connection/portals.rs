@@ -20,7 +20,7 @@ use crate::world::Passage;
 
 /// Which field a PhysicsDesc has, from ACE's PhysicsDescriptionFlag.cs. See those
 /// for NPCs.
-const MOVEMENT: u32 = 0x1_0000;
+pub(super) const MOVEMENT: u32 = 0x1_0000;
 /// How portals move: all of them had the same table.
 const MOTIONS: u32 = 0x0900_0003;
 /// They only stand there. This is how that's written: the kind of movement and
@@ -106,7 +106,7 @@ impl Connection {
     }
 
     /// The same for someone who used it, and who has to be told that this is done.
-    pub(super) fn build_portal_used(&mut self, passage: Option<Passage>) -> Vec<Vec<u8>> {
+    pub(super) async fn build_portal_used(&mut self, passage: Option<Passage>) -> Vec<Vec<u8>> {
         let went = matches!(passage, Some(Ok(_)));
         let passage = passage.map(|passage| self.build_passage(passage));
         let mut outputs = passage.unwrap_or_default();
@@ -115,6 +115,7 @@ impl Connection {
             outputs.extend(self.build_weenie_error(WeenieError::ITeleported));
         }
         outputs.extend(self.build_use_done(WeenieError::None));
+        self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
         outputs
     }

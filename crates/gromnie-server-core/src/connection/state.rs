@@ -7,6 +7,7 @@ use super::hand_ins::Talk;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
+use crate::contracts::Tracker;
 use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
@@ -41,6 +42,11 @@ const INSCRIPTIONS: (u32, f64) = (10, 3.0);
 /// The same for changing the shortcut bar. Each one writes to the database.
 /// Dragging one item to a slot that has another is up to four.
 const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
+
+/// The same for changing the spell bars and what the spellbook shows. Each one
+/// writes to the database. The most that a player did at once in the retail
+/// captures would have needed 241.
+const SPELL_BAR_CHANGES: (u32, f64) = (300, 1.0);
 
 /// The same for adding and changing pages. Those that stay the same don't count.
 ///
@@ -173,9 +179,8 @@ pub(crate) struct FlowState {
     pub(crate) motion_table_sequence: u8,
     /// What NPCs still have to say to the player.
     pub(crate) talks: Vec<Talk>,
-    /// The number of the last motion of the player's own character that the client
-    /// was told.
-    pub(crate) own_motions: u16,
+    /// The player's contracts, as far as the client knows.
+    pub(crate) tracker: Tracker,
     /// How often the player can choose a title.
     pub(crate) title_changes: Throttle,
     /// When the character was created, in seconds.
@@ -192,6 +197,8 @@ pub(crate) struct FlowState {
     pub(crate) inscriptions: Throttle,
     /// How often the player can change the shortcut bar.
     pub(crate) shortcut_changes: Throttle,
+    /// How often the player can change the spell bars.
+    pub(crate) spell_bar_changes: Throttle,
     /// How often the player can change a page.
     pub(crate) page_changes: Throttle,
     /// What the client was told about each item that changed.
@@ -246,7 +253,7 @@ impl FlowState {
             at_barber: false,
             motion_table_sequence: 0,
             talks: Vec::new(),
-            own_motions: 0,
+            tracker: Tracker::default(),
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
@@ -255,6 +262,7 @@ impl FlowState {
             book_reads: Throttle::new(BOOK_READS.0, BOOK_READS.1),
             inscriptions: Throttle::new(INSCRIPTIONS.0, INSCRIPTIONS.1),
             shortcut_changes: Throttle::new(SHORTCUT_CHANGES.0, SHORTCUT_CHANGES.1),
+            spell_bar_changes: Throttle::new(SPELL_BAR_CHANGES.0, SPELL_BAR_CHANGES.1),
             page_changes: Throttle::new(PAGE_CHANGES.0, PAGE_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),
@@ -282,12 +290,12 @@ impl FlowState {
         self.login_complete = false;
         self.at_barber = false;
         self.motion_table_sequence = 0;
-        self.own_motions = 0;
         self.item_sequences.clear();
         self.load = Load::default();
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();
+        self.tracker = Tracker::default();
     }
 }
 

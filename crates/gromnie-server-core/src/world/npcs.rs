@@ -1,17 +1,19 @@
 //! What NPCs are to players: whom they see, and whom they can use.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use asheron_rs::enums::EmoteCategory;
 use tokio::sync::OnceCell;
 
+use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
+use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
-use crate::npc_emotes::{MAX_DURATION, wanted};
+use crate::npc_emotes::{MAX_DURATION, reactions};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::store::{Store, StoreError};
@@ -40,24 +42,13 @@ impl Npcs {
         self.0.get()?.get(&id)
     }
 
-    /// What changed in what someone at `here` sees, who saw `seen` before.
-    pub(super) fn look(&self, here: &Position, seen: &mut BTreeSet<u32>) -> Vec<Sighting> {
-        let mut sightings = Vec::new();
-        for npc in self.all() {
-            let already = seen.contains(&npc.id);
-            match (already, here.can_see(&npc.position, already)) {
-                (true, false) => {
-                    seen.remove(&npc.id);
-                    sightings.push(Sighting::Left(npc.id));
-                }
-                (false, true) => {
-                    seen.insert(npc.id);
-                    sightings.push(Sighting::NpcAppeared(npc.clone()));
-                }
-                _ => {}
-            }
-        }
-        sightings
+    /// What changed in what `viewer` sees, who saw `seen` before.
+    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
+        let look = |npc: &Arc<Npc>| {
+            let appeared = || Sighting::NpcAppeared(npc.clone());
+            viewer.look_at(npc.id, &npc.position, seen, appeared)
+        };
+        self.all().filter_map(look).collect()
     }
 }
 
@@ -75,13 +66,15 @@ impl World {
             let shops = records.iter().filter_map(|npc| npc.shop.as_ref());
             let mut classes: Vec<u32> = shops.flat_map(|shop| shop.goods.clone()).collect();
             let emotes = records.iter().flat_map(|npc| &npc.emotes);
-            classes.extend(emotes.map(|emote| emote.item));
+            classes.extend(emotes.flat_map(|emote| [emote.item, emote.gift]));
             classes.sort_unstable();
             classes.dedup();
             let definitions = match classes.is_empty() {
                 true => HashMap::new(),
                 false => by_class(store.item_definitions(&classes).await?),
             };
+            let (contracts, unknown) = self.contracts(store).await?;
+            problems.extend(unknown);
             let mut ids = GoodsIds::default();
             let mut npcs = BTreeMap::new();
             for mut record in records {
@@ -103,15 +96,20 @@ impl World {
                         None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
                     }
                 }
-                let (wants, mut unusable) = wanted(emotes, &definitions);
+                let mut all = reactions(emotes, &definitions, contracts);
                 if npc.shop.is_none() {
-                    npc.wants = wants;
+                    npc.wants = all.wants;
+                    npc.used = all.used;
                 } else {
                     let give = EmoteCategory::GiveEmoteCategory as u32;
-                    unusable.extend(wants.iter().map(|wanted| (give, wanted.item)));
+                    let used = EmoteCategory::UseEmoteCategory as u32;
+                    let wants = all.wants.iter().map(|wanted| (give, wanted.item));
+                    let sets = wants.chain(all.used.map(|_| (used, 0)));
+                    let sets = sets.map(|(category, item)| (category, item, String::new()));
+                    all.unusable.extend(sets);
                 }
-                for (category, item) in unusable {
-                    let what = format!("category {category}, item {item}");
+                for (category, item, quest) in all.unusable {
+                    let what = format!("category {category}, item {item}, quest {quest:?}");
                     problems.push(format!("UNUSABLE_EMOTES of 0x{id:08X}: {what}"));
                 }
                 npcs.insert(id, Arc::new(npc));
@@ -149,7 +147,8 @@ impl State {
     }
 }
 
-/// Keeps everyone else from giving an NPC something. If this is dropped before
+/// Keeps everyone else from using an NPC that has a lot to say, and from giving it
+/// something. If this is dropped before
 /// `until` is called, the NPC is free again.
 #[must_use]
 pub(crate) struct Talking {
@@ -159,7 +158,7 @@ pub(crate) struct Talking {
 }
 
 impl Talking {
-    /// The item is stored, and the NPC talks until then.
+    /// What the player gets is stored, and the NPC talks until then.
     pub(crate) fn until(mut self, end: f64) {
         self.world.lock().talking.insert(self.npc, Some(end));
         self.is_known = true;
@@ -183,6 +182,7 @@ pub(crate) enum Used {
     TooFar,
     Npc(Arc<Npc>),
     Portal(Arc<Portal>),
+    Fixture(Arc<Fixture>),
 }
 
 impl Presence {
@@ -190,13 +190,13 @@ impl Presence {
     /// of someone at `here`.
     pub(super) fn npc_in_sight(&self, here: &Position, id: u32) -> Option<Arc<Npc>> {
         let npc = self.world.npcs.get(id)?;
-        let sees = self.seen_npcs.contains(&id) && here.can_see(&npc.position, true);
+        let sees = self.seen_npcs.contains_key(&id) && here.can_see(&npc.position, true);
         sees.then(|| npc.clone())
     }
 
     /// One of what a vendor in sight of someone at `here` sells, by the good's ID.
     pub(super) fn good_in_sight(&self, here: &Position, id: u32) -> Option<Stack> {
-        let vendors = self.seen_npcs.iter();
+        let vendors = self.seen_npcs.keys();
         let mut vendors = vendors.filter_map(|vendor| self.npc_in_sight(here, *vendor));
         vendors.find_map(|vendor| {
             let mut goods = vendor.shop.as_ref()?.goods.iter();
@@ -217,16 +217,16 @@ impl Presence {
         Some(state.uses.allow(now, &account))
     }
 
-    /// Whether this NPC is still busy with what someone gave it.
+    /// Whether this NPC still talks to someone.
     pub(crate) fn is_talking(&self, now: f64, npc: u32) -> bool {
         self.world().is_some_and(|state| state.is_talking(now, npc))
     }
 
-    /// Keep everyone else from giving this NPC something. Returns `None` if it's
+    /// Keep everyone else from talking to this NPC. Returns `None` if it's
     /// busy already.
     ///
     /// In retail captures, NPCs also refused what others gave them while they
-    /// talked to someone.
+    /// talked to someone, and said nothing else to a player who used them again.
     pub(crate) fn start_talk(&self, now: f64, npc: u32) -> Option<Talking> {
         let mut state = self.world()?;
         if state.is_talking(now, npc) {
@@ -249,6 +249,12 @@ impl Presence {
         if let Some(portal) = self.portal_in_sight(&here, target) {
             return Some(match here.can_reach(&portal.position) {
                 true => Used::Portal(portal),
+                false => Used::TooFar,
+            });
+        }
+        if let Some(fixture) = self.fixture_in_sight(&here, target) {
+            return Some(match here.can_reach(&fixture.position) {
+                true => Used::Fixture(fixture),
                 false => Used::TooFar,
             });
         }

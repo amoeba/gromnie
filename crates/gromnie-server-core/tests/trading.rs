@@ -938,11 +938,16 @@ async fn nothing_changes_during_the_swap() {
     let agreeing = test.store.start_after(4, agreeing);
     assert_eq!(tell(&mut bob, reset()).await, accepted(test.ari, "Ari")[1]);
     assert_eq!(tell(&mut bob, decline()).await, []);
-    assert_eq!(tell(&mut bob, offer(coin)).await, cannot_offer(coin));
     let refused = Told::Refused(bread, WeenieError::TradeItemBeingTraded);
     assert_eq!(tell(&mut bob, drop_item(bread)).await, [refused]);
-    let told = agreeing.await;
+    // This is for the next swap.
+    let offering = tell(&mut bob, offer(coin));
+    let (told, offered, waited) = interrupt(agreeing, offering).await;
+    assert!(waited);
     assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+    let done = offered.iter().position(|it| *it == Told::TradeIsDone);
+    assert!(done.is_some(), "{offered:?}");
+    assert_eq!(offered.last(), Some(&Told::Offers(coin)));
     assert_eq!(test.has().await, [(bread, 4, 0)]);
     assert_eq!(test.has_items(bo).await, [(apples, 5, 0), (coin, 1, 0)]);
 }
@@ -1055,16 +1060,18 @@ async fn totals_are_right_if_a_swap_arrives_late() {
     let mut cat = test.server.enter("cat", cy).await;
     let agreeing = test.store.start_after(USES, tell(&mut alice, agree));
     assert_eq!(test.has_items(bo).await[0], (apples, 5, 0), "stored");
-    assert_eq!(tell(&mut cat, give(bo, gift, 2)).await.len(), 3);
-    hears(&mut bob);
-    // Bo doesn't know yet that they have the apples.
-    let refused = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
-    assert_eq!(tell(&mut bob, drop_item(apples)).await, [refused]);
-    let told = tell(&mut bob, drop_item(more)).await;
+    let others = async {
+        // Bo doesn't know yet that they have the apples.
+        let refused = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
+        assert_eq!(tell(&mut bob, drop_item(apples)).await, [refused]);
+        assert_eq!(tell(&mut cat, give(bo, gift, 2)).await.len(), 3);
+        tell(&mut bob, drop_item(more)).await
+    };
+    let (_, told, waited) = interrupt(agreeing, others).await;
+    assert!(waited);
     let total = Told::Burden(250 + 2 * 35);
     assert_eq!(last_burden(&told), Some(&total));
-    agreeing.await;
-    assert_eq!(last_burden(&hears(&mut bob)), Some(&total));
+    assert_eq!(last_burden(&hears(&mut bob)), None);
 }
 
 /// Each message only counts what Bo heard about until then.
@@ -1098,15 +1105,17 @@ async fn totals_are_right_if_a_swap_is_stored_after_a_move() {
     for comes_back in [false, true] {
         let (test, mut alice, mut bob, bo, [_, bread, more], agree) = about_to_swap().await;
         let dropping = test.store.start_after(3, tell(&mut bob, drop_item(more)));
-        let told = tell(&mut alice, agree).await;
-        assert!(told.contains(&Told::TradeIsDone), "{told:?}");
-        let mut total = 250;
-        if comes_back {
-            assert_eq!(tell(&mut alice, give(bo, bread, 4)).await.len(), 3);
-            total += 4 * 35;
-        }
-        assert_eq!(last_burden(&dropping.await), Some(&Told::Burden(total)));
-        assert_eq!(hears(&mut bob), []);
+        let others = async {
+            let told = tell(&mut alice, agree).await;
+            assert!(told.contains(&Told::TradeIsDone), "{told:?}");
+            if comes_back {
+                assert_eq!(tell(&mut alice, give(bo, bread, 4)).await.len(), 3);
+            }
+        };
+        let (_, (), waited) = interrupt(dropping, others).await;
+        assert!(waited);
+        let total = 250 + if comes_back { 4 * 35 } else { 0 };
+        assert_eq!(last_burden(&hears(&mut bob)), Some(&Told::Burden(total)));
         // The next move starts from what the store has.
         let has = test.has_items(bo).await;
         assert_eq!(has.len(), 1 + usize::from(comes_back));
@@ -1202,9 +1211,9 @@ async fn gifts_do_not_go_into_an_offered_pack() {
     assert_eq!(test.has().await.last().unwrap().2, sack);
 }
 
-/// The gift can be on its way already when the pack is offered.
+/// The gift can be on its way already when the player offers the pack.
 #[tokio::test]
-async fn a_gift_that_was_first_takes_back_the_pack() {
+async fn a_pack_cannot_be_offered_once_a_gift_is_in_it() {
     let (test, mut alice, bo, mut bob) = two().await;
     let cy = test.server.add("cat", "Cy").await;
     let apples = test.give_to("Cy", APPLE, 9).await;
@@ -1220,12 +1229,12 @@ async fn a_gift_that_was_first_takes_back_the_pack() {
     let giving = tell(&mut cat, give(test.ari, apples, 1));
     // The next use stores it.
     let giving = test.store.start_after(5, giving);
-    alice.send(offer(sack)).await;
-    bob.pushed();
-    let told = giving.await;
+    let offering = tell(&mut alice, offer(sack));
+    let (told, offered, waited) = interrupt(giving, offering).await;
+    assert!(waited);
     assert_eq!(told.last(), Some(&Told::Text("You give Ari Apple.".into())));
-    assert_eq!(hears(&mut bob), [Told::Resets(0)]);
-    assert_eq!(hears(&mut alice).last(), Some(&Told::Resets(0)));
+    assert!(offered.ends_with(&cannot_offer(sack)), "{offered:?}");
+    assert_eq!(hears(&mut bob), []);
     // The trade goes on without it, and other gifts don't change it.
     let coin = test.has().await[1].0;
     assert_eq!(tell(&mut alice, offer(coin)).await, [Told::Offers(coin)]);
@@ -1389,9 +1398,9 @@ async fn a_late_move_does_not_put_a_swapped_item_back_in_the_hand() {
     let moving = test
         .store
         .start_after(3, tell(&mut alice, put(apple, ari, 0)));
-    let told = tell(&mut bob, accept(stamp, &[bread], &[dagger])).await;
+    let agreeing = tell(&mut bob, accept(stamp, &[bread], &[dagger]));
+    let (_, told, _) = interrupt(moving, agreeing).await;
     assert!(told.contains(&Told::TradeIsDone), "{told:?}");
-    moving.await;
     alice.pushed();
     assert_eq!(hears(&mut bob), []);
     assert_eq!(test.has_items(bo).await, [(dagger, 1, 0)]);

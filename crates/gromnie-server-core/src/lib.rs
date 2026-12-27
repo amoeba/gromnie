@@ -47,7 +47,8 @@
 //! the world, say a line to players who use them (`npcs`), and give them
 //! experience for items that they want (`npc_emotes`). Monsters stand in it too
 //! (`monsters`), and players can see their health. Portals take players somewhere
-//! else (`portals`).
+//! else (`portals`). Signs, doors and houses stand there as well (`fixtures`,
+//! `houses`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -66,7 +67,8 @@
 //! allegiances, `squelch` whom players don't want to hear, `titles` what
 //! characters can call themselves, `examine` what they see of each other,
 //! `time_played` how long they have been
-//! played, `world` what connections share, `recipes` what they can make out of items, `throttle` how often things may
+//! played, `world` what connections share, `recipes` what they can make out of items, `contracts` the list of
+//! their quests, `throttle` how often things may
 //! happen, `passwords` how those are stored, and `store` the persistence
 //! contract.
 
@@ -76,15 +78,20 @@ mod allegiance;
 pub mod appearance;
 mod charter;
 pub mod client_packets;
+mod combat;
 mod connection;
+pub mod contracts;
 mod emotes;
 mod examine;
 pub mod experience;
 mod fellowship;
+pub mod fixtures;
 mod fragments;
 pub mod hand_ins;
 pub mod handshake;
+pub mod houses;
 pub mod items;
+mod killers;
 pub mod looks;
 pub mod moderation;
 pub mod monsters;
@@ -97,9 +104,11 @@ pub mod passwords;
 pub mod portals;
 pub mod protocol;
 pub mod recipes;
+pub mod rooms;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;
+pub mod spells;
 pub mod squelch;
 pub mod stamps;
 pub mod store;

@@ -338,6 +338,27 @@ async fn someone_who_was_replaced_changes_nothing() {
     assert_eq!(stored(&shop.server, shop.id).await, before);
 }
 
+/// Whenever another connection takes over, its client shows what's stored.
+#[tokio::test]
+async fn a_new_client_shows_the_look_that_was_stored() {
+    let mut has_waited = false;
+    for uses in 0.. {
+        let mut shop = Shop::new(CHOICE).await;
+        shop.open().await;
+        let mut other = shop.server.log_in("Bones").await;
+        let finishing = shop.player.send(finish(NEW_FORM));
+        let Ok(finishing) = shop.store.pause_after(uses, finishing) else {
+            assert!(has_waited);
+            return;
+        };
+        let (_, received, waited) = interrupt(finishing, other.enter(shop.id)).await;
+        has_waited |= waited;
+        let mut later = shop.server.log_in("Bones").await;
+        let stored = look(&later.enter(shop.id).await, shop.id);
+        assert_eq!(look(&received, shop.id), stored, "after {uses} uses");
+    }
+}
+
 #[tokio::test]
 async fn the_barber_doesnt_open_for_someone_who_was_replaced() {
     let mut shop = Shop::new(CHOICE).await;
@@ -560,13 +581,16 @@ async fn a_swap_can_take_clothes_during_a_visit() {
         shop.watcher.pushed();
         let finishing = shop.player.send(finish(NEW_FORM));
         let finishing = shop.store.start_after(uses, finishing);
-        shop.watcher.send(accept(*stamp, &[], &[cap])).await;
-        let mut received = finishing.await;
+        let swap = shop.watcher.send(accept(*stamp, &[], &[cap]));
+        let (mut received, _, waited) = interrupt(finishing, swap).await;
         received.extend(shop.player.pushed());
         let looks = opcodes(&received).into_iter();
         let looks = looks.filter(|opcode| *opcode == OBJ_DESC_EVENT);
-        assert_eq!(looks.count(), 1, "after {uses} uses");
-        assert_eq!(shown(&changed(&received).1), new_look());
+        // If the swap had to wait, the new look came first, still with the cap.
+        assert_eq!(looks.count(), 1 + usize::from(waited), "after {uses} uses");
+        let last = received.iter().rfind(|it| it.0 == OBJ_DESC_EVENT);
+        let last = std::slice::from_ref(last.unwrap());
+        assert_eq!(shown(&changed(last).1), new_look());
     }
 }
 

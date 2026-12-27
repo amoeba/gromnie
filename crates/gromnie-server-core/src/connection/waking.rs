@@ -12,21 +12,27 @@ impl Connection {
         let now = (self.now_fn)();
         let craft = self.crafting.as_ref().map(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
-        talks.chain(craft).min()
+        let turning = self.turning.as_ref().map(|it| it.time_left(now));
+        talks.chain(craft).chain(turning).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
     /// the client. Unlike `next_push`, this must not be cancelled, or the client
     /// doesn't find out what happened.
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = self.finish_started_page().await;
         let now = (self.now_fn)();
         let craft = self.crafting.take_if(|it| it.time_left(now).is_zero());
-        match craft {
+        outputs.extend(match craft {
             // Another connection may play the character now.
             Some(craft) if self.is_in_world() => self.finish_craft(&craft).await,
             Some(_) => Vec::new(),
-            None => self.go_on_talking().await,
-        }
+            None => match self.turning.take_if(|it| it.time_left(now).is_zero()) {
+                Some(turning) => self.finish_turning(&turning),
+                None => self.go_on_talking().await,
+            },
+        });
+        outputs
     }
 }
 

@@ -3,20 +3,29 @@
 
 use std::path::PathBuf;
 
+use asheron_rs::enums::ContractId;
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::contracts::Tracked;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::hand_ins::{self, HandIn};
-use gromnie_server_core::items::NewItem;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::{NewItem, Stack};
+use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::temporary;
+use gromnie_server_core::stamps::{Stamp, StampChange};
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::{Connection, OptionalExtension, params};
 
 const AXE: u32 = 5027;
 const APPLE: u32 = 258;
+const PYREAL: u32 = 273;
+const CONTRACT: u32 = ContractId::Contract185FindTheBarkeeper as u32;
+const OTHER_CONTRACT: u32 = ContractId::Contract189FindThePathwarden as u32;
+const QUEST: &str = "BartenderFound1111";
+const NOON: f64 = 1_798_286_400.25;
 
 struct TempDir(PathBuf);
 
@@ -72,19 +81,40 @@ async fn state(store: &dyn Store, id: u32) -> (Vec<(u32, u32)>, u64) {
 
 /// Hand in one item of this class for 200 experience.
 async fn plan(store: &dyn Store, id: u32, class: u32) -> HandIn {
+    plan_reward(store, id, Some(class), &[], None).await
+}
+
+/// Get 200 experience, these items and this stamp, for an item of this class or for
+/// nothing.
+async fn plan_reward(
+    store: &dyn Store,
+    id: u32,
+    class: Option<u32>,
+    gifts: &[(u32, u16)],
+    stamp: Option<StampChange>,
+) -> HandIn {
     let records = store.list_items(id).await.unwrap();
-    let definitions = store.item_definitions(&[AXE, APPLE]).await.unwrap();
-    let (inventory, _) = Inventory::new(records, &by_class(definitions));
-    let item = inventory
-        .contents(0)
-        .find(|item| item.stack.class() == class);
+    let definitions = store.item_definitions(&[AXE, APPLE, PYREAL]).await.unwrap();
+    let definitions = by_class(definitions);
+    let gifts = gifts.iter().map(|(class, amount)| {
+        let definition = definitions[class].as_ref().clone();
+        Stack::new(definition, u32::from(*amount)).unwrap()
+    });
+    let gifts: Vec<_> = gifts.collect();
+    let (mut inventory, _) = Inventory::new(records, &definitions);
+    if let Some(stamp) = stamp {
+        inventory.stamp_with(stamp);
+    }
+    let mut items = inventory.contents(0);
+    let item = class.map(|class| items.find(|item| item.stack.class() == class).unwrap().id);
     let old_stats = store.get_stats(id).await.unwrap().unwrap();
     let mut stats = old_stats.clone();
     stats.gain_experience(200);
     HandIn {
-        deal: inventory.hand_in(item.unwrap().id).unwrap().deal,
+        deal: inventory.hand_in(item, &gifts).unwrap().deal,
         old_stats,
         stats,
+        contract: None,
     }
 }
 
@@ -152,6 +182,117 @@ async fn an_outdated_plan_changes_nothing() {
     }
 }
 
+/// NPCs can also give something for nothing, or for a stamp. All of it comes together.
+#[tokio::test]
+async fn gifts_and_stamps_come_with_the_reward() {
+    for store in stores() {
+        let store = store.as_ref();
+        let (ari, bo) = (add(store, "Ari", 2).await, add(store, "Bo", 1).await);
+        let once = StampChange::new(QUEST, None, NOON);
+        let gifts = [(PYREAL, 500), (APPLE, 1)];
+        let first = plan_reward(store, ari, None, &gifts, Some(once.clone())).await;
+        let moved = store.hand_in(ari, &first).await.unwrap().unwrap();
+        assert_eq!(moved.new_ids.len(), 2);
+        // Sorted by class
+        let has = vec![(APPLE, 1), (APPLE, 2), (PYREAL, 500), (AXE, 1)];
+        let rewarded = (has, 200);
+        assert_eq!(state(store, ari).await, rewarded);
+        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(once.after));
+        for id in [ari, bo] {
+            assert_eq!(store.hand_in(id, &first).await.unwrap(), None);
+        }
+        assert_eq!(state(store, ari).await, rewarded);
+        assert_eq!(store.stamp(bo, QUEST).await.unwrap(), None);
+
+        // Nothing happens if there's another stamp than expected.
+        let earlier = Stamp {
+            stamped_at: NOON - 1.0,
+            ..once.after
+        };
+        let more = Stamp {
+            times: 2,
+            ..once.after
+        };
+        for before in [None, Some(earlier), Some(more)] {
+            let stamp = StampChange::new(QUEST, before, NOON + 9.0);
+            let wrong = plan_reward(store, ari, None, &gifts, Some(stamp)).await;
+            assert_eq!(store.hand_in(ari, &wrong).await.unwrap(), None);
+            assert_eq!(state(store, ari).await, rewarded);
+            assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(once.after));
+        }
+
+        // A stamp and experience alone are fine too.
+        let twice = StampChange::new(QUEST, Some(once.after), NOON + 9.0);
+        let second = plan_reward(store, ari, None, &[], Some(twice.clone())).await;
+        let moved = store.hand_in(ari, &second).await.unwrap().unwrap();
+        assert!(moved.new_ids.is_empty());
+        assert_eq!(state(store, ari).await, (rewarded.0, 400));
+        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(twice.after));
+
+        // An item for another
+        let swap = plan_reward(store, bo, Some(AXE), &[(PYREAL, 5)], None).await;
+        assert!(store.hand_in(bo, &swap).await.unwrap().is_some());
+        let swapped = vec![(APPLE, 1), (PYREAL, 5)];
+        assert_eq!(state(store, bo).await, (swapped, 200));
+    }
+}
+
+/// The same for contracts, which can come alone too.
+#[tokio::test]
+async fn contracts_come_with_the_reward_until_they_are_abandoned() {
+    let has = |contracts: &[u32], quests: &[&str]| Tracked {
+        contracts: contracts.into(),
+        quests: quests.iter().map(|quest| quest.to_string()).collect(),
+    };
+    for store in stores() {
+        let store = store.as_ref();
+        let (ari, bo) = (add(store, "Ari", 2).await, add(store, "Bo", 1).await);
+        assert_eq!(store.tracked(ari).await.unwrap(), has(&[], &[]));
+        let once = StampChange::new(QUEST, None, NOON);
+        let mut first = plan_reward(store, ari, None, &[], Some(once)).await;
+        first.contract = Some(OTHER_CONTRACT);
+        assert!(store.hand_in(ari, &first).await.unwrap().is_some());
+        // The second time, she has it already.
+        for contract in [CONTRACT, CONTRACT] {
+            let mut next = plan_reward(store, ari, None, &[], None).await;
+            next.contract = Some(contract);
+            assert!(store.hand_in(ari, &next).await.unwrap().is_some());
+        }
+        let both = has(&[CONTRACT, OTHER_CONTRACT], &[QUEST]);
+        assert_eq!(store.tracked(ari).await.unwrap(), both);
+        // This one is planned with what she had before.
+        first.contract = Some(1);
+        assert_eq!(store.hand_in(ari, &first).await.unwrap(), None);
+        assert_eq!(store.tracked(ari).await.unwrap(), both);
+
+        store.abandon_contract(bo, CONTRACT).await.unwrap();
+        assert_eq!(store.tracked(bo).await.unwrap(), has(&[], &[]));
+        assert_eq!(store.tracked(ari).await.unwrap(), both);
+        for _ in 0..2 {
+            store.abandon_contract(ari, CONTRACT).await.unwrap();
+            let left = has(&[OTHER_CONTRACT], &[QUEST]);
+            assert_eq!(store.tracked(ari).await.unwrap(), left);
+        }
+
+        // They go with their character.
+        let mut other = plan_reward(store, bo, None, &[], None).await;
+        other.contract = Some(CONTRACT);
+        assert!(store.hand_in(bo, &other).await.unwrap().is_some());
+        assert!(store.delete_character("Ari", ari, 10.0).await.unwrap());
+        assert_eq!(store.remove_deleted(10.0).await.unwrap(), [ari]);
+        assert_eq!(store.tracked(ari).await.unwrap(), has(&[], &[]));
+        assert_eq!(store.tracked(bo).await.unwrap(), has(&[CONTRACT], &[]));
+    }
+}
+
+#[tokio::test]
+async fn stores_have_the_same_contracts() {
+    let [memory, sqlite] = stores();
+    let contracts = memory.contracts().await.unwrap();
+    assert_eq!(contracts.len(), 2);
+    assert_eq!(sqlite.contracts().await.unwrap(), contracts);
+}
+
 /// On D1, something can change after the stats are read and before the statements
 /// run. So those have to notice everything themselves.
 #[tokio::test]
@@ -159,37 +300,60 @@ async fn the_statements_notice_every_change_themselves() {
     let dir = TempDir::new("statements");
     let store = dir.open();
     let ari = add(&store, "Ari", 2).await;
-    let (axe, apple) = (plan(&store, ari, AXE).await, plan(&store, ari, APPLE).await);
+    let once = StampChange::new(QUEST, None, NOON);
+    let mut axe = plan_reward(&store, ari, Some(AXE), &[], Some(once.clone())).await;
+    axe.contract = Some(CONTRACT);
+    let apple = plan(&store, ari, APPLE).await;
     let shard = dir.database("shard.db");
-    // The rows of the first two statements, and what the last one changed.
+    // How many rows each statement returned or changed, apart from the clean-up.
     let run = |hand_in: &HandIn, before: Option<&str>| {
         let old = serde_json::to_string(&hand_in.old_stats).unwrap();
         let new = serde_json::to_string(&hand_in.stats).unwrap();
         let marked = hand_ins::marked(&new);
-        let [mark, change, clean_up, unmark] = hand_ins::hand_in(None);
+        let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
         let [owners, had, changed] = hand_ins::item_parameters(ari, hand_in);
         let before = before.unwrap_or(&had);
-        let params = params![ari, old, marked, owners, before];
+        let stamp = hand_in.deal.change().stamp();
+        let quest = stamp.map(|stamp| &stamp.quest);
+        let numbers =
+            |stamp: Option<Stamp>| (stamp.map(|it| it.times), stamp.map(|it| it.stamped_at));
+        let (times, time) = numbers(stamp.and_then(|stamp| stamp.before));
+        let params = params![ari, old, marked, owners, before, quest, times, time];
         let is_marked = shard.query_row(&mark, params, |_| Ok(())).optional();
-        let is_marked = is_marked.unwrap().is_some();
+        let is_marked = usize::from(is_marked.unwrap().is_some());
+        let (times, time) = numbers(stamp.map(|stamp| stamp.after));
+        let params = params![ari, marked, quest, times, time];
+        let stamps = shard.execute(&record, params).unwrap();
+        let params = params![ari, marked, hand_in.contract];
+        let contracts = shard.execute(&give, params).unwrap();
         let mut change = shard.prepare(&change).unwrap();
         let params = params![ari, marked, owners, before, changed];
         let items = change.query_map(params, |_| Ok(())).unwrap().count();
         shard.execute(&clean_up, []).unwrap();
         let stats = shard.execute(&unmark, params![ari, marked, new]).unwrap();
-        (is_marked, items, stats)
+        [is_marked, stamps, contracts, items, stats]
     };
     let untouched = state(&store, ari).await;
-    assert_eq!(run(&axe, Some("[]")), (false, 0, 0));
+    assert_eq!(run(&axe, Some("[]")), [0; 5]);
+    let late = StampChange::new(QUEST, Some(once.after), NOON);
+    let late = plan_reward(&store, ari, Some(AXE), &[], Some(late)).await;
+    assert_eq!(run(&late, None), [0; 5]);
     assert_eq!(state(&store, ari).await, untouched);
-    assert_eq!(run(&axe, None), (true, 1, 1));
-    let once = (vec![(APPLE, 2)], 200);
-    assert_eq!(state(&store, ari).await, once);
+    assert_eq!(store.stamp(ari, QUEST).await.unwrap(), None);
+    assert_eq!(run(&axe, None), [1; 5]);
+    let after = (vec![(APPLE, 2)], 200);
+    assert_eq!(state(&store, ari).await, after);
     // The same request again, and another one that ends with the same stats.
     for hand_in in [&axe, &apple] {
-        assert_eq!(run(hand_in, None), (false, 0, 0));
-        assert_eq!(state(&store, ari).await, once);
+        assert_eq!(run(hand_in, None), [0; 5]);
+        assert_eq!(state(&store, ari).await, after);
     }
+    // One with the right items and stats, but without the stamp that came since
+    let again = plan_reward(&store, ari, Some(APPLE), &[], Some(once.clone())).await;
+    assert_eq!(run(&again, None), [0; 5]);
+    assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(once.after));
+    let without = plan(&store, ari, APPLE).await;
+    assert_eq!(run(&without, None), [1, 0, 0, 1, 1]);
     // Nothing of the mark is left.
     let sql = "SELECT stats FROM character_stats";
     let stored: String = shard.query_row(sql, [], |row| row.get(0)).unwrap();
@@ -219,11 +383,11 @@ async fn the_operator_decides_what_npcs_want() {
         .execute_batch(
             "UPDATE npc_emotes SET text = 'It''s mine.', temporary = 0 WHERE item = 5027 AND step = 1;
              UPDATE npc_emotes SET text = 'This one is not.' WHERE item = 5027 AND step = 2;
-             INSERT INTO npc_emotes (npc, category, item, step, action, delay, text, amount)
-                 VALUES (1000001, 6, 166, 2, 62, 0.5, '', 5), (1000001, 6, 166, 1, 10, 0.0, 'Yes', 0);",
+             INSERT INTO npc_emotes (npc, category, item, quest, step, action, delay, text, gift, amount)
+                 VALUES (1000001, 6, 166, '', 2, 62, 0.5, '', 0, 5), (1000001, 6, 166, '', 1, 10, 0.0, 'Yes', 0, 0);",
         )
         .unwrap();
-    let [_, flinrala] = temporary();
+    let [_, flinrala, ..] = temporary();
     let npcs = dir.open().npcs().await.unwrap();
     let mut expected = flinrala.emotes;
     expected[0].text = "It's mine.".into();
@@ -234,6 +398,35 @@ async fn the_operator_decides_what_npcs_want() {
         theirs.collect::<Vec<_>>(),
         [(1, 10, 0.0, 0), (2, 62, 0.5, 5)]
     );
+}
+
+/// Whether someone can do a quest is up to the operator, and so is what NPCs give.
+#[tokio::test]
+async fn the_operator_decides_about_quests_and_gifts() {
+    let dir = TempDir::new("quests");
+    drop(dir.open());
+    let world = dir.database("world.db");
+    world
+        .execute_batch(
+            "UPDATE quest_definitions SET min_delta = 60, max_solves = 3, temporary = 0 WHERE name = 'BartenderFound1111';
+             UPDATE npc_emotes SET gift = 258, amount = 2, temporary = 0 WHERE gift = 273;",
+        )
+        .unwrap();
+    let is_about = |emote: &EmoteRecord| emote.text == QUEST;
+    let mut expected = temporary();
+    let mut changed = (0, 0);
+    for emote in expected.iter_mut().flat_map(|npc| &mut npc.emotes) {
+        if is_about(emote) {
+            (emote.min_delta, emote.max_solves) = (Some(60), Some(3));
+            changed.0 += 1;
+        }
+        if emote.gift == PYREAL {
+            (emote.gift, emote.amount) = (APPLE, 2);
+            changed.1 += 1;
+        }
+    }
+    assert!(changed.0 > 1 && changed.1 == 1, "{changed:?}");
+    assert_eq!(dir.open().npcs().await.unwrap(), expected);
 }
 
 #[test]

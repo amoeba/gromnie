@@ -226,7 +226,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 20] {
+pub(crate) fn temporary() -> [Definition; 22] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -534,6 +534,37 @@ pub(crate) fn temporary() -> [Definition; 20] {
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
             )
         },
+        // These two are for buying a house: see `houses`.
+        Definition {
+            kind: ItemType::MISC.bits(),
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+            use_radius: Some(1.0),
+            scale: Some(2.5),
+            value: 100,
+            burden: 5,
+            ..food(
+                11710,
+                "Writ of Refuge",
+                Some("Writs of Refuge"),
+                0x22DD,
+                0x0200_0B8B,
+            )
+        },
+        Definition {
+            scale: Some(0.4),
+            value: 50,
+            burden: 225,
+            slots: None,
+            ..wearable(
+                3672,
+                "Iron Heart",
+                ItemType::MISC,
+                EquipMask::empty(),
+                0x1A5B,
+                0x0200_0181,
+            )
+        },
     ]
 }
 
@@ -543,13 +574,13 @@ fn columns() -> String {
     format!("{columns}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))")
 }
 
-/// Selects `count`: 1 if there's a table with other columns. This has to run
-/// before the schema, which couldn't add its rows to that one.
+/// Selects `count`: how many tables of the world database have other columns. This has
+/// to run before the schema, which couldn't add its rows to those.
 pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'item_definitions' AND instr(sql, '{columns}') = 0"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' melee_defense ') = 0))"
     )
 }
 
@@ -559,7 +590,7 @@ pub fn check_old_tables(count: u32) -> Result<(), StoreError> {
         return Ok(());
     }
     Err(StoreError::new(
-        "the world database is from another version: its item definitions have other columns. Delete that database to start with a new one. What characters have isn't in it",
+        "the world database is from another version: some of its tables have other columns. Delete that database to start with a new one. What characters have isn't in it",
     ))
 }
 

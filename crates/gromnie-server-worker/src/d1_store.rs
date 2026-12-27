@@ -11,7 +11,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
 use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
@@ -29,7 +31,10 @@ use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
+use gromnie_server_core::rooms::Rooms;
+use gromnie_server_core::rooms::store as room_store;
 use gromnie_server_core::shard_sql;
+use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -86,6 +91,11 @@ impl From<CharacterRow> for CharacterRecord {
             delete_at: row.delete_at,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RoomsRow {
+    rooms: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -173,8 +183,18 @@ impl From<ItemRow> for ItemRecord {
 }
 
 #[derive(serde::Deserialize)]
+struct ContractRow {
+    contract: String,
+}
+
+#[derive(serde::Deserialize)]
 struct RecipeRow {
     recipe: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SpellRow {
+    spell: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -190,6 +210,11 @@ struct MonsterRow {
 #[derive(serde::Deserialize)]
 struct PlacementRow {
     placement: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FixtureRow {
+    fixture: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -485,20 +510,37 @@ impl D1Store {
             let items = hand_ins::item_parameters(character_id, hand_in);
             let [owners, before, changed] = items.map(JsValue::from);
             let id = JsValue::from_f64(character_id.into());
-            let [mark, change, clean_up, unmark] = hand_ins::hand_in(None);
+            let stamp = hand_in.deal.change().stamp();
+            let quest = stamp.map_or(JsValue::NULL, |stamp| stamp.quest.as_str().into());
+            let numbers = |stamp: Option<Stamp>| match stamp {
+                Some(stamp) => [stamp.times.into(), stamp.stamped_at.into()],
+                None => [JsValue::NULL, JsValue::NULL],
+            };
+            let [old_times, old_time] = numbers(stamp.and_then(|stamp| stamp.before));
+            let [new_times, new_time] = numbers(stamp.map(|stamp| stamp.after));
+            let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
             let bind = |sql, params: &[&JsValue]| {
                 let params: Vec<_> = params.iter().copied().cloned().collect();
                 self.shard.prepare(sql).bind(&params).map_err(err)
             };
+            let contract = hand_in.contract;
+            let contract = contract.map_or(JsValue::NULL, JsValue::from);
             vec![
-                bind(mark, &[&id, &old, &marked, &owners, &before])?,
+                bind(
+                    mark,
+                    &[
+                        &id, &old, &marked, &owners, &before, &quest, &old_times, &old_time,
+                    ],
+                )?,
+                bind(record, &[&id, &marked, &quest, &new_times, &new_time])?,
+                bind(give, &[&id, &marked, &contract])?,
                 bind(change, &[&id, &marked, &owners, &before, &changed])?,
                 self.shard.prepare(clean_up),
                 bind(unmark, &[&id, &marked, &new])?,
             ]
         };
         let results = self.run_batch(statements).await?;
-        let [marked, moved, ..] = &results[..] else {
+        let [marked, _, _, moved, ..] = &results[..] else {
             return Err(StoreError::new("a batch returned nothing"));
         };
         let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;
@@ -950,6 +992,30 @@ impl Store for D1Store {
         })
     }
 
+    fn tracked(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Tracked, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(contracts::tracked(None));
+            let stmt = stmt.bind(&[character_id.into()]).map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<TrackedRow> = result.results().map_err(err)?;
+            Ok(rows.into_iter().collect())
+        })
+    }
+
+    fn abandon_contract(
+        &self,
+        character_id: u32,
+        contract: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(SendFuture::new(async move {
+            let key = [character_id.into(), contract.into()];
+            self.run_on_shard(&contracts::abandon(None), &key).await
+        }))
+    }
+
     fn hand_in<'a>(
         &'a self,
         character_id: u32,
@@ -1198,6 +1264,21 @@ impl Store for D1Store {
         })
     }
 
+    fn contracts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContractRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(contracts::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<ContractRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let contracts = rows.iter();
+            Ok(contracts
+                .filter_map(|row| serde_json::from_str(&row.contract).ok())
+                .collect())
+        })
+    }
+
     fn recipes(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
@@ -1209,6 +1290,21 @@ impl Store for D1Store {
             let recipes = rows.iter();
             Ok(recipes
                 .filter_map(|row| serde_json::from_str(&row.recipe).ok())
+                .collect())
+        })
+    }
+
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(spells::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<SpellRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let spells = rows.iter();
+            Ok(spells
+                .filter_map(|row| serde_json::from_str(&row.spell).ok())
                 .collect())
         })
     }
@@ -1242,6 +1338,20 @@ impl Store for D1Store {
                 .collect())
         })
     }
+    fn fixtures(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(fixtures::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<FixtureRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            Ok(rows
+                .iter()
+                .filter_map(|row| serde_json::from_str(&row.fixture).ok())
+                .collect())
+        })
+    }
 
     fn world_info(
         &self,
@@ -1266,6 +1376,33 @@ impl Store for D1Store {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self
+                .world
+                .prepare(room_store::get(None))
+                .bind(&[JsValue::from_f64(landblock.into())])
+                .map_err(err)?;
+            let rows = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<RoomsRow> = rows.results().map_err(err)?;
+            let parts: Vec<String> = rows.into_iter().map(|row| row.rooms).collect();
+            room_store::from_parts(&parts)
+        })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(room_store::exist(None));
+            let has_rooms: Option<f64> = SendFuture::new(stmt.first(Some("has_rooms")))
+                .await
+                .map_err(err)?;
+            Ok(has_rooms == Some(1.0))
         })
     }
 

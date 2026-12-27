@@ -93,9 +93,7 @@ impl Connection {
                 return self.say_at_barber(NOT_SAVED);
             }
         }
-        // `train` doesn't change anything for someone who's replaced meanwhile. As
-        // with everything that it stores, someone who's replaced right while it
-        // does shows what was there before until they enter the world again.
+        // `train` doesn't change anything for someone who's replaced meanwhile.
         let restyled = self.train(id, |stats| {
             let old = table.valid_looks(stats.looks.as_ref(), setup)?;
             let new = table.restyle(&old, &form, setup)?;

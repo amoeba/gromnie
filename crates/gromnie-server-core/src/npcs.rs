@@ -4,8 +4,8 @@
 //! NPC is like, and `npc_placements` where there is one. The server reads them
 //! once, so changes need a restart.
 //!
-//! TODO: They only stand still, say one line, show what they sell (see
-//! `vendors`), and take items that they want (see `npc_emotes`). What an NPC does
+//! TODO: They only stand still, say a few lines, give rewards and take items that they
+//! want (see `npc_emotes`), and show what they sell (see `vendors`). What an NPC does
 //! besides that can become more columns, or tables with its `class`.
 
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::appearance::CharacterSetup;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
-use crate::npc_emotes::{self, EmoteRecord, Wanted};
+use crate::npc_emotes::{self, EmoteRecord, Reaction, Wanted};
 use crate::protocol;
 use crate::vendors::{self, Shop, ShopRecord};
 
@@ -49,7 +49,7 @@ pub struct NpcRecord {
     pub gender: u32,
     pub level: u32,
     pub health: u32,
-    /// What it says to a player who uses it.
+    /// What it says to a player who uses it, unless `emotes` has more for that.
     pub greeting: String,
     /// The landblock in the upper half, and the cell in the lower one.
     pub cell: u32,
@@ -62,8 +62,9 @@ pub struct NpcRecord {
     pub qz: f32,
     /// If it's a vendor.
     pub shop: Option<ShopRecord>,
-    /// What it does when someone gives it something. Vendors can't have any, as
-    /// the client sells what a player drops on one, and never gives it.
+    /// What it does when someone uses it or gives it something. Vendors can't have
+    /// any: using one shows what it sells, and the client sells what a player drops
+    /// on one.
     pub emotes: Vec<EmoteRecord>,
 }
 
@@ -81,6 +82,8 @@ pub(crate) struct Npc {
     pub(crate) position: Position,
     pub(crate) shop: Option<Shop>,
     pub(crate) wants: Vec<Wanted>,
+    /// What it does when it's used, instead of saying its greeting.
+    pub(crate) used: Option<Reaction>,
 }
 
 impl NpcRecord {
@@ -109,6 +112,7 @@ impl NpcRecord {
             position,
             shop: None,
             wants: Vec::new(),
+            used: None,
         })
     }
 }
@@ -120,10 +124,11 @@ pub(crate) fn is_readable(text: &str) -> bool {
 
 /// TODO: These are temporary, until there's data for all NPCs. The first is made up,
 /// and stands a few steps from where new characters arrive in Holtburg, facing
-/// that. The ground there is flat, 94 m high. The second is one of retail's: what she
-/// is like and where she stands, in the inn, is from retail captures. Retail's also
-/// wore clothes.
-pub fn temporary() -> [NpcRecord; 2] {
+/// that. The ground there is flat, 94 m high. The others are retail's: what they are
+/// like and where they stand is from retail captures. Flinrala and Buckminster are in
+/// the inn. Retail's also wore clothes. The last three turned to every player there, so
+/// where they look before that is from ACE's data.
+pub fn temporary() -> [NpcRecord; 5] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -162,9 +167,54 @@ pub fn temporary() -> [NpcRecord; 2] {
         qw: 0.196955,
         qz: -0.980413,
         shop: None,
-        emotes: npc_emotes::temporary(),
+        emotes: npc_emotes::flinrala(),
     };
-    [greeter, flinrala]
+    let alcott = NpcRecord {
+        id: 0x7EDE_E002,
+        class: 44895,
+        name: "Alcott".into(),
+        template: "Lifestone Greeter".into(),
+        heritage: 1, // Aluvian
+        gender: 1,
+        level: 5,
+        health: 45,
+        greeting: String::new(),
+        cell: 0xA9B4_0019,
+        x: 83.3001,
+        y: 14.0365,
+        z: 94.005,
+        qw: 0.861654,
+        qz: -0.507496,
+        shop: None,
+        emotes: npc_emotes::alcott(),
+    };
+    let buckminster = NpcRecord {
+        id: 0x7EDE_E003,
+        class: 44891,
+        name: "Buckminster".into(),
+        template: "Bartender Greeter".into(),
+        cell: 0xA9B4_0163,
+        x: 104.414,
+        y: 35.1944,
+        qw: 0.999624,
+        qz: -0.027431,
+        emotes: npc_emotes::buckminster(),
+        ..alcott.clone()
+    };
+    let thorolf = NpcRecord {
+        id: 0x7EDE_E004,
+        class: 33596,
+        name: "Pathwarden Thorolf".into(),
+        template: "Pathwarden Greeter".into(),
+        cell: 0xA9B4_0022,
+        x: 97.0,
+        y: 27.0,
+        qw: 0.168471,
+        qz: -0.985707,
+        emotes: npc_emotes::thorolf(),
+        ..alcott.clone()
+    };
+    [greeter, flinrala, alcott, buckminster, thorolf]
 }
 
 #[derive(Clone, Copy)]
@@ -326,9 +376,11 @@ mod tests {
 
     #[test]
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
-        let [greeter, flinrala] = temporary().map(|record| record.npc().unwrap());
+        let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        assert!(here.can_see(&flinrala.position, false));
+        for other in &others {
+            assert!(here.can_see(&other.position, false), "{}", other.name);
+        }
 
         assert!(here.can_reach(&greeter.position));
         assert_eq!(greeter.position.cell, here.cell);
@@ -343,7 +395,7 @@ mod tests {
 
     #[test]
     fn clients_are_not_told_about_npcs_that_would_confuse_them() {
-        let [good, _] = temporary();
+        let [good, ..] = temporary();
         assert!(good.clone().npc().is_some());
         let changes: [fn(&mut NpcRecord); 13] = [
             |npc| npc.id = 0x5000_0001, // A player's

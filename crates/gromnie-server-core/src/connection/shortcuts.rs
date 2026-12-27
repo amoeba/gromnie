@@ -37,7 +37,7 @@ impl Connection {
         self.log(&format!(
             "Shortcut of {name} ({player}) in slot {slot}: {id}"
         ));
-        // Spells have a bar of their own, which isn't supported.
+        // Spells have bars of their own, see `crate::spells`.
         let is_possible = slot < SLOTS
             && shortcut.spell_id == NO_SPELL
             && (id == player || self.flow.load.has(id));

@@ -11,7 +11,7 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameactions::{
     CharacterFinishBarber, CombatQueryHealth, CommunicationChannelBroadcast,
-    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise,
+    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise, SocialAbandonContract,
 };
 use asheron_rs::messages::{
     c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
@@ -88,6 +88,7 @@ pub const OPCODE_EFFECTS_SOUND_EVENT: u32 = message_opcode!(EffectsSoundEvent);
 pub const OPCODE_EFFECTS_PLAY_SCRIPT_TYPE: u32 = message_opcode!(EffectsPlayScriptType);
 pub const OPCODE_ITEM_OBJ_DESC_EVENT: u32 = message_opcode!(ItemObjDescEvent);
 pub const OPCODE_ITEM_SET_STATE: u32 = message_opcode!(ItemSetState);
+pub const OPCODE_QUALITIES_UPDATE_INT: u32 = message_opcode!(QualitiesUpdateInt);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
@@ -122,9 +123,13 @@ macro_rules! action_opcode {
     };
 }
 
+pub const GAME_ACTION_ENTER_PK_LITE: u32 = action_opcode!(CharacterEnterPKLite);
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);
+pub const GAME_ACTION_CHANGE_COMBAT_MODE: u32 = action_opcode!(CombatChangeCombatMode);
+pub const GAME_ACTION_MELEE_ATTACK: u32 = action_opcode!(CombatTargetedMeleeAttack);
+pub const GAME_ACTION_CANCEL_ATTACK: u32 = action_opcode!(CombatCancelAttack);
 pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
 pub const GAME_ACTION_USE_ON: u32 = action_opcode!(InventoryUseWithTargetEvent);
 pub const GAME_ACTION_BUY: u32 = action_opcode!(VendorBuy);
@@ -141,6 +146,7 @@ pub const GAME_ACTION_COMMUNICATION_SOUL_EMOTE: u32 = action_opcode!(Communicati
 pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(CharacterTeleToPKLArena);
 pub const GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA: u32 = action_opcode!(CharacterTeleToPKArena);
 pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(CharacterTeleToLifestone);
+pub const GAME_ACTION_HOUSE_QUERY_HOUSE: u32 = action_opcode!(HouseQueryHouse);
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
 pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
 pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);
@@ -167,6 +173,7 @@ pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
 pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
     action_opcode!(TrainTrainSkillAdvancementClass);
 
+pub const GAME_ACTION_ABANDON_CONTRACT: u32 = action_opcode!(SocialAbandonContract);
 pub const GAME_ACTION_WEAR_ITEM: u32 = action_opcode!(InventoryGetAndWieldItem);
 pub const GAME_ACTION_DROP_ITEM: u32 = action_opcode!(InventoryDropItem);
 pub const GAME_ACTION_OPEN_TRADE: u32 = action_opcode!(TradeOpenTradeNegotiations);
@@ -177,6 +184,9 @@ pub const GAME_ACTION_ACCEPT_TRADE: u32 = action_opcode!(TradeAcceptTrade);
 pub const GAME_ACTION_DECLINE_TRADE: u32 = action_opcode!(TradeDeclineTrade);
 pub const GAME_ACTION_ADD_SHORTCUT: u32 = action_opcode!(CharacterAddShortCut);
 pub const GAME_ACTION_REMOVE_SHORTCUT: u32 = action_opcode!(CharacterRemoveShortCut);
+pub const GAME_ACTION_ADD_SPELL_FAVORITE: u32 = action_opcode!(CharacterAddSpellFavorite);
+pub const GAME_ACTION_REMOVE_SPELL_FAVORITE: u32 = action_opcode!(CharacterRemoveSpellFavorite);
+pub const GAME_ACTION_SPELLBOOK_FILTER: u32 = action_opcode!(CharacterSpellbookFilterEvent);
 pub const GAME_ACTION_GIVE: u32 = action_opcode!(InventoryGiveObjectRequest);
 pub const GAME_ACTION_SPLIT_TO_GROUND: u32 = action_opcode!(InventoryStackableSplitTo3D);
 pub const GAME_ACTION_PUT_ITEM_IN_CONTAINER: u32 = action_opcode!(InventoryPutItemInContainer);
@@ -1406,6 +1416,12 @@ pub(crate) fn parse_query_health(action_data: &[u8]) -> Option<u32> {
 pub(crate) fn parse_use(action_data: &[u8]) -> Option<u32> {
     let event = InventoryUseEvent::read(&mut Cursor::new(action_data)).ok()?;
     Some(event.object_id.0)
+}
+
+/// Parse `SocialAbandonContract`: the number of the contract.
+pub(crate) fn parse_abandon_contract(action_data: &[u8]) -> Option<u32> {
+    let event = SocialAbandonContract::read(&mut Cursor::new(action_data)).ok()?;
+    Some(event.contract_id as u32)
 }
 
 /// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for

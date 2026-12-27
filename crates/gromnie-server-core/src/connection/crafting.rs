@@ -73,8 +73,17 @@ impl Connection {
         };
         // Clients wait, but in the captures, retail said this to someone who was busy
         // with something else, and forgot about the second item. ACE says it here too.
-        if self.crafting.is_some() {
+        if self.crafting.is_some() || self.turning.is_some() {
             return self.build_use_done(WeenieError::YoureTooBusy);
+        }
+        // As in ACE (`UseObjectOnTarget` in `RecipeManager.cs`). Retail had this error
+        // for using things too.
+        if self
+            .presence
+            .as_ref()
+            .is_some_and(|it| it.is_ready_to_fight())
+        {
+            return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
         }
         let (source, target) = (request.object_id.0, request.target_id.0);
         if let Err(reason) = self.attempt(source, target).await {
@@ -195,9 +204,7 @@ impl Connection {
             }
         }
         // Another connection may play the character since the store was busy.
-        if !self.is_in_world() {
-            return Err(Failure::Failed);
-        }
+        let _locks = self.lock_items(None).await.ok_or(Failure::Failed)?;
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {
             Ok(Some(moved)) => moved,
             Ok(None) => {
@@ -236,7 +243,7 @@ impl Connection {
         Ok(outputs)
     }
 
-    fn build_error(&mut self, type_: WeenieError) -> Vec<Vec<u8>> {
+    pub(super) fn build_error(&mut self, type_: WeenieError) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let payload = protocol::encode_message(&CommunicationWeenieError { type_ });
         let event = GameEvent::CommunicationWeenieError as u32;

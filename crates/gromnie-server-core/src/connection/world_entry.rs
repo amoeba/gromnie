@@ -6,8 +6,8 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
-    PropertyString,
+    ACBaseQualitiesFlags, ACQualitiesFlags, CharacterOptions2, ChatFragmentType, GameMessageGroup,
+    ObjectDescriptionFlag, PropertyDataId, PropertyInt, PropertyInt64, PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
@@ -15,6 +15,7 @@ use asheron_rs::writers::{write_packed_dword, write_string};
 
 use super::Connection;
 use super::allegiance::to_client_options;
+use super::combat;
 use super::effects::physics_state;
 use super::examine;
 use super::game_actions::{OPEN_CHANNELS, listen_option};
@@ -22,11 +23,13 @@ use super::items::{content_profile, total_burden, total_coins, worn_items};
 use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
+use super::spells;
 use super::{gifts, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::items::moves::Inventory;
 use crate::items::{MAX_PACK_ITEMS, MAX_SIDE_PACKS};
+use crate::killers::KillerStatus;
 use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
 use crate::protocol;
 use crate::protocol::{
@@ -86,7 +89,7 @@ pub(crate) fn encode_login_player_description(
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 8] = [
+    let int_props: [(u32, i32); 9] = [
         (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
         (
             PropertyInt::AvailableSkillCredits as u32,
@@ -98,6 +101,11 @@ pub(crate) fn encode_login_player_description(
             setup.heritage_group as i32,
         ),
         (PropertyInt::Gender as u32, setup.gender as i32),
+        // Nobody is anything else when they enter.
+        (
+            PropertyInt::PlayerKillerStatus as u32,
+            KillerStatus::default().number(),
+        ),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
         (
@@ -116,10 +124,13 @@ pub(crate) fn encode_login_player_description(
             stats.available_experience as i64,
         ),
     ];
-    let property_flags = 0x01 | 0x10 | 0x80; // Int32 | String | Int64
+    let property_flags = ACBaseQualitiesFlags::PROPERTY_INT
+        | ACBaseQualitiesFlags::PROPERTY_INT64
+        | ACBaseQualitiesFlags::PROPERTY_STRING
+        | ACBaseQualitiesFlags::PROPERTY_DATA_ID;
 
     let mut out = Vec::new();
-    write_u32s(&mut out, &[property_flags, 10]); // WeenieType::Creature
+    write_u32s(&mut out, &[property_flags.bits(), 10]); // WeenieType::Creature
 
     // Int32 property table
     push_u16(&mut out, int_props.len() as u16);
@@ -142,9 +153,19 @@ pub(crate) fn encode_login_player_description(
     out.extend_from_slice(&(PropertyString::Name as u32).to_le_bytes());
     write_string16l(&mut out, name);
 
-    // Qualities: vector flags, has_health, attributes, skills.
-    let vector_flags = 0x01 | 0x02; // Attribute | Skill
-    write_u32s(&mut out, &[vector_flags, 1]);
+    // DataId property table
+    let body = body_for(setup.heritage_group, setup.gender);
+    push_u16(&mut out, 1);
+    push_u16(&mut out, 32);
+    let combat_table = PropertyDataId::CombatTable as u32;
+    write_u32s(&mut out, &[combat_table, body.combat_table_id]);
+
+    // Qualities: vector flags, has_health, attributes, skills, spells. Retail
+    // left out an empty spellbook.
+    let spellbook = spells::to_client(&stats.spells);
+    let mut vector_flags = ACQualitiesFlags::ATTRIBUTES | ACQualitiesFlags::SKILLS;
+    vector_flags.set(ACQualitiesFlags::SPELL_BOOK, spellbook.is_some());
+    write_u32s(&mut out, &[vector_flags.bits(), 1]);
 
     // AttributeCache.Full: six attributes + three vitals.
     write_u32s(&mut out, &[0x1FF]);
@@ -164,8 +185,11 @@ pub(crate) fn encode_login_player_description(
     }
 
     write_skill_table(&mut out, stats);
+    if let Some(spellbook) = spellbook {
+        out.extend(spellbook);
+    }
 
-    // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 empty spell lists,
+    // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 spell bars,
     // SpellbookFilters, CharacterOptions2, inventory, and what's worn or held.
     // CharacterOptions2 | SpellbookFilters | SpellLists8, and maybe
     // CharacterOptionDataFlag.Shortcut in ACE, which asheron-rs has no name for
@@ -176,7 +200,8 @@ pub(crate) fn encode_login_player_description(
     let first_options = (to_client_options(stats.allegiance)
         | deceives
         | gifts::to_client_options(stats)
-        | trade::to_client_options(stats))
+        | trade::to_client_options(stats)
+        | combat::to_client_options(stats))
     .bits();
     write_u32s(&mut out, &[option_flags, first_options]);
     if let Some(shortcuts) = shortcuts {
@@ -185,8 +210,8 @@ pub(crate) fn encode_login_player_description(
             out.extend(protocol::encode_message(shortcut));
         }
     }
-    for _ in 0..8 {
-        write_u32s(&mut out, &[0]);
+    for bar in stats.spells.bars() {
+        out.extend(protocol::encode_message(&spells::bar_to_client(bar)));
     }
     let mut options = shown;
     for (channel, _) in OPEN_CHANNELS {
@@ -196,7 +221,8 @@ pub(crate) fn encode_login_player_description(
         );
     }
     options.set(CharacterOptions2::APPEAR_OFFLINE, stats.appear_offline);
-    write_u32s(&mut out, &[0, options.bits()]); // SpellbookFilters, CharacterOptions2
+    // SpellbookFilters, CharacterOptions2
+    write_u32s(&mut out, &[stats.spells.filter().bits(), options.bits()]);
     let content = content_profile(items.contents(0));
     write_u32s(&mut out, &[content.count]);
     for entry in &content.list {
@@ -308,7 +334,11 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
     write_packed(&mut out, 1); // WeenieClassId
     write_packed(&mut out, 0); // Icon
     write_u32s(&mut out, &[0x10]); // ItemType::CREATURE
-    write_u32s(&mut out, &[0x04 | 0x08 | 0x10]); // STUCK|PLAYER|ATTACKABLE
+    let behavior = ObjectDescriptionFlag::STUCK
+        | ObjectDescriptionFlag::PLAYER
+        | ObjectDescriptionFlag::ATTACKABLE
+        | avatar.killer_status.flags();
+    write_u32s(&mut out, &[behavior.bits()]);
     align4(&mut out);
     write_u8_into(&mut out, MAX_PACK_ITEMS); // ItemsCapacity
     write_u8_into(&mut out, MAX_SIDE_PACKS); // ContainersCapacity

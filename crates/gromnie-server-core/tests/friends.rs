@@ -15,7 +15,9 @@ use asheron_rs::readers::{ACDataType, read_string, read_u32};
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::contracts::{ContractRecord, Tracked};
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
@@ -32,6 +34,8 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::rooms::Rooms;
+use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -211,6 +215,15 @@ impl Store for TestStore {
         self.inner.item_placements()
     }
 
+    fn contracts(&self) -> StoreFuture<'_, Vec<ContractRecord>> {
+        self.inner.contracts()
+    }
+    fn tracked(&self, id: u32) -> StoreFuture<'_, Tracked> {
+        self.inner.tracked(id)
+    }
+    fn abandon_contract(&self, id: u32, contract: u32) -> StoreFuture<'_, ()> {
+        self.inner.abandon_contract(id, contract)
+    }
     fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
         self.inner.stamp(id, quest)
     }
@@ -349,12 +362,20 @@ impl Store for TestStore {
         self.inner.recipes()
     }
 
+    fn spells(&self) -> StoreFuture<'_, Vec<SpellRecord>> {
+        self.inner.spells()
+    }
+
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         self.inner.npcs()
     }
 
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         self.inner.monsters()
+    }
+
+    fn fixtures(&self) -> StoreFuture<'_, Vec<FixtureRecord>> {
+        self.inner.fixtures()
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {
@@ -367,6 +388,14 @@ impl Store for TestStore {
 
     fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
         self.inner.look_table(heritage, gender)
+    }
+
+    fn rooms(&self, landblock: u16) -> StoreFuture<'_, Option<Rooms>> {
+        self.inner.rooms(landblock)
+    }
+
+    fn has_rooms(&self) -> StoreFuture<'_, bool> {
+        self.inner.has_rooms()
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
