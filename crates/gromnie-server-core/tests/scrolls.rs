@@ -261,6 +261,55 @@ async fn others_see_someone_read() {
     assert_eq!(forward(bob.pushed()), [None]);
 }
 
+/// Walk 217 m to the west, which is out of sight.
+async fn walk_away(test: &Test, player: &mut Player) {
+    let [_, y, z] = SPAWN;
+    for (number, x) in (1..).zip([24.0, -36.0, -96.0, -133.0]) {
+        test.server.wait(10);
+        player.send(stand_at(number, [x, y, z])).await;
+    }
+}
+
+#[tokio::test]
+async fn everyone_near_sees_someone_learn() {
+    let test = Test::new().await;
+    let scrolls = [test.give(SCROLL, 1).await, test.give(SCROLL, 1).await];
+    let mut ari = play(&test).await;
+    let mut others = Vec::new();
+    for (account, name) in [("near", "Near"), ("far", "Far")] {
+        let id = test.server.add(account, name).await;
+        let mut player = test.server.enter(account, id).await;
+        let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+        player.send(game_action(loaded, &[])).await;
+        others.push(player);
+    }
+    let [near, far] = &mut others[..] else {
+        unreachable!()
+    };
+    walk_away(&test, far).await;
+    for player in [&mut ari, &mut *near, &mut *far] {
+        player.pushed();
+    }
+    let effects = |received: Vec<Received>| {
+        let is_effect = |it: &&Received| it.0 == S2CMessage::EffectsPlayScriptType as u32;
+        let effects = received.iter().filter(is_effect).map(|(_, payload)| {
+            let effect: EffectsPlayScriptType = read(payload);
+            (effect.object_id.0, effect.script_type, effect.speed)
+        });
+        effects.collect::<Vec<_>>()
+    };
+    let purple = [(test.ari, 0x1C, 1.0)];
+    // The second scroll teaches nothing new.
+    for (scroll, expected) in [(scrolls[0], &purple[..]), (scrolls[1], &[])] {
+        ari.send(use_it(scroll)).await;
+        let mut received = ari.wake().await;
+        received.extend(ari.pushed());
+        assert_eq!(effects(received), expected);
+        assert_eq!(effects(near.pushed()), expected);
+        assert_eq!(effects(far.pushed()), []);
+    }
+}
+
 #[tokio::test]
 async fn whoever_reads_stops_fighting() {
     let test = Test::new().await;

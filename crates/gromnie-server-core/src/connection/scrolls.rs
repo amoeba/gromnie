@@ -134,6 +134,9 @@ impl Connection {
         outputs.extend(self.build_ordered_game_event(id, event, &update));
         outputs.extend(self.build_textbox_string(&format!("You learn the {} spell.", spell.name)));
         outputs.extend(self.build_script(id, LEARNED, 1.0));
+        if let Some(presence) = &self.presence {
+            presence.show_effect(LEARNED, 1.0);
+        }
         outputs.extend(self.build_used_up(&items));
         let text = "The scroll is destroyed.";
         outputs.extend(self.build_typed_textbox_string(text, ChatFragmentType::Magic));

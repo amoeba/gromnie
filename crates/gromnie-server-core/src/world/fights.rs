@@ -1168,6 +1168,20 @@ impl Presence {
         }
     }
 
+    /// Show an effect on the character to everyone else near. Its own client is told by
+    /// its connection, in order with the rest.
+    pub(crate) fn show_effect(&self, script: i32, speed: f32) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let Some(session) = state.sessions.get(&self.character) else {
+            return;
+        };
+        let here = *session.body.position();
+        let on = self.character;
+        state.show_fight(&here, Some(on), &Fight::Effect { on, script, speed });
+    }
+
     /// Get ready to fight with what the character holds, or stop that. If that isn't
     /// the `mode` that the client asked for, they stay at peace.
     pub(crate) fn change_stance(&self, now: f64, mode: CombatMode) {
