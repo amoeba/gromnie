@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{GameAction, GameEvent, PropertyInt, PropertyString};
+use asheron_rs::enums::{
+    GameAction, GameEvent, PropertyFloat, PropertyInt, PropertyString, WeaponType,
+};
 use asheron_rs::gameactions::ItemAppraise;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::ObjectId;
@@ -13,7 +15,9 @@ use super::*;
 
 // Which parts a response has, from the masks in asheron-rs's protocol.xml.
 const INTS: u32 = 0x1;
+const FLOATS: u32 = 0x4;
 const STRINGS: u32 = 0x8;
+const WEAPON: u32 = 0x20;
 
 /// The payload of the only event, which has to be this one.
 pub fn event(received: &[Received], expected: GameEvent) -> &[u8] {
@@ -47,9 +51,19 @@ impl Seen {
             ..Self::default()
         }
     }
+
+    /// The same for a weapon of this kind.
+    pub fn weapon(mut self, kind: WeaponType) -> Self {
+        self.flags |= FLOATS | WEAPON;
+        self.ints
+            .insert(PropertyInt::WeaponType as u32, kind as i32);
+        self.floats.insert(PropertyFloat::WeaponDefense as u32, 1.0);
+        self
+    }
 }
 
-pub async fn examine(player: &mut Player, item: u32) -> Seen {
+/// Everything that a player is told about an item.
+pub async fn appraise(player: &mut Player, item: u32) -> ItemSetAppraiseInfo {
     let appraise = ItemAppraise {
         object_id: ObjectId(item),
     };
@@ -57,6 +71,11 @@ pub async fn examine(player: &mut Player, item: u32) -> Seen {
     let received = player.send(ask).await;
     let info: ItemSetAppraiseInfo = read(event(&received, GameEvent::ItemSetAppraiseInfo));
     assert_eq!(info.object_id, ObjectId(item));
+    info
+}
+
+pub async fn examine(player: &mut Player, item: u32) -> Seen {
+    let info = appraise(player, item).await;
     let ints = info.int_properties.into_iter().flat_map(|t| {
         assert_eq!(t.max_size, 16, "as in retail");
         t.table

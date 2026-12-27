@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId, DamageType,
-    EquipMask, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable,
+    EquipMask, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable, WeaponType,
 };
 use serde::Deserialize;
 
@@ -120,6 +120,8 @@ pub struct Definition {
     pub weapon_skill: Option<u32>,
     /// The higher, the slower.
     pub weapon_time: Option<u32>,
+    /// `WeaponType`, which players see when they examine it.
+    pub weapon_type: Option<u32>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
     /// multiplied by for each kind of damage: see `armor`.
     pub armor: Option<u32>,
@@ -145,7 +147,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 53] = [
+const COLUMNS: [(&str, Column); 54] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -191,6 +193,7 @@ const COLUMNS: [(&str, Column); 53] = [
     ("damage_type", Column::OptionalNumber),
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
+    ("weapon_type", Column::OptionalNumber),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
     ("armor_piercing", Column::OptionalLength),
@@ -281,7 +284,16 @@ impl Definition {
     pub(crate) fn weapon(&self) -> Option<Weapon> {
         let kinds = [DamageType::SLASHING, DamageType::BLUDGEONING];
         let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
-        let weapon = Weapon {
+        let weapon = self.any_weapon()?;
+        let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
+            && kinds.contains(&weapon.kind)
+            && skills.contains(&weapon.skill);
+        can_use.then_some(weapon)
+    }
+
+    /// What it does as a weapon, also if nobody can fight with it yet.
+    pub(crate) fn any_weapon(&self) -> Option<Weapon> {
+        Some(Weapon {
             damage: Damage {
                 most: self.damage? as f32,
                 variance: self.damage_variance?,
@@ -289,11 +301,7 @@ impl Definition {
             kind: DamageType::from_bits(self.damage_type?)?,
             skill: self.weapon_skill?,
             time: self.weapon_time?,
-        };
-        let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
-            && kinds.contains(&weapon.kind)
-            && skills.contains(&weapon.skill);
-        can_use.then_some(weapon)
+        })
     }
 
     /// What more than one are called. Without a plural of their own, retail's server
@@ -353,6 +361,7 @@ impl Definition {
             number(self.damage_type),
             number(self.weapon_skill),
             number(self.weapon_time),
+            number(self.weapon_type),
             number(self.armor),
             length(self.armor_slashing),
             length(self.armor_piercing),
@@ -416,6 +425,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
         damage_type: None,
         weapon_skill: None,
         weapon_time: None,
+        weapon_type: None,
         armor: None,
         armor_slashing: None,
         armor_piercing: None,
@@ -718,6 +728,12 @@ pub(crate) fn temporary() -> [Definition; 48] {
         Definition {
             value: 40,
             burden: 135,
+            damage: Some(4),
+            damage_variance: Some(0.75),
+            damage_type: Some((DamageType::SLASHING | DamageType::PIERCING).bits()),
+            weapon_skill: Some(SkillId::LightWeapons as u32),
+            weapon_time: Some(20),
+            weapon_type: Some(WeaponType::Dagger as u32),
             combat_use: Some(CombatUse::Melee as u8),
             ..wearable(
                 314,
@@ -835,8 +851,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
             },
         ),
         // TODO: retail's also had an inscription by the one who made it, "Crafted by
-        // my own hand in the third year of our exile.". What it does as a weapon is from
-        // ACE World.
+        // my own hand in the third year of our exile.".
         Definition {
             value: 0,
             burden: 940,
@@ -845,6 +860,7 @@ pub(crate) fn temporary() -> [Definition; 48] {
             damage_type: Some(DamageType::SLASHING.bits()),
             weapon_skill: Some(SkillId::LightWeapons as u32),
             weapon_time: Some(60),
+            weapon_type: Some(WeaponType::Axe as u32),
             combat_use: Some(CombatUse::Melee as u8),
             ..bound(
                 stamps::AXE_QUEST,

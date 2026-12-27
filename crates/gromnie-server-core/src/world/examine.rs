@@ -241,7 +241,10 @@ impl Presence {
         let here = *state.sessions.get(&self.character)?.body.position();
         let lying = state.ground.in_sight(&here, &self.seen_items, id);
         lying
-            .or_else(|| self.held_in_sight(&state.sessions, &here, id))
+            .or_else(|| {
+                let held = self.held_in_sight(&state.sessions, &here, id);
+                held.map(|(_, stack)| stack.clone())
+            })
             .or_else(|| state.shown_item(self.character, id))
             .or_else(|| Some(self.item_inside(&state, id)?.stack.clone()))
             .or_else(|| self.good_in_sight(&here, id))
