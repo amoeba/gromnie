@@ -118,12 +118,13 @@ What's still missing:
 Holtburg's lifestone stands where retail had it, next to Alcott. Everything here is
 from 204 uses in retail captures of January 2017, unless it says otherwise.
 
-- **Using it:** the player walks up to 2 m from it, and kneels. Everyone near sees
-  that and hears the stone. 5.7 seconds later, the player reads that their spirit is
-  attuned, and has half of their stamina left, rounded down. It costs nothing else.
-- **What it's for:** the server stores where the player stood. `/lifestone` leads there from
-  then on, and so will death. Using it again replaces the place. Those who never used one
-  go to the town where they started. Alcott says the same about it.
+- **Using it:** the player walks up to 2 m from it, and raises their arms. Everyone
+  near sees that and hears the stone. 5.7 seconds later, the player reads that their
+  spirit is attuned, and has half of their stamina left, rounded down. It costs nothing
+  else.
+- **What it's for:** the server stores where the player stood. `/lifestone` leads there
+  from then on, and so will death. Using it again replaces the place. Those who never
+  used one go to the town where they started. Alcott says the same about it.
 - **When it doesn't work:** for someone who's more than 5 m away by the end, as in ACE,
   or who's busy with something else. Nobody in the captures tried either. Someone who's
   ready to fight stops that first, also as in ACE.
