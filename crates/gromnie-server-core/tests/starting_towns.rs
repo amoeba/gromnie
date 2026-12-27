@@ -9,7 +9,7 @@ use common::*;
 use gromnie_server_core::store::CharacterKey;
 
 const POSITION: u32 = S2CMessage::MovementPositionEvent as u32;
-const RECALL_TO_LIFESTONE: u32 = GameAction::CharacterTeleToLifestone as u32;
+const RECALL: u32 = GameAction::CharacterTeleToMarketplace as u32;
 
 /// Where retail servers put new characters, from captures of January 2017: the
 /// cell, the place in it, and the W and Z of the rotation.
@@ -81,7 +81,7 @@ async fn new_characters_start_in_the_town_that_they_chose() {
         assert_eq!(position.landcell.0, TOWNS[town].0);
 
         // Recalls go there too.
-        let received = player.send(game_action(RECALL_TO_LIFESTONE, &[])).await;
+        let received = player.send(game_action(RECALL, &[])).await;
         assert_at(told(&received, id), town);
 
         // And it's still there after logging in again.

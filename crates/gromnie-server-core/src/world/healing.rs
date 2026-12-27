@@ -9,8 +9,9 @@ use crate::killers::KillerStatus;
 use crate::movement::{Position, Snapshot};
 
 // Where they are in `Traits::vitals`.
-const HEALTH: usize = 0;
+pub(super) const HEALTH: usize = 0;
 pub(super) const STAMINA: usize = 1;
+pub(super) const MANA: usize = 2;
 
 /// Someone who starts to heal.
 #[derive(Debug)]
@@ -166,7 +167,7 @@ impl Presence {
         let Some(mut state) = self.world() else {
             return 0;
         };
-        state.tire(now, self.character, cost);
+        state.spend(now, self.character, STAMINA, cost);
         let is_there = self.find_patient(&state, patient).is_some();
         let gained = is_there.then(|| state.restore(now, patient, HEALTH, health));
         let gained = gained.flatten().unwrap_or(0);
@@ -187,15 +188,15 @@ impl Presence {
 }
 
 impl State {
-    /// Take this much stamina from a character.
-    pub(super) fn tire(&mut self, now: f64, character: u32, cost: u32) {
+    /// Take this much of a vital from a character.
+    pub(super) fn spend(&mut self, now: f64, character: u32, vital: usize, cost: u32) {
         let Some(session) = self.sessions.get_mut(&character).filter(|_| cost > 0) else {
             return;
         };
         let vitals = &mut session.details.traits.vitals;
-        vitals[STAMINA] = vitals[STAMINA].saturating_sub(cost);
+        vitals[vital] = vitals[vital].saturating_sub(cost);
         let vitals = *vitals;
-        session.tell_own(Fight::OwnVital(STAMINA, vitals[STAMINA]));
+        session.tell_own(Fight::OwnVital(vital, vitals[vital]));
         let outbox = self.fellowships.set_vitals(now, character, vitals);
         self.deliver(outbox);
     }

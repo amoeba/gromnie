@@ -137,8 +137,9 @@ impl Connection {
     pub(super) fn is_occupied(&self) -> bool {
         self.turning.is_some()
             || self.reading.is_some()
-            || self.casting.is_some()
             || self.attuning.is_some()
+            || self.recalling.is_some()
+            || self.casting.is_some()
             || self.is_falling()
     }
 
@@ -146,6 +147,7 @@ impl Connection {
     /// up yet. Returns what the client is told, which waits for that.
     pub(super) fn end_actions(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.forget_errand();
+        self.recalling = None;
         self.turning = None;
         let uses = [
             self.crafting.take().is_some(),

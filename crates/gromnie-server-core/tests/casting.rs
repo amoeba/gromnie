@@ -833,15 +833,33 @@ async fn one_spell_at_a_time() {
     let busy = [Error(WeenieError::YoureTooBusy), Done(WeenieError::None)];
     assert_eq!(mage.cast(HARM_OTHER, monster.id).await, busy);
     assert_eq!(mage.cast(HEAL_SELF, mage.me).await, busy);
-    let recall = action(GameAction::CharacterTeleToMarketplace, &[]);
     let refused = [Error(WeenieError::YoureTooBusy)];
-    assert_eq!(mage.send(recall).await, refused);
+    for recall in [
+        GameAction::CharacterTeleToMarketplace,
+        GameAction::CharacterTeleToLifestone,
+    ] {
+        assert_eq!(mage.send(action(recall, &[])).await, refused);
+    }
 
     // Not while the character recovers either.
     let told = mage.wait(0.5).await;
     assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
     assert_eq!(mage.cast(HARM_OTHER, monster.id).await, busy);
     assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn nobody_casts_while_they_recall() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+    let told = mage.send(recall).await;
+    assert!(told.contains(&Stands(mage.me, PEACE)), "{told:?}");
+    let busy = Error(WeenieError::YoureTooBusy);
+    let told = mage.send(change_mode(CombatMode::MAGIC)).await;
+    assert!(told.contains(&busy), "{told:?}");
+    let refused = [busy, Done(WeenieError::None)];
+    assert_eq!(mage.cast(HEAL_SELF, mage.me).await, refused);
 }
 
 #[tokio::test]

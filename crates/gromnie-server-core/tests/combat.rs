@@ -1440,7 +1440,35 @@ async fn whoever_dies_at_the_lifestone_is_not_attuned() {
         assert_eq!(place(&received, id), Some(SPAWN));
         ari.send(loaded()).await;
         let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
-        assert_eq!(place(&ari.send(recall).await, id), Some(SPAWN));
+        ari.send(recall).await;
+        assert_eq!(place(&ari.wake().await, id), Some(SPAWN));
+    }
+}
+
+/// They come back once, and that's all.
+#[tokio::test]
+async fn dying_ends_a_recall() {
+    for hears in [true, false] {
+        let server = server(&[killer()]);
+        let (mut ari, _) = enter(&server, "ari").await;
+        ari.send(stand_at(2, NEXT_TO_SPAWN)).await;
+        let recall = game_action(GameAction::CharacterTeleToLifestone as u32, &[]);
+        let mut received = ari.send(recall).await;
+        for _ in 0..20 {
+            server.wait(1);
+            server.world.expire(server.now());
+            if hears {
+                received.extend(ari.pushed());
+            }
+        }
+        for _ in 0..3 {
+            received.extend(ari.woken().await);
+        }
+        assert_eq!(events(&received, SLAIN).len(), 1);
+        let opcodes = opcodes(&received);
+        let teleports = opcodes.iter().filter(|it| **it == TELEPORT);
+        assert_eq!(teleports.count(), 1, "{hears}");
+        assert_eq!(errors(&received), [], "{hears}");
     }
 }
 

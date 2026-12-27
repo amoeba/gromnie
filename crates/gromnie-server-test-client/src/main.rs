@@ -20,7 +20,7 @@ use asheron_rs::gameactions::{
     CommunicationSetAFKMessage, CommunicationSetAFKMode, CommunicationSoulEmote, CommunicationTalk,
     HouseTeleToHouse, HouseTeleToMansion,
 };
-use asheron_rs::message::{C2SMessage, GameActionMessage, S2CMessage};
+use asheron_rs::message::{C2SMessage, GameActionMessage, GameEventMessage, S2CMessage};
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
@@ -33,6 +33,8 @@ use tokio::net::UdpSocket;
 
 const PHASE_TIMEOUT: Duration = Duration::from_secs(15);
 const ECHO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Going to a lifestone or a house takes 15 seconds.
+const TELEPORT_TIMEOUT: Duration = Duration::from_secs(25);
 
 struct UdpClient {
     socket: UdpSocket,
@@ -520,18 +522,26 @@ async fn run() -> Result<(), String> {
             .await
             .map_err(|err| format!("teleport: {err}"))?;
         println!("Sent teleport: {name}");
-        let deadline = Instant::now() + ECHO_TIMEOUT;
+        let deadline = Instant::now() + TELEPORT_TIMEOUT;
         loop {
-            if let ServerMessage::Message(S2CMessage::EffectsPlayerTeleport(message)) = client
+            match client
                 .receive(deadline)
                 .await
                 .map_err(|err| format!("teleport echo: {err}"))?
             {
-                println!(
-                    "SUCCESS: teleport acknowledged (sequence {})",
-                    message.object_teleport_sequence
-                );
-                break;
+                ServerMessage::Message(S2CMessage::EffectsPlayerTeleport(message)) => {
+                    println!(
+                        "SUCCESS: teleport acknowledged (sequence {})",
+                        message.object_teleport_sequence
+                    );
+                    break;
+                }
+                ServerMessage::Message(S2CMessage::OrderedGameEvent { event, .. }) => {
+                    if let GameEventMessage::CommunicationWeenieError(error) = *event {
+                        return Err(format!("teleport refused: {:?}", error.type_));
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -596,7 +606,6 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use asheron_rs::message::GameEventMessage;
 
     fn spawn_position_pack() -> Vec<u8> {
         let mut out = Vec::new();
