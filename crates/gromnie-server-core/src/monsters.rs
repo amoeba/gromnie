@@ -56,6 +56,9 @@ pub struct MonsterRecord {
     pub bludgeon_armor: u32,
     /// What bludgeoning damage is multiplied by.
     pub bludgeon_resistance: f32,
+    /// The same for slashing.
+    pub slash_armor: u32,
+    pub slash_resistance: f32,
     /// How good it is at hitting in melee, attributes included.
     pub melee_attack: u32,
     pub strength: u32,
@@ -149,6 +152,14 @@ impl AttackRecord {
     }
 }
 
+/// What a monster has against one kind of damage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Protection {
+    pub(crate) armor: f32,
+    /// What the damage is multiplied by.
+    pub(crate) resistance: f32,
+}
+
 /// A monster that clients can be told about.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Monster {
@@ -159,8 +170,9 @@ pub(crate) struct Monster {
     pub(crate) level: u32,
     pub(crate) max_health: u32,
     pub(crate) melee_defense: u32,
-    pub(crate) bludgeon_armor: u32,
-    pub(crate) bludgeon_resistance: f32,
+    /// Against bludgeoning
+    bludgeon: Protection,
+    slash: Protection,
     pub(crate) melee_attack: u32,
     pub(crate) strength: u32,
     pub(crate) quickness: u32,
@@ -187,6 +199,7 @@ impl MonsterRecord {
             && is_readable(&self.name)
             && (1..=MAX_HEALTH).contains(&self.health)
             && (0.0..=MAX_RESISTANCE).contains(&self.bludgeon_resistance)
+            && (0.0..=MAX_RESISTANCE).contains(&self.slash_resistance)
             && self.attacks.len() <= MAX_ATTACKS
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
@@ -202,8 +215,14 @@ impl MonsterRecord {
             level: self.level,
             max_health: self.health,
             melee_defense: self.melee_defense,
-            bludgeon_armor: self.bludgeon_armor,
-            bludgeon_resistance: self.bludgeon_resistance,
+            bludgeon: Protection {
+                armor: self.bludgeon_armor as f32,
+                resistance: self.bludgeon_resistance,
+            },
+            slash: Protection {
+                armor: self.slash_armor as f32,
+                resistance: self.slash_resistance,
+            },
             melee_attack: self.melee_attack,
             strength: self.strength,
             quickness: self.quickness,
@@ -260,6 +279,8 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_defense: 72,
         bludgeon_armor: 6,
         bludgeon_resistance: 0.66,
+        slash_armor: 5,
+        slash_resistance: 0.86,
         melee_attack: 58,
         strength: 70,
         quickness: 110,
@@ -294,6 +315,8 @@ pub fn temporary() -> [MonsterRecord; 2] {
         melee_defense: 33,
         bludgeon_armor: 4,
         bludgeon_resistance: 1.6,
+        slash_armor: 8,
+        slash_resistance: 0.6,
         melee_attack: 27,
         strength: 15,
         quickness: 20,
@@ -319,8 +342,21 @@ pub fn temporary() -> [MonsterRecord; 2] {
     [drudge, rat]
 }
 
+impl Monster {
+    /// What it has against this kind of damage.
+    ///
+    /// TODO: Only slashing and bludgeoning have numbers of their own.
+    pub(crate) fn protection(&self, kind: DamageType) -> Protection {
+        if kind == DamageType::SLASHING {
+            self.slash
+        } else {
+            self.bludgeon
+        }
+    }
+}
+
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 19] = [
+const DEFINITIONS: [(&str, Column); 21] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -332,6 +368,8 @@ const DEFINITIONS: [(&str, Column); 19] = [
         "bludgeon_resistance",
         Column::Real(0, MAX_RESISTANCE as i32),
     ),
+    ("slash_armor", ANY),
+    ("slash_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
     ("melee_attack", ANY),
     ("strength", ANY),
     ("quickness", ANY),
@@ -372,7 +410,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -380,6 +418,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_defense,
             monster.bludgeon_armor,
             monster.bludgeon_resistance,
+            monster.slash_armor,
+            monster.slash_resistance,
             monster.melee_attack,
             monster.strength,
             monster.quickness,
@@ -470,7 +510,7 @@ mod tests {
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 27] = [
+        let changes: [fn(&mut MonsterRecord); 28] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -482,6 +522,7 @@ mod tests {
             |monster| monster.health = MAX_HEALTH + 1,
             |monster| monster.bludgeon_resistance = -1.0,
             |monster| monster.bludgeon_resistance = f32::NAN,
+            |monster| monster.slash_resistance = -1.0,
             |monster| monster.scale = 0.0,
             |monster| monster.scale = f32::NAN,
             |monster| monster.scale = MAX_SCALE + 1.0,

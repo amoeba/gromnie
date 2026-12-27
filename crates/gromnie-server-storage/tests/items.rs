@@ -1052,7 +1052,7 @@ fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
-        ("monster_definitions", "melee_attack"),
+        ("monster_definitions", "slash_armor"),
         ("recipes", "failed_text"),
     ];
     for (table, column) in columns {

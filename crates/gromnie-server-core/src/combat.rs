@@ -7,6 +7,8 @@
 
 use asheron_rs::enums::{AttackHeight, Command, DamageLocation};
 
+use crate::movement::Stance;
+
 /// What bare hands do. The variance is ACE's (`WorldObjects/Player_Combat.cs`,
 /// `GetBaseDamageMod`). ACE has 2 for the most, but in the captures, new players
 /// with nothing in or on their hands did more: about 2.4 to 2.7 fits their hits.
@@ -122,7 +124,7 @@ pub(crate) fn swing_speed(quickness: u32, weapon_time: u32) -> f32 {
     (1.0 / time).clamp(0.5, 2.0) as f32
 }
 
-/// A way to hit something with bare hands.
+/// A way to hit something.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Swing {
     pub(crate) command: Command,
@@ -133,23 +135,45 @@ pub(crate) struct Swing {
 
 /// How someone swings, by how much of the power bar they use. The limit is ACE's
 /// (`WorldObjects/Player_Melee.cs`, `GetSwingAnimation`), and fits the captures.
-/// The times are medians of what retail took.
+/// The times with bare hands are medians of what retail took. Those with a weapon
+/// are from the client's own files, and so are the commands (`CombatTable` 0x30000000
+/// and `MotionTable` 0x09000001 in client_portal.dat). The captures have the same
+/// commands in these stances.
 ///
 /// TODO: ACE and maybe retail had players kick with more than 3/4 of the bar.
-pub(crate) fn swing(height: &AttackHeight, power: f32) -> Swing {
+pub(crate) fn swing(stance: Stance, height: &AttackHeight, power: f32) -> Swing {
     let is_weak = power < 0.33;
-    let (command, lands, lasts) = match (height, is_weak) {
+    let (command, lands, lasts) = match stance {
+        Stance::Peace | Stance::BareHands => punch(height, is_weak),
+        Stance::OneHanded => slash(height, is_weak),
+        Stance::OneHandedAndShield => (slash(height, is_weak).0, 0.472, 1.611),
+    };
+    Swing {
+        command,
+        lands,
+        lasts,
+    }
+}
+
+fn slash(height: &AttackHeight, is_weak: bool) -> (Command, f64, f64) {
+    match (height, is_weak) {
+        (AttackHeight::High, true) => (Command::BackhandHigh, 0.444, 1.333),
+        (AttackHeight::Medium, true) => (Command::BackhandMed, 0.444, 1.333),
+        (AttackHeight::Low, true) => (Command::BackhandLow, 0.444, 1.417),
+        (AttackHeight::High, false) => (Command::SlashHigh, 0.389, 1.778),
+        (AttackHeight::Medium, false) => (Command::SlashMed, 0.5, 1.528),
+        (AttackHeight::Low, false) => (Command::SlashLow, 0.5, 1.528),
+    }
+}
+
+fn punch(height: &AttackHeight, is_weak: bool) -> (Command, f64, f64) {
+    match (height, is_weak) {
         (AttackHeight::High, true) => (Command::AttackHigh1, 0.26, 1.35),
         (AttackHeight::Medium, true) => (Command::AttackMed1, 0.58, 1.15),
         (AttackHeight::Low, true) => (Command::AttackLow1, 0.59, 1.14),
         (AttackHeight::High, false) => (Command::AttackHigh2, 0.46, 1.15),
         (AttackHeight::Medium, false) => (Command::AttackMed2, 0.46, 1.15),
         (AttackHeight::Low, false) => (Command::AttackLow2, 0.50, 1.15),
-    };
-    Swing {
-        command,
-        lands,
-        lasts,
     }
 }
 
@@ -191,6 +215,24 @@ mod tests {
         assert!((damage(1.0, false) - 2.33).abs() < 1e-4);
         assert!((damage(0.0, true) - 4.66).abs() < 1e-4);
         assert_eq!([0.4, 0.5, 1.49, 2.33, 4.66].map(points), [0, 1, 1, 2, 5]);
+    }
+
+    #[test]
+    fn weapons_slash_as_in_the_clients_files() {
+        use AttackHeight::{High, Low, Medium};
+        let number = |stance, height, power| swing(stance, &height, power).command as u16;
+        for stance in [Stance::OneHanded, Stance::OneHandedAndShield] {
+            let weak = [High, Medium, Low].map(|height| number(stance, height, 0.3));
+            assert_eq!(weak, [0x5E, 0x5F, 0x60]);
+            let strong = [High, Medium, Low].map(|height| number(stance, height, 0.35));
+            assert_eq!(strong, [0x5B, 0x5C, 0x5D]);
+        }
+        let times = |stance| {
+            let swing = swing(stance, &High, 1.0);
+            (swing.lands, swing.lasts)
+        };
+        assert_eq!(times(Stance::OneHanded), (0.389, 1.778));
+        assert_eq!(times(Stance::OneHandedAndShield), (0.472, 1.611));
     }
 
     #[test]
@@ -269,7 +311,7 @@ mod tests {
     #[test]
     fn stronger_swings_look_different() {
         use AttackHeight::*;
-        let number = |height, power| swing(&height, power).command as u16;
+        let number = |height, power| swing(Stance::BareHands, &height, power).command as u16;
         let weak = [High, Medium, Low].map(|height| number(height, 0.3));
         assert_eq!(weak, [0x62, 0x63, 0x64]);
         let strong = [High, Medium, Low].map(|height| number(height, 0.35));

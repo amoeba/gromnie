@@ -14,12 +14,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, EquipMask, IconHighlight,
-    ItemType, ObjectDescriptionFlag, Usable,
+    AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, DamageType, EquipMask,
+    IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Usable,
 };
 use serde::Deserialize;
 
 use super::store::table;
+use crate::combat::Damage;
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -88,10 +89,30 @@ pub struct Definition {
     pub spell: Option<u16>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
+    /// The most that it does, if it's a weapon. The rest of this is for those too:
+    /// see `weapon`.
+    pub damage: Option<u32>,
+    /// Which part of that depends on chance.
+    pub damage_variance: Option<f32>,
+    /// `DamageType`
+    pub damage_type: Option<u32>,
+    /// `SkillId`
+    pub weapon_skill: Option<u32>,
+    /// The higher, the slower.
+    pub weapon_time: Option<u32>,
+}
+
+/// How someone fights with a weapon for one hand.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Weapon {
+    pub(crate) damage: Damage,
+    pub(crate) kind: DamageType,
+    pub(crate) skill: u32,
+    pub(crate) time: u32,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 33] = [
+const COLUMNS: [(&str, Column); 38] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -125,6 +146,11 @@ const COLUMNS: [(&str, Column); 33] = [
     ("contract", Column::OptionalNumber),
     ("spell", Column::OptionalSpell),
     ("description", Column::OptionalText),
+    ("damage", Column::OptionalNumber),
+    ("damage_variance", Column::OptionalShade),
+    ("damage_type", Column::OptionalNumber),
+    ("weapon_skill", Column::OptionalNumber),
+    ("weapon_time", Column::OptionalNumber),
 ];
 
 #[derive(Clone, Copy)]
@@ -189,6 +215,28 @@ impl Definition {
         self.attuned.is_some_and(|status| status > 0)
     }
 
+    /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
+    ///
+    /// TODO: Weapons that thrust, or strike more than once at a time, and those that use
+    /// Finesse Weapons, which coordination makes stronger instead of strength.
+    pub(crate) fn weapon(&self) -> Option<Weapon> {
+        let kinds = [DamageType::SLASHING, DamageType::BLUDGEONING];
+        let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
+        let weapon = Weapon {
+            damage: Damage {
+                most: self.damage? as f32,
+                variance: self.damage_variance?,
+            },
+            kind: DamageType::from_bits(self.damage_type?)?,
+            skill: self.weapon_skill?,
+            time: self.weapon_time?,
+        };
+        let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
+            && kinds.contains(&weapon.kind)
+            && skills.contains(&weapon.skill);
+        can_use.then_some(weapon)
+    }
+
     /// What more than one are called. Without a plural of their own, retail's server
     /// only added an s, also to "The Story of the Lost Sisters". ACE adds "es" there.
     pub(crate) fn plural(&self) -> String {
@@ -235,6 +283,11 @@ impl Definition {
             number(self.contract),
             number(self.spell.map(Into::into)),
             self.description.as_deref().map_or("NULL".into(), text),
+            number(self.damage),
+            length(self.damage_variance),
+            number(self.damage_type),
+            number(self.weapon_skill),
+            number(self.weapon_time),
         ];
         values.join(", ")
     }
@@ -278,6 +331,11 @@ pub(crate) fn temporary() -> [Definition; 26] {
         contract: None,
         spell: None,
         description: None,
+        damage: None,
+        damage_variance: None,
+        damage_type: None,
+        weapon_skill: None,
+        weapon_time: None,
     };
     let ingredient = |class, name: &str, plural: &str, icon, setup_id| Definition {
         kind: ItemType::CRAFT_COOKING_BASE.bits(),
@@ -539,11 +597,16 @@ pub(crate) fn temporary() -> [Definition; 26] {
             },
         ),
         // TODO: retail's also had an inscription by the one who made it, "Crafted by
-        // my own hand in the third year of our exile.", and what it does as a
-        // weapon.
+        // my own hand in the third year of our exile.". What it does as a weapon is from
+        // ACE World.
         Definition {
             value: 0,
             burden: 940,
+            damage: Some(13),
+            damage_variance: Some(0.5),
+            damage_type: Some(DamageType::SLASHING.bits()),
+            weapon_skill: Some(SkillId::LightWeapons as u32),
+            weapon_time: Some(60),
             combat_use: Some(CombatUse::Melee as u8),
             ..bound(
                 stamps::AXE_QUEST,
@@ -651,7 +714,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' melee_attack ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' slash_armor ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0))"
     )
 }
 
@@ -723,6 +786,36 @@ pub fn names(prefix: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_weapons_that_slash_or_crush_in_one_hand_can_be_used() {
+        let find = |class| temporary().into_iter().find(|it| it.class == class);
+        let axe = find(5027).unwrap();
+        let expected = Weapon {
+            damage: Damage {
+                most: 13.0,
+                variance: 0.5,
+            },
+            kind: DamageType::SLASHING,
+            skill: 45, // Light Weapons
+            time: 60,
+        };
+        assert_eq!(axe.weapon(), Some(expected));
+        assert_eq!(find(314).unwrap().weapon(), None, "the dagger");
+        let changes: [fn(&mut Definition); 6] = [
+            |it| it.damage = None,
+            |it| it.damage_type = Some(DamageType::PIERCING.bits()),
+            |it| it.damage_type = Some((DamageType::SLASHING | DamageType::PIERCING).bits()),
+            |it| it.weapon_skill = Some(46), // Finesse Weapons
+            |it| it.weapon_time = None,
+            |it| it.slots = Some(EquipMask::SHIELD.bits()),
+        ];
+        for change in changes {
+            let mut other = axe.clone();
+            change(&mut other);
+            assert_eq!(other.weapon(), None);
+        }
+    }
 
     #[test]
     fn plurals_are_as_in_retail() {
