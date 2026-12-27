@@ -46,12 +46,17 @@ pub(super) struct ItemSheet {
     pub(super) bonded: Option<u8>,
     pub(super) attuned: Option<u8>,
     pub(super) description: Option<String>,
+    /// How to use it.
+    pub(super) use_text: Option<String>,
+    pub(super) short_description: Option<String>,
     /// The spell that it teaches.
     pub(super) spell: Option<u16>,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
     pub(super) workmanship: Option<u32>,
+    /// How many items were salvaged for it, if it's a bag of salvage.
+    pub(super) salvaged_items: Option<u32>,
     pub(super) material: Option<MaterialType>,
 }
 
@@ -111,8 +116,8 @@ fn is_inscription(text: &str) -> bool {
 
 /// What retail sent about items of the kinds that there are.
 ///
-/// TODO: It also sent how to use other things than scrolls, what eating them does and
-/// whether a pack is open. Item definitions don't have those yet.
+/// TODO: It also sent how to use most other things, which can be in `Definition::use_text`,
+/// what eating them does and whether a pack is open.
 pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let mut ints = vec![
         (PropertyInt::EncumbranceVal, int(sheet.burden)),
@@ -122,7 +127,8 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::AppraisalPages, int(pages)));
         ints.push((PropertyInt::AppraisalMaxPages, int(max_pages)));
     }
-    if let Some((left, max)) = sheet.uses {
+    // The name of a bag says how many units it has.
+    if let Some((left, max)) = sheet.uses.filter(|_| sheet.salvaged_items.is_none()) {
         ints.push((PropertyInt::MaxStructure, max.into()));
         ints.push((PropertyInt::Structure, left.into()));
     }
@@ -144,7 +150,10 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     if let Some(workmanship) = sheet.workmanship {
         ints.push((PropertyInt::ItemWorkmanship, int(workmanship)));
-        ints.push((PropertyInt::AppraisalLongDescDecoration, WITH_WORKMANSHIP));
+        ints.push(match sheet.salvaged_items {
+            Some(items) => (PropertyInt::NumItemsInMaterial, int(items)),
+            None => (PropertyInt::AppraisalLongDescDecoration, WITH_WORKMANSHIP),
+        });
     }
     if let Some(material) = sheet.material {
         ints.push((PropertyInt::MaterialType, material as i32));
@@ -163,6 +172,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     if sheet.spell.is_some() {
         strings.push((PropertyString::Use, READ.into()));
+    } else if let Some(text) = sheet.use_text {
+        strings.push((PropertyString::Use, text));
+    }
+    if let Some(text) = sheet.short_description {
+        strings.push((PropertyString::ShortDesc, text));
     }
     let kit = sheet.kit.iter();
     let mut floats = Vec::from_iter(kit.map(|kit| (PropertyFloat::HealkitMod, kit.factor.into())));
@@ -247,9 +261,12 @@ impl Connection {
             true => self.load_inscription(id).await,
             false => None,
         };
-        // Everything with workmanship had a description, which was its name for many.
+        // Everything with workmanship had a description, which was its name for many. Bags
+        // of salvage only had a short one.
         let workmanship = stack.workmanship();
-        let name = workmanship.map(|_| &stack.definition.name);
+        let salvaged_items = stack.salvaged_items();
+        let has_name = workmanship.is_some() && salvaged_items.is_none();
+        let name = has_name.then_some(&stack.definition.name);
         let description = stack.definition.description.as_ref().or(name).cloned();
         ItemSheet {
             value: stack.value(),
@@ -261,6 +278,8 @@ impl Connection {
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
             description,
+            use_text: stack.definition.use_text.clone(),
+            short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
@@ -271,6 +290,7 @@ impl Connection {
                 bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
             }),
             workmanship,
+            salvaged_items,
             material: stack.own.as_ref().and_then(Own::material),
         }
     }
@@ -357,6 +377,8 @@ mod tests {
             "Brogord's Axe",
             "Chainmail Girth",
             "War Axe",
+            "Ust",
+            "Salvaged Steel",
             "Training Shortbow",
             "Yumi",
             "Training Wand",

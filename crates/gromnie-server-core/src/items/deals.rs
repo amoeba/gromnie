@@ -1,5 +1,5 @@
 //! Buying from vendors, selling to them, handing items to NPCs and getting some from
-//! them, and crafting.
+//! them, crafting and salvaging.
 //!
 //! Unlike a `Move`, a `Deal` creates items out of nothing. So only `Inventory`
 //! makes these, and works out the price itself: whatever a client asks for,
@@ -271,12 +271,60 @@ impl Inventory {
         self.exchange(taken, &result.collect::<Vec<_>>())
     }
 
+    /// Salvage all of these, by their IDs, for one bag.
+    pub fn salvage(&self, ids: &[u32], bag: Stack) -> Result<Exchange, NoDeal> {
+        let mut taken: Vec<Item> = Vec::new();
+        for &id in ids {
+            let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+            if taken.iter().any(|other| other.id == id) {
+                return Err(NoDeal::BadRequest);
+            }
+            // Also what nobody sees now
+            if self.records.iter().any(|record| record.container == id) {
+                return Err(NoDeal::NotEmpty);
+            }
+            item.stack.amount = 0;
+            taken.push(item);
+        }
+        if taken.is_empty() {
+            return Err(NoDeal::BadRequest);
+        }
+        self.exchange_stacks(taken, vec![bag])
+    }
+
     /// Take these, which have what's left of each, and give the others instead.
     fn exchange(
         &self,
         taken: Vec<Item>,
         wanted: &[(Arc<Definition>, u32)],
     ) -> Result<Exchange, NoDeal> {
+        // Before making them, as something could cost next to nothing
+        let stacks = wanted
+            .iter()
+            .map(|(definition, amount)| u64::from(amount.div_ceil(per_stack(definition).into())));
+        if stacks.sum::<u64>() > (MAX_PACK_ITEMS + MAX_SIDE_PACKS).into() {
+            return Err(NoDeal::NoRoom);
+        }
+        let mut stacks = Vec::new();
+        for (definition, amount) in wanted {
+            let mut amount = *amount;
+            while amount > 0 {
+                let max = per_stack(definition);
+                let one = u16::try_from(amount).unwrap_or(max).min(max);
+                amount -= u32::from(one);
+                stacks.push(Stack {
+                    definition: definition.clone(),
+                    amount: one,
+                    uses: None,
+                    own: None,
+                });
+            }
+        }
+        self.exchange_stacks(taken, stacks)
+    }
+
+    /// The same, but each of the others stays as it is.
+    fn exchange_stacks(&self, taken: Vec<Item>, stacks: Vec<Stack>) -> Result<Exchange, NoDeal> {
         let mut left = self.clone();
         for item in &taken {
             if item.stack.amount == 0 {
@@ -287,34 +335,13 @@ impl Inventory {
             }
         }
 
-        // Before making them, as something could cost next to nothing
-        let stacks = wanted
-            .iter()
-            .map(|(definition, amount)| u64::from(amount.div_ceil(per_stack(definition).into())));
-        if stacks.sum::<u64>() > (MAX_PACK_ITEMS + MAX_SIDE_PACKS).into() {
-            return Err(NoDeal::NoRoom);
-        }
-        let mut given = Vec::new();
-        for (definition, amount) in wanted {
-            let mut amount = *amount;
-            while amount > 0 {
-                let max = per_stack(definition);
-                let one = u16::try_from(amount).unwrap_or(max).min(max);
-                amount -= u32::from(one);
-                given.push(Item {
-                    id: 0,
-                    stack: Stack {
-                        definition: definition.clone(),
-                        amount: one,
-                        uses: None,
-                        own: None,
-                    },
-                    container: 0,
-                    place: 0,
-                });
-            }
-        }
-
+        let given = stacks.into_iter().map(|stack| Item {
+            id: 0,
+            stack,
+            container: 0,
+            place: 0,
+        });
+        let mut given: Vec<Item> = given.collect();
         let mut changed: Vec<ChangedItem> = taken.iter().map(Into::into).collect();
         for is_pack in [false, true] {
             let mut new: Vec<&mut Item> = given

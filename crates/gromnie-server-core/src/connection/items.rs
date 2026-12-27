@@ -248,7 +248,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
     let uses = stack.uses();
     let value = Some(stack.value()).filter(|value| *value > 0);
     let material = stack.own.as_ref().and_then(Own::material);
-    let workmanship = stack.workmanship().map(|it| it as f32);
+    let workmanship = stack.average_workmanship();
     let header = when(value.is_some(), VALUE)
         | when(workmanship.is_some(), WORKMANSHIP)
         | when(material.is_some(), MATERIAL)

@@ -2456,6 +2456,73 @@ async fn worker_d1_makes_things_out_of_items() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// An item and a bag of salvage become a new bag, which has values of its own.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_salvages_items() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-salvage",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("salvage", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, udp) = start("salvage-new");
+    let player = enter(udp, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_placed_items(&file).await;
+    drop((player, worker));
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "SELECT DISTINCT owner FROM items WHERE owner <> 1";
+    let owner: u32 = shard.query_row(sql, [], |row| row.get(0)).unwrap();
+    // An Ust, a steel girth and a full bag of steel
+    let sql = "DELETE FROM items WHERE owner = ?1";
+    shard.execute(sql, [owner]).unwrap();
+    let mut ids = Vec::new();
+    for (class, uses, own_values) in [
+        (20646, None, None),
+        (415, None, Some("value=11618;material=64;workmanship=6")),
+        (
+            20993,
+            Some(100),
+            Some("value=5000;material=64;workmanship=8;items=1"),
+        ),
+    ] {
+        let sql =
+            "INSERT INTO items (class, amount, owner, uses, own_values) VALUES (?1, 1, ?2, ?3, ?4)";
+        let values = rusqlite::params![class, owner, uses, own_values];
+        shard.execute(sql, values).unwrap();
+        ids.push(u32::try_from(shard.last_insert_rowid()).unwrap());
+    }
+    drop(shard);
+
+    let (worker, udp) = start("salvage");
+    let client = SkillClient::connect_as(udp, "ari");
+    client.enter_as("ari", owner);
+    let salvage = GameAction::InventoryCreateTinkeringTool as u32;
+    client.send(0xF7B1, &words(&[0, salvage, ids[0], 2, ids[1], ids[2]]));
+    wait_for_items(&file, &[(20646, 1), (20993, 1)]).await;
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "SELECT id, uses, own_values FROM items WHERE class = 20993";
+    let (id, uses, own): (u32, u32, String) = shard
+        .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap();
+    assert!(!ids.contains(&id), "A new bag");
+    assert_eq!(uses, 100);
+    assert!(
+        own.ends_with(";material=64;workmanship=14;items=2"),
+        "{own}"
+    );
+    assert!(!own.starts_with("value=5000;"), "{own}");
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// The class and amount of all items, by their IDs. `None` if the database can't be
 /// read right now.
 fn items(file: &Path) -> Option<Vec<(u32, u32)>> {

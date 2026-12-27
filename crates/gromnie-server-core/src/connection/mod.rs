@@ -57,6 +57,7 @@ mod permits;
 mod player_corpses;
 mod portals;
 mod recalls;
+mod salvage;
 mod scrolls;
 mod shooting;
 mod shortcuts;
