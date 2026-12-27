@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use super::store::table;
+use super::store::{quote, table};
 use crate::moderation::store::Value;
 
 /// How many characters fit on a page. Retail servers told clients this about
@@ -80,17 +80,12 @@ pub(crate) fn temporary(class: u32) -> Vec<Page> {
 /// real data can replace them. Running it again writes nothing.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let pages = table(prefix, "book_pages");
-    // D1 needs each statement to be on one line.
-    let text = |text: &str| {
-        let text = text.replace('\'', "''").replace('\n', "' || char(10) || '");
-        format!("'{text}'")
-    };
     let numbered = TEMPORARY
         .iter()
         .flat_map(|(class, ..)| (0..).zip(temporary(*class)).map(move |page| (class, page)));
     let (keys, rows): (Vec<String>, Vec<String>) = numbered
         .map(|(class, (number, page)): (_, (u32, _))| {
-            let [author, text] = [&page.author, &page.text].map(|t| text(t));
+            let [author, text] = [&page.author, &page.text].map(|t| quote(t));
             let key = format!("{class}, {number}");
             (format!("({key})"), format!("({key}, {author}, {text})"))
         })

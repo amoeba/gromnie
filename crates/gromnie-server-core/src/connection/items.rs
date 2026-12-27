@@ -23,7 +23,7 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{
     ContentProfile, DataId, Frame, InventoryPlacement, LandcellId, ObjDesc, ObjectId, PackableList,
-    PackedDWORD, PhysicsDesc, PublicWeenieDesc, Quaternion, Vector3,
+    PackedDWORD, PhysicsDesc, PublicWeenieDesc, Quaternion, SpellId, Vector3,
 };
 
 use super::Connection;
@@ -74,6 +74,7 @@ const SLOTS: u32 = 0x2_0000;
 const COVERAGE: u32 = 0x4_0000;
 const TARGET_TYPE: u32 = 0x8_0000;
 pub(super) const BURDEN: u32 = 0x20_0000;
+const SPELL: u32 = 0x40_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;
@@ -248,6 +249,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.target_kind.is_some(), TARGET_TYPE)
         | when(definition.icon_effects.is_some(), ICON_EFFECTS)
         | when(definition.icon_overlay.is_some(), ICON_OVERLAY)
+        | when(definition.spell.is_some(), SPELL)
         | when(burden.is_some(), BURDEN);
     let mut behavior = ObjectDescriptionFlag::from_bits_retain(definition.behavior);
     let has_header2 = definition.icon_underlay.is_some();
@@ -330,7 +332,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             physics_script: None,
             workmanship: None,
             burden,
-            spell_id: None,
+            spell_id: definition.spell.map(SpellId),
             owner_id: None,
             restrictions: None,
             hook_item_types: None,
@@ -1357,6 +1359,32 @@ mod tests {
             );
             assert_eq!(weenie.burden, Some(50));
         }
+    }
+
+    /// This is what retail sent about those of higher levels, apart from the value.
+    #[test]
+    fn scrolls_are_as_in_retail() {
+        let scroll = temporary().into_iter().find(|it| it.spell.is_some());
+        let item = Item {
+            id: 0x8000_0000,
+            stack: Stack::new(scroll.unwrap(), 1).unwrap(),
+            container: 0,
+            place: 0,
+        };
+        let sent = describe(&item, Place::In(7), 0);
+        let physics = sent.physics_description;
+        assert_eq!(physics.setup_id, Some(DataId(0x0200_018A)));
+        assert_eq!(physics.sound_id, Some(DataId(0x2000_0014)));
+        assert_eq!(physics.physics_script_id, Some(DataId(0x3400_002B)));
+        assert_eq!(physics.scale, Some(1.5));
+        let weenie = sent.weenie_description;
+        assert_eq!(weenie.header, 0x60_4018);
+        assert_eq!(weenie.icon, PackedDWORD(0x3546));
+        assert_eq!(weenie.type_, ItemType::WRITABLE);
+        assert_eq!(weenie.behavior.bits(), 0x12);
+        assert_eq!(weenie.useability, Some(Usable::SOURCE_CONTAINED));
+        assert_eq!(weenie.burden, Some(30));
+        assert_eq!(weenie.spell_id, Some(SpellId(7)));
     }
 
     #[test]

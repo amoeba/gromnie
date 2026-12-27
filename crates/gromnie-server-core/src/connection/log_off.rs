@@ -97,6 +97,7 @@ impl Connection {
         self.crafting = None;
         self.meal = None;
         self.healing = None;
+        self.reading = None;
         self.errand = None;
         self.turning = None;
         self.fragments = FragmentAssembler::default();
@@ -116,6 +117,7 @@ impl Connection {
         self.crafting = None;
         self.meal = None;
         self.healing = None;
+        self.reading = None;
         self.errand = None;
         self.turning = None;
         self.count_time();

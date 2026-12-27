@@ -19,7 +19,7 @@ use asheron_rs::enums::{
 };
 use serde::Deserialize;
 
-use super::store::table;
+use super::store::{quote, table};
 use crate::combat::Damage;
 use crate::stamps;
 use crate::store::StoreError;
@@ -97,6 +97,8 @@ pub struct Definition {
     /// multiplies what they heal: see `healing`.
     pub healing_bonus: Option<u32>,
     pub healing_factor: Option<f32>,
+    /// The number of the spell that using it teaches: see `spells`.
+    pub spell: Option<u16>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
     /// The most that it does, if it's a weapon. The rest of this is for those too:
@@ -122,7 +124,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 43] = [
+const COLUMNS: [(&str, Column); 44] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -160,6 +162,7 @@ const COLUMNS: [(&str, Column); 43] = [
     ("max_uses", Column::OptionalAmount),
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
+    ("spell", Column::OptionalSpell),
     ("description", Column::OptionalText),
     ("damage", Column::OptionalNumber),
     ("damage_variance", Column::OptionalShade),
@@ -180,6 +183,7 @@ enum Column {
     Amount,
     OptionalAmount,
     OptionalCapacity,
+    OptionalSpell,
 }
 
 impl Column {
@@ -213,6 +217,10 @@ impl Column {
             Self::OptionalCapacity => format!(
                 "{name} INTEGER CHECK ({name} IS NULL OR {})",
                 number(u8::MAX.into())
+            ),
+            Self::OptionalSpell => format!(
+                "{name} INTEGER CHECK ({name} IS NULL OR {})",
+                number(u16::MAX.into())
             ),
         }
     }
@@ -261,13 +269,12 @@ impl Definition {
 
     /// As SQL, in the order of `COLUMNS`.
     fn values(&self) -> String {
-        let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
         let number = |number: Option<u32>| number.map_or("NULL".into(), |n| n.to_string());
         let length = |length: Option<f32>| length.map_or("NULL".into(), |l| format!("{l:?}"));
         let values: [String; COLUMNS.len()] = [
             self.class.to_string(),
-            text(&self.name),
-            self.plural.as_deref().map_or("NULL".into(), text),
+            quote(&self.name),
+            self.plural.as_deref().map_or("NULL".into(), quote),
             self.kind.to_string(),
             self.behavior.to_string(),
             number(self.usable),
@@ -294,7 +301,7 @@ impl Definition {
             length(self.shade),
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
-            self.quest.as_deref().map_or("NULL".into(), text),
+            self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
             number(self.vital),
             number(self.restores),
@@ -302,7 +309,8 @@ impl Definition {
             number(self.max_uses.map(Into::into)),
             number(self.healing_bonus),
             length(self.healing_factor),
-            self.description.as_deref().map_or("NULL".into(), text),
+            number(self.spell.map(Into::into)),
+            self.description.as_deref().map_or("NULL".into(), quote),
             number(self.damage),
             length(self.damage_variance),
             number(self.damage_type),
@@ -316,7 +324,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 29] {
+pub(crate) fn temporary() -> [Definition; 30] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -355,6 +363,7 @@ pub(crate) fn temporary() -> [Definition; 29] {
         max_uses: None,
         healing_bonus: None,
         healing_factor: None,
+        spell: None,
         description: None,
         damage: None,
         damage_variance: None,
@@ -786,6 +795,22 @@ pub(crate) fn temporary() -> [Definition; 29] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
+        // From ACE's world data (v0.9.296), as this one isn't in the captures. Those of
+        // higher levels are, and only differ in class, name, value, spell and text.
+        Definition {
+            kind: ItemType::WRITABLE.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            value: 1,
+            burden: 30,
+            max_stack: 1,
+            scale: Some(1.5),
+            spell: Some(7), // Harm Other I
+            description: Some(
+                "Inscribed spell: Harm Other I\nDrains 4-6 points of the target's Health.".into(),
+            ),
+            ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
+        },
     ]
 }
 

@@ -17,9 +17,10 @@ impl Connection {
         let healing = self.healing.as_ref().map(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
+        let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let actions = craft.into_iter().chain(meal).chain(healing);
-        let actions = actions.chain(turning).chain(errand);
+        let actions = actions.chain(turning).chain(reading).chain(errand);
         talks.chain(actions).min()
     }
 
@@ -29,6 +30,13 @@ impl Connection {
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         let now = (self.now_fn)();
+        let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
+        if let Some(reading) = reading {
+            if self.is_in_world() {
+                outputs.extend(self.finish_reading(&reading).await);
+            }
+            return outputs;
+        }
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         if errand.is_some_and(|left| left.is_zero()) {
             outputs.extend(self.settle_errand().await);

@@ -33,6 +33,12 @@ pub struct MovedRow {
     pub place: u32,
 }
 
+/// Text in SQL. D1 needs each statement to be on one line.
+pub(super) fn quote(text: &str) -> String {
+    let text = text.replace('\'', "''").replace('\n', "' || char(10) || '");
+    format!("'{text}'")
+}
+
 pub(super) fn table(prefix: Option<&str>, name: &str) -> String {
     prefix.map_or(name.into(), |prefix| format!("{prefix}.{name}"))
 }

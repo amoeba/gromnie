@@ -3,14 +3,19 @@
 use asheron_rs::enums::{ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString};
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use asheron_rs::types::PackableList;
 
 use super::Connection;
-use super::examine::{int, properties, with_floats};
+use super::examine::{SPELL_BOOK, int, properties, with_floats};
 use super::items::parse;
+use super::spells::layered;
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::{Definition, Stack, is_item_id};
 use crate::protocol;
+
+/// What retail said about using every scroll.
+const READ: &str = "Use this item to attempt to learn its spell.";
 
 /// What there is to know about an item.
 pub(super) struct ItemSheet {
@@ -30,6 +35,8 @@ pub(super) struct ItemSheet {
     pub(super) bonded: Option<u8>,
     pub(super) attuned: Option<u8>,
     pub(super) description: Option<String>,
+    /// The spell that it teaches.
+    pub(super) spell: Option<u16>,
 }
 
 /// Whether players can inscribe this. The client only offers it for items with
@@ -50,8 +57,8 @@ fn is_inscription(text: &str) -> bool {
 
 /// What retail sent about items of the kinds that there are.
 ///
-/// TODO: It also sent how to use them, what eating them does and whether a pack
-/// is open. Item definitions don't have those yet.
+/// TODO: It also sent how to use other things than scrolls, what eating them does and
+/// whether a pack is open. Item definitions don't have those yet.
 pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let mut ints = vec![
         (PropertyInt::EncumbranceVal, int(sheet.burden)),
@@ -80,10 +87,21 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         strings.push((PropertyString::Inscription, inscription.text));
         strings.push((PropertyString::ScribeName, inscription.scribe));
     }
+    if sheet.spell.is_some() {
+        strings.push((PropertyString::Use, READ.into()));
+    }
     let factor = sheet
         .kit
         .map(|kit| (PropertyFloat::HealkitMod, kit.factor.into()));
-    with_floats(properties(target, ints, strings), Vec::from_iter(factor))
+    let mut info = with_floats(properties(target, ints, strings), Vec::from_iter(factor));
+    if let Some(spell) = sheet.spell {
+        info.flags |= SPELL_BOOK;
+        info.spell_book = Some(PackableList {
+            count: 1,
+            list: vec![layered(spell)],
+        });
+    }
+    info
 }
 
 impl Connection {
@@ -127,6 +145,7 @@ impl Connection {
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
             description: stack.definition.description.clone(),
+            spell: stack.definition.spell,
         })
     }
 
@@ -214,6 +233,7 @@ mod tests {
             "Contract for Drudge Hideout",
             "Contract for Holtburg Redoubt",
             "Contract for Facilty Hub",
+            "Scroll of Harm Other",
         ];
         assert_eq!(
             names,

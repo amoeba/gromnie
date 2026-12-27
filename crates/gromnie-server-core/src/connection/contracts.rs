@@ -12,10 +12,13 @@ use asheron_rs::types::{ContractTracker, ContractTrackerTable, PackableHashTable
 
 use super::Connection;
 use crate::contracts::{Contract, MAX_CONTRACTS, Tracked, Tracker};
+use crate::experience::CharacterStats;
 use crate::hand_ins::HandIn;
-use crate::items::is_item_id;
+use crate::items::moves::Inventory;
+use crate::items::{Item, is_item_id};
 use crate::protocol;
 use crate::store::StoreError;
+use crate::world::character_locks::CharacterLocks;
 
 /// How many buckets the client's table has, as in all 2,164 that retail sent in the
 /// captures.
@@ -30,6 +33,14 @@ fn describe(contract: &Contract, stage: ContractStage) -> ContractTracker {
         time_when_done: 0.0,
         time_when_repeats: 0.0,
     }
+}
+
+/// An item that was used up.
+pub(super) struct UsedUp {
+    /// What the client is told first: the new burden.
+    pub(super) outputs: Vec<Vec<u8>>,
+    /// What's left of it, for `build_used_up`.
+    pub(super) items: Vec<Item>,
 }
 
 impl Connection {
@@ -158,55 +169,79 @@ impl Connection {
             self.log(&format!("UNKNOWN_CONTRACT {number} of item {class}"));
             return Err(failed);
         };
-        let exchange = inventory.hand_in(Some(id), &[]);
-        let mut exchange = exchange.map_err(|_| failed.clone())?;
 
-        let _locks = self.lock_items(None).await.ok_or(failed.clone())?;
+        let locks = self.lock_items(None).await.ok_or(failed.clone())?;
         match self.has_room_for(number).await {
             Some(true) => {}
             // It isn't known what retail did: the captures don't show it.
             Some(false) => return Err(WeenieError::None),
             None => return Err(failed),
         }
-        let stats = match self.store.get_stats(character_id).await {
-            // Everyone in the world has some.
-            Ok(stats) => stats.ok_or(failed.clone())?,
-            Err(err) => {
-                self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
-                return Err(failed);
-            }
-        };
+        let stats = self.stored_stats().await.ok_or(failed.clone())?;
+        let used = self.use_up(&locks, id, &inventory, [&stats, &stats], Some(number));
+        let UsedUp { mut outputs, items } = used.await.ok_or(failed)?;
+        outputs.extend(self.build_new_contract(contract));
+        outputs.extend(self.build_use_done(WeenieError::None));
+        outputs.extend(self.build_used_up(&items));
+        Ok(Some(outputs))
+    }
+
+    /// The character's stats. `None` if the store fails: everyone in the world has some.
+    pub(super) async fn stored_stats(&self) -> Option<CharacterStats> {
+        let (character_id, _) = self.actor_identity();
+        let stats = self.store.get_stats(character_id).await;
+        let stats =
+            stats.map_err(|err| self.log(&format!("STORE_ERROR get_stats({character_id}): {err}")));
+        stats.ok().flatten()
+    }
+
+    /// Use up one of an item for what it gives: other stats, or a contract. All of that is
+    /// stored at once, and only if the items and the stats, old and new, didn't change
+    /// meanwhile. `None` if it wasn't.
+    pub(super) async fn use_up(
+        &mut self,
+        _: &CharacterLocks,
+        id: u32,
+        inventory: &Inventory,
+        [old_stats, stats]: [&CharacterStats; 2],
+        contract: Option<u32>,
+    ) -> Option<UsedUp> {
+        let mut exchange = inventory.hand_in(Some(id), &[]).ok()?;
         let hand_in = HandIn {
             deal: exchange.deal.clone(),
-            old_stats: stats.clone(),
-            stats,
-            contract: Some(number),
+            old_stats: old_stats.clone(),
+            stats: stats.clone(),
+            contract,
         };
+        let (character_id, _) = self.actor_identity();
         let moved = match self.store.hand_in(character_id, &hand_in).await {
             Ok(Some(moved)) => moved,
             other => {
                 self.log(&match other {
                     Err(err) => format!("STORE_ERROR hand_in({character_id}): {err}"),
-                    Ok(_) => format!("OUTDATED_CONTRACT_ITEM of {character_id}"),
+                    Ok(_) => format!("OUTDATED_USE of {id} by {character_id}"),
                 });
-                return Err(failed);
+                return None;
             }
         };
-        let (mut outputs, old) =
-            self.settle_exchange("Contract", id, &inventory, &mut exchange, moved);
+        let (mut outputs, old) = self.settle_exchange("Use", id, inventory, &mut exchange, moved);
         let burden = self.flow.load.burden();
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
-        outputs.extend(self.build_new_contract(contract));
-        outputs.extend(self.build_use_done(WeenieError::None));
-        for item in &exchange.taken {
-            outputs.extend(match item.stack.amount {
-                0 => self.build_item_gone(item.id),
-                _ => self.build_stack_size(item),
-            });
-        }
-        Ok(Some(outputs))
+        Some(UsedUp {
+            outputs,
+            items: exchange.taken,
+        })
+    }
+
+    /// Tell the client that these are gone, or how many are left.
+    pub(super) fn build_used_up(&mut self, items: &[Item]) -> Vec<Vec<u8>> {
+        let outputs = items.iter().flat_map(|item| match item.stack.amount {
+            0 => self.build_item_gone(item.id),
+            _ => self.build_stack_size(item),
+        });
+        outputs.collect()
     }
 
     /// The player doesn't want a contract anymore. Returns what the client is told, which

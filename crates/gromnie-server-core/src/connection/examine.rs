@@ -28,6 +28,7 @@ const INT_PROPERTIES: u32 = 0x0001;
 const BOOL_PROPERTIES: u32 = 0x0002;
 const FLOAT_PROPERTIES: u32 = 0x0004;
 const STRING_PROPERTIES: u32 = 0x0008;
+pub(super) const SPELL_BOOK: u32 = 0x0010;
 const CREATURE_PROFILE: u32 = 0x0100;
 /// The creature's profile has more than its health: the mask for that in
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
