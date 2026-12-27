@@ -91,9 +91,10 @@ fn describe_motion(
     let stance = stance_mode(motion.stance);
     let style = motion.stance.fights().then(|| stance.clone());
     let mut flags = (gestures.len() as u32) << 7 | u32::from(motion.stance.fights());
-    let is_players_doing = gestures
-        .iter()
-        .all(|it| it.packed_sequence & BY_PLAYER != 0);
+    let is_players_doing = !state.frozen
+        && gestures
+            .iter()
+            .all(|it| it.packed_sequence & BY_PLAYER != 0);
     // Each has a flag for its command, and the next one for its speed.
     for (flag, part) in [(0x2, &forward), (0x8, &sidestep), (0x20, &turn)] {
         if part.is_some() {

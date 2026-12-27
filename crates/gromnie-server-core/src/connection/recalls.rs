@@ -37,6 +37,9 @@ impl Connection {
     /// Take the character to the town where it started, instead of a place that isn't in
     /// the world. Returns what the client is told.
     pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+        if self.fought_lately() {
+            return self.build_error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
         // As in ACE
         if self.is_occupied() {
             return self.build_error(WeenieError::YoureTooBusy);
@@ -62,11 +65,22 @@ impl Connection {
         })
     }
 
+    /// Whether another player hit this one a moment ago, or the other way around. As in
+    /// ACE, that's asked before anything else, and only when a recall starts.
+    fn fought_lately(&self) -> bool {
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        presence.is_some_and(|it| it.cannot_escape(now))
+    }
+
     fn start_recall(
         &mut self,
         name: &str,
         start: impl FnOnce(&Presence, f64) -> Option<Result<Recall, WeenieError>>,
     ) -> Vec<Vec<u8>> {
+        if self.fought_lately() {
+            return self.build_error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
         if self.is_busy() {
             return self.build_error(WeenieError::YoureTooBusy);
         }

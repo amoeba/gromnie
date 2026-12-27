@@ -20,10 +20,11 @@ use crate::protocol::{
 /// asheron-rs has no names for these.
 const WEDDING_BLISS: i32 = 0x8D;
 
-/// The state of a player's character. Retail used these two. Clients show an
-/// effect when it changes from one to the other.
-pub(super) fn physics_state(hidden: bool) -> PhysicsState {
-    let state = PhysicsState::GRAVITY | PhysicsState::EDGE_SLIDE;
+/// The state of a player's character. Retail used these. Clients show an effect when
+/// someone is hidden, and when that ends.
+pub(super) fn physics_state(hidden: bool, frozen: bool) -> PhysicsState {
+    let mut state = PhysicsState::GRAVITY | PhysicsState::EDGE_SLIDE;
+    state.set(PhysicsState::FROZEN, frozen);
     if hidden {
         state | PhysicsState::HIDDEN | PhysicsState::IGNORE_COLLISION
     } else {
@@ -44,7 +45,7 @@ impl Connection {
     pub(super) fn build_visibility(&mut self, id: u32, visibility: Visibility) -> Vec<Vec<u8>> {
         let payload = encode_message(&ItemSetState {
             object_id: ObjectId(id),
-            new_state: physics_state(visibility.hidden),
+            new_state: physics_state(visibility.hidden, visibility.frozen),
             object_instance_sequence: INSTANCE_SEQUENCE,
             object_state_sequence: visibility.number,
         });
@@ -107,7 +108,8 @@ mod tests {
 
     #[test]
     fn states_are_those_of_the_retail_server() {
-        assert_eq!(physics_state(true).bits(), 0x0040_4410);
-        assert_eq!(physics_state(false).bits(), 0x0040_0408);
+        assert_eq!(physics_state(true, false).bits(), 0x0040_4410);
+        assert_eq!(physics_state(false, false).bits(), 0x0040_0408);
+        assert_eq!(physics_state(false, true).bits(), 0x0140_0408);
     }
 }

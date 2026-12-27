@@ -22,6 +22,7 @@ use super::foes::Hit;
 use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
+use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
 use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
@@ -156,6 +157,8 @@ pub(crate) enum Fight {
         error: WeenieErrorWithString,
         name: String,
     },
+    /// The player's character stood frozen for long enough, and logs off now.
+    LogsOff(LogOff),
     /// The player's character died.
     Fell(Fall),
     /// Dying made the player's character weaker.
@@ -1408,7 +1411,7 @@ mod tests {
         let (world, mut player, id) = ready(|_| {}).await;
         player.attack(0.0, id, AttackHeight::High, 1.0);
         fights(&mut player, 0.0);
-        let (_, state) = player.log_off(0.1).unwrap();
+        let state = player.log_off(0.1).unwrap().state;
         assert!(!state.motion.stance.fights());
         player.attack(0.2, id, AttackHeight::High, 1.0);
         player.change_stance(0.2, CombatMode::MELEE);
