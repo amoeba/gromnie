@@ -166,7 +166,7 @@ pub struct FlakyStore {
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
     pub failing_books: AtomicBool,
-    /// Only for completing quests.
+    /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
