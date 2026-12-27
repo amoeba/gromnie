@@ -441,7 +441,8 @@ mod tests {
     fn the_dead_do_not_look_into_corpses() {
         let world = Arc::new(World::new());
         let mut player = enter(&world);
-        let [drudge, ..] = crate::monsters::temporary();
+        let [mut drudge, ..] = crate::monsters::temporary();
+        drudge.idles.clear();
         let mut monster = drudge.monster().unwrap();
         monster.position = player.position().unwrap();
         world.lock().leave_corpse(0.0, Arc::new(monster), Some(1));

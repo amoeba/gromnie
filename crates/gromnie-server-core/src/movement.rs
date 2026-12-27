@@ -323,6 +323,13 @@ impl Position {
         self
     }
 
+    /// The same place, but facing this many degrees clockwise from north.
+    pub(crate) fn heading_to(mut self, degrees: f32) -> Self {
+        let half = -degrees.to_radians() / 2.0;
+        self.heading = [half.cos(), half.sin()];
+        self
+    }
+
     /// Whether `other` is to the right of where this faces, and whether it's in
     /// front.
     pub(crate) fn side_of(&self, other: &Self) -> [bool; 2] {
@@ -336,7 +343,12 @@ impl Position {
     /// The place this many meters ahead, and this much higher. Outdoors, that can be in
     /// the next landblock.
     pub(crate) fn ahead(&self, meters: f64, up: f64) -> Self {
-        let [x, y] = self.turn([0.0, meters]).map(|v| v as f32);
+        self.beside([0.0, meters], up)
+    }
+
+    /// The same for a place this many meters to the right and ahead.
+    pub(crate) fn beside(&self, offset: [f64; 2], up: f64) -> Self {
+        let [x, y] = self.turn(offset).map(|v| v as f32);
         let mut to = *self;
         to.origin = [
             self.origin[0] + x,
@@ -380,6 +392,12 @@ impl Position {
         let [w, z] = self.heading.map(f64::from);
         let (cos, sin) = (w * w - z * z, 2.0 * w * z);
         f64::atan2(x * cos + y * sin, y * cos - x * sin).abs()
+    }
+
+    /// How far someone here has to turn to face north, in radians.
+    pub(crate) fn angle_to_north(&self) -> f64 {
+        let [w, z] = self.heading.map(f64::from);
+        2.0 * f64::atan2(z.abs(), w.abs())
     }
 
     /// Whether `other` is within this many meters.

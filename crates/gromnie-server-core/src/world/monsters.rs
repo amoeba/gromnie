@@ -1,6 +1,6 @@
 //! What monsters are to players: which ones they see, and how healthy those are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::chases::Whereabouts;
@@ -37,6 +37,10 @@ pub(super) struct Living {
     pub(super) motions: u16,
     /// How often clients were told where it is.
     pub(super) positions: u16,
+    /// When it does something else, if it's calm then.
+    pub(super) idles_at: f64,
+    /// Who attacked it since it was calm.
+    pub(super) provoked_by: BTreeSet<u32>,
     pub(super) regeneration: Regeneration,
     pub(super) imperiled: Option<Imperiled>,
 }
@@ -169,6 +173,8 @@ impl World {
                 is_roused: false,
                 motions: 0,
                 positions: 0,
+                idles_at: 0.0,
+                provoked_by: BTreeSet::new(),
                 regeneration: Regeneration::default(),
                 imperiled: None,
                 monster,

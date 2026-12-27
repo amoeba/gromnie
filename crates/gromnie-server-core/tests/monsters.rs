@@ -40,10 +40,11 @@ fn read<T: ACDataType>(payload: &[u8]) -> T {
 /// A drudge near the spawn point, and a rat. They stay where they are.
 fn pair() -> [MonsterRecord; 2] {
     let mut x = 72.0;
-    let [drudge, rat, _] = temporary();
+    let [drudge, rat, ..] = temporary();
     [drudge, rat].map(|monster| {
         x += 12.0;
         MonsterRecord {
+            idles: Vec::new(),
             cell: 0xA9B4_0019,
             x,
             y: 17.0,
@@ -55,7 +56,7 @@ fn pair() -> [MonsterRecord; 2] {
 }
 
 fn near() -> MonsterRecord {
-    let [drudge, _] = pair();
+    let [drudge, ..] = pair();
     drudge
 }
 

@@ -1,5 +1,5 @@
 //! How monsters get around: they run after players whom they notice, and go home once they
-//! have lost them.
+//! have lost them. While they're calm, some take short walks: see `idling`.
 //!
 //! As in retail, they don't look for a way around anything: they go straight ahead. Clients
 //! walk them on their own after they hear where to, and keep them on the ground. The server
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::State;
 use super::examine::roll;
-use super::fights::Fight;
+use super::fights::{Fight, is_due};
 use super::foes::Stage;
 use super::monsters::Living;
 use crate::combat::pick;
@@ -37,6 +37,22 @@ pub(crate) const WALKING_RANGE: f32 = 15.0;
 const PLAYER_RADIUS: f64 = 0.6788;
 /// Positions are rounded, so a monster can be this far away from where it stops, in meters.
 const ROUNDING: f64 = 0.01;
+/// How much space a monster leaves to the point that it strolls toward, in meters. It's
+/// what retail told clients about chickens.
+pub(crate) const STROLL_SPACE: f32 = 2.0;
+/// How much faster than in their animation monsters walk on a stroll. It's what retail told
+/// clients about chickens, and how fast those were in the captures.
+pub(crate) const STROLL_SPEED: f32 = 2.0;
+/// The same for how they turn: clients add half of it to turns while something runs. That
+/// fits how long chickens took in the captures.
+const STROLL_TURN: f64 = 1.5 * STROLL_SPEED as f64;
+/// How much longer a stroll takes if there's any way to walk, in seconds: to start and to
+/// stop. It's how much longer chickens took in the captures than their way and their turns.
+const STOPPING: f64 = 1.0;
+/// A monster on a stroll only walks if the way is longer than the first, and then goes at
+/// least as far as the second, in meters. In the captures, chickens didn't walk for up to
+/// 0.27 m, and went 0.95 m when it was from 0.46 m on.
+const SHORT_WAYS: [f64; 2] = [0.36, 0.95];
 
 /// Where a monster goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +65,8 @@ pub(crate) enum Course {
         stops_at: f32,
     },
     Home(Position),
+    /// Toward this point, just to pass the time. At the end, it looks north.
+    Stroll(Position),
 }
 
 /// A monster that's on its way.
@@ -60,9 +78,16 @@ pub(super) struct Walk {
     /// In m/s
     speed: f64,
     /// When it was where it is.
+    /// On a stroll, it turns until then first.
     moved_at: f64,
     /// When clients heard where it is.
     told_at: f64,
+    /// How far from the point a stroll ends, in meters.
+    space: f64,
+    /// How long it takes to stop after a stroll, in seconds.
+    stops_for: f64,
+    /// When a stroll is over. It only turns to the north until then.
+    ends_at: Option<f64>,
 }
 
 /// What a client that sees a monster for the first time is told about it.
@@ -75,14 +100,16 @@ pub(crate) struct Bearing {
 
 /// Where a player is.
 pub(super) struct Whereabouts {
+    player: u32,
     position: Position,
     /// The same, or where they jumped.
     footing: Position,
 }
 
 impl Whereabouts {
-    pub(super) fn of(body: &Body) -> Self {
+    pub(super) fn of(player: u32, body: &Body) -> Self {
         Self {
+            player,
             position: *body.position(),
             footing: body.footing(),
         }
@@ -99,8 +126,14 @@ impl Living {
         Bearing { state, course }
     }
 
+    /// Whether it would fight this player at all.
+    pub(super) fn may_fight(&self, player: u32) -> bool {
+        !self.monster.attacks.is_empty()
+            && (!self.monster.is_peaceful || self.provoked_by.contains(&player))
+    }
+
     /// Whether it may go to this place.
-    fn may_go_to(&self, there: &Position) -> bool {
+    pub(super) fn may_go_to(&self, there: &Position) -> bool {
         let radius = self.monster.legs.home_radius;
         radius > 0.0 && self.placed.position.is_in_range(there, radius)
     }
@@ -108,20 +141,25 @@ impl Living {
     /// Whether it can hit this player from where it stands, or sees them and can run to them.
     fn notices(&self, player: &Whereabouts) -> bool {
         let here = &self.monster.position;
-        let Whereabouts { position, footing } = player;
+        let Whereabouts {
+            player,
+            position,
+            footing,
+        } = player;
         let awareness = self.monster.legs.awareness;
-        here.can_strike(position) || here.is_in_range(footing, awareness) && self.may_go_to(footing)
+        self.may_fight(*player)
+            && (here.can_strike(position)
+                || here.is_in_range(footing, awareness) && self.may_go_to(footing))
     }
 
     /// Whether it's worth a look at what it could do, with players at these places.
     pub(super) fn is_busy(&self, players: &[Whereabouts]) -> bool {
-        let attacks = !self.monster.attacks.is_empty();
-        self.is_alive()
-            && (self.stage.is_some() || attacks && players.iter().any(|it| self.notices(it)))
+        self.is_alive() && (self.stage.is_some() || players.iter().any(|it| self.notices(it)))
     }
 
     /// Be back at home right away, and calm.
     pub(super) fn settle(&mut self) {
+        self.provoked_by.clear();
         if self.is_alive() && self.stage.take().is_some() {
             self.monster = self.placed.clone();
             self.plan = None;
@@ -140,7 +178,8 @@ impl State {
         self.may_attack(id, target).ok()?;
         let there = self.sessions.get(&target)?.body.footing();
         let living = self.monsters.get(id)?;
-        living.may_go_to(&there).then_some(there)
+        let is_possible = living.may_fight(target) && living.may_go_to(&there);
+        is_possible.then_some(there)
     }
 
     /// The players whom this monster notices.
@@ -149,7 +188,7 @@ impl State {
             return Vec::new();
         };
         let sessions = self.sessions.iter();
-        let near = sessions.filter(|(_, it)| living.notices(&Whereabouts::of(&it.body)));
+        let near = sessions.filter(|(id, it)| living.notices(&Whereabouts::of(**id, &it.body)));
         let near = near.map(|(player, _)| *player);
         near.filter(|player| self.may_attack(id, *player).is_ok())
             .collect()
@@ -202,19 +241,55 @@ impl State {
         self.set_out(id, Course::Home(home), &home, speed, now);
     }
 
+    /// The monster attacked by this player may fight them from now on.
+    pub(super) fn provoke(&mut self, id: u32, by: u32) {
+        if let Some(living) = self.monsters.get_mut(id) {
+            living.provoked_by.insert(by);
+        }
+    }
+
+    /// Go a few steps toward this point.
+    pub(super) fn stroll(&mut self, id: u32, to: &Position, now: f64) {
+        if let Some(living) = self.monsters.get(id) {
+            let speed = living.monster.legs.walk_speed * f64::from(STROLL_SPEED);
+            self.set_out(id, Course::Stroll(*to), to, speed, now);
+        }
+    }
+
     fn set_out(&mut self, id: u32, course: Course, to: &Position, speed: f64, now: f64) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
-        living.goes_to(living.monster.position.facing(to));
+        let before = living.monster.position;
+        let strolls = matches!(course, Course::Stroll(_));
+        let turning = if strolls {
+            before.angle_to(to) / (living.monster.legs.turn_speed * STROLL_TURN)
+        } else {
+            0.0
+        };
+        let space = f64::from(STROLL_SPACE) + living.monster.legs.radius;
+        let (left, [shortest, least]) = (before.distance(to), SHORT_WAYS);
+        let way = if left - space > shortest {
+            (left - space).max(least)
+        } else {
+            0.0
+        };
+        living.goes_to(before.facing(to));
         living.stage = Some(Stage::Walking(Walk {
             course,
             to: *to,
             speed,
-            moved_at: now,
+            moved_at: now + turning,
             told_at: now,
+            space: left - way,
+            stops_for: if way > 0.0 { STOPPING } else { 0.0 },
+            ends_at: None,
         }));
-        let (here, state) = (living.monster.position, living.moves(true));
+        let (here, mut state) = (living.monster.position, living.moves(!strolls));
+        if strolls {
+            // Clients turn it.
+            state.position = before;
+        }
         let walks = Fight::SetOut {
             monster: id,
             state,
@@ -227,15 +302,16 @@ impl State {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
-        living.stage = None;
+        living.provoked_by.clear();
         living.plan = None;
-        if living.is_roused {
+        let walked = matches!(living.stage.take(), Some(Stage::Walking(_)));
+        if living.is_roused || walked {
             let (here, state) = (living.monster.position, living.moves(false));
             self.show_fight(&here, None, &Fight::Calmed { monster: id, state });
         }
     }
 
-    /// Go on with the way to a player or home.
+    /// Go on with the way to a player or home, or with a stroll.
     pub(super) fn go_on_walking(&mut self, id: u32, now: f64) {
         let Some(living) = self.monsters.get(id) else {
             return;
@@ -252,7 +328,13 @@ impl State {
                 (self.chased(id, target), space)
             }
             Course::Home(home) => (Some(home), 0.0),
+            Course::Stroll(to) => (Some(to), walk.space),
         };
+        let strolls = matches!(course, Course::Stroll(_));
+        let is_alone = strolls && self.noticed_by(id).is_empty();
+        if is_alone && self.is_turning(id, now) {
+            return;
+        }
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -289,6 +371,20 @@ impl State {
                 self.fight_someone(id, None, now, now);
                 return;
             }
+            Course::Stroll(_) if !is_alone => {
+                if self.in_reach_of(id).is_empty() {
+                    self.get_ready(id, now);
+                } else {
+                    // Clients would have it walk on if it waited first.
+                    self.fight_someone(id, None, now, now);
+                }
+                return;
+            }
+            Course::Stroll(_) if has_arrived => {
+                self.turn_north(id, now);
+                self.is_turning(id, now);
+                return;
+            }
             _ => {}
         }
         if is_news || has_arrived {
@@ -296,6 +392,38 @@ impl State {
         }
         if has_arrived {
             self.calm_down(id);
+        }
+    }
+
+    /// Whether a monster on a stroll only turns at the moment. Once it's done with that at the
+    /// end, it stands still.
+    fn is_turning(&mut self, id: u32, now: f64) -> bool {
+        let Some(living) = self.monsters.get(id) else {
+            return false;
+        };
+        let Some(Stage::Walking(walk)) = &living.stage else {
+            return false;
+        };
+        let Some(ends_at) = walk.ends_at else {
+            return !is_due(walk.moved_at, now);
+        };
+        if is_due(ends_at, now) {
+            self.tell_where(id);
+            self.calm_down(id);
+        }
+        true
+    }
+
+    /// The end of a stroll.
+    fn turn_north(&mut self, id: u32, now: f64) {
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        let here = living.monster.position;
+        let turning = here.angle_to_north() / (living.monster.legs.turn_speed * STROLL_TURN);
+        living.goes_to(here.heading_to(0.0));
+        if let Some(Stage::Walking(walk)) = &mut living.stage {
+            walk.ends_at = Some(now + turning + walk.stops_for);
         }
     }
 
@@ -328,7 +456,8 @@ mod tests {
     /// A world with a drudge that lives this far north of where players enter, and a player
     /// whom it can't kill.
     async fn world(north: f32) -> (Arc<World>, u32, Presence) {
-        let [drudge, ..] = temporary();
+        let [mut drudge, ..] = temporary();
+        drudge.idles.clear();
         let [x, y, z] = Position::HOLTBURG.origin;
         let drudge = MonsterRecord {
             cell: Position::HOLTBURG.cell,

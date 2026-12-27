@@ -171,7 +171,8 @@ fn check_arrow(object: &ItemCreateObject) {
 /// A drudge that stands this far north of where characters enter the world, who look that
 /// way. Every arrow hits it. It doesn't fight back.
 fn dummy(meters: f32) -> MonsterRecord {
-    let [drudge, ..] = temporary();
+    let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     MonsterRecord {
         cell: 0xA9B4_0019,
         x: SPAWN[0],
@@ -348,7 +349,8 @@ async fn an_archer_hits_a_monster() {
 /// It's at home 22 m away, where an arrow would fly for 1 s, and comes closer by 1 m/s.
 #[tokio::test]
 async fn an_arrow_hits_a_monster_where_it_has_run_to() {
-    let [drudge, ..] = temporary();
+    let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     let runner = MonsterRecord {
         awareness: 24.0,
         home_radius: 24.0,
@@ -555,6 +557,28 @@ async fn an_arrow_can_miss() {
     archer.send(shoot(nimble.id, 1.0)).await;
     let seen = archer.pass(2.5).await;
     assert!(seen.contains(&Missed), "{seen:?}");
+}
+
+/// Some monsters only fight those who attacked them. An arrow that misses is enough.
+#[tokio::test]
+async fn an_arrow_provokes_a_peaceful_monster() {
+    let [drudge, ..] = temporary();
+    let peaceful = MonsterRecord {
+        missile_defense: 100_000,
+        peaceful: 1,
+        attacks: drudge.attacks,
+        home_radius: 24.0,
+        ..dummy(8.0)
+    };
+    let mut archer = Archer::new(std::slice::from_ref(&peaceful), 5).await;
+    let fights = Stands(peaceful.id, StanceMode::HandCombat);
+    let before = archer.pass(10.0).await;
+    assert!(!before.contains(&fights), "{before:?}");
+    archer.send(shoot(peaceful.id, 1.0)).await;
+    let seen = archer.pass(4.0).await;
+    let missed = seen.iter().position(|it| *it == Missed);
+    let fights = seen.iter().position(|it| *it == fights);
+    assert!(missed.is_some() && missed < fights, "{seen:?}");
 }
 
 /// The store doesn't take the arrow, so there's none to shoot.

@@ -133,7 +133,19 @@ pub(crate) enum Fight {
         monster: u32,
         state: Snapshot,
     },
-    /// A monster starts to run after a player, or to go home.
+    /// A calm monster makes a gesture.
+    Gesture {
+        monster: u32,
+        state: Snapshot,
+        command: Command,
+    },
+    /// A calm monster turns to this many degrees clockwise from north.
+    Turned {
+        monster: u32,
+        state: Snapshot,
+        degrees: f32,
+    },
+    /// A monster starts to run after a player, to go home, or to stroll.
     SetOut {
         monster: u32,
         state: Snapshot,
@@ -296,6 +308,8 @@ impl Fight {
             Self::MonsterSwing(Strike { by: monster, .. })
             | Self::Casts { monster, .. }
             | Self::Roused { monster, .. }
+            | Self::Gesture { monster, .. }
+            | Self::Turned { monster, .. }
             | Self::SetOut { monster, .. }
             | Self::OnItsWay { monster, .. }
             | Self::Calmed { monster, .. }
@@ -326,16 +340,19 @@ impl Fight {
         }
     }
 
-    /// Number a monster's swing for one client, which was told about this many of
-    /// each monster. Monsters can stand around for as long as the server runs, and
+    /// Number a monster's swing or gesture for one client, which was told about this many
+    /// of each monster. Clients only show those with a higher number than the last one. Monsters can stand around for as long as the server runs, and
     /// clients don't show someone new with a number over 0x3FFF: see
     /// `emotes::Gestures`.
-    pub(super) fn counted(mut self, swings: &mut BTreeMap<u32, u16>) -> Self {
-        if let Self::MonsterSwing(strike) = &mut self {
-            let count = swings.entry(strike.by).or_default();
-            *count = count.wrapping_add(1);
-            strike.state.sequences.gestures = *count;
-        }
+    pub(super) fn counted(mut self, gestures: &mut BTreeMap<u32, u16>) -> Self {
+        let (monster, state) = match &mut self {
+            Self::MonsterSwing(strike) => (strike.by, &mut strike.state),
+            Self::Gesture { monster, state, .. } => (*monster, state),
+            _ => return self,
+        };
+        let count = gestures.entry(monster).or_default();
+        *count = count.wrapping_add(1);
+        state.sequences.gestures = *count;
         self
     }
 }
@@ -1050,6 +1067,7 @@ impl State {
         if self.is_shielded(target) {
             return;
         }
+        self.provoke(target, id);
         self.tire_target(now, target, defense_skill);
         if roll() >= hit_chance(attempt.skill, defense) {
             if let Some(session) = self.sessions.get_mut(&id) {
@@ -1294,6 +1312,7 @@ mod tests {
     /// A world with this monster 1 m from a player who's ready to fight.
     async fn ready(change: impl Fn(&mut MonsterRecord)) -> (Arc<World>, Presence, u32) {
         let [mut monster, ..] = temporary();
+        monster.idles.clear();
         monster.cell = Position::HOLTBURG.cell;
         monster.x = Position::HOLTBURG.origin[0] + 1.0;
         monster.y = Position::HOLTBURG.origin[1];
@@ -1612,7 +1631,8 @@ mod tests {
     /// their IDs.
     async fn on_the_way(away: f32) -> (Arc<World>, Presence, [u32; 3]) {
         let monster = |id: u32, distance: f32| {
-            let [monster, ..] = temporary();
+            let [mut monster, ..] = temporary();
+            monster.idles.clear();
             MonsterRecord {
                 id: monster.id + id,
                 cell: Position::HOLTBURG.cell,

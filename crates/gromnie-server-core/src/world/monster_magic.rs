@@ -155,7 +155,8 @@ mod tests {
 
     /// A world with a golem that stands so many meters from where players enter.
     async fn world(away: f32, change: impl Fn(&mut MonsterRecord)) -> Arc<World> {
-        let [.., mut golem] = temporary();
+        let [_, _, mut golem, _] = temporary();
+        golem.idles.clear();
         golem.cell = Position::HOLTBURG.cell;
         golem.x = Position::HOLTBURG.origin[0] + away;
         golem.y = Position::HOLTBURG.origin[1];
@@ -282,7 +283,8 @@ mod tests {
     async fn monsters_with_spells_that_they_cannot_cast_are_left_out() {
         // Heal Self I, and one that isn't there
         for spell in [6, 9999] {
-            let [.., mut golem] = temporary();
+            let [_, _, mut golem, _] = temporary();
+            golem.idles.clear();
             golem.spells[0].spell = spell;
             let store = MemoryStore::new().with_monsters(vec![golem]);
             let world = World::new();

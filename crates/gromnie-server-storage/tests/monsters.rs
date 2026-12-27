@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use gromnie_server_core::monsters::{
-    AttackRecord, DropRecord, KnownSpellRecord, MonsterRecord, temporary,
+    AttackRecord, DropRecord, IdleRecord, KnownSpellRecord, MonsterRecord, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
@@ -52,7 +52,7 @@ async fn every_store_has_the_temporary_monsters() {
 #[tokio::test]
 async fn the_operator_can_replace_and_move_monsters() {
     let dir = TempDir::new("replace");
-    let [first, second, third] = temporary();
+    let [first, second, third, chicken] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -76,13 +76,16 @@ async fn the_operator_can_replace_and_move_monsters() {
         ..mine.clone()
     };
     let moved = MonsterRecord { x: 1.0, ..second };
-    assert_eq!(monsters(&dir.open()).await, [mine, moved, third, copy]);
+    assert_eq!(
+        monsters(&dir.open()).await,
+        [mine, moved, third, chicken, copy]
+    );
 }
 
 #[tokio::test]
 async fn the_operator_can_change_how_monsters_attack() {
     let dir = TempDir::new("attacks");
-    let [mut first, mut second, third] = temporary();
+    let [mut first, mut second, third, chicken] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -106,13 +109,14 @@ async fn the_operator_can_change_how_monsters_attack() {
     // A monster without any attacks is fine.
     second.class = 5;
     second.attacks.clear();
-    assert_eq!(monsters(&dir.open()).await, [first, second, third]);
+    second.idles.clear();
+    assert_eq!(monsters(&dir.open()).await, [first, second, third, chicken]);
 }
 
 #[tokio::test]
 async fn the_operator_can_change_what_monsters_leave() {
     let dir = TempDir::new("drops");
-    let [mut first, mut second, third] = temporary();
+    let [mut first, mut second, third, chicken] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -136,13 +140,13 @@ async fn the_operator_can_change_what_monsters_leave() {
         own_values,
         ..drop(314, 1)
     });
-    assert_eq!(monsters(&dir.open()).await, [first, second, third]);
+    assert_eq!(monsters(&dir.open()).await, [first, second, third, chicken]);
 }
 
 #[tokio::test]
 async fn the_operator_can_change_what_monsters_cast_and_look_like() {
     let dir = TempDir::new("spells");
-    let [mut first, second, mut third] = temporary();
+    let [mut first, second, mut third, chicken] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -164,7 +168,34 @@ async fn the_operator_can_change_what_monsters_cast_and_look_like() {
     third.war_magic = 70;
     third.spells[0].chance = 0.5;
     third.textures[0].new = 7;
-    assert_eq!(monsters(&dir.open()).await, [first, second, third]);
+    assert_eq!(monsters(&dir.open()).await, [first, second, third, chicken]);
+}
+
+#[tokio::test]
+async fn the_operator_can_change_what_calm_monsters_do() {
+    let dir = TempDir::new("idles");
+    let [first, mut second, third, mut chicken] = temporary();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_idles SET chance = 0.5, x = -2.5, temporary = 0 WHERE class = {1} AND number = 20;
+             INSERT INTO monster_idles (class, number, kind, chance, command, heading, x, y)
+                 VALUES ({0}, 7, 11, 0.25, 0, 90.0, 0.0, 0.0);",
+            second.class, chicken.class
+        ))
+        .unwrap();
+    drop(world);
+    second.idles.push(IdleRecord {
+        number: 7,
+        kind: 11,
+        chance: 0.25,
+        heading: 90.0,
+        ..IdleRecord::default()
+    });
+    chicken.idles[20].chance = 0.5;
+    chicken.idles[20].x = -2.5;
+    assert_eq!(monsters(&dir.open()).await, [first, second, third, chicken]);
 }
 
 #[test]
@@ -195,6 +226,11 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_drops SET least = 0",
         "UPDATE monster_drops SET most = 65536",
         "UPDATE monster_drops SET own_values = NULL",
+        "UPDATE monster_definitions SET peaceful = 2",
+        "UPDATE monster_idles SET chance = 1.1",
+        "UPDATE monster_idles SET command = 65536",
+        "UPDATE monster_idles SET heading = -1.0",
+        "UPDATE monster_idles SET x = 21.0",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }

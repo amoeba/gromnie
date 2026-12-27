@@ -4,8 +4,8 @@ use asheron_rs::enums::{Command, MovementOption, StanceMode};
 use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
 use asheron_rs::types::{
     InterpretedMotionState, LandcellId, MoveToMovementParameters, MovementData, MovementDataType0,
-    MovementDataType6, MovementDataType7, MovementDataType8, ObjectId, Origin, PackedMotionCommand,
-    TurnToMovementParameters, Vector3,
+    MovementDataType6, MovementDataType7, MovementDataType8, MovementDataType9, ObjectId, Origin,
+    PackedMotionCommand, TurnToMovementParameters, Vector3,
 };
 
 use super::Connection;
@@ -23,7 +23,7 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
-use crate::world::chases::{Course, WALKING_RANGE};
+use crate::world::chases::{Course, STROLL_SPACE, STROLL_SPEED, WALKING_RANGE};
 use crate::world::errands::{HEALING_RADIUS, ITEM_RADIUS, Manner};
 use crate::world::fights::Strike;
 use crate::world::{Avatar, Changes};
@@ -218,13 +218,20 @@ fn describe_approach(
     }
 }
 
-/// Where a monster goes. The numbers are what retail sent for Drudge Skulkers. ACE names the
+/// Where a monster goes. The numbers are what retail sent for Drudge Skulkers,
+/// and for the strolls of chickens. ACE names the
 /// lower half of the flags in MovementParams. The upper one had one of two values in the
 /// captures.
 fn describe_course(state: &Snapshot, course: Course) -> MovementData {
     let (to, bitmember, distance_to_object, min_distance, fail_distance) = match course {
         Course::After { at, stops_at, .. } => (at, 0x0041_EFF0, stops_at, 0.1, 100.0),
         Course::Home(at) => (at, 0x0041_EE0F, 0.0, 0.0, f32::MAX),
+        // The other flag is for looking to `desired_heading` at the end.
+        Course::Stroll(to) => (to, 0x0041_EE4F, STROLL_SPACE, 0.0, f32::MAX),
+    };
+    let animation_speed = match course {
+        Course::Stroll(_) => STROLL_SPEED,
+        _ => 1.0,
     };
     let [x, y, z] = to.origin;
     let origin = Origin {
@@ -236,7 +243,7 @@ fn describe_course(state: &Snapshot, course: Course) -> MovementData {
         distance_to_object,
         min_distance,
         fail_distance,
-        animation_speed: 1.0,
+        animation_speed,
         walk_run_threshold: WALKING_RANGE,
         desired_heading: 0.0,
     };
@@ -254,7 +261,7 @@ fn describe_course(state: &Snapshot, course: Course) -> MovementData {
             move_to_params,
             my_run_rate: state.run_rate,
         }),
-        Course::Home(_) => MovementData::Type7(MovementDataType7 {
+        Course::Home(_) | Course::Stroll(_) => MovementData::Type7(MovementDataType7 {
             object_movement_sequence: movement,
             object_server_control_sequence: control,
             autonomous: 0,
@@ -481,6 +488,47 @@ impl Connection {
         let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
         data.autonomous = 0; // It's the server's doing.
         self.build_movement(monster, MovementData::Type0(data))
+    }
+
+    /// Show the client a monster that makes a gesture.
+    pub(super) fn build_monster_gesture(
+        &mut self,
+        monster: u32,
+        state: &Snapshot,
+        command: Command,
+    ) -> Vec<Vec<u8>> {
+        let command = PackedMotionCommand {
+            command_id: command,
+            packed_sequence: state.sequences.gestures & !BY_PLAYER,
+            speed: 1.0,
+        };
+        let movement = state.sequences.movement;
+        let mut data = describe_motion(&state.motion, vec![command], movement, state);
+        data.autonomous = 0; // It's the server's doing.
+        self.build_movement(monster, MovementData::Type0(data))
+    }
+
+    /// Have the client turn a monster to this many degrees clockwise from north. The
+    /// numbers are what retail sent for chickens.
+    pub(super) fn build_monster_turn(
+        &mut self,
+        monster: u32,
+        state: &Snapshot,
+        degrees: f32,
+    ) -> Vec<Vec<u8>> {
+        let data = MovementDataType9 {
+            object_movement_sequence: state.sequences.movement,
+            object_server_control_sequence: state.sequences.server_control,
+            autonomous: 0,
+            option_flags: MovementOption::None,
+            stance: stance_mode(state.motion.stance),
+            turn_to_params: TurnToMovementParameters {
+                bitmember: 0x0041_EE0F,
+                animation_speed: 1.0,
+                desired_heading: degrees,
+            },
+        };
+        self.build_movement(monster, MovementData::Type9(data))
     }
 
     /// Have the client walk a monster somewhere.

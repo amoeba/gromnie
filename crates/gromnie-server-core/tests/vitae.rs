@@ -107,6 +107,7 @@ fn one((opcode, payload): &Received) -> Option<Told> {
 /// kills whoever it hits.
 fn killer() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
+    drudge.idles.clear();
     for attack in &mut drudge.attacks {
         attack.damage = 1000.0;
     }
