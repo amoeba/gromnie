@@ -94,8 +94,11 @@ impl State {
         }
     }
 
+    /// Start with these. Since they were read, an owner may have been removed, so they're
+    /// compared with the store again when the next account logs in.
     pub(super) fn set_homes(&mut self, homes: Homes) {
         self.homes = homes;
+        self.homes.doubted = true;
     }
 }
 

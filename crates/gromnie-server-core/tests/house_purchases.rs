@@ -762,6 +762,31 @@ async fn a_house_is_free_after_its_owners_removal_was_not_heard_of() {
     assert!(bought(&cy.buy(CRYSTAL, &items).await));
 }
 
+#[tokio::test]
+async fn a_house_is_free_if_its_owner_is_removed_while_the_first_player_enters() {
+    for uses in 0.. {
+        let settlement = Settlement::new();
+        let mut ari = settlement.owner("Ari").await;
+        ari.player.log_off().await;
+        let bo = settlement.add("Bo", "Bo", 20, ROAD).await;
+        let now = settlement.server.now();
+        let deleted = settlement.store.delete_character("Ari", ari.id, now + 60.0);
+        deleted.await.unwrap();
+        let settlement = settlement.restarted();
+        let mut first = settlement.server.log_in("Bo").await;
+        settlement.server.wait(61);
+        let Ok(entering) = settlement.store.pause_after(uses, first.enter(bo)) else {
+            assert!(uses > 2, "it has to read the owners");
+            break;
+        };
+        interrupt(entering, settlement.server.log_in("Dee")).await;
+        assert_eq!(settlement.owned().await, []);
+        let (mut cy, items) = settlement.buyer("Cy", FRONT).await;
+        let received = cy.buy(CRYSTAL, &items).await;
+        assert!(bought(&received), "after {uses} uses");
+    }
+}
+
 /// Whatever the store said about a house before it was abandoned doesn't count anymore.
 #[tokio::test]
 async fn an_abandoned_house_stays_free_while_someone_reads_who_owned_it() {
