@@ -1,4 +1,4 @@
-//! What stands in the world and stays there: signs, doors, lifestones, chests, and
+//! What stands in the world and stays there: signs, doors, lifestones, altars, chests, and
 //! what a house is made of. See `houses` for what those cost, and `chests` for what's in
 //! them.
 //!
@@ -15,6 +15,7 @@ use crate::chests::{self, Chest, ChestRecord};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::houses::{self, Grounds, GroundsRecord, HouseRecord, Offer};
 use crate::items::definitions::Definition;
+use crate::killers::Altar;
 use crate::movement::Position;
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
@@ -28,6 +29,8 @@ const CRYSTAL: u32 = 3;
 const LIFESTONE: u32 = 4;
 const CHEST: u32 = 5;
 const STORAGE: u32 = 6;
+const DARK_ALTAR: u32 = 7;
+const BRIGHT_ALTAR: u32 = 8;
 
 /// A fixture as it's stored: a row of `fixture_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -40,15 +43,16 @@ pub struct FixtureRecord {
     pub class: u32,
     /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, 3 for the
     /// crystal that sells one, 4 for a lifestone, 5 for a chest with a lock,
-    /// and 6 for one that keeps what players put in.
+    /// 6 for one that keeps what players put in, 7 for an altar that makes Player
+    /// Killers, and 8 for one that takes that away.
     pub kind: u32,
     pub name: String,
-    /// What the client shows when a player examines a sign.
+    /// What the client shows when a player examines a sign or an altar.
     pub text: String,
     pub setup: u32,
     /// Without the 0x06000000 that such IDs start with.
     pub icon: u32,
-    /// How doors, crystals, lifestones and chests move. 0 for the others, which don't.
+    /// How doors, crystals, lifestones, altars and chests move. 0 for the others, which don't.
     pub motions: u32,
     pub value: u32,
     pub burden: u32,
@@ -78,6 +82,7 @@ pub(crate) enum Kind {
     Crystal(Offer),
     /// Whoever uses it comes back to it.
     Lifestone,
+    Altar(Altar),
     Chest(Chest),
 }
 
@@ -89,6 +94,7 @@ impl Kind {
             Self::Door | Self::Lifestone => Some(2.0),
             Self::Crystal(_) => Some(3.0),
             Self::Chest(_) => Some(1.0),
+            Self::Altar(_) => Some(5.0),
             Self::Sign | Self::House(_) => None,
         }
     }
@@ -117,7 +123,8 @@ impl Fixture {
             Kind::House(grounds) => grounds.as_ref().map(|it| it.house),
             Kind::Crystal(offer) => Some(offer.number),
             Kind::Chest(Chest::Storage { house }) => *house,
-            Kind::Sign | Kind::Door | Kind::Lifestone | Kind::Chest(Chest::Treasure(_)) => None,
+            Kind::Sign | Kind::Door | Kind::Lifestone | Kind::Altar(_) => None,
+            Kind::Chest(Chest::Treasure(_)) => None,
         }
     }
 }
@@ -137,6 +144,8 @@ impl FixtureRecord {
             }),
             CRYSTAL => Kind::Crystal(self.house?.offer(definitions)?),
             LIFESTONE => Kind::Lifestone,
+            DARK_ALTAR => Kind::Altar(Altar::BaelZharon),
+            BRIGHT_ALTAR => Kind::Altar(Altar::Asheron),
             CHEST => Kind::Chest(Chest::Treasure(self.chest?.chest(definitions)?)),
             // `World::load_fixtures` knows in which house it is.
             STORAGE => Kind::Chest(Chest::Storage { house: None }),
@@ -168,6 +177,9 @@ impl FixtureRecord {
 /// The lifestone and Pathwarden Thorolf's chest in Holtburg, and Evensong Settlement, east
 /// of there: 8 cottages, each with its door, its crystal and its chest, and a sign.
 /// Everything about them is from retail captures of January 2017.
+///
+/// The altars and the lifestone of Hotel Swank, too. The captures have the same altars in
+/// other places, and where these stand is from ACE-World.
 ///
 /// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> Vec<FixtureRecord> {
@@ -403,6 +415,44 @@ pub fn temporary() -> Vec<FixtureRecord> {
             0x1020,
         )
     });
+    let altar = |class, kind, name, setup| plain(class, kind, name, setup, 0x134F);
+    fixtures.push(FixtureRecord {
+        id: 0x7018_A10B,
+        text: "Using this altar will convert you into one of Bael'Zharon's Chosen, a Player Killer, freeing you from the protection of Asheron's magic.  This means that you can attack others freed in this manner, and they can attack you.  Be warned: returning to Asheron's protection is difficult.".into(),
+        motions: 0x0900_002E,
+        burden: 50,
+        cell: 0x018A_02BE,
+        x: 13.4576,
+        y: -50.9505,
+        z: 6.005,
+        qw: -0.398549,
+        qz: -0.917147,
+        ..altar(854, DARK_ALTAR, "Altar of Bael'Zharon", 0x0200_0359)
+    });
+    fixtures.push(FixtureRecord {
+        id: 0x7018_A10C,
+        text: "Using this altar will let you become one of Asheron's Favored again, a Non-Player Killer protected by Asheron himself -- but to complete the process, you may not have killed anyone for 15 minutes beforehand.".into(),
+        motions: 0x0900_002D,
+        burden: 100,
+        cell: 0x018A_02BE,
+        x: 9.04588,
+        y: -46.2924,
+        z: 6.005,
+        qw: 0.373164,
+        qz: 0.927765,
+        ..altar(855, BRIGHT_ALTAR, "Altar of Asheron", 0x0200_034E)
+    });
+    fixtures.push(FixtureRecord {
+        id: 0x7018_A0D7,
+        motions: 0x0900_0026,
+        cell: 0x018A_0289,
+        x: 130.0,
+        y: -80.0,
+        z: 0.005,
+        qw: 1.0,
+        qz: 0.0,
+        ..plain(509, LIFESTONE, "Life Stone", 0x0200_02EE, 0x1355)
+    });
     fixtures.push(sign);
     fixtures.sort_by_key(|fixture| fixture.id);
     fixtures
@@ -411,7 +461,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
 /// The columns of `fixture_definitions`, apart from `temporary`.
 const DEFINITIONS: [(&str, Column); 9] = [
     ("class", CLASS),
-    ("kind", Column::Number(SIGN, STORAGE)),
+    ("kind", Column::Number(SIGN, BRIGHT_ALTAR)),
     ("name", Column::Name),
     ("text", Column::Text),
     ("setup", ANY),
@@ -507,7 +557,7 @@ mod tests {
             |it| it.id = 0x5000_0001, // A player's
             |it| it.id = 0x8000_0000, // An item's
             |it| it.class = MAX_CLASS + 1,
-            |it| it.kind = 7,
+            |it| it.kind = 9,
             |it| it.name = String::new(),
             |it| it.name = "a".repeat(MAX_NAME_LENGTH + 1),
             |it| it.text = "a\nb".into(),
@@ -525,5 +575,25 @@ mod tests {
             ..crystal
         };
         assert_eq!(without.fixture(&items), None);
+    }
+
+    /// The last client's `client_cell_1.dat` has other numbers for the rooms of Hotel Swank
+    /// than ACE-World. These are the only rooms there that contain the coordinates. ACE
+    /// looks them up in the same way (`WorldObject.AdjustDungeonCells`). With the wrong
+    /// ones, players see nothing at all.
+    #[test]
+    fn everything_in_hotel_swank_is_in_the_room_that_clients_have_there() {
+        let fixtures = temporary().into_iter().map(|it| (it.id, it.cell));
+        let mut rooms: Vec<_> = fixtures.filter(|(_, cell)| cell >> 16 == 0x018A).collect();
+        let [_, _, way_in, way_out] = crate::portals::temporary();
+        rooms.extend([(way_in.id, way_in.to_cell), (way_out.id, way_out.cell)]);
+        let expected = [
+            (0x7018_A0D7, 0x018A_0289), // The lifestone
+            (0x7018_A10B, 0x018A_02BE), // The altars
+            (0x7018_A10C, 0x018A_02BE),
+            (0x7A9B_4F00, 0x018A_0273), // Where players arrive
+            (0x7018_A0F0, 0x018A_029C), // The way out
+        ];
+        assert_eq!(rooms, expected);
     }
 }

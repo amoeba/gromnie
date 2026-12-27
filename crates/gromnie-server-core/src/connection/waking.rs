@@ -20,6 +20,7 @@ impl Connection {
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let casting = self.casting.as_ref().map(|it| it.time_left(now));
         let attuning = self.attuning.as_ref().map(|it| it.time_left(now));
+        let praying = self.praying.as_ref().map(|it| it.time_left(now));
         let recalling = self.recalling.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
@@ -36,6 +37,7 @@ impl Connection {
             .chain(turning)
             .chain(reading)
             .chain(attuning)
+            .chain(praying)
             .chain(recalling)
             .chain(casting);
         let actions = actions.chain(errand).chain(earned);
@@ -91,6 +93,10 @@ impl Connection {
         let attuning = self.attuning.take_if(|it| it.time_left(now).is_zero());
         if let Some(attuning) = attuning {
             outputs.extend(self.finish_attuning(&attuning).await);
+            return outputs;
+        }
+        if let Some(praying) = self.praying.take_if(|it| it.time_left(now).is_zero()) {
+            outputs.extend(self.finish_praying(&praying).await);
             return outputs;
         }
         let recalling = self.recalling.take_if(|it| it.time_left(now).is_zero());

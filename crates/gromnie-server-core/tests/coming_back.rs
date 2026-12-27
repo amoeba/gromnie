@@ -212,7 +212,7 @@ async fn moving_while_another_connection_logs_in_counts() {
 
 #[tokio::test]
 async fn a_character_comes_back_to_the_cave_that_a_portal_took_it_to() {
-    let [cave, _] = temporary();
+    let [cave, ..] = temporary();
     let near = gromnie_server_core::portals::PortalRecord {
         cell: HOLTBURG,
         x: START[0] + 4.0,

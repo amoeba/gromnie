@@ -11,7 +11,7 @@ use crate::movement::Position;
 
 impl Session {
     /// Returns the number of the change.
-    fn set_killer_status(&mut self, status: KillerStatus) -> u8 {
+    pub(super) fn set_killer_status(&mut self, status: KillerStatus) -> u8 {
         self.avatar.killer_status = status;
         self.killer_changes = self.killer_changes.wrapping_add(1);
         self.killer_changes
