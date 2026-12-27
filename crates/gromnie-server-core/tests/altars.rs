@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ObjectDescriptionFlag,
-    PropertyInt, PropertyString, S2CMessage, Sound, WeenieError, WeenieErrorWithString,
+    AttackHeight, ChatFragmentType, CombatMode, Command, GameAction, GameEvent,
+    ObjectDescriptionFlag, PropertyInt, PropertyString, S2CMessage, Sound, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemSetAppraiseInfo, ItemUseDone,
@@ -334,6 +335,48 @@ async fn only_one_player_at_a_time_uses_an_altar() {
     ari.wake().await; // 10 seconds later
     ari.pushed();
     assert_eq!(pray(&mut ari, BAEL_ZHARON).await, [Moves(BAEL_ZHARON, 2)]);
+}
+
+/// As in ACE, they stay ready to fight, and finish the swing that they began.
+#[tokio::test]
+async fn nobody_attacks_meanwhile() {
+    let place = Place::new();
+    let (mut ari, _) = place.come("Ari").await;
+    let (mut bo, bo_id) = place.come("Bo").await;
+    turn(&mut ari, BAEL_ZHARON).await;
+    turn(&mut bo, BAEL_ZHARON).await;
+    let mode = [CombatMode::MELEE.bits()];
+    ari.send(action(GameAction::CombatChangeCombatMode, &mode))
+        .await;
+    let attack = [bo_id, AttackHeight::High as u32, 0.0f32.to_bits()];
+    let attack = action(GameAction::CombatTargetedMeleeAttack, &attack);
+    let count = |received: &[Received], kind: GameEvent| events(received, kind as u32).len();
+    let blows = |received: &[Received]| {
+        count(received, GameEvent::CombatHandleAttackerNotificationEvent)
+            + count(
+                received,
+                GameEvent::CombatHandleEvasionAttackerNotificationEvent,
+            )
+    };
+    ari.send(attack.clone()).await;
+    let pass = |player: &mut Player| {
+        let mut received = Vec::new();
+        for _ in 0..5 {
+            place.server.wait(1);
+            place.server.world.expire(place.server.now());
+            received.extend(player.pushed());
+        }
+        received
+    };
+    assert!(blows(&pass(&mut ari)) > 1, "it goes on");
+
+    pray(&mut ari, ASHERON).await;
+    let refused = ari.send(attack).await;
+    assert_eq!(told(&refused), [Mistake(WeenieError::YoureTooBusy)]);
+    assert_eq!(count(&refused, GameEvent::CombatHandleAttackDoneEvent), 1);
+    assert!(blows(&pass(&mut ari)) <= 1);
+    let answer = told(&ari.wake().await);
+    assert!(answer.contains(&Reads(RETURNED.into())), "{answer:?}");
 }
 
 #[tokio::test]

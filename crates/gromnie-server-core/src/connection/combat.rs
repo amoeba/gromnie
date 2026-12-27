@@ -96,7 +96,7 @@ impl Connection {
             return Vec::new();
         };
         // As in ACE (`HandleActionTargetedMeleeAttack`)
-        if self.healing.is_some() {
+        if self.healing.is_some() || self.praying.is_some() {
             let mut outputs = self.build_error(WeenieError::YoureTooBusy);
             outputs.extend(self.build_fight(Fight::Done(None)));
             return outputs;

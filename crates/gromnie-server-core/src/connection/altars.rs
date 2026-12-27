@@ -43,6 +43,8 @@ impl Connection {
         };
         let mut outputs = match presence.use_altar(now, fixture) {
             Ok(()) => {
+                // As in ACE, where being busy ends an attack, but not the stance.
+                presence.stop_attacking();
                 self.praying = Some(Praying {
                     altar,
                     ends_at: now + altar.time(),
