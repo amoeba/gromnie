@@ -73,7 +73,7 @@ impl Session {
 
     /// Do what's due with the next arrow. Returns whether it's in the hand now.
     fn go_on_nocking(&mut self, now: f64) -> bool {
-        if self.body.state().motion.stance != Stance::Bow {
+        if self.is_falling() || self.body.state().motion.stance != Stance::Bow {
             self.put_arrow_away();
             return false;
         }
@@ -100,7 +100,7 @@ impl Session {
             && let Some(arrows) = self.arrows().map(|arrows| arrows.id)
         {
             self.nocking = Nocking::Nocked(arrows);
-            if let Some(state) = self.body.end_pose() {
+            if let Some(state) = self.body.end_reload() {
                 self.tell_own(Fight::Stance {
                     state,
                     is_forced: false,
@@ -126,5 +126,118 @@ impl State {
         for (id, announced, here) in nocked {
             self.tell_near([announced, here], Some(id));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use asheron_rs::enums::{CombatMode, DamageType};
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::items::definitions::temporary;
+    use crate::items::{Stack, WORN};
+    use crate::movement::Forward;
+    use crate::store::Played;
+    use crate::world::player_deaths::Blow;
+    use crate::world::{Presence, Sighting, World};
+
+    const ARROWS: u32 = 0x8000_0002;
+    /// They put the arrow on the bow then.
+    const RELOADING: f64 = 0.6;
+    const READY: f64 = 1.2;
+
+    fn enter(world: &Arc<World>, id: u32) -> Presence {
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+        let setup = CharacterSetup::default();
+        let played = Played::default();
+        let mut player = world.enter(0.0, fellow, setup, id.to_string(), stats, played);
+        player.finish_loading(0.0);
+        player.look(0.0);
+        player
+    }
+
+    fn worn(id: u32, class: u32, slots: EquipMask) -> Item {
+        let definition = temporary().into_iter().find(|it| it.class == class);
+        Item {
+            id,
+            stack: Stack::new(definition.unwrap(), 1).unwrap(),
+            container: WORN,
+            place: slots.bits(),
+        }
+    }
+
+    /// Player 1, who starts to raise a bow at 0.
+    fn archer(world: &Arc<World>) -> Presence {
+        let archer = enter(world, 1);
+        archer.hold(&[
+            worn(0x8000_0001, TRAINING_SHORTBOW, EquipMask::MISSILE_WEAPON),
+            worn(ARROWS, TRAINING_ARROW, EquipMask::AMMUNITION),
+        ]);
+        archer.change_stance(0.0, CombatMode::MISSLE);
+        archer
+    }
+
+    fn forward(world: &World) -> Option<Forward> {
+        world.lock().sessions[&1].body.state().motion.forward
+    }
+
+    fn nocks(archer: &mut Presence, now: f64) -> bool {
+        let seen = archer.look(now);
+        seen.contains(&Sighting::Fight(Fight::Nocked(ARROWS)))
+    }
+
+    #[test]
+    fn the_dead_do_not_reload() {
+        for died_at in [0.1, RELOADING] {
+            let world = Arc::new(World::new());
+            let mut archer = archer(&world);
+            world.expire(died_at);
+            let blow = Blow {
+                by: 9,
+                name: "Tan Rat",
+                kind: DamageType::SLASHING,
+                is_critical: false,
+            };
+            world.lock().hurt_player(died_at, 1, u32::MAX, &blow);
+            for now in [RELOADING, 1.05] {
+                world.expire(now);
+                assert_eq!(forward(&world), Some(Forward::Dead), "{died_at}");
+                assert!(!nocks(&mut archer, now), "{died_at}");
+            }
+        }
+    }
+
+    /// Healing and crafting have gestures of their own, which end other poses.
+    #[test]
+    fn an_archer_who_does_something_else_meanwhile_stops_reloading() {
+        let world = Arc::new(World::new());
+        let mut archer = archer(&world);
+        world.expire(RELOADING);
+        assert!(matches!(forward(&world), Some(Forward::Reload(_))));
+        archer.clap(RELOADING).unwrap();
+        world.expire(READY);
+        assert!(nocks(&mut archer, READY));
+        assert_eq!(forward(&world), None);
+    }
+
+    #[test]
+    fn whoever_logs_off_puts_the_arrow_away() {
+        let world = Arc::new(World::new());
+        let mut watcher = enter(&world, 2);
+        let archer = archer(&world);
+        world.expire(RELOADING);
+        world.expire(READY);
+        let holds = |it: &Sighting| matches!(it, Sighting::Holds(held) if held.item.id == ARROWS);
+        assert!(watcher.look(READY).iter().any(holds));
+        archer.log_off(READY).unwrap();
+        let seen = watcher.look(READY);
+        assert!(seen.contains(&Sighting::PutAway(ARROWS)), "{seen:?}");
     }
 }

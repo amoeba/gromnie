@@ -1411,11 +1411,18 @@ impl Body {
         own
     }
 
-    /// Stop eating, reading or reloading, unless the character does something else
-    /// already. Returns the same.
+    /// Stop eating or reading, unless the character does something else already. Returns
+    /// the same.
     pub(crate) fn end_pose(&mut self) -> Option<Snapshot> {
         // Its client goes on even if a teleport stopped it for everyone else.
         self.poses.then(|| self.take_pose(None))
+    }
+
+    /// Stop reloading. Gestures and jumps end other poses early, but the character would go
+    /// on with this. Returns the same as `end_pose`.
+    pub(crate) fn end_reload(&mut self) -> Option<Snapshot> {
+        let reloads = matches!(self.state.motion.forward, Some(Forward::Reload(_)));
+        (reloads || self.poses).then(|| self.take_pose(None))
     }
 
     fn take_pose(&mut self, forward: Option<Forward>) -> Snapshot {
