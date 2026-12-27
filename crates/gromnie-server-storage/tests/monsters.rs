@@ -115,8 +115,8 @@ async fn the_operator_can_change_what_monsters_leave() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE monster_drops SET most = 9, temporary = 0 WHERE class = {0};
-             INSERT INTO monster_drops (class, item, least, most) VALUES ({0}, 258, 2, 2), ({1}, 314, 1, 1);",
+            "UPDATE monster_drops SET most = 9, temporary = 0 WHERE class = {0} AND item = 273;
+             INSERT INTO monster_drops (class, item, least, most, own_values) VALUES ({0}, 258, 2, 2, ''), ({1}, 314, 1, 1, 'damage=5');",
             first.class, second.class
         ))
         .unwrap();
@@ -125,10 +125,15 @@ async fn the_operator_can_change_what_monsters_leave() {
         item,
         least: amount,
         most: amount,
+        own_values: String::new(),
     };
     first.drops[0].most = 9;
     first.drops.insert(0, drop(258, 2));
-    second.drops.push(drop(314, 1));
+    let own_values = "damage=5".into();
+    second.drops.push(DropRecord {
+        own_values,
+        ..drop(314, 1)
+    });
     assert_eq!(monsters(&dir.open()).await, [first, second]);
 }
 
@@ -154,6 +159,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_attacks SET variance = 1.1",
         "UPDATE monster_drops SET least = 0",
         "UPDATE monster_drops SET most = 65536",
+        "UPDATE monster_drops SET own_values = NULL",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }

@@ -386,10 +386,14 @@ impl Definition {
     }
 }
 
+/// What Drudge Skulkers leave, see `monsters`.
+pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
+pub(crate) const WAR_AXE: u32 = 31769;
+
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 50] {
+pub(crate) fn temporary() -> [Definition; 52] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -902,6 +906,52 @@ pub(crate) fn temporary() -> [Definition; 50] {
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
             )
         },
+        // What monsters leave has values of its own. Where those replace the ones here, these
+        // are from ACE World. Of the girth's colors, only these give the palettes that the
+        // one in the captures had.
+        clothing(
+            0x1000_0041,
+            39,
+            1.0,
+            Definition {
+                value: 1350,
+                burden: 466,
+                coverage: Some(CoverageMask::ABDOMEN.bits()),
+                ..protecting(
+                    100,
+                    [1.2, 1.0, 0.8, 0.6, 0.6, 0.5, 0.4],
+                    wearable(
+                        CHAINMAIL_GIRTH,
+                        "Chainmail Girth",
+                        ItemType::ARMOR,
+                        EquipMask::ABDOMEN,
+                        0x12EE,
+                        0x0200_00D7,
+                    ),
+                )
+            },
+        ),
+        // TODO: retail's also had a palette and textures.
+        Definition {
+            value: 360,
+            burden: 700,
+            damage: Some(11),
+            damage_variance: Some(0.93),
+            damage_type: Some(DamageType::SLASHING.bits()),
+            weapon_skill: Some(SkillId::HeavyWeapons as u32),
+            weapon_time: Some(60),
+            weapon_type: Some(WeaponType::Axe as u32),
+            combat_use: Some(CombatUse::Melee as u8),
+            hooks: Some(HookType::WALL.bits().into()),
+            ..wearable(
+                WAR_AXE,
+                "War Axe",
+                ItemType::MELEE_WEAPON,
+                EquipMask::MELEE_WEAPON,
+                0x254F,
+                0x0200_0126,
+            )
+        },
         // TODO: retail's also had palettes, textures and parts. The bow's time is from ACE
         // World, which says that it weighs 400.
         Definition {
@@ -1260,7 +1310,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
     )
 }
 

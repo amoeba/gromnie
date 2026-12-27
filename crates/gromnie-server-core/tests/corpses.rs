@@ -8,11 +8,11 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage,
-    WeenieError,
+    AttackHeight, CombatMode, GameAction, GameEvent, MaterialType, PropertyInt, PropertyString,
+    S2CMessage, WeenieError,
 };
 use asheron_rs::messages::s2c::ItemCreateObject;
-use common::examining::{Seen, examine};
+use common::examining::{Seen, appraise, examine};
 use common::items::{
     DAGGER, HAND, PYREAL, SACK, SPAWN, Test, Told, action, merge, put, read, split, stand_at, told,
     wear,
@@ -132,7 +132,8 @@ const DONE: Told = Told::Used(WeenieError::None);
 
 #[tokio::test]
 async fn a_player_loots_what_they_killed() {
-    let monster = prey();
+    let mut monster = prey();
+    monster.drops.truncate(1); // The coins
     let test = world(vec![monster.clone()]).await;
     let mut ari = test.play().await;
     enter(&mut ari).await;
@@ -178,6 +179,7 @@ fn with_drops(drops: &[(u32, u32)]) -> MonsterRecord {
         item: *item,
         least: *amount,
         most: *amount,
+        own_values: String::new(),
     });
     MonsterRecord {
         drops: drops.collect(),
@@ -464,4 +466,56 @@ async fn nothing_stays_in_the_store_after_a_failed_opening() {
         .await
         .unwrap();
     assert_eq!(test.store.inner.list_items(corpse).await.unwrap(), []);
+}
+
+/// Retail rolled what they left. These two are from captures.
+#[tokio::test]
+async fn skulkers_leave_items_with_workmanship() {
+    let monster = prey();
+    let test = world(vec![monster.clone()]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, monster.id).await.object_id.0;
+    let opened = ari.send(use_object(corpse)).await;
+    let opcode = S2CMessage::ItemCreateObject as u32;
+    let items = opened.iter().filter(|(other, _)| *other == opcode);
+    let items = items.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let items: Vec<_> = items
+        .map(|it| (it.object_id.0, it.weenie_description))
+        .collect();
+    let shown = items
+        .iter()
+        .map(|(_, it)| (&*it.name, it.value, it.workmanship, it.material.clone()));
+    let expected = [
+        (
+            "Chainmail Girth",
+            Some(2030),
+            Some(3.0),
+            Some(MaterialType::Steel),
+        ),
+        ("War Axe", Some(583), Some(5.0), Some(MaterialType::Pine)),
+    ];
+    assert_eq!(
+        shown.skip(1).collect::<Vec<_>>(),
+        expected,
+        "after the coins"
+    );
+
+    // They stay as they are for whoever takes them.
+    let [_, (girth, _), (axe, _)] = &items[..] else {
+        panic!("{items:?}");
+    };
+    for item in [*girth, *axe] {
+        ari.send(put(item, test.ari, 0)).await;
+        assert!(test.has().await.contains(&(item, 1, 0)));
+    }
+    let info = appraise(&mut ari, *girth).await;
+    let ints = info.int_properties.unwrap().table;
+    assert_eq!(ints[&PropertyInt::ArmorLevel], 130);
+    assert_eq!(ints[&PropertyInt::ItemWorkmanship], 3);
+    let info = appraise(&mut ari, *axe).await;
+    let weapon = info.weapon_profile.unwrap();
+    assert_eq!((weapon.damage, weapon.variance as f32), (16, 0.93));
+    let ints = info.int_properties.unwrap().table;
+    assert_eq!(ints[&PropertyInt::ItemWorkmanship], 5);
 }

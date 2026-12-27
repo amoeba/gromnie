@@ -344,6 +344,8 @@ mod tests {
             "Pants",
             "Shoes",
             "Brogord's Axe",
+            "Chainmail Girth",
+            "War Axe",
             "Training Shortbow",
             "Training Wand",
             "Foci of Enchantment",

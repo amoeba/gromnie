@@ -1282,6 +1282,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("spells", "loss"),
         ("monster_definitions", "falls_for"),
         ("recipes", "failed_text"),
+        ("monster_drops", "own_values"),
     ];
     for (table, column) in columns {
         let dir = TempDir::new(table);

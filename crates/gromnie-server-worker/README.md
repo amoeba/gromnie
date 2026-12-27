@@ -216,7 +216,9 @@ Monsters work the same way as NPCs, with `monster_definitions` and `monster_plac
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
 NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
 doesn't fight back. `monster_drops` has what each class leaves in its corpse: from `least`
-to `most` of an `item`, by its class. `experience` is what killing one gives, all in all, and `respawn` is
+to `most` of an `item`, by its class. `own_values` makes such an item different from others of
+its class, in the same way as in `items`. It's empty for all others, and only works if
+`most` is 1. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
 `magic_defense` is how good it is at resisting spells. `height` is that of its setup in
 meters, before `scale`, and bolts fly to the middle of it.
