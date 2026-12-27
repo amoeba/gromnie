@@ -8,7 +8,7 @@ use tokio::sync::OnceCell;
 
 use super::examine::roll;
 use super::fights::{self, Fight, MAX_WAITING};
-use super::flights::{Flying, Throw};
+use super::flights::{Flying, Load, Throw};
 use super::healing::{HEALTH, MANA};
 use super::player_deaths::Blow;
 use super::{Presence, Session, State, World};
@@ -21,9 +21,9 @@ use crate::store::{Store, StoreError};
 
 /// How fast characters turn, in radians per second: `TurnRight` in the motion table of
 /// characters (0x09000001 in client_portal.dat).
-const TURNING_SPEED: f64 = 1.5;
+pub(super) const TURNING_SPEED: f64 = 1.5;
 /// Someone who has to turn less than this already faces the target.
-const FACING: f64 = 0.01;
+pub(super) const FACING: f64 = 0.01;
 
 /// Mana for a spell that fizzles, as in ACE and GDLE.
 const FIZZLE_COST: u32 = 5;
@@ -327,7 +327,7 @@ impl Presence {
                     bolt,
                     skill: cast.skill,
                 };
-                state.launch(now, &here, throw)
+                state.launch(now, &here, Load::Bolt(throw))
             });
             let gone = Landing::Failed(WeenieError::TargetNotAcquired);
             return launched.map_or(gone, Landing::Launched);

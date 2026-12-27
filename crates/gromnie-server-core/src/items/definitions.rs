@@ -124,6 +124,10 @@ pub struct Definition {
     pub weapon_time: Option<u32>,
     /// `WeaponType`, which players see when they examine it.
     pub weapon_type: Option<u32>,
+    /// What a bow multiplies the damage of its arrows by.
+    pub damage_factor: Option<f32>,
+    /// How fast it shoots them, in m/s.
+    pub missile_speed: Option<f32>,
     /// `AmmoType`: what it shoots, or what it is if something else shoots it.
     pub ammunition_type: Option<u16>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
@@ -154,7 +158,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 56] = [
+const COLUMNS: [(&str, Column); 58] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -201,6 +205,8 @@ const COLUMNS: [(&str, Column); 56] = [
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
     ("weapon_type", Column::OptionalNumber),
+    ("damage_factor", Column::OptionalLength),
+    ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
@@ -313,6 +319,18 @@ impl Definition {
         })
     }
 
+    /// What it does when it's shot, and the kind of damage. `None` for anything else than
+    /// ammunition.
+    pub(crate) fn missile_damage(&self) -> Option<(Damage, DamageType)> {
+        let damage = Damage {
+            most: self.damage? as f32,
+            variance: self.damage_variance?,
+        };
+        let kind = DamageType::from_bits(self.damage_type?)?;
+        let is_ammunition = self.slots == Some(EquipMask::AMMUNITION.bits());
+        is_ammunition.then_some((damage, kind))
+    }
+
     /// What more than one are called. Without a plural of their own, retail's server
     /// only added an s, also to "The Story of the Lost Sisters". ACE adds "es" there.
     pub(crate) fn plural(&self) -> String {
@@ -371,6 +389,8 @@ impl Definition {
             number(self.weapon_skill),
             number(self.weapon_time),
             number(self.weapon_type),
+            length(self.damage_factor),
+            length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
             number(self.armor),
             length(self.armor_slashing),
@@ -437,6 +457,8 @@ pub(crate) fn temporary() -> [Definition; 50] {
         weapon_skill: None,
         weapon_time: None,
         weapon_type: None,
+        damage_factor: None,
+        missile_speed: None,
         ammunition_type: None,
         armor: None,
         armor_slashing: None,
@@ -902,12 +924,20 @@ pub(crate) fn temporary() -> [Definition; 50] {
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
             )
         },
-        // TODO: retail's also had palettes, textures and parts. The bow's time is from ACE
-        // World, which says that it weighs 400.
+        // TODO: retail's also had palettes, textures and parts. ACE World says that
+        // the bow weighs 400, and that it doesn't change the damage of its arrows. What an
+        // arrow does is from there too.
         Definition {
             value: 25,
             burden: 100,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
             weapon_time: Some(40),
+            weapon_type: Some(WeaponType::Bow as u32),
+            damage_factor: Some(0.8),
+            missile_speed: Some(22.5),
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             ..wearable(
@@ -924,6 +954,9 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 1,
             burden: 7,
             max_stack: 1000,
+            damage: Some(9),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
             combat_use: Some(CombatUse::Ammo as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             ..wearable(
@@ -1260,7 +1293,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
     )
 }
 
