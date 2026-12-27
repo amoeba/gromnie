@@ -126,6 +126,8 @@ fn stance_mode(stance: Stance) -> StanceMode {
     match stance {
         Stance::Peace => StanceMode::NonCombat,
         Stance::BareHands => StanceMode::HandCombat,
+        Stance::OneHanded => StanceMode::SwordCombat,
+        Stance::OneHandedAndShield => StanceMode::SwordShieldCombat,
     }
 }
 

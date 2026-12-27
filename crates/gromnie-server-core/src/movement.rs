@@ -12,7 +12,7 @@
 
 use std::io::Cursor;
 
-use asheron_rs::enums::HoldKey;
+use asheron_rs::enums::{CombatMode, HoldKey};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::RawMotionState;
 
@@ -366,11 +366,22 @@ pub(crate) enum Stance {
     #[default]
     Peace,
     BareHands,
+    /// With a weapon in one hand
+    OneHanded,
+    OneHandedAndShield,
 }
 
 impl Stance {
     pub(crate) fn fights(self) -> bool {
         self != Self::Peace
+    }
+
+    /// What the client calls it.
+    pub(crate) fn mode(self) -> CombatMode {
+        match self {
+            Self::Peace => CombatMode::NON_COMBAT,
+            Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => CombatMode::MELEE,
+        }
     }
 }
 
