@@ -59,7 +59,7 @@ async fn repeated_logins_are_checked_once() {
     for (password, right) in [("wrong", false), ("pw", true)] {
         checks.store(0, Ordering::Relaxed);
         let mut bob = server.connect("bob");
-        bob.conn = bob.conn.with_passwords(passwords.clone());
+        *bob.conn = bob.conn.with_passwords(passwords.clone());
         for _ in 0..20 {
             bob.send(login_request_with("bob", password)).await;
         }

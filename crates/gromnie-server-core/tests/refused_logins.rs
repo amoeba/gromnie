@@ -46,7 +46,7 @@ fn size(datagrams: &[Vec<u8>]) -> usize {
 async fn a_wrong_password_gets_an_explanation() {
     let (server, passwords, checks) = server().await;
     let mut bob = server.connect("bob");
-    bob.conn = bob.conn.with_passwords(passwords);
+    *bob.conn = bob.conn.with_passwords(passwords);
 
     // Anyone can send a login from someone else's address. So the server says
     // no more than for the right password, until the client answers.
@@ -76,7 +76,7 @@ async fn a_wrong_password_gets_an_explanation_without_a_world_port() {
     let usual_answer = right.handle_datagram(&login).await;
 
     let mut bob = server.connect("bob");
-    bob.conn = bob.conn.without_world_port().with_passwords(passwords);
+    *bob.conn = bob.conn.without_world_port().with_passwords(passwords);
     let told = bob.send(login_request_with("bob", "wrong")).await;
     assert_eq!(told, [(BOOTED, string_bytes(WRONG_PASSWORD))]);
 
@@ -99,7 +99,7 @@ async fn a_ticket_is_not_a_password() {
     let (server, passwords, checks) = server().await;
     for account in ["bob", "new"] {
         let mut player = server.connect(account);
-        player.conn = player.conn.with_passwords(passwords.clone());
+        *player.conn = player.conn.with_passwords(passwords.clone());
         assert_eq!(player.send(ticket(account)).await, []);
         let told = player.send(connect_response()).await;
         // ID_CHAR_ERROR_ACCOUNT_INVALID
@@ -132,7 +132,7 @@ async fn a_wrong_password_does_not_affect_who_is_logged_in() {
 async fn a_ticket_does_not_affect_who_logs_in_without_a_password() {
     let server = Server::new();
     let mut player = server.connect("new");
-    player.conn = player.conn.without_world_port();
+    *player.conn = player.conn.without_world_port();
     let empty = PacketSealer::default().seal(&login_request_with("new", ""));
     let answer = player.conn.handle_datagram(&empty).await;
     assert_eq!(player.conn.handle_datagram(&empty).await, answer);
