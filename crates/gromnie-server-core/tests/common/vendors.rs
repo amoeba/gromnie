@@ -88,7 +88,7 @@ pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> Stri
     let before = test.has().await;
     let received = player.send(message).await;
     let kinds: Vec<u32> = received.iter().map(event).collect();
-    let failed = S2CMessage::CharacterServerSaysAttemptFailed as u32;
+    let failed = GameEvent::CharacterServerSaysAttemptFailed as u32;
     assert_eq!(kinds, [REASON, failed, USED]);
     assert_eq!(
         told(&received[1..2]),
