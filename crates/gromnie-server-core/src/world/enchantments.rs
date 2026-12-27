@@ -208,6 +208,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fellows_see_the_highest_vitals_after_a_death_that_is_not_stored() {
+        let (world, player) = player();
+        let mut stats = CharacterStats::new();
+        stats.level = 5;
+        world.lock().earned.entry(1).or_default().die(true);
+        player.set_stats(0.0, &stats);
+        player.update(0.0, Fellow::new(1, "Ari", &stats));
+        let state = world.lock();
+        let highest = state.sessions[&1].details.traits.max_vitals;
+        assert!(highest[1] < stats.max_vital(1));
+        assert_eq!(state.fellowships.max_vitals_of(1), Some(highest));
+    }
+
     #[tokio::test]
     async fn imperil_takes_armor_for_a_minute() {
         let store = MemoryStore::new().with_monsters(monsters().to_vec());

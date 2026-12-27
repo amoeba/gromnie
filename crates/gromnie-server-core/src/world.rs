@@ -1292,6 +1292,8 @@ impl Presence {
         if let Some(mut state) = self.world() {
             if let Some(session) = state.sessions.get_mut(&self.character) {
                 session.member.level = fellow.level;
+                // The store may not know yet that the character died.
+                fellow.max_vitals = session.details.traits.max_vitals;
                 fellow.vitals = session.details.traits.vitals;
             }
             state
