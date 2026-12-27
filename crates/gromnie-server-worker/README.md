@@ -205,7 +205,8 @@ see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of
 NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
 doesn't fight back. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
-`magic_defense` is how good it is at resisting spells.
+`magic_defense` is how good it is at resisting spells. `height` is that of its setup in
+meters, before `scale`, and bolts fly to the middle of it.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which
@@ -238,9 +239,10 @@ says: 2 is trained, 3 is specialized. `place` is also the order on their first s
 bar. Changes to these apply to the next character that's created.
 
 `effect` says what casting the spell does: 1 heals the caster, 2 takes health from a
-monster, and 3 also gives it to the caster. With 0, nobody can cast it. The other columns
+monster, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
+in `crates/gromnie-server-core/src/bolts.rs`. With 0, nobody can cast it. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
-meters, the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
+meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,
 `most`, `share` and `returns`). Changes need a restart. `name` is what players read.
 
