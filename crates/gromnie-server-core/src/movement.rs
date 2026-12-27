@@ -508,8 +508,8 @@ impl Reader<'_> {
         let mut cursor = Cursor::new(self.0);
         let raw = RawMotionState::read(&mut cursor).ok()?;
         self.0 = self.0.get(cursor.position() as usize..)?;
-        // The stance doesn't matter, as others always see the same one. Each
-        // direction also has a key and a speed. ACE ignores them, except for
+        // The stance is left out, as only the server decides that: `follow` keeps
+        // it. Each direction also has a key and a speed. ACE ignores them, except for
         // how fast the mouse turns the character.
         let RawMotionState {
             forward_command: forward,
@@ -1005,20 +1005,32 @@ impl Body {
     /// Swing at something. Returns what to tell its own client, and what to tell
     /// others, who also hear where it is.
     pub(crate) fn strike(&mut self) -> [Snapshot; 2] {
-        self.stand();
-        bump(&mut self.state.sequences.movement);
-        bump(&mut self.state.sequences.position);
-        self.told = self.state.position;
-        self.needs_position = self.state.sequences.position;
+        self.stand_for_fight();
         self.state.gestures.skip();
         self.state.sequences.gestures = self.state.gestures.count();
         bump(&mut self.own_actions);
         [self.take_control(), self.state]
     }
 
+    /// Walk up to something to hit it. Returns the same as `strike`.
+    pub(crate) fn approach(&mut self) -> [Snapshot; 2] {
+        self.stand_for_fight();
+        self.state.run_rate = self.run_rate;
+        [self.take_control(), self.state]
+    }
+
+    /// Stop for something in a fight that others are told with where it is.
+    fn stand_for_fight(&mut self) {
+        self.stand();
+        bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.position);
+        self.told = self.state.position;
+        self.needs_position = self.state.sequences.position;
+    }
+
     /// The server says how the character moves now. Returns what to tell its client,
     /// with the numbers of the motion and the action.
-    pub(crate) fn take_control(&mut self) -> Snapshot {
+    fn take_control(&mut self) -> Snapshot {
         bump(&mut self.own_movement);
         bump(&mut self.state.sequences.server_control);
         let mut state = self.state;

@@ -71,8 +71,9 @@ pub(crate) enum Fight {
         /// Whether that isn't what the client asked for.
         is_forced: bool,
     },
-    /// The player's own character has to get closer to its target.
+    /// Someone has to get closer to their target.
     Approach {
+        by: u32,
         state: Snapshot,
         target: u32,
         at: Position,
@@ -127,11 +128,13 @@ impl Fight {
         match self {
             Self::Struck { target, .. } => monsters.contains(target),
             Self::Health { monster, .. } => monsters.contains(monster),
-            Self::Swing(strike) if strike.by != me => {
-                let Some(seen) = seen.get_mut(&strike.by) else {
+            Self::Swing(Strike { by, state, .. }) | Self::Approach { by, state, .. }
+                if *by != me =>
+            {
+                let Some(seen) = seen.get_mut(by) else {
                     return false;
                 };
-                let new = strike.state.sequences;
+                let new = state.sequences;
                 let ahead = new.movement.wrapping_sub(seen.told.movement);
                 // Otherwise it's from before they came into sight.
                 let is_news = (1..0x8000).contains(&ahead) && seen.gone_at.is_none();
@@ -334,12 +337,15 @@ impl State {
         if !here.can_strike(&there) {
             if !matches!(attack.stage, Stage::Approaching) {
                 attack.stage = Stage::Approaching;
-                let state = session.body.take_control();
-                session.tell_own(Fight::Approach {
+                let [own, others] = session.body.approach();
+                let approach = |state| Fight::Approach {
+                    by: id,
                     state,
                     target,
                     at: there,
-                });
+                };
+                session.tell_own(approach(own));
+                self.show_fight(&here, Some(id), &approach(others));
             }
             return false;
         }

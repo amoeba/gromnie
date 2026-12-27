@@ -128,7 +128,12 @@ impl Connection {
                 }
                 outputs
             }
-            Fight::Approach { state, target, at } => self.build_approach(&state, target, &at),
+            Fight::Approach {
+                by,
+                state,
+                target,
+                at,
+            } => self.build_approach(by, &state, target, &at),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::Began => self.build_event(
                 GameEvent::CombatHandleCommenceAttackEvent,

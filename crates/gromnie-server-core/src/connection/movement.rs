@@ -316,27 +316,32 @@ impl Connection {
         self.build_movement(id, MovementData::Type0(data))
     }
 
-    /// Have the client walk its own character up to something.
+    /// Have the client walk someone up to something.
     pub(super) fn build_approach(
         &mut self,
+        by: u32,
         state: &Snapshot,
         target: u32,
         at: &Position,
     ) -> Vec<Vec<u8>> {
-        let (id, _) = self.actor_identity();
         let data = describe_approach(state, target, at);
-        self.build_movement(id, MovementData::Type6(data))
+        self.build_fighter(by, state, MovementData::Type6(data))
     }
 
-    /// Show the client someone who swings. It knows where its own character is.
+    /// Show the client someone who swings.
     pub(super) fn build_swing(&mut self, strike: &Strike) -> Vec<Vec<u8>> {
-        let (id, _) = self.actor_identity();
-        let mut outputs = Vec::new();
-        if strike.by != id {
-            outputs.extend(self.build_position(strike.by, &strike.state));
-        }
         let data = describe_swing(strike);
-        outputs.extend(self.build_movement(strike.by, MovementData::Type0(data)));
+        self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
+    }
+
+    /// Tell the client how someone moves in a fight. It knows where its own character
+    /// is.
+    fn build_fighter(&mut self, by: u32, state: &Snapshot, data: MovementData) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        if self.actor_identity().0 != by {
+            outputs.extend(self.build_position(by, state));
+        }
+        outputs.extend(self.build_movement(by, data));
         outputs
     }
 

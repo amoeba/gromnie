@@ -353,8 +353,11 @@ async fn a_player_walks_up_to_what_is_out_of_reach() {
         ..dummy()
     };
     let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
     let (mut ari, id) = enter(&server, "ari").await;
-    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari.send(change_mode(CombatMode::MELEE)).await;
+    let stance = free_motions(&received, id)[0].object_movement_sequence;
+    let seen = free_motions(&bo.pushed(), id)[0].object_movement_sequence;
     let received = ari
         .send(attack(monster.id, AttackHeight::Medium, 0.0))
         .await;
@@ -375,6 +378,18 @@ async fn a_player_walks_up_to_what_is_out_of_reach() {
     ];
     assert_eq!(distances, [0.5, 0.1, 15.0, 15.0]);
     assert_eq!((how.animation_speed, how.desired_heading), (1.5, 0.0));
+    // As fast as 15 points in Run make them, though they haven't moved yet.
+    assert!((walk.my_run_rate - 1.1919).abs() < 1e-4);
+    assert_eq!(walk.object_movement_sequence, stance + 1);
+
+    // Everyone near sees that. They have their own numbers for it.
+    let received = bo.pushed();
+    let [MovementData::Type6(seen_walk)] = &motions(&received, id)[..] else {
+        panic!("{received:?}");
+    };
+    assert_eq!(seen_walk.object_movement_sequence, seen + 1);
+    assert_eq!(seen_walk.target.0, monster.id);
+    assert_eq!(seen_walk.my_run_rate, walk.my_run_rate);
     assert!(swings(&pass(&server, &mut ari, 1), id).is_empty());
 
     let there = [SPAWN[0], SPAWN[1] + 7.0, SPAWN[2]];
@@ -383,6 +398,7 @@ async fn a_player_walks_up_to_what_is_out_of_reach() {
     let swung = swings(&received, id);
     assert_eq!(swung.len(), 1);
     assert_eq!(swung[0].0, Command::AttackMed1);
+    assert_eq!(swings(&bo.pushed(), id), swung);
 }
 
 #[tokio::test]
