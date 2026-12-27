@@ -912,7 +912,7 @@ impl Player {
     /// host waits for. That's now if nothing takes any time.
     pub async fn wake(&mut self) -> Vec<Received> {
         if let Some(time) = self.conn.wakes_in() {
-            let milliseconds = time.as_micros().div_ceil(1000) as u64;
+            let milliseconds = time.as_nanos().div_ceil(1_000_000) as u64;
             self.now.fetch_add(milliseconds, Ordering::Relaxed);
         }
         self.woken().await

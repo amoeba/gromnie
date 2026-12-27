@@ -15,6 +15,7 @@ mod allegiance;
 mod barber;
 mod books;
 mod builders;
+mod casting;
 mod character_deletion;
 mod character_info;
 mod charter;
@@ -118,6 +119,8 @@ pub struct Connection {
     may_have_lost_house: bool,
     /// The scroll that the character reads.
     reading: Option<scrolls::Reading>,
+    /// The spell that it casts.
+    casting: Option<casting::Casting>,
     /// While the character uses a lifestone.
     attuning: Option<lifestones::Attuning>,
     /// What to do once the character has walked there.
@@ -161,6 +164,7 @@ impl Connection {
             crafting: None,
             may_have_lost_house: false,
             reading: None,
+            casting: None,
             attuning: None,
             errand: None,
             last_question: 0,
