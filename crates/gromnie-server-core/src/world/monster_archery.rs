@@ -253,7 +253,7 @@ mod tests {
 
     /// A child that stands 10 m from where players enter, and always hits.
     fn child() -> MonsterRecord {
-        let [.., child] = temporary();
+        let [.., child, _] = temporary();
         let [x, y, z] = Position::HOLTBURG.origin;
         MonsterRecord {
             cell: Position::HOLTBURG.cell,

@@ -13,6 +13,7 @@
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
+use std::f32::consts::FRAC_1_SQRT_2;
 
 use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, Swing};
@@ -25,6 +26,7 @@ use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
+use crate::world::chases::WALKING_RANGE;
 
 /// The most health that a monster can have. In the captures from WintersEbb, it's
 /// far less than this.
@@ -62,6 +64,10 @@ const MAX_IDLES: usize = 64;
 /// How far to each side of its home one of those can take it, in meters. Clients would run
 /// a way of more than 15 m, from one corner to the other.
 const MAX_OFFSET: f32 = 5.0;
+/// The same for a point that it runs to.
+const MAX_CROSSING: f32 = 20.0;
+/// How long it can take between them, in seconds.
+const MAX_PAUSE: f32 = 60.0;
 /// The fastest that a monster can turn, in radians per second.
 const MAX_TURN_SPEED: f32 = 20.0;
 /// The first and the last of the client's commands for attacks without weapons.
@@ -138,6 +144,9 @@ pub struct MonsterRecord {
     pub spells: Vec<KnownSpellRecord>,
     /// What its corpse holds, in the order of the classes.
     pub drops: Vec<DropRecord>,
+    /// How long it takes until it does one of `idles`, in seconds. It's up to a second more
+    /// or less.
+    pub idles_every: f32,
     /// What it does every few seconds while it's calm, in the order of their numbers.
     pub idles: Vec<IdleRecord>,
     /// What it has in its hands, in the order of the classes: nothing, or a bow and arrows
@@ -241,7 +250,8 @@ pub struct IdleRecord {
     pub command: u32,
     /// In degrees clockwise from north.
     pub heading: f32,
-    /// The point to go toward, in meters to the right and ahead of its home.
+    /// The point to go toward, in meters to the right and ahead of its home. If that's too
+    /// far to walk, it runs there and back.
     pub x: f32,
     pub y: f32,
 }
@@ -254,6 +264,8 @@ pub(crate) enum Idle {
     Turn(f32),
     /// Go toward a point this many meters to the right and ahead of its home.
     Move([f32; 2]),
+    /// The same for a point that's too far away to walk there. The next time, it goes back.
+    Cross([f32; 2]),
 }
 
 impl IdleRecord {
@@ -262,7 +274,7 @@ impl IdleRecord {
         const GESTURE: u32 = EmoteType::MotionEmoteType as u32;
         const TURN: u32 = EmoteType::TurnEmoteType as u32;
         const MOVE: u32 = EmoteType::MoveEmoteType as u32;
-        let offsets = -MAX_OFFSET..=MAX_OFFSET;
+        let is_within = |meters: f32| self.x.abs() <= meters && self.y.abs() <= meters;
         let idle = match self.kind {
             GESTURE => {
                 let command = u16::try_from(self.command).ok()?;
@@ -271,8 +283,9 @@ impl IdleRecord {
                 Idle::Gesture(Command::try_from(command).ok().filter(|_| fits)?)
             }
             TURN if (0.0..360.0).contains(&self.heading) => Idle::Turn(self.heading),
-            MOVE if offsets.contains(&self.x) && offsets.contains(&self.y) => {
-                Idle::Move([self.x, self.y])
+            MOVE if is_within(MAX_OFFSET) => Idle::Move([self.x, self.y]),
+            MOVE if is_within(MAX_CROSSING) && self.x.hypot(self.y) > WALKING_RANGE => {
+                Idle::Cross([self.x, self.y])
             }
             _ => return None,
         };
@@ -448,6 +461,8 @@ pub(crate) struct Monster {
     drops: Vec<Drop>,
     /// Each with how likely it is
     idles: Vec<(f32, Idle)>,
+    /// `MonsterRecord::idles_every`
+    pub(crate) idles_every: f64,
     /// Whether it only fights those who attacked it.
     pub(crate) is_peaceful: bool,
     /// The classes of what it holds.
@@ -494,6 +509,7 @@ impl MonsterRecord {
                     && !position.is_indoors())
             && (0.0..=MAX_TURN_SPEED).contains(&self.turn_speed)
             && self.peaceful <= 1
+            && (2.0..=MAX_PAUSE).contains(&self.idles_every)
             && self.idles.len() <= MAX_IDLES
             && self.attacks.len() <= MAX_ATTACKS
             && self.spells.len() <= MAX_SPELLS
@@ -559,6 +575,7 @@ impl MonsterRecord {
             spells: self.spells,
             drops,
             idles,
+            idles_every: self.idles_every.into(),
             is_peaceful: self.peaceful == 1,
             holds: self.holds.iter().map(|held| held.item).collect(),
             icon: self.icon,
@@ -643,7 +660,7 @@ impl MonsterRecord {
 /// Frost Bolts now and then. In ACE World, one's corpse has random treasure.
 ///
 /// TODO: They were half transparent.
-pub fn temporary() -> [MonsterRecord; 5] {
+pub fn temporary() -> [MonsterRecord; 6] {
     let [high, medium, low] =
         [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
     let fist = |command: Command, height, target_height, lands, lasts| AttackRecord {
@@ -739,6 +756,7 @@ pub fn temporary() -> [MonsterRecord; 5] {
             single(CHAINMAIL_GIRTH, girth),
             single(WAR_AXE, axe),
         ],
+        idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch4, 0.025),
             gesture(Command::Twitch3, 0.045),
@@ -799,6 +817,7 @@ pub fn temporary() -> [MonsterRecord; 5] {
             bite(Command::AttackLow1, low),
         ],
         drops: Vec::new(),
+        idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch1, 0.1),
             gesture(Command::Twitch2, 0.075),
@@ -864,6 +883,7 @@ pub fn temporary() -> [MonsterRecord; 5] {
             lasts: 1.033,
         }],
         drops: Vec::new(),
+        idles_every: 5.0,
         idles: numbered(vec![gesture(Command::Twitch1, 0.075)]),
         icon: 0x1224,
         setup: 0x0200_07CA,
@@ -930,6 +950,7 @@ pub fn temporary() -> [MonsterRecord; 5] {
         ],
         spells: Vec::new(),
         drops: Vec::new(),
+        idles_every: 5.0,
         idles: numbered(wandering(gesture)),
         holds: Vec::new(),
         textures: Vec::new(),
@@ -1002,7 +1023,34 @@ pub fn temporary() -> [MonsterRecord; 5] {
         home_radius: 30.0,
         ..drudge.clone()
     };
-    [drudge, rat, golem, chicken, shadow_child]
+    let road_chicken = MonsterRecord {
+        id: 0x7EDE_E105,
+        class: 25578,
+        name: "The Chicken".into(),
+        melee_attack: 28,
+        experience: 30,
+        idles_every: 10.0,
+        idles: numbered(vec![
+            gesture(Command::Twitch1, 2.0 / 3.0),
+            // In the captures, the point was about 18 m from where it stood. It stops 2.6 m
+            // before that, on the other side of the road.
+            IdleRecord {
+                kind: EmoteType::MoveEmoteType as u32,
+                chance: 1.0 / 3.0,
+                y: 17.97,
+                ..IdleRecord::default()
+            },
+        ]),
+        cell: 0xA9B3_0006,
+        x: 18.08,
+        y: 125.22,
+        z: 93.992,
+        qw: FRAC_1_SQRT_2,
+        qz: -FRAC_1_SQRT_2,
+        home_radius: 16.0,
+        ..chicken.clone()
+    };
+    [drudge, rat, golem, chicken, shadow_child, road_chicken]
 }
 
 fn numbered(mut idles: Vec<IdleRecord>) -> Vec<IdleRecord> {
@@ -1073,7 +1121,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 37] = [
+const DEFINITIONS: [(&str, Column); 38] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -1103,6 +1151,7 @@ const DEFINITIONS: [(&str, Column); 37] = [
     ("awareness", Column::Real(0, MAX_HOME_RADIUS as i32)),
     ("stops_at", Column::Real(0, MAX_HOME_RADIUS as i32)),
     ("peaceful", Column::Number(0, 1)),
+    ("idles_every", Column::Real(2, MAX_PAUSE as i32)),
     ("experience", ANY),
     ("falls_for", Column::Real(0, MAX_FALL as i32)),
     ("icon", ANY),
@@ -1174,8 +1223,8 @@ const IDLE_COLUMNS: [(&str, Column); 8] = [
     ("chance", Column::Real(0, 1)),
     ("command", Column::Number(0, 0xFFFF)),
     ("heading", Column::Real(0, 360)),
-    ("x", Column::Real(-MAX_OFFSET as i32, MAX_OFFSET as i32)),
-    ("y", Column::Real(-MAX_OFFSET as i32, MAX_OFFSET as i32)),
+    ("x", Column::Real(-MAX_CROSSING as i32, MAX_CROSSING as i32)),
+    ("y", Column::Real(-MAX_CROSSING as i32, MAX_CROSSING as i32)),
 ];
 /// The columns of `monster_holds`, apart from `temporary`.
 const HOLD_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("item", CLASS)];
@@ -1202,7 +1251,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.stops_at,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -1223,6 +1272,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.run,
             moves.map(|number| format!("{number:?}")).join(", "),
             monster.peaceful,
+            monster.idles_every,
             monster.experience,
             monster.falls_for,
             looks.map(|id| id.to_string()).join(", "),
@@ -1411,7 +1461,7 @@ mod tests {
     /// Rats walked up to 3.2 m/s. The rates are those that retail told clients.
     #[test]
     fn monsters_are_as_fast_as_in_the_captures() {
-        let [drudge, rat, golem, chicken, _] =
+        let [drudge, rat, golem, chicken, ..] =
             temporary().map(|record| record.monster().unwrap().legs);
         let round = |legs: Legs| {
             let numbers = [legs.run_rate.into(), legs.run_speed, legs.walk_speed];
@@ -1426,14 +1476,14 @@ mod tests {
 
     #[test]
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
-        let [drudge, _, good, _, child] = temporary();
+        let [drudge, _, good, _, child, _] = temporary();
         let good = MonsterRecord {
             drops: drudge.drops,
             holds: child.holds,
             ..good
         };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 63] = [
+        let changes: [fn(&mut MonsterRecord); 65] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -1501,6 +1551,11 @@ mod tests {
                 monster.idles[0].kind = EmoteType::MoveEmoteType as u32;
                 monster.idles[0].x = MAX_OFFSET + 1.0;
             },
+            |monster| {
+                monster.idles[0].kind = EmoteType::MoveEmoteType as u32;
+                monster.idles[0].x = MAX_CROSSING + 1.0;
+            },
+            |monster| monster.idles_every = 1.0,
             |monster| monster.idles = vec![monster.idles[0].clone(); MAX_IDLES + 1],
             |monster| monster.holds = vec![monster.holds[0].clone(); MAX_HELD + 1],
         ];
@@ -1513,7 +1568,7 @@ mod tests {
 
     #[test]
     fn a_calm_monster_does_nothing_some_of_the_time() {
-        let [drudge, rat, golem, chicken, _] = temporary().map(|record| record.monster().unwrap());
+        let [drudge, rat, golem, chicken, ..] = temporary().map(|record| record.monster().unwrap());
         let does = |monster: &Monster| {
             let rolls = (0..10_000).map(|roll| f64::from(roll) / 10_000.0);
             rolls
@@ -1540,7 +1595,7 @@ mod tests {
 
     #[test]
     fn a_corpse_has_each_amount_equally_often() {
-        let [drudge, rat, .., child] = temporary().map(|record| record.monster().unwrap());
+        let [drudge, rat, _, _, child, _] = temporary().map(|record| record.monster().unwrap());
         let coins = |roll: f64| {
             let left = drudge.leaves(|| roll);
             assert_eq!(left[0].class, PYREAL);

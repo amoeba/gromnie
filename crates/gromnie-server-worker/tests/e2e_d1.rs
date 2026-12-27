@@ -1492,7 +1492,7 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, temporary = 0";
-    assert_eq!(world.execute(sql, []), Ok(5));
+    assert_eq!(world.execute(sql, []), Ok(6));
     drop(world);
 
     let (worker, port) = start("near");
