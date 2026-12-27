@@ -1100,6 +1100,18 @@ async fn an_answer_does_not_count_after_leaving() {
     assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
 }
 
+/// The client shows it as on, so it has to count, even if it's forgotten later.
+#[tokio::test]
+async fn the_dialog_can_be_turned_on_while_the_database_fails() {
+    let test = kitchen(quiet()).await;
+    let items = [test.give(FLOUR, 1).await, test.give(WATER, 1).await];
+    let mut ari = test.play().await;
+    test.store.failing_saves.store(true, Ordering::Relaxed);
+    show_chance(&mut ari, true).await;
+    test.store.failing_saves.store(false, Ordering::Relaxed);
+    ask(&mut ari, items, 100).await;
+}
+
 /// Clients also send all options at once.
 #[tokio::test]
 async fn the_dialog_can_be_turned_off_with_all_options() {

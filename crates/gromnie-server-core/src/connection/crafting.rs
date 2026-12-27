@@ -294,7 +294,8 @@ impl Connection {
         let stats = stats.map_err(Failure::Unknown)?;
         let level = stats.skill_level(risk.skill).ok_or(Failure::Untrained)?;
         let chance = risk.chance(level);
-        if stats.shows_chance && !is_confirmed {
+        let presence = self.presence.as_ref();
+        if !is_confirmed && presence.is_some_and(|it| it.shows_chance()) {
             return Ok(Decision::Ask(chance));
         }
         let outcome = match roll() < chance {
@@ -395,7 +396,10 @@ impl Connection {
     }
 
     async fn show_chance(&self, on: bool) {
-        self.save(|stats| stats.shows_chance = on).await;
+        let presence = self.presence.as_ref();
+        if presence.is_some_and(|it| it.show_chance(on)) {
+            self.save(|stats| stats.shows_chance = on).await;
+        }
     }
 
     pub(super) fn build_error(&mut self, type_: WeenieError) -> Vec<Vec<u8>> {
