@@ -73,7 +73,7 @@ impl Connection {
         };
         // Clients wait, but in the captures, retail said this to someone who was busy
         // with something else, and forgot about the second item. ACE says it here too.
-        if self.crafting.is_some() {
+        if self.crafting.is_some() || self.turning.is_some() {
             return self.build_use_done(WeenieError::YoureTooBusy);
         }
         // As in ACE (`UseObjectOnTarget` in `RecipeManager.cs`). Retail had this error
@@ -243,7 +243,7 @@ impl Connection {
         Ok(outputs)
     }
 
-    fn build_error(&mut self, type_: WeenieError) -> Vec<Vec<u8>> {
+    pub(super) fn build_error(&mut self, type_: WeenieError) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let payload = protocol::encode_message(&CommunicationWeenieError { type_ });
         let event = GameEvent::CommunicationWeenieError as u32;

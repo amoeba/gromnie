@@ -89,6 +89,7 @@ pub mod hand_ins;
 pub mod handshake;
 pub mod houses;
 pub mod items;
+mod killers;
 pub mod looks;
 pub mod moderation;
 pub mod monsters;

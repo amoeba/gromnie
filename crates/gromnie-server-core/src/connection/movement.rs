@@ -1,6 +1,6 @@
 //! Movement game actions, and telling clients who moved and how.
 
-use asheron_rs::enums::{Command, MovementOption, StanceMode};
+use asheron_rs::enums::{Command, MovementOption, StanceMode, WeenieError};
 use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
 use asheron_rs::types::{
     InterpretedMotionState, LandcellId, MoveToMovementParameters, MovementData, MovementDataType0,
@@ -9,7 +9,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, clap_command, log_out_command};
+use crate::emotes::{BY_PLAYER, clap_command, log_out_command, pk_lite_command};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot,
@@ -245,6 +245,10 @@ impl Connection {
     /// Take the character to the town where it started. Returns what the client is
     /// told.
     pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+        // As in ACE
+        if self.turning.is_some() {
+            return self.build_error(WeenieError::YoureTooBusy);
+        }
         let (id, actor_name) = self.actor_identity();
         self.log(&format!("Teleporting {actor_name} ({id}) via {name}"));
         let now = (self.now_fn)();
@@ -377,12 +381,27 @@ impl Connection {
         let Some(state) = state else {
             return Vec::new();
         };
+        self.build_own_gesture(&state, clap_command)
+    }
+
+    /// Show the client that its own character becomes a Player Killer Lite.
+    pub(super) fn build_own_turning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
+        self.build_own_gesture(state, pk_lite_command)
+    }
+
+    /// Show the client what the server has its own character do. Whatever else the
+    /// character does goes on.
+    fn build_own_gesture(
+        &mut self,
+        state: &Snapshot,
+        command: fn(u16) -> PackedMotionCommand,
+    ) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let Sequences {
             movement, gestures, ..
         } = state.sequences;
-        let clap = vec![clap_command(gestures)];
-        self.build_motion(id, &state.motion, clap, movement, &state)
+        let commands = vec![command(gestures)];
+        self.build_motion(id, &state.motion, commands, movement, state)
     }
 
     /// Show the client a character that it doesn't know yet.

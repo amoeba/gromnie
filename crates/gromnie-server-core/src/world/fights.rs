@@ -227,10 +227,22 @@ impl Session {
 
     /// Stop fighting if there's anything in the character's hands.
     pub(super) fn fight_only_with_bare_hands(&mut self) {
-        if !self.held.is_empty() && self.body.state().motion.fights {
-            self.give_up();
-            self.change_stance(false, true);
+        if !self.held.is_empty() {
+            self.stop_fighting();
         }
+    }
+
+    /// Stop if the character is ready to fight.
+    pub(super) fn stop_fighting(&mut self) {
+        if self.body.state().motion.fights {
+            self.calm_down();
+        }
+    }
+
+    /// The same, but the client is told in any case.
+    pub(super) fn calm_down(&mut self) {
+        self.give_up();
+        self.change_stance(false, true);
     }
 
     /// The swing ends. Another one may follow.

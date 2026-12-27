@@ -166,6 +166,7 @@ impl Connection {
                     Vec::new()
                 }
             }
+            News::LooksForFight(name) => self.build_looks_for_fight(&name),
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),
@@ -198,6 +199,9 @@ impl Connection {
                 Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
+                }
+                Sighting::Turned(id, status, number) => {
+                    self.build_killer_status(id, status, number)
                 }
                 Sighting::Moved(id, changes) => self.build_changes(id, changes),
                 Sighting::Vanished(id, hidden) => self.build_visibility(id, hidden),

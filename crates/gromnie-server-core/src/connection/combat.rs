@@ -5,7 +5,7 @@
 
 use asheron_rs::enums::{
     AttackConditionsMask, AttackHeight, CharacterOptions1, CombatMode, DamageType, GameEvent,
-    PropertyInt, Sound,
+    PropertyInt, Sound, WeenieError,
 };
 use asheron_rs::gameactions::{CombatChangeCombatMode, CombatTargetedMeleeAttack};
 use asheron_rs::gameevents::{
@@ -59,6 +59,14 @@ impl Connection {
             ));
             return Vec::new();
         };
+        if self.turning.is_some() && mode != CombatMode::NON_COMBAT {
+            if let Some(presence) = &self.presence {
+                presence.stay_calm();
+            }
+            let mut outputs = self.drain_mailbox();
+            outputs.extend(self.build_error(WeenieError::YoureTooBusy));
+            return outputs;
+        }
         let now = (self.now_fn)();
         // The client only asks for the other modes with something in hand, which
         // `change_stance` refuses too.
