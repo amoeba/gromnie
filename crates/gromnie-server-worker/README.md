@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), Scroll of Harm Other (1554), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -260,11 +260,12 @@ bar. Changes to these apply to the next character that's created.
 `effect` says what casting the spell does: 1 heals the caster, 2 takes health from the
 target, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
 in `crates/gromnie-server-core/src/bolts.rs`. The target of 2, 3 and 4 is a monster, or a
-Player Killer Lite if the caster is one too. 5 changes one of the caster's skills, and 6
-a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
+Player Killer Lite if the caster is one too. 5 changes one of the caster's skills or the
+damage of any weapon that they hold, but not of bare hands, and 6 a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
 say what changes, and `category` which spells are of the same sort: they're the numbers that
-clients get, as in ACE. The server doesn't use `category` itself yet, so different spells
-that change the same skill add up. With an `effect` of 0, nobody can cast the spell. The other columns
+clients get, as in ACE. For a skill, `stat_key` is its number, and for the damage of weapons it's
+360 (`WeaponAuraDamage`). The server doesn't use `category` itself yet, so different spells
+that change the same skill, or the damage of weapons, add up. With an `effect` of 0, nobody can cast the spell. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,
