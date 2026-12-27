@@ -1460,14 +1460,29 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
 async fn worker_d1_shows_the_npcs_and_monsters() {
     require_worker();
 
-    let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-npcs",
         std::process::id()
     ));
-    let mut worker = WorkerGuard::new("npcs", udp, http, &persist, "npcs");
-    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
-    let (client, mut events, _) = enter(udp, "ari", "Ari").await;
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("npcs", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    // The world loads them when someone enters.
+    let (client, _, _) = enter(port, "bo", "Bo").await;
+    drop((client, worker));
+    // The monsters live too far away to be seen from here.
+    let world = file_with(&persist, "monster_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&world).unwrap();
+    let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, temporary = 0";
+    assert_eq!(world.execute(sql, []), Ok(3));
+    drop(world);
+
+    let (worker, port) = start("near");
+    let (client, mut events, _) = enter(port, "ari", "Ari").await;
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
     let monsters = monsters::temporary().map(|monster| (monster.id, monster.name));
     let mut expected = [&npcs[..], &monsters].concat();
@@ -2045,7 +2060,7 @@ async fn worker_d1_keeps_the_corpses_of_players() {
     assert_eq!(shard.execute(sql, (id, stats)), Ok(1));
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
-    let [drudge, _] = monsters::temporary();
+    let [drudge, ..] = monsters::temporary();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 84.0, y = 8.1, z = 94.005, temporary = 0 WHERE id = ?1";
     assert_eq!(world.execute(sql, [drudge.id]), Ok(1));
     let sql =

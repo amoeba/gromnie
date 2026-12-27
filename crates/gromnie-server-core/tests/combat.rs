@@ -66,8 +66,11 @@ const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 /// north. Somebody without any training hits it about every other time. It doesn't
 /// fight back.
 fn dummy() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + 2.0,
         qw: 1.0,
@@ -82,7 +85,7 @@ fn dummy() -> MonsterRecord {
 /// The same drudge, but it fights back. It hits somebody without any training about
 /// every other time.
 fn fighter() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         melee_attack: 7,
         attacks: drudge.attacks,
@@ -1070,6 +1073,11 @@ async fn a_monster_dies_and_comes_back() {
     for received in [&received, &seen] {
         let motion = free_motions(received, monster.id).pop().unwrap();
         assert_eq!(motion.state.forward_command, Some(Command::Dead));
+        // They hear where it falls, as it may have been on its way.
+        let places: Vec<MovementPositionEvent> = all(received, 0xF748);
+        let falls = places.iter().rfind(|it| it.object_id.0 == monster.id);
+        let falls = falls.map(|it| it.position.object_position_sequence);
+        assert_eq!(falls, Some(motion.object_movement_sequence));
         assert_eq!(gone(received, monster.id), 0);
     }
     let received = pass(&server, &mut ari, 2);

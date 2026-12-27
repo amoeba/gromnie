@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::chases::Whereabouts;
 use super::deaths::{Fate, Harm};
 use super::enchantments::Imperiled;
 use super::fights::Watched;
 use super::foes::Stage;
+use super::monster_magic::{KnownSpell, Plan};
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::monsters::Monster;
@@ -17,17 +19,24 @@ use crate::store::{Store, StoreError};
 /// A monster in the world, and what happened to it.
 pub(super) struct Living {
     pub(super) monster: Arc<Monster>,
-    /// What it was like at first. It turns around in fights.
+    /// What it was like at first, at its home. It turns around in fights, and runs after
+    /// players.
     pub(super) placed: Arc<Monster>,
     pub(super) health: u32,
     pub(super) fate: Fate,
     pub(super) harm: Harm,
     /// What it does, if it's in a fight.
     pub(super) stage: Option<Stage>,
+    /// What it casts sometimes.
+    pub(super) spells: Vec<Arc<KnownSpell>>,
+    /// How it attacks next, if it knows that already.
+    pub(super) plan: Option<Plan>,
     /// Whether it's in the stance for fighting.
     pub(super) is_roused: bool,
     /// The number of its latest motion.
     pub(super) motions: u16,
+    /// How often clients were told where it is.
+    pub(super) positions: u16,
     pub(super) regeneration: Regeneration,
     pub(super) imperiled: Option<Imperiled>,
 }
@@ -48,6 +57,10 @@ impl Monsters {
 
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Living> {
         self.0.values_mut()
+    }
+
+    pub(super) fn get(&self, id: u32) -> Option<&Living> {
+        self.0.get(&id)
     }
 
     pub(super) fn get_mut(&mut self, id: u32) -> Option<&mut Living> {
@@ -77,17 +90,10 @@ impl Monsters {
         Some((living.health, living.monster.max_health))
     }
 
-    /// The monsters that fight, and those that could, as someone at one of `places`
-    /// is close enough.
-    pub(super) fn in_a_fight_or_near(&self, places: &[Position]) -> Vec<u32> {
-        let is_busy = |living: &Living| {
-            let here = &living.monster.position;
-            let attacks = !living.monster.attacks.is_empty();
-            living.is_alive()
-                && (living.stage.is_some()
-                    || attacks && places.iter().any(|it| here.can_strike(it)))
-        };
-        let busy = self.0.iter().filter(|(_, living)| is_busy(living));
+    /// The monsters that do something, and those that could, as one of `players` is
+    /// close enough.
+    pub(super) fn in_a_fight_or_near(&self, players: &[Whereabouts]) -> Vec<u32> {
+        let busy = self.0.iter().filter(|(_, living)| living.is_busy(players));
         busy.map(|(id, _)| *id).collect()
     }
 
@@ -106,7 +112,7 @@ impl Monsters {
                 Fate::Dying(_) => return None,
                 Fate::Dead(_) => return seen.remove(id).map(|_| Sighting::Left(*id)),
             }
-            let appeared = || Sighting::MonsterAppeared(living.monster.clone(), living.motions);
+            let appeared = || Sighting::MonsterAppeared(living.monster.clone(), living.bearing());
             viewer.look_at(*id, &living.monster.position, seen, appeared)
         };
         self.0.iter().filter_map(look).collect()
@@ -147,6 +153,10 @@ impl World {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
+            let Some(spells) = self.spells.known_by(store, &monster).await? else {
+                problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
+                continue;
+            };
             let monster = Arc::new(monster);
             let living = Living {
                 placed: monster.clone(),
@@ -154,8 +164,11 @@ impl World {
                 fate: Fate::Alive,
                 harm: Harm::default(),
                 stage: None,
+                spells,
+                plan: None,
                 is_roused: false,
                 motions: 0,
+                positions: 0,
                 regeneration: Regeneration::default(),
                 imperiled: None,
                 monster,

@@ -29,13 +29,16 @@ const AXE: u32 = 5027;
 /// A drudge that always hits for 40, or 80 if that's critical, and always low: on the
 /// legs or the feet. It stands this far north.
 fn fighter(north: f32) -> MonsterRecord {
-    let [mut drudge, _] = temporary();
+    let [mut drudge, ..] = temporary();
     drudge.attacks.truncate(1);
     drudge.attacks[0].target_height = AttackHeight::Low as u32;
     drudge.attacks[0].damage = 40.0;
     drudge.attacks[0].variance = 0.0;
     drudge.attacks[0].kind = DamageType::SLASHING.bits();
     MonsterRecord {
+        cell: 0xA9B4_0019,
+        z: SPAWN[2],
+        home_radius: 0.0,
         x: SPAWN[0],
         y: SPAWN[1] + north,
         melee_attack: 1_000_000,

@@ -87,6 +87,7 @@ fn furnished(room: u16) -> FlakyStore {
             x,
             y,
             z,
+            home_radius: 0.0,
             ..monster
         }])
         .with_portals(vec![PortalRecord {
