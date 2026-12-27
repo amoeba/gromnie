@@ -148,9 +148,10 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 | Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
+| Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent` |
 | Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSetDesiredComponentLevel`, `CharacterSpellbookFilterEvent` |
-| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | PvP | Action | `CharacterEnterPKLite` |
@@ -159,9 +160,19 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Death | S2C | `CombatHandlePlayerDeathEvent` |
 | Contracts | Action | `SocialAbandonContract` |
 | Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
-| Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission`, `HouseListAvailableHouses` |
+| Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | S2C | `HouseUpdateRestrictions` |
 | Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
+
+## Undecided
+
+Parts of mechanics that are in scope otherwise. Ask the maintainer first.
+
+| Mechanic | Kind | Messages |
+| --- | --- | --- |
+| Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments` |
+| Death | Action | `CharacterSuicide`, `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission` |
+| Housing | Action | `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out
 
@@ -170,8 +181,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Animations | Action | `MovementDoMovementCommand`, `MovementStopMovementCommand` |
 | Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
 | Data file patching | S2C | `DDDDataMessage`, `DDDErrorMessage`, `DDDBeginDDDMessage` |
-| Death (undecided) | Action | `CharacterSuicide`, `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission` |
-| Items and inventory | Action | `InventoryGiveObjectRequest` (to anyone but players and NPCs), `InventoryStackableSplitToWield`, `ItemQueryItemMana` |
+| Items and inventory | Action | `InventoryGiveObjectRequest` (to anyone but players and NPCs), `ItemQueryItemMana` |
 | Items and inventory | Event | `ItemAppraiseDone`, `ItemQueryItemManaResponse` |
 | Chess | Action | `GameJoin`, `GameQuit`, `GameMove`, `GameMovePass`, `GameStalemate` |
 | Chess | Event | `GameJoinGameResponse`, `GameStartGame`, `GameMoveResponse`, `GameOpponentTurn`, `GameOpponentStalemateState`, `GameGameOver` |
