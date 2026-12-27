@@ -105,6 +105,7 @@ pub mod passwords;
 pub mod portals;
 pub mod protocol;
 pub mod recipes;
+mod regeneration;
 pub mod rooms;
 pub mod shard_sql;
 pub mod shortcuts;

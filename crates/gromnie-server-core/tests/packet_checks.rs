@@ -225,10 +225,10 @@ async fn every_connection_has_its_own_seeds() {
 
 /// Whether someone who watches a character sees it log off, and then vanish.
 fn starts_to_leave(server: &Server, watcher: &mut Player) -> bool {
-    let seen = opcodes(&watcher.pushed());
+    let seen = opcodes(&watcher.news());
     server.wait(5);
     server.world.expire(server.now());
-    seen.last() == Some(&MOTION) && opcodes(&watcher.pushed()) == [DELETE_OBJECT]
+    seen.last() == Some(&MOTION) && opcodes(&watcher.news()) == [DELETE_OBJECT]
 }
 
 #[tokio::test]
@@ -285,7 +285,7 @@ async fn nobody_sees_a_plain_goodbye_until_it_counts() {
     player.deliver(&forge(&packet(DISCONNECT, &[]))).await;
     server.wait(29);
     server.world.expire(server.now());
-    assert_eq!(watcher.pushed(), []);
+    assert_eq!(watcher.news(), []);
     server.wait(1);
     assert!(player.conn.is_over());
     player.conn.close().await;
