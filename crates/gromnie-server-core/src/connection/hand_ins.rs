@@ -36,6 +36,8 @@ pub(crate) struct Talk {
     next_at: f64,
     /// The player's stats after the last hand-in, to this NPC or another one.
     last: CharacterStats,
+    /// The player's `granted_level` before the first hand-in that isn't told in full.
+    granted: u32,
 }
 
 impl Talk {
@@ -43,6 +45,7 @@ impl Talk {
         let next_at = now + wanted.steps.first()?.delay;
         let mut steps: VecDeque<_> = wanted.steps.iter().cloned().collect();
         let mut stats = hand_in.old_stats;
+        let granted = stats.granted_level();
         for step in &mut steps {
             if let Action::Experience(amount) = &mut step.action {
                 let before = stats.total_experience;
@@ -57,6 +60,7 @@ impl Talk {
             steps,
             next_at,
             last: hand_in.stats,
+            granted,
         })
     }
 
@@ -179,11 +183,14 @@ impl Connection {
         // The store can have taken longer than the first pause.
         let now = (self.now_fn)();
         talking.until(now + wanted.duration());
-        for talk in &mut self.flow.talks {
-            talk.last = hand_in.stats.clone();
-        }
         let talk = Talk::new(npc.clone(), wanted, now, hand_in);
-        self.flow.talks.extend(talk);
+        if let Some(mut talk) = talk {
+            for other in &mut self.flow.talks {
+                other.last = talk.last.clone();
+                talk.granted = talk.granted.max(other.granted);
+            }
+            self.flow.talks.push(talk);
+        }
         loop {
             let more = self.go_on_talking().await;
             if more.is_empty() {
@@ -231,6 +238,7 @@ impl Connection {
         let npc = talk.npc.clone();
         let step = talk.steps.pop_front();
         let current = current.unwrap_or_else(|| talk.last.clone());
+        let granted = talk.granted;
         match talk.steps.front() {
             Some(next) => talk.next_at += next.delay,
             None => {
@@ -246,8 +254,9 @@ impl Connection {
             Some(Action::Experience(amount)) => {
                 // What comes later is stored already, but it's not told yet.
                 let untold = self.flow.talks.iter().map(Talk::untold).sum();
-                let stats = current.without_experience(untold);
-                self.build_experience(amount.into(), &stats)
+                let stats = current.without_experience(untold, granted);
+                let old_level = stats.without_experience(amount.into(), granted).level;
+                self.build_experience(amount.into(), old_level, &stats)
             }
             None => Vec::new(),
         }
@@ -265,10 +274,15 @@ impl Connection {
     }
 
     /// Tell the client what the character earned, as retail did for quests. `stats`
-    /// are those with it.
+    /// are those with it, and `old_level` was the level without it.
     ///
     /// TODO: undecided: what others see when someone reaches a level.
-    fn build_experience(&mut self, earned: u64, stats: &CharacterStats) -> Vec<Vec<u8>> {
+    fn build_experience(
+        &mut self,
+        earned: u64,
+        old_level: u32,
+        stats: &CharacterStats,
+    ) -> Vec<Vec<u8>> {
         if earned == 0 {
             return Vec::new();
         }
@@ -280,7 +294,6 @@ impl Connection {
             PropertyInt64::AvailableExperience,
             stats.available_experience as i64,
         ));
-        let old_level = stats.without_experience(earned).level;
         if stats.level > old_level {
             let (character_id, _) = self.actor_identity();
             let heritage = self.flow.character_setup.heritage_group;

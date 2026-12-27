@@ -356,6 +356,37 @@ async fn a_request_that_ends_early_does_not_keep_an_npc_busy() {
     assert!(received.contains(&Told::Gone(theirs)), "{received:?}");
 }
 
+/// A level can come from an operator, before there's enough experience for it. Then
+/// reaching that much is nothing new.
+#[tokio::test]
+async fn nobody_reaches_a_level_that_they_have() {
+    let mut npc = wanting(APPLE, 1777);
+    let more = EmoteRecord {
+        step: 3,
+        amount: 2920,
+        ..npc.emotes[1].clone()
+    };
+    npc.emotes.push(more);
+    let (test, mut ari, apples) = ready(npc.clone()).await;
+    let mut stats = test.store.inner.get_stats(test.ari).await.unwrap().unwrap();
+    stats.level = 3;
+    let saved = test.store.inner.save_stats(test.ari, &stats).await;
+    saved.unwrap();
+    tell(&mut ari, give(npc.id, apples, 1)).await;
+    assert_eq!(
+        test.after(1, &mut ari),
+        [
+            Told::Experience(2777),
+            Told::Unspent(2777),
+            text("You've earned 1,777 experience.")
+        ]
+    );
+    let received = test.after(1, &mut ari);
+    assert_eq!(received[2], Told::Level(4), "{received:?}");
+    let earned = text("You've earned 2,920 experience.");
+    assert_eq!(received.last(), Some(&earned));
+}
+
 #[tokio::test]
 async fn an_npc_does_not_take_what_it_does_not_want() {
     let quiet = NpcRecord {
