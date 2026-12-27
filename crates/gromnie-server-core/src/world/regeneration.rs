@@ -1,7 +1,7 @@
 //! Give players and monsters back what they lost, bit by bit.
 
 use super::State;
-use super::fights::{Fight, MAX_WAITING};
+use super::fights::Fight;
 use crate::regeneration::{MONSTERS, Regeneration, rates};
 
 impl State {
@@ -27,7 +27,7 @@ impl State {
                 continue;
             }
             for (index, vital) in vitals.into_iter().enumerate() {
-                if vital != before[index] && session.fights.len() < MAX_WAITING {
+                if vital != before[index] {
                     session.tell_own(Fight::OwnVital(index, vital));
                 }
             }

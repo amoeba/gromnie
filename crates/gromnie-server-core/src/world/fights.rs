@@ -4,8 +4,8 @@
 //! Nothing here runs by itself: `State::go_on_fighting` does what's due, and there's
 //! nothing to do for players who don't attack.
 //!
-//! TODO: Attacks don't cost stamina yet, as nothing restores that. In retail, they
-//! did, and someone without any was easier to hit.
+//! TODO: Attacks don't cost stamina yet. In retail, they did, and someone without any
+//! was easier to hit.
 
 use std::collections::BTreeMap;
 
@@ -249,7 +249,13 @@ pub(super) fn since(at: f64, now: f64) -> f64 {
 
 impl Session {
     /// Something in a fight that the player's client has to know.
+    ///
+    /// Only the latest value of each vital waits, so there's always room for it.
     pub(super) fn tell_own(&mut self, fight: Fight) {
+        if let Fight::OwnVital(index, _) = fight {
+            self.fights
+                .retain(|it| !matches!(it, Fight::OwnVital(old, _) if *old == index));
+        }
         self.fights.push(fight);
         self.tell_about_players();
     }
@@ -781,6 +787,31 @@ mod tests {
         world.expire(5000.0);
         world.expire(5070.0);
         assert_eq!(health(), max - 1);
+    }
+
+    #[tokio::test]
+    async fn someone_who_did_not_look_is_told_the_latest_vitals_once() {
+        let (world, mut player, _) = ready(|_| {}).await;
+        world.expire(0.0);
+        fights(&mut player, 0.0);
+        let max = {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            let evaded = std::iter::repeat_n(Fight::Evaded(String::new()), MAX_WAITING);
+            session.fights.extend(evaded);
+            let traits = &mut session.details.traits;
+            traits.vitals[1] = traits.max_vitals[1] - 10;
+            traits.max_vitals[1]
+        };
+        for step in 1..=20 {
+            world.expire(f64::from(step) * 5.0);
+        }
+        assert!(world.lock().sessions[&1].fights.len() <= MAX_WAITING + 3);
+        let seen = fights(&mut player, 100.0);
+        let told = seen
+            .into_iter()
+            .filter(|it| matches!(it, Fight::OwnVital(1, _)));
+        assert_eq!(told.collect::<Vec<_>>(), [Fight::OwnVital(1, max)]);
     }
 
     #[tokio::test]
