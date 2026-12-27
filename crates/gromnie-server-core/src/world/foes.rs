@@ -318,7 +318,8 @@ mod tests {
         for step in 0..((to - from) / interval) as u32 {
             let now = from + f64::from(step) * interval;
             world.expire(now);
-            seen.extend(fights(player, now));
+            let fights = fights(player, now).into_iter();
+            seen.extend(fights.filter(|it| !matches!(it, Fight::OwnVital(..))));
         }
         seen
     }
@@ -453,7 +454,10 @@ mod tests {
         let mut player = enter(&world, 100.0, 1);
         assert_eq!(player.vitals().unwrap()[0], health);
         // The client only knew what was stored.
-        assert_eq!(fights(&mut player, 100.0), [Fight::OwnVital(0, health)]);
+        let [_, stamina, mana] = player.vitals().unwrap();
+        let own = [(0, health), (1, stamina), (2, mana)];
+        let own = own.map(|(index, vital)| Fight::OwnVital(index, vital));
+        assert_eq!(fights(&mut player, 100.0), own);
         let state = world.lock();
         let fellow = state.fellowships.vitals_of(1);
         assert_eq!(fellow.unwrap()[0], health);

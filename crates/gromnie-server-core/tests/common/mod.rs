@@ -938,6 +938,14 @@ impl Player {
         }
     }
 
+    /// The same, but without what comes every few seconds: how much health, stamina and
+    /// mana the character got back.
+    pub fn news(&mut self) -> Vec<Received> {
+        const LEVEL: u32 = 0x02E9;
+        let received = self.pushed().into_iter();
+        received.filter(|(opcode, _)| *opcode != LEVEL).collect()
+    }
+
     pub fn log(&self) -> String {
         self.logs.lock().unwrap().join("\n")
     }

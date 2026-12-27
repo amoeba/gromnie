@@ -32,6 +32,7 @@ use crate::monsters::Monster;
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
 use crate::portals::Portal;
+use crate::regeneration::Regeneration;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
@@ -55,6 +56,7 @@ mod npcs;
 mod oaths;
 mod portals;
 mod recipes;
+mod regeneration;
 mod staff;
 pub(crate) mod trades;
 mod view;
@@ -417,6 +419,7 @@ struct Session {
     mode_after_meal: Option<CombatMode>,
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
+    regeneration: Regeneration,
     /// The monster or player that the player selected.
     watched: Option<fights::Watched>,
     /// What the character has in its hands.
@@ -510,6 +513,7 @@ impl World {
         state.finish_leaving(now);
         state.go_on_fighting(now);
         state.go_on_with_monsters(now);
+        state.regenerate(now);
         state.tell_health(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
@@ -726,6 +730,7 @@ impl World {
                 swung_at: f64::NEG_INFINITY,
                 mode_after_meal: None,
                 taken_vitals: None,
+                regeneration: Regeneration::default(),
                 attacks_once: stats.attacks_once,
                 watched: None,
                 held: Vec::new(),
@@ -739,7 +744,7 @@ impl World {
             },
         );
         if has_other_vitals && let Some(session) = state.sessions.get_mut(&character) {
-            session.tell_own_health();
+            session.tell_own_vitals();
         }
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);

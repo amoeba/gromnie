@@ -411,7 +411,7 @@ async fn a_lost_player_logs_off_too() {
         let seen = watcher.pushed();
         assert!(seen.contains(&log_out_motion(id, [1, 1, 1])), "{seen:x?}");
         pass(&server, 4);
-        assert_eq!(watcher.pushed(), []);
+        assert_eq!(watcher.news(), []);
         pass(&server, 1);
         assert_eq!(object_id(&watcher.pushed(), DELETE_OBJECT), id);
         player = server.enter("one", id).await;
@@ -425,7 +425,7 @@ async fn a_lost_player_logs_off_too() {
     drop(player);
     watcher.pushed();
     pass(&server, 1);
-    assert_eq!(watcher.pushed(), []);
+    assert_eq!(watcher.news(), []);
     pass(&server, 1);
     assert_eq!(object_id(&watcher.pushed(), DELETE_OBJECT), id);
 }

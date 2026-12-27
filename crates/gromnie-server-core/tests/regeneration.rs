@@ -1,0 +1,71 @@
+//! Integration tests for how health, stamina and mana come back over time.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use asheron_rs::enums::{CombatMode, CurVitalId, GameAction};
+use asheron_rs::messages::s2c::QualitiesPrivateUpdateAttribute2ndLevel;
+use common::allegiance::words;
+use common::items::{Test, read};
+use common::*;
+
+const LEVEL: u32 = 0x02E9;
+
+/// Let some time pass, as a host does. Returns what the client is told about its own
+/// character: the counter and the new value of this vital.
+fn pass(test: &Test, player: &mut Player, seconds: u64) -> Vec<(u32, u8, u32)> {
+    let mut received = Vec::new();
+    for _ in 0..seconds {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        received.extend(player.pushed());
+    }
+    let levels = received.iter().filter(|(opcode, _)| *opcode == LEVEL);
+    let levels = levels.map(|(_, payload)| read(payload));
+    levels
+        .map(|it: QualitiesPrivateUpdateAttribute2ndLevel| (it.key as u32, it.sequence, it.value))
+        .collect()
+}
+
+fn of(levels: &[(u32, u8, u32)], vital: CurVitalId) -> Vec<(u8, u32)> {
+    let id = vital as u32;
+    let levels = levels.iter().filter(|(key, ..)| *key == id);
+    levels.map(|(_, number, value)| (*number, *value)).collect()
+}
+
+/// New characters start with 50 of each, and can have 55 health, 60 stamina and 60
+/// mana.
+#[tokio::test]
+async fn health_stamina_and_mana_come_back_every_five_seconds() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let levels = pass(&test, &mut ari, 21);
+    let stamina = of(&levels, CurVitalId::CurrentStamina);
+    assert_eq!(stamina, [(1, 53), (2, 56), (3, 59), (4, 60)]);
+    let mana = of(&levels, CurVitalId::CurrentMana);
+    assert_eq!(mana, [(1, 51), (2, 52), (3, 53), (4, 54)]);
+    // 0.3 at a time
+    assert_eq!(of(&levels, CurVitalId::CurrentHealth), [(1, 51)]);
+
+    let levels = pass(&test, &mut ari, 100);
+    let health = of(&levels, CurVitalId::CurrentHealth);
+    assert_eq!(health.last(), Some(&(5, 55)));
+    let mana = of(&levels, CurVitalId::CurrentMana);
+    assert_eq!(mana.last(), Some(&(10, 60)));
+    assert_eq!(of(&levels, CurVitalId::CurrentStamina), []);
+    assert_eq!(pass(&test, &mut ari, 60), [], "there's nothing to add");
+}
+
+#[tokio::test]
+async fn fighters_get_their_stamina_back_half_as_fast() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let mode = GameAction::CombatChangeCombatMode as u32;
+    ari.send(game_action(mode, &words(&[CombatMode::MELEE.bits()])))
+        .await;
+    let levels = pass(&test, &mut ari, 21);
+    let stamina = of(&levels, CurVitalId::CurrentStamina).into_iter();
+    let stamina: Vec<u32> = stamina.map(|(_, value)| value).collect();
+    assert_eq!(stamina, [51, 53, 54, 56]);
+    assert_eq!(of(&levels, CurVitalId::CurrentMana).len(), 4);
+}
