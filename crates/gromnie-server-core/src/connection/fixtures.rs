@@ -5,8 +5,8 @@
 
 use asheron_rs::enums::{
     Command, GameEvent, HouseBitfield, ItemType, MovementOption, ObjectDescriptionFlag,
-    PhysicsState, PropertyBool, PropertyInt, PropertyString, RadarBehavior, StanceMode, Usable,
-    WeenieError,
+    PhysicsState, Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, StanceMode,
+    Usable, WeenieError,
 };
 use asheron_rs::gameevents::{HouseHouseProfile, HouseHouseStatus, ItemSetAppraiseInfo};
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
@@ -37,8 +37,6 @@ const PHYSICS_SCRIPT: u32 = 0x800_0000;
 /// A motion has a forward command: ACE's MovementStateFlag.ForwardCommand.
 const FORWARD_COMMAND: u32 = 0x2;
 
-/// The pose of a house's object: `Placement.Resting` in ACE.
-const RESTING: u32 = 0x65;
 const HOUSE_SCALE: f32 = 0.1;
 /// The effect that the client plays when a house doesn't let someone in: ACE's
 /// `PlayScript.RestrictionEffectBlue`.
@@ -146,7 +144,7 @@ fn describe(fixture: &Fixture, door: Door) -> ItemCreateObject {
             body.flags |= SCALE | ANIMATION_FRAME;
             body.state |= PhysicsState::ETHEREAL | PhysicsState::NO_DRAW;
             body.scale = Some(HOUSE_SCALE);
-            body.animation_frame = Some(RESTING);
+            body.animation_frame = Some(Placement::Resting as u32);
             desc.header |= BURDEN | RESTRICTIONS | PHYSICS_SCRIPT;
             desc.behavior |= ObjectDescriptionFlag::UI_HIDDEN;
             desc.useability = Some(Usable::SOURCE_UNUSABLE);
