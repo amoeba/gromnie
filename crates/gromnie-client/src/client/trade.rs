@@ -87,8 +87,7 @@ impl PendingTradeState {
             GameEventMsg::TradeDeclined { object_id } if *object_id == open.partner_id => {
                 open.partner_accepted = false;
             }
-            // TradeClearTradeAcceptance doesn't do this: the retail client only empties the
-            // window then.
+            // TradeClearTradeAcceptance doesn't do this, see `game_event_coverage`.
             GameEventMsg::TradeReset => {
                 open.items.clear();
                 open.partner_items.clear();
