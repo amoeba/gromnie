@@ -54,6 +54,12 @@ fn store() -> MemoryStore {
     MemoryStore::new().with_fixtures(temporary())
 }
 
+/// Without the lifestone in Holtburg.
+fn settlement() -> Vec<FixtureRecord> {
+    let is_there = |it: &FixtureRecord| it.cell >> 16 == 0xB2B3;
+    temporary().into_iter().filter(is_there).collect()
+}
+
 /// The cell of this place in the settlement.
 fn cell_at(x: f32, y: f32) -> u32 {
     0xB2B3_0001 + ((x / 24.0) as u32 * 8 + (y / 24.0) as u32)
@@ -167,7 +173,7 @@ async fn players_see_the_settlement_as_retail_showed_it() {
         let rest = numbers + 18;
         assert_eq!(seen[rest..], retail[rest..], "0x{id:08X}");
     }
-    let all = temporary();
+    let all = settlement();
     assert_eq!(
         all.len(),
         25,

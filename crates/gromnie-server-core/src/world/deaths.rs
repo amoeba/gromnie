@@ -213,7 +213,14 @@ mod tests {
         let stats = CharacterStats::new();
         let fellow = Fellow::new(id, &format!("P{id}"), &stats);
         let setup = CharacterSetup::default();
-        world.enter(0.0, fellow, setup, format!("a{id}"), stats, None)
+        world.enter(
+            0.0,
+            fellow,
+            setup,
+            format!("a{id}"),
+            stats,
+            crate::store::Played::default(),
+        )
     }
 
     #[tokio::test]

@@ -86,8 +86,7 @@ impl Connection {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         let now = (self.now_fn)();
-        let is_busy = self.turning.is_some() || self.reading.is_some();
-        if is_busy && mode != CombatMode::NON_COMBAT {
+        if self.is_occupied() && mode != CombatMode::NON_COMBAT {
             if let Some(presence) = &self.presence {
                 presence.stay_calm(now);
             }

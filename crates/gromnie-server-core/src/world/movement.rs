@@ -295,11 +295,11 @@ impl Presence {
         shown
     }
 
-    /// Take the character to the town where it started. Returns what to tell the
-    /// client, unless another connection plays the character now.
+    /// Take the character to the town where it started. Returns what to tell the client,
+    /// unless another connection plays the character now.
     pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
         let mut state = self.world()?;
-        let home = state.sessions.get(&self.character)?.body.home;
-        state.teleport(now, self.character, home)
+        let place = state.sessions.get(&self.character)?.body.town();
+        state.teleport(now, self.character, place)
     }
 }

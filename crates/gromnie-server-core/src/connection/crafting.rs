@@ -129,8 +129,15 @@ impl Connection {
         self.crafting.is_some()
             || self.meal.is_some()
             || self.healing.is_some()
-            || self.turning.is_some()
+            || self.is_occupied()
+    }
+
+    /// The same, but not for crafting, eating and healing. This also keeps the character
+    /// from recalling and from getting ready to fight, as in ACE.
+    pub(super) fn is_occupied(&self) -> bool {
+        self.turning.is_some()
             || self.reading.is_some()
+            || self.attuning.is_some()
             || self.is_falling()
     }
 
@@ -144,6 +151,7 @@ impl Connection {
             self.meal.take().is_some(),
             self.healing.take().is_some(),
             self.reading.take().is_some(),
+            self.attuning.take().is_some(),
         ];
         if uses.contains(&true) {
             outputs.extend(self.build_use_done(WeenieError::ActionCancelled));

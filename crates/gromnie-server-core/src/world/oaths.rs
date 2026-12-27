@@ -663,7 +663,7 @@ mod tests {
             CharacterSetup::default(),
             account.into(),
             stats,
-            None,
+            crate::store::Played::default(),
         )
     }
 
