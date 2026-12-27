@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::hand_ins::Talk;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
@@ -175,6 +176,8 @@ pub(crate) struct FlowState {
     pub(crate) at_barber: bool,
     /// Update sequence number of the character's motion table.
     pub(crate) motion_table_sequence: u8,
+    /// What NPCs still have to say to the player.
+    pub(crate) talks: Vec<Talk>,
     /// The number of the last motion of the player's own character that the client
     /// was told.
     pub(crate) own_motions: u16,
@@ -249,6 +252,7 @@ impl FlowState {
             login_complete: false,
             at_barber: false,
             motion_table_sequence: 0,
+            talks: Vec::new(),
             own_motions: 0,
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
@@ -291,6 +295,7 @@ impl FlowState {
         self.load = Load::default();
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
+        self.talks.clear();
     }
 }
 

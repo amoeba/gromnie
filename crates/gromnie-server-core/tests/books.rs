@@ -17,10 +17,9 @@ use asheron_rs::gameevents::{
     WritingBookOpen, WritingBookPageDataResponse,
 };
 use asheron_rs::types::ObjectId;
-use common::items::{APPLE, Test, action, drop_item, put, read};
+use common::items::{APPLE, Test, action, drop_item, flinrala, put, read};
 use common::*;
 use gromnie_server_core::items::books::PageChange;
-use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -36,7 +35,7 @@ const NOBODY: ObjectId = ObjectId(u32::MAX);
 
 /// With an NPC near Ari who sells nothing. Returns its ID too.
 async fn with_npc() -> (Test, u32) {
-    let [_, npc] = temporary();
+    let npc = flinrala();
     let id = npc.id;
     let mut store = FlakyStore::default();
     store.inner = MemoryStore::new().with_npcs(vec![npc]);

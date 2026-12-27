@@ -114,13 +114,14 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
 
-`quests` says what an NPC gives something for, by its class: it takes one of the
-item `wants`, and gives `amount` of the item `gives`, `experience`, or both.
-`wait` is how many seconds later the same character can do that again, or 0 for
-never. An NPC can have several quests that want different items, but
-a vendor can't have any: the client never offers them anything. Give a new quest an
-`id` that none had before, as `character_quests` in the shard database has what
-characters did by that number.
+`npc_emotes` says what an NPC does when it gets an item that it wants, by its class.
+Each row is one `step` of that, `delay` seconds after the one before. `category` and
+`action` are the numbers of `EmoteCategory` and `EmoteType` in asheron-rs. So far,
+the category has to be 6, for getting the `item`. The action can be 10, to say `text`
+to the player, or 62, to give them `amount` experience. If one step has
+something else, the server leaves out all for that item and logs it. A vendor can't
+want anything: the client never offers it. `quests` and `character_quests`, which a
+database from before can still have, aren't used anymore.
 
 Monsters work the same way, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an

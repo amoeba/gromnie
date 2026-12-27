@@ -44,9 +44,10 @@
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
 //! Characters carry the items that the operator gave them (`items`). NPCs stand in
-//! the world, say a line to players who use them (`npcs`), and give them something
-//! for items that they want (`quests`). Monsters stand in it too (`monsters`), and
-//! players can see their health. Portals take players somewhere else (`portals`).
+//! the world, say a line to players who use them (`npcs`), and give them
+//! experience for items that they want (`npc_emotes`). Monsters stand in it too
+//! (`monsters`), and players can see their health. Portals take players somewhere
+//! else (`portals`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -81,6 +82,7 @@ mod examine;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod hand_ins;
 pub mod handshake;
 pub mod items;
 pub mod looks;
@@ -88,12 +90,12 @@ pub mod moderation;
 pub mod monsters;
 mod movement;
 mod name;
+pub mod npc_emotes;
 pub mod npcs;
 mod packet_keys;
 pub mod passwords;
 pub mod portals;
 pub mod protocol;
-pub mod quests;
 pub mod recipes;
 pub mod shard_sql;
 pub mod shortcuts;

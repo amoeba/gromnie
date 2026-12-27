@@ -47,8 +47,8 @@ pub const MAX_LEVEL: u32 = LEVEL_EXPERIENCE.len() as u32;
 pub const INNATE_ATTRIBUTE_POINTS: u32 = 10;
 pub const INNATE_VITAL_POINTS: u32 = 50;
 
-/// Experience granted the first time a character enters the world. There is no other source of experience in this prototype
-/// (no combat, no kills), so world entry is where experience gaining shows up.
+/// Experience granted the first time a character enters the world. Apart from that,
+/// only NPCs give any: see `npc_emotes`.
 pub const WELCOME_EXPERIENCE: u64 = 1000;
 
 /// How much experience each level takes in total, from level 1.
@@ -331,6 +331,26 @@ impl CharacterStats {
         leveled
     }
 
+    /// The level, if it's higher than the experience gives, such as one from an
+    /// operator. Otherwise 0.
+    pub(crate) fn granted_level(&self) -> u32 {
+        match self.level > level_for(self.total_experience) {
+            true => self.level,
+            false => 0,
+        }
+    }
+
+    /// What they were before the last `amount` of experience. `granted` was their
+    /// `granted_level` then.
+    pub(crate) fn without_experience(&self, amount: u64, granted: u32) -> Self {
+        let mut before = self.clone();
+        before.total_experience = self.total_experience.saturating_sub(amount);
+        before.available_experience = self.available_experience.saturating_sub(amount);
+        let granted = granted.max(self.granted_level());
+        before.level = level_for(before.total_experience).max(granted);
+        before
+    }
+
     /// Put experience into the attribute at `index` (0..6), all of it or none.
     /// Returns how many ranks that gained.
     pub fn train_attribute(&mut self, index: usize, amount: u32) -> Result<u32, RaiseError> {
@@ -405,5 +425,29 @@ mod tests {
         }
         assert_eq!(LEVEL_EXPERIENCE[0], 0);
         assert!(LEVEL_EXPERIENCE.is_sorted_by(|a, b| a < b));
+    }
+    #[test]
+    fn experience_can_be_left_out_again() {
+        let mut stats = CharacterStats {
+            level: level_for(1000),
+            total_experience: 1000,
+            available_experience: 300,
+            ..Default::default()
+        };
+        let before = stats.clone();
+        assert!(stats.gain_experience(5000));
+        assert_eq!(stats.without_experience(0, 0), stats);
+        assert_eq!(stats.without_experience(5000, 0), before);
+        // It can be spent already.
+        stats.available_experience = 100;
+        assert_eq!(stats.without_experience(5000, 0).available_experience, 0);
+        assert_eq!(
+            stats.without_experience(5000, stats.level).level,
+            stats.level
+        );
+        assert_eq!(stats.granted_level(), 0);
+        stats.level = 100;
+        assert_eq!(stats.granted_level(), 100);
+        assert_eq!(stats.without_experience(5000, 0).level, 100);
     }
 }
