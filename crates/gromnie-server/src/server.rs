@@ -721,7 +721,7 @@ mod tests {
         let watcher = Client::enter(&ctx, "watcher").await;
         // More than others are told about at once
         for _ in 0..100 {
-            mover.action(0x63, &[]).await; // Recall to the lifestone
+            mover.action(0x28D, &[]).await; // Recall to the marketplace, which takes no time
         }
         let latest = async {
             loop {

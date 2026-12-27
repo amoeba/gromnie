@@ -127,8 +127,9 @@ pub struct Connection {
     meal: Option<meals::Meal>,
     /// While the character uses a healing kit.
     healing: Option<healing::Healing>,
-    /// While the character becomes a Player Killer Lite.
+    /// While the character recalls to its lifestone or house.
     recalling: Option<recalls::Recalling>,
+    /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
     /// When to try again to store experience from fights, after that failed.
     earning_waits_until: f64,

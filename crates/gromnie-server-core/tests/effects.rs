@@ -30,9 +30,8 @@ const RAISE_SKILL: u32 = 0x46;
 const TRAIN_SKILL: u32 = 0x47;
 const RUN: u32 = 24;
 
-/// To the PKL arena, the PK arena, the lifestone, the house, the mansion and
-/// the marketplace.
-/// Those that take no time.
+/// Recalls that take no time: to the PKL arena, the PK arena, the house (without one),
+/// the mansion and the marketplace.
 const RECALLS: [u32; 5] = [0x26, 0x27, 0x262, 0x278, 0x28D];
 const RECALL: u32 = 0x28D;
 
