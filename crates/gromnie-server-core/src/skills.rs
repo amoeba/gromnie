@@ -190,8 +190,17 @@ pub fn info(id: u32) -> Option<&'static SkillInfo> {
 /// How likely someone with this skill is to succeed, from 0 to 1 (ACE's
 /// `WorldObjects/SkillCheck.cs`).
 pub(crate) fn chance(level: u32, difficulty: u32) -> f64 {
+    chance_with(0.03, level, difficulty)
+}
+
+/// The same for casting a spell, where each point matters more.
+pub(crate) fn magic_chance(level: u32, difficulty: u32) -> f64 {
+    chance_with(0.07, level, difficulty)
+}
+
+fn chance_with(factor: f64, level: u32, difficulty: u32) -> f64 {
     let ahead = f64::from(level) - f64::from(difficulty);
-    1.0 - 1.0 / (1.0 + (0.03 * ahead).exp())
+    1.0 - 1.0 / (1.0 + (factor * ahead).exp())
 }
 
 /// How many skill credits a character has earned, spent or not.

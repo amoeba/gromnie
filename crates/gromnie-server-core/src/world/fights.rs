@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, WeenieError,
+    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, ItemType, WeenieError,
 };
 
 use super::errands::Manner;
@@ -85,6 +85,26 @@ pub(crate) enum Fight {
         at: Position,
         manner: Manner,
     },
+    /// Someone turns to the target of a spell.
+    Turn {
+        by: u32,
+        state: Snapshot,
+        target: u32,
+    },
+    /// Someone says the words of a spell.
+    Words {
+        by: u32,
+        name: String,
+        text: String,
+    },
+    /// A spell has this effect on something or someone.
+    Effect {
+        on: u32,
+        script: i32,
+        speed: f32,
+    },
+    /// This one resisted a spell.
+    Resisted(u32),
     Swing(Strike),
     /// A monster swings at a player.
     MonsterSwing(Strike),
@@ -164,14 +184,20 @@ impl Fight {
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
-            Self::Struck { target, .. } | Self::Health { target, .. } => {
+            Self::Struck { target, .. }
+            | Self::Health { target, .. }
+            | Self::Words { by: target, .. }
+            | Self::Effect { on: target, .. }
+            | Self::Resisted(target) => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
             }
             Self::MonsterSwing(Strike { by: monster, .. }) | Self::Calmed { monster, .. } => {
                 knows(monsters.get(monster))
             }
-            Self::Swing(Strike { by, state, .. }) | Self::Approach { by, state, .. }
+            Self::Swing(Strike { by, state, .. })
+            | Self::Approach { by, state, .. }
+            | Self::Turn { by, state, .. }
                 if *by != me =>
             {
                 let Some(seen) = seen.get_mut(by) else {
@@ -273,6 +299,10 @@ impl Session {
     fn stance_with_held(&self) -> Stance {
         let mut slots = self.held.iter().filter_map(Item::worn_in);
         let has_shield = slots.any(|slots| slots == EquipMask::SHIELD);
+        let has_caster = |item: &Item| item.stack.definition.kind == ItemType::CASTER.bits();
+        if self.held.iter().any(has_caster) {
+            return Stance::Magic;
+        }
         match (self.weapon(), has_shield) {
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,

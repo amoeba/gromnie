@@ -86,7 +86,7 @@ impl Connection {
     /// The character has read the scroll. A lot can have happened to it in the meantime.
     pub(super) async fn finish_reading(&mut self, reading: &Reading) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
-        let stands = self.presence.as_ref().and_then(|it| it.finish_reading(now));
+        let stands = self.presence.as_ref().and_then(|it| it.finish_pose(now));
         let mut outputs = match stands {
             Some(state) => self.build_own_motion(&state, &state.motion),
             None => Vec::new(),

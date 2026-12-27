@@ -15,6 +15,7 @@ mod allegiance;
 mod barber;
 mod books;
 mod builders;
+mod casting;
 mod character_deletion;
 mod character_info;
 mod charter;
@@ -112,6 +113,8 @@ pub struct Connection {
     crafting: Option<crafting::Crafting>,
     /// The scroll that the character reads.
     reading: Option<scrolls::Reading>,
+    /// The spell that it casts.
+    casting: Option<casting::Casting>,
     /// What to do once the character has walked there.
     errand: Option<errands::Errand>,
     /// The number of the last dialog about that.
@@ -146,6 +149,7 @@ impl Connection {
             waiting: None,
             crafting: None,
             reading: None,
+            casting: None,
             errand: None,
             last_question: 0,
             turning: None,

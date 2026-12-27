@@ -4,12 +4,13 @@ use asheron_rs::enums::{Command, MovementOption, StanceMode, WeenieError};
 use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
 use asheron_rs::types::{
     InterpretedMotionState, LandcellId, MoveToMovementParameters, MovementData, MovementDataType0,
-    MovementDataType6, ObjectId, Origin, PackedMotionCommand, Vector3,
+    MovementDataType6, MovementDataType8, ObjectId, Origin, PackedMotionCommand,
+    TurnToMovementParameters, Vector3,
 };
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, Pose, clap_command, log_out_command, pk_lite_command};
+use crate::emotes::{BY_PLAYER, clap_command, log_out_command, pk_lite_command};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot, Stance,
@@ -77,7 +78,7 @@ fn describe_motion(
         Forward::Walk => (Command::WalkForward, 1.0),
         Forward::Run => (Command::RunForward, rate),
         Forward::Back => (Command::WalkForward, -BACKWARDS_SPEED * rate),
-        Forward::Pose(pose) => (pose.command(), 1.0),
+        Forward::Pose(pose) => (pose.command(), pose.speed()),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {
         Sidestep::Left => (Command::SideStepRight, -sideways),
@@ -129,6 +130,7 @@ fn stance_mode(stance: Stance) -> StanceMode {
         Stance::BareHands => StanceMode::HandCombat,
         Stance::OneHanded => StanceMode::SwordCombat,
         Stance::OneHandedAndShield => StanceMode::SwordShieldCombat,
+        Stance::Magic => StanceMode::Magic,
     }
 }
 
@@ -287,7 +289,7 @@ impl Connection {
         go: impl FnOnce(&Presence, f64) -> Option<Correction>,
     ) -> Vec<Vec<u8>> {
         // As in ACE
-        if self.turning.is_some() || self.reading.is_some() {
+        if self.turning.is_some() || self.reading.is_some() || self.casting.is_some() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         let (id, actor_name) = self.actor_identity();
@@ -369,9 +371,9 @@ impl Connection {
 
     /// Tell the client whether its own character is ready to fight.
     pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
-        // Someone who reads goes on with that.
+        // Someone who reads or casts a spell goes on with that.
         let motion = match state.motion.forward {
-            Some(Forward::Pose(Pose::READING)) => state.motion,
+            Some(Forward::Pose(pose)) if pose.is_servers() => state.motion,
             _ => state.motion.standing(),
         };
         self.build_own_motion(state, &motion)
@@ -397,6 +399,26 @@ impl Connection {
     ) -> Vec<Vec<u8>> {
         let data = describe_approach(state, target, at, manner);
         self.build_fighter(by, state, MovementData::Type6(data))
+    }
+
+    /// Show the client someone who turns to something. The numbers are what retail sent
+    /// for that before spells. ACE names the flags in MovementParams.
+    pub(super) fn build_turn(&mut self, by: u32, state: &Snapshot, target: u32) -> Vec<Vec<u8>> {
+        let data = MovementDataType8 {
+            object_movement_sequence: state.sequences.movement,
+            object_server_control_sequence: state.sequences.server_control,
+            autonomous: 0,
+            option_flags: MovementOption::None,
+            stance: stance_mode(state.motion.stance),
+            target_id: ObjectId(target),
+            desired_heading: 0.0,
+            turn_to_params: TurnToMovementParameters {
+                bitmember: 0x0041_EE0F,
+                animation_speed: 1.0,
+                desired_heading: 0.0,
+            },
+        };
+        self.build_fighter(by, state, MovementData::Type8(data))
     }
 
     /// Show the client someone who swings.

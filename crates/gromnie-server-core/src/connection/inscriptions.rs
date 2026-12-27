@@ -210,6 +210,7 @@ mod tests {
             "Pants",
             "Shoes",
             "Brogord's Axe",
+            "Training Wand",
             "Iron Heart",
             "Contract for Drudge Hideout",
             "Contract for Holtburg Redoubt",

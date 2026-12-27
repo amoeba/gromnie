@@ -37,6 +37,7 @@ use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
+pub(crate) mod casting;
 pub(crate) mod character_locks;
 mod contracts;
 pub(crate) mod errands;

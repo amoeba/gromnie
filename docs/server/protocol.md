@@ -34,6 +34,10 @@ attacks uses the same messages as the one to accept gifts. The spellbook and spe
 `LoginPlayerDescription`, which is the only message that tells clients about the bars.
 Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
 `CommunicationTextboxString`, `EffectsPlayScriptType`, and the messages of Carrying items.
+Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
+`CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
+`MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
+`CombatChangeCombatMode` and `QualitiesPrivateUpdateAttribute2ndLevel`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
@@ -81,6 +85,7 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
+| Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -191,7 +196,7 @@ other tables. Whoever builds one adds what else it needs.
 | Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Combat | Event | `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther` |
-| Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
+| Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |

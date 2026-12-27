@@ -270,12 +270,12 @@ impl Presence {
         Some(body)
     }
 
-    /// Stop reading. Returns the same as `read`, unless the character does something else
-    /// already.
-    pub(crate) fn finish_reading(&self, now: f64) -> Option<Snapshot> {
+    /// Stop reading or casting a spell. Returns the same as `read`, unless the character
+    /// does something else already.
+    pub(crate) fn finish_pose(&self, now: f64) -> Option<Snapshot> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        let body = session.body.finish_reading()?;
+        let body = session.body.finish_pose()?;
         state.announce(self.character, now);
         Some(body)
     }

@@ -3,21 +3,22 @@
 //! The table `spells` in the world database has the spells. Clients have their
 //! names, icons and texts themselves, and only get their numbers.
 //!
-//! Nobody can cast them yet. `connection::scrolls` has learning them.
+//! `connection::scrolls` has learning them, and `connection::casting` casting them.
 
 use std::collections::BTreeSet;
 
-use asheron_rs::enums::{SkillAdvancementClass, SkillId, SpellBookFilterOptions};
+use asheron_rs::enums::{Command, SkillAdvancementClass, SkillId, SpellBookFilterOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::npcs::{Column, table, table_name};
-use crate::skills::Skills;
+use crate::emotes::Pose;
+use crate::npcs::{ANY, Column, table, table_name};
+use crate::skills::{self, Skills};
 
 /// How many spell bars there are, as in the client.
 pub const BARS: usize = 8;
 
 /// A spell as it's stored: a row of `spells`.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct SpellRecord {
     /// Its number in the client's spell table.
     pub id: u16,
@@ -31,6 +32,91 @@ pub struct SpellRecord {
     /// Where it is on a new character's first spell bar, compared to others. 0 is
     /// for spells that no new character knows.
     pub place: u32,
+    /// `SpellEffect`: 0 is for spells that nobody can cast yet. Then the rest means
+    /// nothing.
+    pub effect: u32,
+    pub mana: u32,
+    /// How hard it is to cast.
+    pub power: u32,
+    /// From how far away, in meters.
+    pub range: f32,
+    /// What the caster says.
+    pub words: String,
+    /// The number of the caster's gesture, as in `Command`.
+    pub gesture: u32,
+    /// How many seconds after the gesture began the spell works, and how many more
+    /// it takes until the next one.
+    pub lands: f32,
+    pub recovers: f32,
+    /// The number of ACE's `PlayScript` for what everyone sees on the target.
+    pub script: u32,
+    /// How many points it heals or takes. If it drains, the second is the limit for
+    /// both what the target loses and what the caster gets.
+    pub least: u32,
+    pub most: u32,
+    /// If it drains: which part of the target's health it takes, and how much of that
+    /// the caster gets.
+    pub share: f32,
+    pub returns: f32,
+}
+
+/// What a spell does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpellEffect {
+    /// Gives the caster health.
+    HealSelf = 1,
+    /// Takes health from someone else.
+    Harm = 2,
+    /// The same, and gives it to the caster.
+    DrainHealth = 3,
+}
+
+/// The longest that a gesture and the time after it can take, in seconds.
+const LONGEST: i32 = 10;
+/// How far away the target of any spell can be, in meters: ACE's
+/// `MaxRadarRange_Outdoors`.
+const FARTHEST: i32 = 75;
+/// How much a spell can do at most.
+const MOST: u32 = 10_000;
+
+impl SpellRecord {
+    /// What casting it does, and how that looks. `None` if nobody can cast it.
+    pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
+        use SpellEffect::{DrainHealth, Harm, HealSelf};
+        let effects = [HealSelf, Harm, DrainHealth];
+        let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
+        Some((effect, Pose::casting(self.gesture)?))
+    }
+
+    /// How likely someone with this much skill is to cast it (ACE's
+    /// `GetCastingPreCheckStatus` in `Player_Magic.cs`). 0 is for the untrained.
+    pub(crate) fn chance(&self, skill: u32) -> f64 {
+        if skill == 0 || skill.saturating_add(50) < self.power {
+            return 0.0;
+        }
+        skills::magic_chance(skill, self.power)
+    }
+
+    /// The points of health that it gives or takes this time.
+    pub(crate) fn points(&self, roll: f64) -> u32 {
+        let more = f64::from(self.most.saturating_sub(self.least)) + 1.0;
+        self.least + (roll * more) as u32
+    }
+
+    /// How much health the target loses and the caster gets, if the target has
+    /// `health` and the caster misses `missing` (ACE's `HandleCastSpell_Transfer` in
+    /// `WorldObject_Magic.cs`). Nobody loses more than the caster can use.
+    pub(crate) fn drained(&self, health: u32, missing: u32) -> [u32; 2] {
+        let limit = f64::from(self.most);
+        let taken = (f64::from(health) * f64::from(self.share)).round();
+        let taken = taken.min(limit);
+        let gained = (taken * f64::from(self.returns)).round();
+        let room = f64::from(missing).min(limit);
+        if gained <= room {
+            return [taken as u32, gained as u32];
+        }
+        [(taken * room / gained).round() as u32, room as u32]
+    }
 }
 
 /// What a character knows, and how the player arranged it.
@@ -78,7 +164,7 @@ impl Spellbook {
     }
 
     /// Returns whether that's new. It isn't on any bar then.
-    pub(crate) fn learn(&mut self, spell: u16) -> bool {
+    pub fn learn(&mut self, spell: u16) -> bool {
         self.known.insert(spell)
     }
 
@@ -150,18 +236,75 @@ pub fn temporary() -> [SpellRecord; 19] {
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
-        SpellRecord {
+        castable(SpellRecord {
             id,
             name: name.into(),
             skill: skill as u32,
             training: training as u32,
             place,
-        }
+            ..SpellRecord::default()
+        })
     })
 }
 
+/// Add what casting needs, for the spells that players can cast.
+///
+/// Mana, power, range, words, gestures and scripts are from the same file, and the
+/// words' parts from the components (0x0E00000F). What the spells do is from ACE World
+/// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
+/// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
+/// else followed at once.
+fn castable(spell: SpellRecord) -> SpellRecord {
+    use SpellEffect::{DrainHealth, Harm, HealSelf};
+    match spell.id {
+        6 => SpellRecord {
+            effect: HealSelf as u32,
+            mana: 15,
+            power: 1,
+            words: "Malar Zhapaj".into(),
+            gesture: Command::MagicSelfHeart as u32,
+            lands: 0.37,
+            recovers: 1.21,
+            script: 0x1F, // HealthUpRed
+            least: 10,
+            most: 25,
+            ..spell
+        },
+        7 => SpellRecord {
+            effect: Harm as u32,
+            mana: 10,
+            power: 1,
+            range: 10.0,
+            words: "Equin Zhapaj".into(),
+            gesture: Command::MagicHarm as u32,
+            lands: 0.5,
+            recovers: 0.86,
+            script: 0x20, // HealthDownRed
+            least: 4,
+            most: 6,
+            ..spell
+        },
+        1237 => SpellRecord {
+            effect: DrainHealth as u32,
+            mana: 10,
+            power: 38,
+            range: 10.0,
+            words: "Feazh Zhapaj".into(),
+            gesture: Command::MagicTransfer as u32,
+            lands: 0.53,
+            recovers: 1.07,
+            script: 0x20,
+            most: 60,
+            share: 0.25,
+            returns: 2.0,
+            ..spell
+        },
+        _ => spell,
+    }
+}
+
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 5] = [
+const COLUMNS: [(&str, Column); 18] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -173,21 +316,45 @@ const COLUMNS: [(&str, Column); 5] = [
         ),
     ),
     ("place", Column::Number(0, u32::MAX)),
+    ("effect", Column::Number(0, SpellEffect::DrainHealth as u32)),
+    ("mana", ANY),
+    ("power", ANY),
+    ("range", Column::Real(0, FARTHEST)),
+    ("words", Column::Text),
+    ("gesture", ANY),
+    ("lands", Column::Real(0, LONGEST)),
+    ("recovers", Column::Real(0, LONGEST)),
+    ("script", Column::Number(0, i32::MAX as u32)),
+    ("least", Column::Number(0, MOST)),
+    ("most", Column::Number(0, MOST)),
+    ("share", Column::Real(0, 1)),
+    ("returns", Column::Real(0, 10)),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
-        let SpellRecord {
-            id,
-            name,
-            skill,
-            training,
-            place,
-        } = spell;
-        let name = name.replace('\'', "''");
-        format!("{id}, '{name}', {skill}, {training}, {place}")
+        let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
+        format!(
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}",
+            spell.id,
+            spell.skill,
+            spell.training,
+            spell.place,
+            spell.effect,
+            spell.mana,
+            spell.power,
+            spell.range,
+            spell.gesture,
+            spell.lands,
+            spell.recovers,
+            spell.script,
+            spell.least,
+            spell.most,
+            spell.share,
+            spell.returns,
+        )
     });
     table(&table_name(prefix, "spells"), &COLUMNS, 1, &rows)
 }
@@ -256,6 +423,40 @@ mod tests {
         let book = Spellbook::starting(&skills, spells);
         assert_eq!(book.bars()[0], [28, 86]);
         assert!(book.known().iter().eq(&[28, 86]));
+    }
+
+    fn spell(id: u16) -> SpellRecord {
+        temporary().into_iter().find(|it| it.id == id).unwrap()
+    }
+
+    #[test]
+    fn harder_spells_fail_more_often() {
+        let [harm, drain] = [7, 1237].map(spell);
+        assert!((drain.chance(38) - 0.5).abs() < 1e-9);
+        // 0.07 for each point
+        assert!((drain.chance(48) - 0.668_188).abs() < 1e-6);
+        assert!(harm.chance(20) > 0.79 && harm.chance(0) == 0.0);
+        let hard = SpellRecord { power: 100, ..harm };
+        assert_eq!(hard.chance(49), 0.0);
+        assert!(hard.chance(50) > 0.0);
+    }
+
+    #[test]
+    fn spells_do_what_the_client_says() {
+        let points = |id, roll| spell(id).points(roll);
+        assert_eq!([0.0, 0.5, 0.999].map(|roll| points(7, roll)), [4, 5, 6]);
+        assert_eq!([0.0, 0.999].map(|roll| points(6, roll)), [10, 25]);
+    }
+
+    #[test]
+    fn draining_gives_twice_the_health_up_to_what_is_missing() {
+        let drain = spell(1237);
+        assert_eq!(drain.drained(40, 100), [10, 20]);
+        assert_eq!(drain.drained(40, 5), [3, 5]);
+        assert_eq!(drain.drained(40, 0), [0, 0]);
+        // Retail had a limit of 60 for each.
+        assert_eq!(drain.drained(1000, 100), [30, 60]);
+        assert_eq!(drain.drained(1, 100), [0, 0]);
     }
 
     #[test]

@@ -15,11 +15,13 @@ impl Connection {
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
+        let casting = self.casting.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         talks
             .chain(craft)
             .chain(turning)
             .chain(reading)
+            .chain(casting)
             .chain(errand)
             .min()
     }
@@ -34,6 +36,12 @@ impl Connection {
         if let Some(reading) = reading {
             if self.is_in_world() {
                 outputs.extend(self.finish_reading(&reading).await);
+            }
+            return outputs;
+        }
+        if let Some(casting) = self.casting.take_if(|it| it.time_left(now).is_zero()) {
+            if self.is_in_world() {
+                outputs.extend(self.go_on_casting(casting));
             }
             return outputs;
         }

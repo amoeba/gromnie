@@ -1,0 +1,276 @@
+//! Casting spells: whom they can reach, what they do, and what others see of that.
+//! `connection::casting` decides when.
+
+use asheron_rs::enums::WeenieError;
+
+use super::examine::roll;
+use super::fights::Fight;
+use super::{Presence, State};
+use crate::combat::hit_chance;
+use crate::emotes::Pose;
+use crate::movement::{Snapshot, Stance};
+use crate::spells::{SpellEffect, SpellRecord};
+
+/// How fast characters turn, in radians per second: `TurnRight` in the motion table of
+/// characters (0x09000001 in client_portal.dat).
+const TURNING_SPEED: f64 = 1.5;
+/// Someone who has to turn less than this already faces the target.
+const FACING: f64 = 0.01;
+
+/// The place of a vital in `Traits`.
+const HEALTH: usize = 0;
+const MANA: usize = 2;
+
+/// Mana for a spell that fizzles, as in ACE and GDLE.
+const FIZZLE_COST: u32 = 5;
+/// ACE's `PlayScript::Fizzle`. asheron-rs has no names for these.
+pub(crate) const FIZZLE: i32 = 0x51;
+
+/// Why a spell can't be cast.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Refusal {
+    /// It isn't for this target, which has this name.
+    WrongTarget(String),
+    Error(WeenieError),
+}
+
+impl From<WeenieError> for Refusal {
+    fn from(error: WeenieError) -> Self {
+        Self::Error(error)
+    }
+}
+
+/// A spell that someone casts.
+#[derive(Clone, Debug)]
+pub(crate) struct Cast {
+    pub(crate) spell: SpellRecord,
+    pub(crate) effect: SpellEffect,
+    pub(crate) pose: Pose,
+    pub(crate) target: u32,
+    /// How good the caster is in the spell's school. 0 if they aren't trained.
+    pub(crate) skill: u32,
+    pub(crate) fizzles: bool,
+}
+
+impl Cast {
+    pub(crate) fn cost(&self) -> u32 {
+        if self.fizzles {
+            FIZZLE_COST
+        } else {
+            self.spell.mana
+        }
+    }
+}
+
+/// How a spell went. What everyone sees is told separately.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Landing {
+    /// The effect plays at this speed.
+    Fizzled(f32),
+    /// The target isn't there anymore, or can't be attacked now.
+    Failed(WeenieError),
+    Resisted(String),
+    Healed(u32),
+    Harmed(String, u32),
+    /// How much the caster got.
+    Drained(String, u32),
+}
+
+impl Presence {
+    /// Whether the player can cast this now. Returns how long the character turns to
+    /// the target first, in seconds.
+    pub(crate) fn aim(&self, cast: &Cast) -> Result<f64, Refusal> {
+        let state = self.world().ok_or(WeenieError::ActionCancelled)?;
+        let session = state.sessions.get(&self.character);
+        let session = session.filter(|session| session.leaves_at.is_none());
+        let session = session.ok_or(WeenieError::ActionCancelled)?;
+        let body = session.body.state();
+        if body.motion.stance != Stance::Magic || body.hidden {
+            return Err(WeenieError::YouAreUnpreparedToCastASpell.into());
+        }
+        if body.jump.is_some() {
+            return Err(WeenieError::YouCantDoThatWhileInTheAir.into());
+        }
+        let angle = self.angle_to_target(&state, cast)?;
+        if session.details.traits.vitals[MANA] < cast.cost() {
+            return Err(WeenieError::YouDontHaveEnoughManaToCast.into());
+        }
+        Ok(if angle < FACING {
+            0.0
+        } else {
+            angle / TURNING_SPEED
+        })
+    }
+
+    /// The angle between where the character looks and the target, if the spell can
+    /// reach that.
+    fn angle_to_target(&self, state: &State, cast: &Cast) -> Result<f64, Refusal> {
+        let here = *state
+            .sessions
+            .get(&self.character)
+            .ok_or(WeenieError::ActionCancelled)?
+            .body
+            .position();
+        let is_own = cast.target == self.character;
+        if cast.effect == SpellEffect::HealSelf && is_own {
+            return Ok(0.0);
+        }
+        let monster = state
+            .monsters
+            .in_sight(&here, &self.seen_monsters, cast.target);
+        let Some((monster, _)) = monster else {
+            // TODO: Players can't attack each other yet.
+            let player = self.player_in_sight(state, &here, cast.target);
+            let player = player.map(|player| player.avatar.name.clone());
+            let own = state.sessions.get(&self.character).filter(|_| is_own);
+            let name = player.or_else(|| Some(own?.avatar.name.clone()));
+            let npc = self.npc_in_sight(&here, cast.target);
+            let name = name.or_else(|| Some(npc?.name.clone()));
+            return Err(match name {
+                Some(name) => Refusal::WrongTarget(name),
+                None => WeenieError::TargetNotAcquired.into(),
+            });
+        };
+        if cast.effect == SpellEffect::HealSelf {
+            return Err(Refusal::WrongTarget(monster.name.clone()));
+        }
+        state.may_attack(self.character, cast.target)?;
+        if !here.is_in_range(&monster.position, cast.spell.range) {
+            return Err(WeenieError::MissileOutOfRange.into());
+        }
+        Ok(here.angle_to(&monster.position))
+    }
+
+    /// Have the character turn to something. Its client is told with the next news.
+    pub(crate) fn turn_to(&self, target: u32) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return;
+        };
+        let here = *session.body.position();
+        let turn = |state| Fight::Turn {
+            by: self.character,
+            state,
+            target,
+        };
+        let [own, others] = session.body.turn_to().map(turn);
+        session.tell_own(own);
+        state.show_fight(&here, Some(self.character), &others);
+    }
+
+    /// Say the words of a spell, and begin its gesture. Returns how the character moves,
+    /// for its own client.
+    pub(crate) fn begin_cast(&self, now: f64, cast: &Cast) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let here = *session.body.position();
+        let words = Fight::Words {
+            by: self.character,
+            name: session.avatar.name.clone(),
+            text: cast.spell.words.clone(),
+        };
+        let body = session.body.start_pose(cast.pose);
+        state.show_fight(&here, Some(self.character), &words);
+        state.announce(self.character, now);
+        Some(body)
+    }
+
+    /// The gesture got to where the spell works. This takes the mana in any case. `None`
+    /// if the character isn't in the world anymore.
+    pub(crate) fn land_cast(&self, now: f64, cast: &Cast) -> Option<Landing> {
+        let mut state = self.world()?;
+        let state = &mut *state;
+        let session = state.sessions.get_mut(&self.character)?;
+        if session.leaves_at.is_some() {
+            return None;
+        }
+        // They may have put the wand away.
+        let is_ready = session.body.state().motion.stance == Stance::Magic;
+        let mana = session.details.traits.vitals[MANA].checked_sub(cast.cost());
+        let here = *session.body.position();
+        state.set_vital(now, self.character, MANA, mana.unwrap_or(0));
+        let landing = if cast.fizzles || !is_ready || mana.is_none() {
+            Landing::Fizzled(roll() as f32)
+        } else {
+            self.work(state, now, cast)
+        };
+        let seen = match &landing {
+            Landing::Failed(_) => None,
+            Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
+            Landing::Resisted(_) => state
+                .monsters
+                .place(cast.target)
+                .map(|there| (there, Fight::Resisted(cast.target))),
+            _ => {
+                let there = state.monsters.place(cast.target).unwrap_or(here);
+                let script = cast.spell.script as i32;
+                // In the captures, these had speed 0.
+                Some((there, effect(cast.target, script, 0.0)))
+            }
+        };
+        if let Some((place, seen)) = seen {
+            state.show_fight(&place, Some(self.character), &seen);
+        }
+        Some(landing)
+    }
+
+    fn work(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
+        match self.angle_to_target(state, cast) {
+            Ok(_) => {}
+            Err(Refusal::Error(error)) => return Landing::Failed(error),
+            Err(Refusal::WrongTarget(_)) => return Landing::Failed(WeenieError::TargetNotAcquired),
+        }
+        let Some(session) = state.sessions.get(&self.character) else {
+            return Landing::Failed(WeenieError::ActionCancelled);
+        };
+        let traits = &session.details.traits;
+        let health = traits.vitals[HEALTH];
+        let missing = traits.max_vitals[HEALTH].saturating_sub(health);
+        if cast.effect == SpellEffect::HealSelf {
+            let healed = cast.spell.points(roll()).min(missing);
+            state.set_vital(now, self.character, HEALTH, health + healed);
+            return Landing::Healed(healed);
+        }
+        let Some(living) = state.monsters.get_mut(cast.target) else {
+            return Landing::Failed(WeenieError::TargetNotAcquired);
+        };
+        let name = living.monster.name.clone();
+        // The same chance as in melee: ACE's `MagicDefenseCheck` in `WorldObject_Magic.cs`.
+        if roll() >= hit_chance(cast.skill, living.monster.magic_defense) {
+            return Landing::Resisted(name);
+        }
+        if cast.effect == SpellEffect::Harm {
+            let taken = state.hurt_monster(cast.target, cast.spell.points(roll()));
+            return Landing::Harmed(name, taken);
+        }
+        let [taken, gained] = cast.spell.drained(living.health, missing);
+        state.hurt_monster(cast.target, taken);
+        state.set_vital(now, self.character, HEALTH, health + gained);
+        Landing::Drained(name, gained)
+    }
+}
+
+fn effect(on: u32, script: i32, speed: f32) -> Fight {
+    Fight::Effect { on, script, speed }
+}
+
+impl State {
+    /// Change a vital of a player's character. Its client and its fellows are told, if
+    /// that's news.
+    fn set_vital(&mut self, now: f64, id: u32, index: usize, value: u32) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let vitals = &mut session.details.traits.vitals;
+        if vitals[index] == value {
+            return;
+        }
+        vitals[index] = value;
+        let vitals = *vitals;
+        session.tell_own(Fight::OwnVital(index, value));
+        let outbox = self.fellowships.set_vitals(now, id, vitals);
+        self.deliver(outbox);
+    }
+}

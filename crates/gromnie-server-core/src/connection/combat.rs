@@ -63,8 +63,8 @@ fn wound_sound(kind: &DamageType) -> Sound {
 }
 
 impl Connection {
-    /// Get ready to fight, or stop that. Only melee works so far. Returns what the
-    /// client is told.
+    /// Get ready to fight, or stop that. Only melee and magic work so far.
+    /// Returns what the client is told.
     pub(super) fn handle_combat_mode(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(CombatChangeCombatMode { mode }) = parse(action_data) else {
             self.log(&format!(
@@ -74,7 +74,8 @@ impl Connection {
             return Vec::new();
         };
         let now = (self.now_fn)();
-        let is_busy = self.turning.is_some() || self.reading.is_some();
+        let casts_or_reads = self.casting.is_some() || self.reading.is_some();
+        let is_busy = self.turning.is_some() || casts_or_reads;
         if is_busy && mode != CombatMode::NON_COMBAT {
             if let Some(presence) = &self.presence {
                 presence.stay_calm(now);
@@ -158,6 +159,10 @@ impl Connection {
                 at,
                 manner,
             } => self.build_approach(by, &state, target, &at, manner),
+            Fight::Turn { by, state, target } => self.build_turn(by, &state, target),
+            Fight::Words { by, name, text } => self.build_spell_words(by, &name, &text),
+            Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
+            Fight::Resisted(id) => self.build_sound_of(id, Sound::ResistSpell, 1.0),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
             Fight::Calmed { monster, state } => self.build_calm(monster, &state),

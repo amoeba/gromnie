@@ -1,0 +1,269 @@
+//! Casting spells: what players ask for, and what they and others see and hear.
+//! `world::casting` decides what a spell does.
+//!
+//! The order of all this, the texts and the times are those of retail captures from
+//! January 2017, where others cast the same spells about 1,400 times.
+//!
+//! TODO: Mana Conversion, which makes spells cheaper.
+
+use std::time::Duration;
+
+use asheron_rs::enums::{ChatFragmentType, Sound, WeenieError};
+use asheron_rs::gameactions::{MagicCastTargetedSpell, MagicCastUntargetedSpell};
+use asheron_rs::messages::s2c::CommunicationHearSpeech;
+use asheron_rs::types::{LayeredSpellId, ObjectId};
+
+use super::Connection;
+use super::items::parse;
+use super::waking::time_left;
+use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
+use crate::skills;
+use crate::spells::SpellRecord;
+use crate::world::casting::{Cast, FIZZLE, Landing, Refusal};
+use crate::world::examine::roll;
+
+/// Longer than any part of a spell, in seconds.
+const LONGEST: f64 = 10.0;
+
+/// A spell that the character casts.
+#[derive(Debug)]
+pub(super) struct Casting {
+    stage: Stage,
+    ends_at: f64,
+}
+
+#[derive(Debug)]
+enum Stage {
+    /// The character turns to the target.
+    Turning(Cast),
+    /// It makes the gesture, and the spell works at the end.
+    Gesturing(Cast),
+    /// The next spell has to wait.
+    Recovering,
+}
+
+impl Casting {
+    pub(super) fn time_left(&self, now: f64) -> Duration {
+        time_left(self.ends_at, now, LONGEST)
+    }
+}
+
+impl Connection {
+    /// Cast a spell on something, or on nothing. The client waits until it's told that
+    /// this is done, so there's always an answer.
+    pub(super) async fn handle_cast(&mut self, targeted: bool, data: &[u8]) -> Vec<Vec<u8>> {
+        let (own, name) = self.actor_identity();
+        let request = if targeted {
+            let request: Option<MagicCastTargetedSpell> = parse(data);
+            request.map(|it| (it.object_id.0, it.spell_id))
+        } else {
+            let request: Option<MagicCastUntargetedSpell> = parse(data);
+            request.map(|it| (own, it.spell_id))
+        };
+        let Some((target, spell)) = request else {
+            self.log(&format!("UNPARSEABLE_CAST size={}", data.len()));
+            return self.build_use_done(WeenieError::None);
+        };
+        // Clients ask for the next spell again and again.
+        if self.is_busy() {
+            return self.build_cast_error(WeenieError::YoureTooBusy);
+        }
+        let (spell, skill) = match self.find_spell(&spell).await {
+            Ok(found) => found,
+            Err(reason) => return self.build_use_done(reason),
+        };
+        let Some((effect, pose)) = spell.effect() else {
+            // ACE says this about spells that it doesn't have.
+            let text = format!("{} spell not implemented, yet!", spell.name);
+            let mut outputs = self.build_typed_textbox_string(&text, ChatFragmentType::System);
+            outputs.extend(self.build_use_done(WeenieError::MagicInvalidSpellType));
+            return outputs;
+        };
+        let cast = Cast {
+            fizzles: roll() >= spell.chance(skill),
+            effect,
+            pose,
+            target,
+            skill,
+            spell,
+        };
+        let Some(aimed) = self.presence.as_ref().map(|it| it.aim(&cast)) else {
+            return self.build_use_done(WeenieError::ActionCancelled);
+        };
+        let turning = match aimed {
+            Ok(turning) => turning,
+            Err(refusal) => return self.build_refused_cast(&cast, refusal),
+        };
+        self.log(&format!(
+            "{name} ({own}) casts {} on 0x{target:08X}",
+            cast.spell.name
+        ));
+        let mut outputs = self.end_errand();
+        if turning == 0.0 {
+            outputs.extend(self.begin_gesture(cast));
+            return outputs;
+        }
+        if let Some(presence) = &self.presence {
+            presence.turn_to(target);
+        }
+        outputs.extend(self.drain_mailbox());
+        self.casting = Some(Casting {
+            ends_at: (self.now_fn)() + turning,
+            stage: Stage::Turning(cast),
+        });
+        outputs
+    }
+
+    /// The spell, if the character knows it, and how good it is in that school: 0 if it
+    /// isn't trained.
+    async fn find_spell(&self, id: &LayeredSpellId) -> Result<(SpellRecord, u32), WeenieError> {
+        let (character_id, _) = self.actor_identity();
+        let stats = self.load_stats(character_id).await?;
+        if id.layer != 0 || !stats.spells.known().contains(&id.id.0) {
+            return Err(WeenieError::MagicInvalidSpellType);
+        }
+        let spells = self.store.spells().await.map_err(|err| {
+            self.log(&format!("STORE_ERROR spells: {err}"));
+            WeenieError::ActionCancelled
+        })?;
+        let spell = spells.into_iter().find(|it| it.id == id.id.0);
+        let spell = spell.ok_or(WeenieError::MagicInvalidSpellType)?;
+        let skill = skills::info(spell.skill).and_then(|skill| stats.skill_level(skill));
+        Ok((spell, skill.unwrap_or_default()))
+    }
+
+    /// In the captures, these came as an error, and the client was told that it's done
+    /// without one.
+    fn build_cast_error(&mut self, reason: WeenieError) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_error(reason);
+        outputs.extend(self.build_use_done(WeenieError::None));
+        outputs
+    }
+
+    fn build_refused_cast(&mut self, cast: &Cast, refusal: Refusal) -> Vec<Vec<u8>> {
+        match refusal {
+            Refusal::WrongTarget(name) => {
+                // As in ACE
+                let text = format!("{} cannot be cast on {name}.", cast.spell.name);
+                let mut outputs = self.build_status(&text);
+                outputs.extend(self.build_use_done(WeenieError::None));
+                outputs
+            }
+            Refusal::Error(
+                reason @ (WeenieError::YouDontHaveEnoughManaToCast
+                | WeenieError::YouAreUnpreparedToCastASpell),
+            ) => self.build_cast_error(reason),
+            Refusal::Error(reason) => self.build_use_done(reason),
+        }
+    }
+
+    /// Something that the character waited for is over.
+    pub(super) fn go_on_casting(&mut self, casting: Casting) -> Vec<Vec<u8>> {
+        match casting.stage {
+            Stage::Turning(cast) => self.begin_gesture(cast),
+            Stage::Gesturing(cast) => self.land_cast(&cast),
+            Stage::Recovering => self.build_use_done(WeenieError::None),
+        }
+    }
+
+    fn begin_gesture(&mut self, cast: Cast) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let begun = self
+            .presence
+            .as_ref()
+            .and_then(|it| it.begin_cast(now, &cast));
+        let Some(state) = begun else {
+            return self.build_use_done(WeenieError::ActionCancelled);
+        };
+        let (id, name) = self.actor_identity();
+        let mut outputs = self.build_spell_words(id, &name, &cast.spell.words);
+        outputs.extend(self.build_own_motion(&state, &state.motion));
+        self.casting = Some(Casting {
+            ends_at: now + f64::from(cast.spell.lands),
+            stage: Stage::Gesturing(cast),
+        });
+        outputs
+    }
+
+    fn land_cast(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let landing = self
+            .presence
+            .as_ref()
+            .and_then(|it| it.land_cast(now, cast));
+        let Some(landing) = landing else {
+            return self.build_use_done(WeenieError::ActionCancelled);
+        };
+        let (id, _) = self.actor_identity();
+        // Mana comes first, then health.
+        let mut outputs = self.drain_mailbox();
+        let spell = &cast.spell.name;
+        let text = match &landing {
+            Landing::Fizzled(_) => {
+                outputs.extend(self.build_error(WeenieError::YourSpellFizzled));
+                None
+            }
+            Landing::Failed(reason) => {
+                outputs.extend(self.build_error(reason.clone()));
+                None
+            }
+            Landing::Resisted(name) => Some(format!("{name} resists your spell")),
+            Landing::Healed(points) => Some(format!(
+                "You cast {spell} and restore {} of your health.",
+                count(*points)
+            )),
+            Landing::Harmed(name, points) => Some(format!(
+                "With {spell} you drain {} of health from {name}.",
+                count(*points)
+            )),
+            // About a sixth of the captured players' spells had the effect but no text.
+            // That fits those who had all of their health.
+            Landing::Drained(_, 0) => None,
+            Landing::Drained(name, points) => Some(format!(
+                "You gain {} of health due to casting {spell} on {name}",
+                count(*points)
+            )),
+        };
+        if let Some(text) = text {
+            outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+        }
+        let stands = self.presence.as_ref().and_then(|it| it.finish_pose(now));
+        let stands = stands.map(|state| self.build_own_motion(&state, &state.motion));
+        let stands = stands.unwrap_or_default();
+        let effect = match landing {
+            Landing::Fizzled(speed) => self.build_script(id, FIZZLE, speed),
+            Landing::Failed(_) => Vec::new(),
+            Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
+            _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
+        };
+        // Healers see the effect first.
+        let rest = match landing {
+            Landing::Healed(_) => [effect, stands],
+            _ => [stands, effect],
+        };
+        outputs.extend(rest.into_iter().flatten());
+        self.casting = Some(Casting {
+            stage: Stage::Recovering,
+            ends_at: now + f64::from(cast.spell.recovers),
+        });
+        outputs
+    }
+
+    /// The words that someone says for a spell.
+    pub(super) fn build_spell_words(&mut self, id: u32, name: &str, text: &str) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&CommunicationHearSpeech {
+            message: text.into(),
+            sender_name: name.into(),
+            sender_id: ObjectId(id),
+            type_: ChatFragmentType::Spellcasting,
+        });
+        self.build_ui_message(OPCODE_COMMUNICATION_HEAR_SPEECH, &payload)
+    }
+}
+
+fn count(points: u32) -> String {
+    match points {
+        1 => "1 point".into(),
+        _ => format!("{points} points"),
+    }
+}

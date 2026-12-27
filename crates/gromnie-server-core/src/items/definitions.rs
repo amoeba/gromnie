@@ -295,7 +295,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 26] {
+pub(crate) fn temporary() -> [Definition; 27] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -628,6 +628,21 @@ pub(crate) fn temporary() -> [Definition; 26] {
                 stamps::LETTER_QUEST,
                 "A very old, torn and stained letter, penned in a hasty hand.",
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
+            )
+        },
+        // For casting spells. This is from ACE World.
+        Definition {
+            target_kind: Some(ItemType::CREATURE.bits()),
+            value: 25,
+            burden: 50,
+            clothing_id: Some(0x1000_0442),
+            ..wearable(
+                12748,
+                "Training Wand",
+                ItemType::CASTER,
+                EquipMask::WAND,
+                0x2A3C,
+                0x0200_0ED7,
             )
         },
         // These two are for buying a house: see `houses`.
