@@ -199,6 +199,13 @@ pub fn level_for(total_experience: u64) -> u32 {
     LEVEL_EXPERIENCE.partition_point(|needed| *needed <= total_experience) as u32
 }
 
+/// How much experience it takes from this level to the next one. For the highest level, it's
+/// what that one took.
+pub(crate) fn experience_to_next_level(level: u32) -> u64 {
+    let next = level.clamp(1, MAX_LEVEL - 1) as usize;
+    LEVEL_EXPERIENCE[next] - LEVEL_EXPERIENCE[next - 1]
+}
+
 /// State of one of the six attributes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttributeStat {

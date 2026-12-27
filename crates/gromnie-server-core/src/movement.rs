@@ -56,6 +56,9 @@ const LOST_RANGE: f64 = 216.0;
 /// that it moved. It's more than `LOST_RANGE`, as a character can go some way
 /// before that's announced.
 const NEWS_RANGE: f64 = 600.0;
+/// Up to this far away, fellows get their whole share of the experience for a monster. From
+/// there on it's less, and nothing at twice as far.
+const SHARING_RANGE: f64 = 600.0;
 
 /// The size of a landblock, in meters.
 const BLOCK_SIZE: f32 = 192.0;
@@ -239,6 +242,18 @@ impl Position {
         };
         let (from, to) = (global(self), global(other));
         std::array::from_fn(|i| to[i] - from[i])
+    }
+
+    /// How much of a share someone at `other` gets of the experience that a fellow earned here,
+    /// from 0 to 1. Only ACE has this (`GetDistanceScalar` in `Entity/Fellowship.cs`), from
+    /// what the players were told in January 2004.
+    pub(crate) fn share_at(&self, other: &Self) -> f64 {
+        let is_same_block = self.landblock() == other.landblock();
+        if self.is_indoors() != other.is_indoors() || (self.is_indoors() && !is_same_block) {
+            return 0.0;
+        }
+        let [x, y, _] = self.offset_to(other);
+        (2.0 - x.hypot(y) / SHARING_RANGE).clamp(0.0, 1.0)
     }
 
     pub(crate) fn distance(&self, other: &Self) -> f64 {
@@ -1808,6 +1823,27 @@ mod tests {
         }
         let far = format!("{} 1 1 NaN 1 0", Position::HOLTBURG.cell);
         assert_eq!(Position::from_text(&far), None);
+    }
+
+    #[test]
+    fn fellows_get_less_from_far_away() {
+        let here = Position::HOLTBURG;
+        let share = |x: f32, y: f32, z: f32| {
+            let mut there = here;
+            there.origin = [here.origin[0] + x, here.origin[1] + y, here.origin[2] + z];
+            (here.share_at(&there) * 100.0).round()
+        };
+        // How high they are doesn't count.
+        assert_eq!(share(0.0, 600.0, 500.0), 100.0);
+        assert_eq!(share(540.0, 720.0, 0.0), 50.0);
+        assert_eq!(share(1200.0, 0.0, 0.0), 0.0);
+        assert_eq!(share(0.0, 5000.0, 0.0), 0.0);
+        let at = |cell| Position { cell, ..here };
+        let (room, next, other) = (at(0xA9B4_0100), at(0xA9B4_0101), at(0xA9B5_0100));
+        assert_eq!(room.share_at(&next), 1.0);
+        for (from, to) in [(&here, &room), (&room, &here), (&room, &other)] {
+            assert_eq!(from.share_at(to), 0.0);
+        }
     }
 
     /// Where players died in the captures from Solclaim, Verdantine and Morningthaw, and
