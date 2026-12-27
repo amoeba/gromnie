@@ -338,7 +338,7 @@ async fn nobody_stays_hidden() {
     let mut player = server.enter("actor", id).await;
     assert_eq!(effects(&watcher.pushed()), [Appears(id, HIDDEN)]);
     wait(&server, 29);
-    assert_eq!(watcher.pushed(), []);
+    assert_eq!(watcher.news(), []);
     wait(&server, 1);
     assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
     // What the client said may have been lost, so it's told, too.
@@ -397,7 +397,7 @@ async fn a_player_who_leaves_while_hidden_is_gone() {
         }
         assert_eq!(effects(&watcher.pushed()), [Gone(id)]);
         wait(&server, 60);
-        assert_eq!(watcher.pushed(), []);
+        assert_eq!(watcher.news(), []);
     }
 }
 

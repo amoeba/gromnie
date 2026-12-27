@@ -44,7 +44,7 @@ const MELEE_DEFENSE: u32 = 6;
 
 // Where the attributes are in `CharacterStats::attributes`.
 pub(crate) const STRENGTH: usize = 0;
-const ENDURANCE: usize = 1;
+pub(crate) const ENDURANCE: usize = 1;
 pub(crate) const QUICKNESS: usize = 2;
 const COORDINATION: usize = 3;
 const FOCUS: usize = 4;

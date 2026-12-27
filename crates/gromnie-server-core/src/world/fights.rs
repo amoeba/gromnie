@@ -115,8 +115,9 @@ pub(crate) enum Fight {
     },
     /// The player evaded the attack of this monster.
     Evaded(String),
-    /// How much health the player's character has.
-    OwnHealth(u32),
+    /// How much the player's character has of a vital: its place in `Traits::vitals`, and
+    /// the value.
+    OwnVital(usize, u32),
     /// The player's swing is over, or didn't happen for this reason.
     Done(Option<WeenieError>),
     /// Something was hit. Everyone near sees that.
@@ -253,8 +254,10 @@ impl Session {
         self.tell_about_players();
     }
 
-    pub(super) fn tell_own_health(&mut self) {
-        self.tell_own(Fight::OwnHealth(self.health().0));
+    pub(super) fn tell_own_vitals(&mut self) {
+        for (index, vital) in self.details.traits.vitals.into_iter().enumerate() {
+            self.tell_own(Fight::OwnVital(index, vital));
+        }
     }
 
     /// How the character fights with what it holds. `Peace` if it can't.
@@ -756,6 +759,28 @@ mod tests {
         player.change_stance(0.0, CombatMode::MELEE);
         player.look(0.0);
         (world, player, id)
+    }
+
+    #[tokio::test]
+    async fn monsters_heal_slowly() {
+        let (world, _player, id) = ready(|_| {}).await;
+        let health = || world.lock().monsters.health(id).unwrap().0;
+        let max = health();
+        world.expire(100.0);
+        world.lock().hurt_monster(id, 2);
+        // It takes 15 times, and the first is 5 seconds after it was hurt.
+        world.expire(100.0);
+        world.expire(170.0);
+        assert_eq!(health(), max - 2);
+        world.expire(175.0);
+        assert_eq!(health(), max - 1);
+        world.expire(1000.0);
+        assert_eq!(health(), max);
+        // What it did before doesn't count.
+        world.lock().hurt_monster(id, 1);
+        world.expire(5000.0);
+        world.expire(5070.0);
+        assert_eq!(health(), max - 1);
     }
 
     #[tokio::test]
