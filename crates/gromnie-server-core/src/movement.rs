@@ -984,7 +984,10 @@ impl Body {
                 }
             }
             Kind::Jump(velocity) => {
-                self.eats = false;
+                if self.eats && !is_late {
+                    self.eats = false;
+                    self.state.motion = self.state.motion.standing();
+                }
                 self.jump(now, velocity);
             }
         }
@@ -1424,6 +1427,23 @@ mod tests {
             let eats = body.state().motion.forward == Some(Forward::Pose(Pose::EATING));
             assert_eq!(eats, goes_on, "{motion:?} {has_heard}");
             assert_eq!(body.stop_eating().is_some(), goes_on);
+        }
+    }
+
+    #[test]
+    fn everyone_who_jumps_stops_eating() {
+        for has_heard in [false, true] {
+            let mut body = loaded_body();
+            let told = body.eat();
+            let jump = Kind::Jump([0.0, 0.0, 5.0]);
+            let mut report = report(1, jump, Position::HOLTBURG.origin);
+            if has_heard {
+                report.server_control = told.sequences.server_control;
+            }
+            body.follow(1.0, &report);
+            // Its client goes on eating if it jumped before it heard about the meal.
+            assert_eq!(body.stop_eating().is_some(), !has_heard);
+            assert!(body.state().motion.is_standing());
         }
     }
 
